@@ -30,3 +30,10 @@ RUN git apply /tmp/adverbug-module-test-config.patch
 
 # Compile the project and test sources while caching all Maven dependencies.
 RUN mvn -B -ntp clean install -DskipTests -Dmaven.javadoc.skip=true
+
+# With tests skipped, Surefire does not resolve its auto-detected JUnit Platform
+# provider. Cache it explicitly so generated JUnit 5 tests also run offline.
+RUN mvn -B -ntp dependency:get \
+    -Dartifact=org.apache.maven.surefire:surefire-junit-platform:3.5.3 \
+    && mvn -B -ntp dependency:get \
+    -Dartifact=org.junit.platform:junit-platform-launcher:1.10.2

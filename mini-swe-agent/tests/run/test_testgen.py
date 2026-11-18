@@ -9,9 +9,11 @@ from minisweagent.run.benchmarks.testgen import (
     TARGET_SCOPE_INSTRUCTIONS,
     TARGET_SCOPE_PROMPT_VERSION,
     apply_target_budget,
+    build_hidden_target_code,
     build_task,
     build_test_artifact_find_command,
     build_test_file_find_command,
+    java_target_archive_entries,
     infer_language,
     is_allowed_modified_path,
     is_build_or_test_config_path,
@@ -19,6 +21,8 @@ from minisweagent.run.benchmarks.testgen import (
     make_instance_id,
     parse_modified_files,
     replace_unique_code,
+    resolve_scope_instruction,
+    scenario_requires_artifact_rebuild,
     resolve_test_framework,
     resolve_test_output,
     resolve_target_type,
@@ -95,6 +99,28 @@ def test_artifact_cleanup_removes_only_test_outputs_and_python_caches():
     assert build_test_artifact_find_command().endswith("-print")
 
 
+@pytest.mark.parametrize(
+    ("scenario", "expected"),
+    [
+        ("source-code-only", False),
+        ("source-code-plus-specification", False),
+        ("buggy-code-only", True),
+        ("buggy-code-plus-specification", True),
+        ("specification-only", True),
+    ],
+)
+def test_only_modified_or_hidden_scenarios_rebuild_artifacts(scenario, expected):
+    assert scenario_requires_artifact_rebuild(scenario) is expected
+
+
+def test_java_target_archive_entries_identify_binary_and_source_jars():
+    assert java_target_archive_entries({"full_class_name": "org.ofdrw.converter.FontLoader"}) == (
+        "org/ofdrw/converter/FontLoader.class",
+        "org/ofdrw/converter/FontLoader.java",
+    )
+    assert java_target_archive_entries({"class_name": "FontLoader"}) == ()
+
+
 def test_build_task_enforces_target(java_entry):
     task = build_task(java_entry, "java")
     assert "src/test/java/demo/RendererTest.java" in task
@@ -147,8 +173,8 @@ def test_build_task_supports_five_input_scenarios(
     assert ('return "ok"' in task) is has_source
     assert ('return "wrong"' in task) is has_buggy
     assert ("Behavioral specification:" in task) is has_specification
-    assert "Input evidence boundary:" in task
-    assert "Do not read the target function from its production file" in task
+    assert "Input evidence boundary:" not in task
+    assert ("implementation is hidden" in task) is (scenario == "specification-only")
     assert ("<target_code>" in task) is (has_source or has_buggy)
     assert set(INPUT_SCENARIOS) == {
         "source-code-only",
@@ -157,6 +183,17 @@ def test_build_task_supports_five_input_scenarios(
         "buggy-code-plus-specification",
         "specification-only",
     }
+
+
+def test_specification_only_function_receives_hidden_environment_instructions():
+    instruction = resolve_scope_instruction("function", "specification-only")
+    assert instruction == TARGET_SCOPE_INSTRUCTIONS["specification_only_function"]
+    assert "authoritative source" in instruction
+    assert "implementation is hidden" in instruction
+    assert "validate compilation and test setup" in instruction
+    assert "evaluated later against the real implementation" in instruction
+    assert resolve_scope_instruction("function", "source-code-only") == TARGET_SCOPE_INSTRUCTIONS["function"]
+    assert resolve_scope_instruction("function", "buggy-code-only") == TARGET_SCOPE_INSTRUCTIONS["function"]
 
 
 def test_build_task_selects_requested_buggy_code(java_entry):
@@ -179,6 +216,48 @@ def test_replace_unique_code_requires_one_distinct_match():
         replace_unique_code(source, "missing", buggy)
     with pytest.raises(ValueError, match="must differ"):
         replace_unique_code(source, original, original)
+
+
+@pytest.mark.parametrize(
+    ("language", "original", "expected_declaration", "expected_placeholder", "removed_body"),
+    [
+        (
+            "python",
+            '@decorator\nasync def render(\n    value: str,\n+) -> str:\n    return value + "!"',
+            "async def render(",
+            'raise NotImplementedError("implementation hidden")',
+            'return value + "!"',
+        ),
+        (
+            "java",
+            '@Override\nString render(String value) {\n    return value + "!";\n}',
+            "String render(String value)",
+            'throw new UnsupportedOperationException("implementation hidden");',
+            'return value + "!";',
+        ),
+        (
+            "javascript",
+            'async render(value) {\n    return `${value}!`;\n}',
+            "async render(value)",
+            'throw new Error("implementation hidden");',
+            'return `${value}!`;',
+        ),
+    ],
+)
+def test_build_hidden_target_code_preserves_declaration_and_removes_body(
+    language, original, expected_declaration, expected_placeholder, removed_body
+):
+    hidden = build_hidden_target_code(original, language)
+    assert expected_declaration in hidden
+    assert expected_placeholder in hidden
+    assert removed_body not in hidden
+
+
+def test_build_hidden_target_code_rejects_unknown_or_bodyless_targets():
+    with pytest.raises(ValueError, match="Unsupported language"):
+        build_hidden_target_code("target() {}", "ruby")
+    with pytest.raises(ValueError, match="Cannot find java target function body"):
+        build_hidden_target_code("int target();", "java")
 
 
 def test_build_task_selects_only_source_file_scope():
@@ -319,7 +398,7 @@ def test_testgen_config_contains_generation_policy():
     assert "The output of your last command was too long" in config
     assert 'finish_reason == "length"' in config
     assert DEFAULT_CONFIG_FILE.name == "testgen_target_scoped.yaml"
-    assert TARGET_SCOPE_PROMPT_VERSION == "4"
+    assert TARGET_SCOPE_PROMPT_VERSION == "5"
 
 
 def test_target_scopes_receive_separate_resource_budgets():

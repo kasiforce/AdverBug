@@ -4,12 +4,14 @@
 
 import concurrent.futures
 import copy
+import io
 import json
 import re
 import shlex
 import subprocess
 import threading
 import time
+import tokenize
 import traceback
 from pathlib import Path, PurePosixPath
 
@@ -29,7 +31,7 @@ DEFAULT_CONFIG_FILE = builtin_config_dir / "benchmarks" / "testgen_target_scoped
 app = typer.Typer(rich_markup_mode="rich", add_completion=False)
 _RESULTS_LOCK = threading.Lock()
 _RUN_ARTIFACTS_LOCK = threading.Lock()
-TARGET_SCOPE_PROMPT_VERSION = "4"
+TARGET_SCOPE_PROMPT_VERSION = "5"
 
 INPUT_SCENARIOS = {
     "source-code-only": ("code", False),
@@ -52,7 +54,6 @@ Test target:
 {target}
 
 {specification}
-{input_contract}
 Testing focus:
 {scope_contract}
 
@@ -65,6 +66,11 @@ TARGET_SCOPE_INSTRUCTIONS = {
         "Cover its observable outcomes, important branches, error paths, side effects, and meaningful "
         "interactions with direct collaborators. Do not call out-of-scope helpers directly merely to "
         "increase their coverage."
+    ),
+    "specification_only_function": (
+        "Use the supplied specification as the authoritative source of expected behavior, and exercise the "
+        "target through its intended callable or public entry point. The target implementation is hidden in "
+        "this workspace, so use execution only to validate compilation and test setup."
     ),
     "source_file": (
         "Exercise the externally observable behavior implemented by the specified source file. Prioritize "
@@ -244,6 +250,12 @@ def remove_existing_tests(env, language: str) -> list[str]:
     if artifact_cleanup["returncode"] != 0:
         raise RuntimeError(f"Failed to delete compiled test artifacts: {artifact_cleanup['output']}")
 
+    return files
+
+
+def create_sanitized_git_baseline(env) -> None:
+    """Discard recoverable history and make the prepared scenario the repository baseline."""
+
     # Removing only the working-tree files is insufficient: an agent could recover them with
     # `git show`. Reinitialize a history-free repository while preserving status-based auditing.
     reinitialize = env.execute(
@@ -259,7 +271,55 @@ def remove_existing_tests(env, language: str) -> list[str]:
     )
     if reinitialize["returncode"] != 0:
         raise RuntimeError(f"Failed to create sanitized Git baseline: {reinitialize['output']}")
-    return files
+
+
+def scenario_requires_artifact_rebuild(input_scenario: str) -> bool:
+    """Return whether the scenario changes or hides production implementation code."""
+    return input_scenario.startswith("buggy-code") or input_scenario == "specification-only"
+
+
+def java_target_archive_entries(entry: dict) -> tuple[str, ...]:
+    """Return class/source paths that identify Maven archives containing the target class."""
+    class_name = str(entry.get("full_class_name") or "").strip()
+    if not class_name:
+        return ()
+    class_path = class_name.replace(".", "/")
+    return (f"{class_path}.class", f"{class_path}.java")
+
+
+def rebuild_java_scenario_artifacts(env, entry: dict) -> None:
+    """Replace pre-scenario Java build outputs with artifacts built from the prepared source tree."""
+    cleanup_parts = [
+        "find /testbed -type d -name target -prune -exec rm -rf -- {} +",
+    ]
+    archive_entries = java_target_archive_entries(entry)
+    if archive_entries:
+        needles = " ".join(shlex.quote(path) for path in archive_entries)
+        cleanup_parts.append(
+            "if [ -d /root/.m2/repository ]; then "
+            f"for needle in {needles}; do "
+            "find /root/.m2/repository -type f -name '*.jar' -exec sh -c '"
+            "needle=$1; shift; for archive do "
+            "if jar tf \"$archive\" | grep -Fqx -- \"$needle\"; then rm -f -- \"$archive\"; fi; "
+            "done' sh \"$needle\" {} +; "
+            "done; fi"
+        )
+    cleanup = env.execute({"command": " && ".join(cleanup_parts)})
+    if cleanup["returncode"] != 0:
+        raise RuntimeError(f"Failed to remove pre-scenario Java artifacts: {cleanup['output']}")
+
+    rebuild = env.execute(
+        {
+            "command": (
+                "cd /testbed && "
+                "if [ -x ./mvnw ]; then maven=./mvnw; else maven=mvn; fi && "
+                '"$maven" -B -ntp clean install -DskipTests '
+                "-Dgpg.skip=true -Dmaven.javadoc.skip=true"
+            )
+        }
+    )
+    if rebuild["returncode"] != 0:
+        raise RuntimeError(f"Failed to rebuild Java artifacts from prepared scenario: {rebuild['output']}")
 
 
 def make_instance_id(entry: dict, index: int) -> str:
@@ -324,6 +384,100 @@ def replace_unique_code(source: str, original_code: str, replacement_code: str) 
     if original_code == replacement_code:
         raise ValueError("Original and replacement target code must differ")
     return source.replace(original_code, replacement_code, 1)
+
+
+def build_hidden_target_code(original_code: str, language: str) -> str:
+    """Keep a target's declaration but replace its implementation with a throwing placeholder."""
+    if language == "python":
+        lines = original_code.splitlines()
+        try:
+            tokens = tokenize.generate_tokens(io.StringIO(original_code).readline)
+            saw_def = False
+            nesting = 0
+            header_end: tuple[int, int] | None = None
+            for token in tokens:
+                if token.type == tokenize.NAME and token.string == "def":
+                    saw_def = True
+                    continue
+                if not saw_def or token.type != tokenize.OP:
+                    continue
+                if token.string in "([{":
+                    nesting += 1
+                elif token.string in ")]}":
+                    nesting -= 1
+                elif token.string == ":" and nesting == 0:
+                    header_end = token.end
+                    break
+        except (IndentationError, tokenize.TokenError) as error:
+            raise ValueError("Cannot parse Python target declaration") from error
+        if header_end is None:
+            raise ValueError("Cannot find Python target function header")
+        header_line, header_column = header_end
+        declaration = lines[: header_line - 1] + [lines[header_line - 1][:header_column]]
+        def_line = next(
+            (line for line in lines if re.match(r"^\s*(?:async\s+)?def\s+", line)),
+            None,
+        )
+        if def_line is None:
+            raise ValueError("Cannot find Python target function declaration")
+        indent = re.match(r"^\s*", def_line).group(0) + "    "
+        return "\n".join(declaration + [f'{indent}raise NotImplementedError("implementation hidden")'])
+
+    if language not in {"java", "javascript"}:
+        raise ValueError(f"Unsupported language for implementation hiding: {language!r}")
+    opening = original_code.find("{")
+    closing = original_code.rfind("}")
+    if opening < 0 or closing <= opening:
+        raise ValueError(f"Cannot find {language} target function body")
+    line_start = original_code.rfind("\n", 0, opening) + 1
+    declaration_indent = re.match(r"^[ \t]*", original_code[line_start:opening]).group(0)
+    body_indent = declaration_indent + "    "
+    exception = "UnsupportedOperationException" if language == "java" else "Error"
+    placeholder = f'throw new {exception}("implementation hidden");'
+    return (
+        original_code[: opening + 1]
+        + "\n"
+        + body_indent
+        + placeholder
+        + "\n"
+        + declaration_indent
+        + original_code[closing:]
+    )
+
+
+def hide_target_implementation(env, entry: dict, language: str, temporary: Path) -> None:
+    """Replace the exact target function in the container while leaving helpers untouched."""
+    container_id = getattr(env, "container_id", None)
+    executable = getattr(getattr(env, "config", None), "executable", None)
+    cwd = getattr(getattr(env, "config", None), "cwd", None)
+    if not container_id or not executable or not cwd:
+        raise RuntimeError("Docker container information is unavailable for implementation hiding")
+    source_path = PurePosixPath(cwd) / validate_test_path(str(entry.get("src_file") or ""))
+    temporary.parent.mkdir(parents=True, exist_ok=True)
+    try:
+        subprocess.run(
+            [executable, "cp", f"{container_id}:{source_path}", str(temporary)],
+            check=True,
+            capture_output=True,
+            text=True,
+        )
+        original_code = select_code(entry, "code", 0)
+        temporary.write_text(
+            replace_unique_code(
+                temporary.read_text(encoding="utf-8"),
+                original_code,
+                build_hidden_target_code(original_code, language),
+            ),
+            encoding="utf-8",
+        )
+        subprocess.run(
+            [executable, "cp", str(temporary), f"{container_id}:{source_path}"],
+            check=True,
+            capture_output=True,
+            text=True,
+        )
+    finally:
+        temporary.unlink(missing_ok=True)
 
 
 def inject_buggy_code(env, entry: dict, buggy_code_index: int, temporary: Path) -> None:
@@ -411,16 +565,10 @@ def format_specification(specification: str | None) -> str:
     return f"Behavioral specification:\n<specification>\n{specification}\n</specification>\n\n"
 
 
-def format_input_contract(target_type: str) -> str:
-    if target_type != "function":
-        return ""
-    return (
-        "Input evidence boundary:\n"
-        "Treat only the target code and/or specification supplied above as evidence about the target "
-        "function. Do not read the target function from its production file or use version-control history "
-        "to recover omitted or replaced target evidence. You may inspect repository configuration, declarations, "
-        "and direct collaborators when needed to make the tests executable.\n\n"
-    )
+def resolve_scope_instruction(target_type: str, input_scenario: str) -> str:
+    if target_type == "function" and input_scenario == "specification-only":
+        return TARGET_SCOPE_INSTRUCTIONS["specification_only_function"]
+    return TARGET_SCOPE_INSTRUCTIONS[target_type]
 
 
 def build_task(
@@ -442,8 +590,7 @@ def build_task(
         test_framework=resolved_framework,
         target=format_target(entry, target_type, code),
         specification=format_specification(specification),
-        input_contract=format_input_contract(target_type),
-        scope_contract=TARGET_SCOPE_INSTRUCTIONS[target_type],
+        scope_contract=resolve_scope_instruction(target_type, input_scenario),
         test_output_contract=format_test_output_contract(test_output, is_module),
     )
 
@@ -584,6 +731,7 @@ def process_instance(
     modified_files: list[str] = []
     removed_test_files: list[str] = []
     bug_injected = False
+    implementation_hidden = False
     started = time.monotonic()
     try:
         environment_config = instance_config.setdefault("environment", {})
@@ -598,6 +746,14 @@ def process_instance(
                 output_dir / f".{instance_id}.bug_patch.tmp",
             )
             bug_injected = True
+        elif input_scenario == "specification-only" and target_type == "function":
+            hide_target_implementation(
+                env,
+                instance,
+                language,
+                output_dir / f".{instance_id}.hidden_implementation.tmp",
+            )
+            implementation_hidden = True
         if remove_tests:
             removed_test_files = remove_existing_tests(env, language)
             # All instances of a project run against the same clean checkout.
@@ -608,6 +764,11 @@ def process_instance(
                     manifest.write_text(
                         json.dumps(removed_test_files, indent=2, ensure_ascii=False), encoding="utf-8"
                     )
+        if scenario_requires_artifact_rebuild(input_scenario) and language == "java":
+            progress_manager.update_instance_status(instance_id, "Rebuilding sanitized Java artifacts")
+            rebuild_java_scenario_artifacts(env, instance)
+        if remove_tests:
+            create_sanitized_git_baseline(env)
         target = PurePosixPath("/testbed") / test_path
         setup_command = (
             f"mkdir -p {shlex.quote(str(target))}"
@@ -709,8 +870,15 @@ def process_instance(
             "target_scope_prompt_version": TARGET_SCOPE_PROMPT_VERSION,
             "input_scenario": input_scenario,
             "buggy_code_index": buggy_code_index if input_scenario.startswith("buggy-code") else None,
-            "repository_code_variant": "buggy" if bug_injected else "original",
+            "repository_code_variant": (
+                "buggy"
+                if bug_injected
+                else "implementation-hidden"
+                if implementation_hidden
+                else "original"
+            ),
             "bug_injected": bug_injected,
+            "implementation_hidden": implementation_hidden,
             "test_framework": resolve_test_framework(instance, language, test_framework),
             "resource_limits": {
                 "step_limit": instance_config.get("agent", {}).get("step_limit", 0),
@@ -791,9 +959,13 @@ def main(
         raise typer.BadParameter(
             f"Must be one of: {', '.join(INPUT_SCENARIOS)}", param_hint="--input-scenario"
         )
-    if input_scenario.startswith("buggy-code") and not remove_tests:
+    requires_sanitized_history = input_scenario.startswith("buggy-code") or (
+        input_scenario == "specification-only"
+    )
+    if requires_sanitized_history and not remove_tests:
         raise typer.BadParameter(
-            "Buggy-code scenarios require --remove-existing-tests so Git history cannot reveal original code",
+            "Buggy-code and specification-only scenarios require --remove-existing-tests so Git history "
+            "cannot reveal original code",
             param_hint="--keep-existing-tests",
         )
     raw = json.loads(dataset.read_text(encoding="utf-8"))

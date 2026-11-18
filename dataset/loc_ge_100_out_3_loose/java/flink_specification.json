@@ -3966,6 +3966,168 @@
   },
   {
     "project_root": "/data/home/cjy/Adver_bug/projects/flink",
+    "name": "asyncSnapshot",
+    "method_key": "asyncSnapshot(\n            DefaultOperatorStateBackendSnapshotResources syncPartResource,\n            long checkpointId,\n            long timestamp,\n            @Nonnull CheckpointStreamFactory streamFactory,\n            @Nonnull CheckpointOptions checkpointOptions)",
+    "src_file": "flink-runtime/src/main/java/org/apache/flink/runtime/state/DefaultOperatorStateBackendSnapshotStrategy.java",
+    "test_file": "flink-runtime/src/test/java/org/apache/flink/runtime/state/DefaultOperatorStateBackendSnapshotStrategyAsyncSnapshotTests.java",
+    "code": "@Override\n    public SnapshotResultSupplier<OperatorStateHandle> asyncSnapshot(\n            DefaultOperatorStateBackendSnapshotResources syncPartResource,\n            long checkpointId,\n            long timestamp,\n            @Nonnull CheckpointStreamFactory streamFactory,\n            @Nonnull CheckpointOptions checkpointOptions) {\n\n        Map<String, PartitionableListState<?>> registeredOperatorStatesDeepCopies =\n                syncPartResource.getRegisteredOperatorStatesDeepCopies();\n        Map<String, BackendWritableBroadcastState<?, ?>> registeredBroadcastStatesDeepCopies =\n                syncPartResource.getRegisteredBroadcastStatesDeepCopies();\n\n        if (registeredBroadcastStatesDeepCopies.isEmpty()\n                && registeredOperatorStatesDeepCopies.isEmpty()) {\n            if (streamFactory instanceof FsMergingCheckpointStorageLocation) {\n                FsMergingCheckpointStorageLocation location =\n                        (FsMergingCheckpointStorageLocation) streamFactory;\n                return snapshotCloseableRegistry ->\n                        SnapshotResult.of(\n                                EmptyFileMergingOperatorStreamStateHandle.create(\n                                        location.getExclusiveStateHandle(),\n                                        location.getSharedStateHandle()));\n            } else {\n                return snapshotCloseableRegistry -> SnapshotResult.empty();\n            }\n        }\n\n        return (snapshotCloseableRegistry) -> {\n            CheckpointStateOutputStream localOut =\n                    streamFactory.createCheckpointStateOutputStream(\n                            CheckpointedStateScope.EXCLUSIVE);\n            snapshotCloseableRegistry.registerCloseable(localOut);\n\n            // get the registered operator state infos ...\n            List<StateMetaInfoSnapshot> operatorMetaInfoSnapshots =\n                    new ArrayList<>(registeredOperatorStatesDeepCopies.size());\n\n            for (Map.Entry<String, PartitionableListState<?>> entry :\n                    registeredOperatorStatesDeepCopies.entrySet()) {\n                operatorMetaInfoSnapshots.add(entry.getValue().getStateMetaInfo().snapshot());\n            }\n\n            // ... get the registered broadcast operator state infos ...\n            List<StateMetaInfoSnapshot> broadcastMetaInfoSnapshots =\n                    new ArrayList<>(registeredBroadcastStatesDeepCopies.size());\n\n            for (Map.Entry<String, BackendWritableBroadcastState<?, ?>> entry :\n                    registeredBroadcastStatesDeepCopies.entrySet()) {\n                broadcastMetaInfoSnapshots.add(entry.getValue().getStateMetaInfo().snapshot());\n            }\n\n            // ... write them all in the checkpoint stream ...\n            DataOutputView dov = new DataOutputViewStreamWrapper(localOut);\n\n            OperatorBackendSerializationProxy backendSerializationProxy =\n                    new OperatorBackendSerializationProxy(\n                            operatorMetaInfoSnapshots,\n                            broadcastMetaInfoSnapshots,\n                            !Objects.equals(\n                                    UncompressedStreamCompressionDecorator.INSTANCE,\n                                    compressionDecorator));\n\n            backendSerializationProxy.write(dov);\n\n            // ... and then go for the states ...\n\n            // we put BOTH normal and broadcast state metadata here\n            int initialMapCapacity =\n                    registeredOperatorStatesDeepCopies.size()\n                            + registeredBroadcastStatesDeepCopies.size();\n            final Map<String, OperatorStateHandle.StateMetaInfo> writtenStatesMetaData =\n                    CollectionUtil.newHashMapWithExpectedSize(initialMapCapacity);\n\n            try (final CompressibleFSDataOutputStream compressedLocalOut =\n                    new CompressibleFSDataOutputStream(\n                            localOut,\n                            compressionDecorator)) { // closes only the outer compression stream\n                for (Map.Entry<String, PartitionableListState<?>> entry :\n                        registeredOperatorStatesDeepCopies.entrySet()) {\n\n                    PartitionableListState<?> value = entry.getValue();\n                    long[] partitionOffsets = value.write(compressedLocalOut);\n                    OperatorStateHandle.Mode mode = value.getStateMetaInfo().getAssignmentMode();\n                    writtenStatesMetaData.put(\n                            entry.getKey(),\n                            new OperatorStateHandle.StateMetaInfo(partitionOffsets, mode));\n                }\n\n                // ... and the broadcast states themselves ...\n                for (Map.Entry<String, BackendWritableBroadcastState<?, ?>> entry :\n                        registeredBroadcastStatesDeepCopies.entrySet()) {\n\n                    BackendWritableBroadcastState<?, ?> value = entry.getValue();\n                    long[] partitionOffsets = {value.write(compressedLocalOut)};\n                    OperatorStateHandle.Mode mode = value.getStateMetaInfo().getAssignmentMode();\n                    writtenStatesMetaData.put(\n                            entry.getKey(),\n                            new OperatorStateHandle.StateMetaInfo(partitionOffsets, mode));\n                }\n            }\n\n            // ... and, finally, create the state handle.\n            OperatorStateHandle retValue = null;\n\n            if (snapshotCloseableRegistry.unregisterCloseable(localOut)) {\n                StreamStateHandle stateHandle = localOut.closeAndGetHandle();\n                if (stateHandle != null) {\n                    retValue =\n                            streamFactory instanceof FsMergingCheckpointStorageLocation\n                                    ? new FileMergingOperatorStreamStateHandle(\n                                            ((FsMergingCheckpointStorageLocation) streamFactory)\n                                                    .getExclusiveStateHandle(),\n                                            ((FsMergingCheckpointStorageLocation) streamFactory)\n                                                    .getSharedStateHandle(),\n                                            writtenStatesMetaData,\n                                            stateHandle)\n                                    : new OperatorStreamStateHandle(\n                                            writtenStatesMetaData, stateHandle);\n                }\n                return SnapshotResult.of(retValue);\n            } else {\n                throw new IOException(\"Stream was already unregistered.\");\n            }\n        };\n    }",
+    "is_async": false,
+    "is_static": false,
+    "type": "method",
+    "loc": 100,
+    "complexity": 11,
+    "outgoing_degree": 4,
+    "unique_callee_count": 4,
+    "project_outgoing_degree": 17,
+    "loose_project_outgoing_degree": 52,
+    "unresolved_project_candidate_call_sites": 35,
+    "start_line": 112,
+    "end_line": 237,
+    "class_name": "DefaultOperatorStateBackendSnapshotStrategy",
+    "full_class_name": "org.apache.flink.runtime.state.DefaultOperatorStateBackendSnapshotStrategy",
+    "class_constructor": [
+      "protected DefaultOperatorStateBackendSnapshotStrategy(\n            ClassLoader userClassLoader,\n            Map<String, PartitionableListState<?>> registeredOperatorStates,\n            Map<String, BackendWritableBroadcastState<?, ?>> registeredBroadcastStates,\n            StreamCompressionDecorator compressionDecorator) {\n        this.userClassLoader = userClassLoader;\n        this.registeredOperatorStates = registeredOperatorStates;\n        this.registeredBroadcastStates = registeredBroadcastStates;\n        this.compressionDecorator = compressionDecorator;\n    }"
+    ],
+    "class_fields": [],
+    "imports": [
+      "import org.apache.flink.core.memory.DataOutputView;",
+      "import org.apache.flink.core.memory.DataOutputViewStreamWrapper;",
+      "import org.apache.flink.runtime.checkpoint.CheckpointOptions;",
+      "import org.apache.flink.runtime.state.filemerging.EmptyFileMergingOperatorStreamStateHandle;",
+      "import org.apache.flink.runtime.state.filemerging.FileMergingOperatorStreamStateHandle;",
+      "import org.apache.flink.runtime.state.filesystem.FsMergingCheckpointStorageLocation;",
+      "import org.apache.flink.runtime.state.metainfo.StateMetaInfoSnapshot;",
+      "import org.apache.flink.util.CollectionUtil;",
+      "import javax.annotation.Nonnull;",
+      "import java.io.IOException;",
+      "import java.util.ArrayList;",
+      "import java.util.List;",
+      "import java.util.Map;",
+      "import java.util.Objects;"
+    ],
+    "related_tests": [],
+    "direct_callers": [],
+    "dependencies": [
+      {
+        "file": "flink-core/src/main/java/org/apache/flink/core/memory/DataOutputViewStreamWrapper.java",
+        "code": "public DataOutputViewStreamWrapper(OutputStream out) {\n        super(out);\n    }"
+      },
+      {
+        "file": "flink-core/src/main/java/org/apache/flink/util/CollectionUtil.java",
+        "code": "/**\n     * Creates a new {@link HashMap} of the expected size, i.e. a hash map that will not rehash if\n     * expectedSize many keys are inserted, considering the load factor.\n     *\n     * @param expectedSize the expected size of the created hash map.\n     * @return a new hash map instance with enough capacity for the expected size.\n     * @param <K> the type of keys maintained by this map.\n     * @param <V> the type of mapped values.\n     */\npublic static <K, V> HashMap<K, V> newHashMapWithExpectedSize(int expectedSize) {\n        return new HashMap<>(\n                computeRequiredCapacity(expectedSize, HASH_MAP_DEFAULT_LOAD_FACTOR),\n                HASH_MAP_DEFAULT_LOAD_FACTOR);\n    }"
+      },
+      {
+        "file": "flink-runtime/src/main/java/org/apache/flink/runtime/state/CheckpointStateOutputStream.java",
+        "code": "/**\n     * Closes the stream and gets a state handle that can create an input stream producing the data\n     * written to this stream.\n     *\n     * <p>This closing must be called (also when the caller is not interested in the handle) to\n     * successfully close the stream and retain the produced resource. In contrast, the {@link\n     * #close()} method removes the target resource when called.\n     *\n     * @return A state handle that can create an input stream producing the data written to this\n     *     stream.\n     * @throws IOException Thrown, if the stream cannot be closed.\n     */\n@Nullable\n    public abstract StreamStateHandle closeAndGetHandle() throws IOException;"
+      },
+      {
+        "file": "flink-runtime/src/main/java/org/apache/flink/runtime/state/CheckpointStreamFactory.java",
+        "code": "/**\n     * Creates an new {@link CheckpointStateOutputStream}. When the stream is closed, it returns a\n     * state handle that can retrieve the state back.\n     *\n     * @param scope The state's scope, whether it is exclusive or shared.\n     * @return An output stream that writes state for the given checkpoint.\n     * @throws IOException Exceptions may occur while creating the stream and should be forwarded.\n     */\nCheckpointStateOutputStream createCheckpointStateOutputStream(CheckpointedStateScope scope)\n            throws IOException;"
+      },
+      {
+        "file": "flink-runtime/src/main/java/org/apache/flink/runtime/state/CompressibleFSDataOutputStream.java",
+        "code": "public CompressibleFSDataOutputStream(\n            FSDataOutputStream delegate, StreamCompressionDecorator compressionDecorator)\n            throws IOException {\n        this.delegate = delegate;\n        this.compressingDelegate = compressionDecorator.decorateWithCompression(delegate);\n    }"
+      },
+      {
+        "file": "flink-runtime/src/main/java/org/apache/flink/runtime/state/DefaultOperatorStateBackendSnapshotStrategy.java",
+        "code": "public Map<String, PartitionableListState<?>> getRegisteredOperatorStatesDeepCopies() {\n            return registeredOperatorStatesDeepCopies;\n        }"
+      },
+      {
+        "file": "flink-runtime/src/main/java/org/apache/flink/runtime/state/DefaultOperatorStateBackendSnapshotStrategy.java",
+        "code": "public Map<String, BackendWritableBroadcastState<?, ?>>\n                getRegisteredBroadcastStatesDeepCopies() {\n            return registeredBroadcastStatesDeepCopies;\n        }"
+      },
+      {
+        "file": "flink-runtime/src/main/java/org/apache/flink/runtime/state/OperatorBackendSerializationProxy.java",
+        "code": "public OperatorBackendSerializationProxy(\n            List<StateMetaInfoSnapshot> operatorStateMetaInfoSnapshots,\n            List<StateMetaInfoSnapshot> broadcastStateMetaInfoSnapshots,\n            boolean compression) {\n\n        this.operatorStateMetaInfoSnapshots =\n                Preconditions.checkNotNull(operatorStateMetaInfoSnapshots);\n        this.broadcastStateMetaInfoSnapshots =\n                Preconditions.checkNotNull(broadcastStateMetaInfoSnapshots);\n        Preconditions.checkArgument(\n                operatorStateMetaInfoSnapshots.size() <= Short.MAX_VALUE\n                        && broadcastStateMetaInfoSnapshots.size() <= Short.MAX_VALUE);\n        this.usingStateCompression = compression;\n    }"
+      },
+      {
+        "file": "flink-runtime/src/main/java/org/apache/flink/runtime/state/OperatorBackendSerializationProxy.java",
+        "code": "@Override\n    public void write(DataOutputView out) throws IOException {\n        super.write(out);\n        // write the compression format used to write each operator state\n        out.writeBoolean(usingStateCompression);\n        writeStateMetaInfoSnapshots(operatorStateMetaInfoSnapshots, out);\n        writeStateMetaInfoSnapshots(broadcastStateMetaInfoSnapshots, out);\n    }"
+      },
+      {
+        "file": "flink-runtime/src/main/java/org/apache/flink/runtime/state/OperatorStateHandle.java",
+        "code": "public StateMetaInfo(long[] offsets, Mode distributionMode) {\n            this.offsets = Preconditions.checkNotNull(offsets);\n            this.distributionMode = Preconditions.checkNotNull(distributionMode);\n        }"
+      },
+      {
+        "file": "flink-runtime/src/main/java/org/apache/flink/runtime/state/OperatorStreamStateHandle.java",
+        "code": "public OperatorStreamStateHandle(\n            Map<String, StateMetaInfo> stateNameToPartitionOffsets,\n            StreamStateHandle delegateStateHandle) {\n\n        this.delegateStateHandle = Preconditions.checkNotNull(delegateStateHandle);\n        this.stateNameToPartitionOffsets = Preconditions.checkNotNull(stateNameToPartitionOffsets);\n    }"
+      },
+      {
+        "file": "flink-runtime/src/main/java/org/apache/flink/runtime/state/SnapshotResult.java",
+        "code": "@SuppressWarnings(\"unchecked\")\n    public static <T extends StateObject> SnapshotResult<T> empty() {\n        return (SnapshotResult<T>) EMPTY;\n    }"
+      },
+      {
+        "file": "flink-runtime/src/main/java/org/apache/flink/runtime/state/SnapshotResult.java",
+        "code": "public static <T extends StateObject> SnapshotResult<T> of(@Nullable T jobManagerState) {\n        return jobManagerState != null ? new SnapshotResult<>(jobManagerState, null) : empty();\n    }"
+      },
+      {
+        "file": "flink-runtime/src/main/java/org/apache/flink/runtime/state/filemerging/EmptyFileMergingOperatorStreamStateHandle.java",
+        "code": "/**\n     * Create an empty {@link EmptyFileMergingOperatorStreamStateHandle}.\n     *\n     * @param taskownedDirHandle the directory where operator state is stored.\n     * @param sharedDirHandle the directory where shared state is stored.\n     */\npublic static EmptyFileMergingOperatorStreamStateHandle create(\n            DirectoryStreamStateHandle taskownedDirHandle,\n            DirectoryStreamStateHandle sharedDirHandle) {\n        final Map<String, OperatorStateHandle.StateMetaInfo> writtenStatesMetaData =\n                Collections.emptyMap();\n        return new EmptyFileMergingOperatorStreamStateHandle(\n                taskownedDirHandle,\n                sharedDirHandle,\n                writtenStatesMetaData,\n                EmptySegmentFileStateHandle.INSTANCE);\n    }"
+      },
+      {
+        "file": "flink-runtime/src/main/java/org/apache/flink/runtime/state/filemerging/FileMergingOperatorStreamStateHandle.java",
+        "code": "public FileMergingOperatorStreamStateHandle(\n            DirectoryStreamStateHandle taskOwnedDirHandle,\n            DirectoryStreamStateHandle sharedDirHandle,\n            Map<String, StateMetaInfo> stateNameToPartitionOffsets,\n            StreamStateHandle delegateStateHandle) {\n        super(stateNameToPartitionOffsets, delegateStateHandle);\n        this.taskOwnedDirHandle = taskOwnedDirHandle;\n        this.sharedDirHandle = sharedDirHandle;\n    }"
+      },
+      {
+        "file": "flink-runtime/src/main/java/org/apache/flink/runtime/state/filesystem/FsMergingCheckpointStorageLocation.java",
+        "code": "public DirectoryStreamStateHandle getExclusiveStateHandle() {\n        return fileMergingSnapshotManager.getManagedDirStateHandle(\n                subtaskKey, CheckpointedStateScope.EXCLUSIVE);\n    }"
+      },
+      {
+        "file": "flink-runtime/src/main/java/org/apache/flink/runtime/state/filesystem/FsMergingCheckpointStorageLocation.java",
+        "code": "public DirectoryStreamStateHandle getSharedStateHandle() {\n        return fileMergingSnapshotManager.getManagedDirStateHandle(\n                subtaskKey, CheckpointedStateScope.SHARED);\n    }"
+      }
+    ],
+    "related_types": [
+      {
+        "name": "CheckpointStreamFactory",
+        "qualified_name": "CheckpointStreamFactory",
+        "language": "java",
+        "file": "flink-runtime/src/main/java/org/apache/flink/runtime/state/CheckpointStreamFactory.java",
+        "kind": "interface_declaration",
+        "start_line": 34,
+        "end_line": 98,
+        "code": "public interface CheckpointStreamFactory {\n\n    /**\n     * Creates an new {@link CheckpointStateOutputStream}. When the stream is closed, it returns a\n     * state handle that can retrieve the state back.\n     *\n     * @param scope The state's scope, whether it is exclusive or shared.\n     * @return An output stream that writes state for the given checkpoint.\n     * @throws IOException Exceptions may occur while creating the stream and should be forwarded.\n     */\n    CheckpointStateOutputStream createCheckpointStateOutputStream(CheckpointedStateScope scope)\n            throws IOException;\n\n    /**\n     * Tells if we can duplicate the given {@link StreamStateHandle} into the path corresponding to\n     * the given {@link CheckpointedStateScope}.\n     *\n     * <p>This should be a rather cheap operation, preferably not involving any remote accesses.\n     *\n     * @param stateHandle The handle to duplicate\n     * @param scope Scope determining the location to duplicate into\n     * @return true, if we can perform the duplication\n     */\n    boolean canFastDuplicate(StreamStateHandle stateHandle, CheckpointedStateScope scope)\n            throws IOException;\n\n    /**\n     * Duplicates {@link StreamStateHandle} into the path corresponding to * the given {@link\n     * CheckpointedStateScope}.\n     *\n     * <p>You should first check if you can duplicate with {@link\n     * #canFastDuplicate(StreamStateHandle, CheckpointedStateScope)}.\n     *\n     * @param stateHandles The handles to duplicate\n     * @param scope Scope determining the location to duplicate into\n     * @return The duplicated handle\n     */\n    List<StreamStateHandle> duplicate(\n            List<StreamStateHandle> stateHandles, CheckpointedStateScope scope) throws IOException;\n\n    /**\n     * A callback method when some previous handle is reused. It is needed by the file merging\n     * mechanism (FLIP-306) which will manage the life cycle of underlying files by file-reusing\n     * information.\n     *\n     * @param previousHandle the previous handles that will be reused.\n     */\n    default void reusePreviousStateHandle(Collection<? extends StreamStateHandle> previousHandle) {\n        // Does nothing for normal stream factory\n    }\n\n    /**\n     * A pre-check hook before the checkpoint writer want to reuse a state handle, if this returns\n     * false, it is not recommended for the writer to rewrite the state file considering the space\n     * amplification.\n     *\n     * @param stateHandle the handle to be reused.\n     * @return true if it can be reused.\n     */\n    default boolean couldReuseStateHandle(StreamStateHandle stateHandle) {\n        // By default, the CheckpointStreamFactory doesn't support snapshot-file-merging, so the\n        // SegmentFileStateHandle type of stateHandle can not be reused.\n        return !FileMergingSnapshotManager.isFileMergingHandle(stateHandle);\n    }\n}",
+        "relation_evidence": "type appears explicitly in target parameter/return annotations"
+      },
+      {
+        "name": "DefaultOperatorStateBackendSnapshotResources",
+        "qualified_name": "DefaultOperatorStateBackendSnapshotStrategy.DefaultOperatorStateBackendSnapshotResources",
+        "language": "java",
+        "file": "flink-runtime/src/main/java/org/apache/flink/runtime/state/DefaultOperatorStateBackendSnapshotStrategy.java",
+        "kind": "class_declaration",
+        "start_line": 239,
+        "end_line": 264,
+        "code": "static class DefaultOperatorStateBackendSnapshotResources implements SnapshotResources {\n\n        private final Map<String, PartitionableListState<?>> registeredOperatorStatesDeepCopies;\n        private final Map<String, BackendWritableBroadcastState<?, ?>>\n                registeredBroadcastStatesDeepCopies;\n\n        DefaultOperatorStateBackendSnapshotResources(\n                Map<String, PartitionableListState<?>> registeredOperatorStatesDeepCopies,\n                Map<String, BackendWritableBroadcastState<?, ?>>\n                        registeredBroadcastStatesDeepCopies) {\n            this.registeredOperatorStatesDeepCopies = registeredOperatorStatesDeepCopies;\n            this.registeredBroadcastStatesDeepCopies = registeredBroadcastStatesDeepCopies;\n        }\n\n        public Map<String, PartitionableListState<?>> getRegisteredOperatorStatesDeepCopies() {\n            return registeredOperatorStatesDeepCopies;\n        }\n\n        public Map<String, BackendWritableBroadcastState<?, ?>>\n                getRegisteredBroadcastStatesDeepCopies() {\n            return registeredBroadcastStatesDeepCopies;\n        }\n\n        @Override\n        public void release() {}\n    }",
+        "relation_evidence": "type appears explicitly in target parameter/return annotations"
+      },
+      {
+        "name": "OperatorStateHandle",
+        "qualified_name": "OperatorStateHandle",
+        "language": "java",
+        "file": "flink-runtime/src/main/java/org/apache/flink/runtime/state/OperatorStateHandle.java",
+        "kind": "interface_declaration",
+        "start_line": 30,
+        "end_line": 107,
+        "code": "public interface OperatorStateHandle extends StreamStateHandle {\n\n    /** Returns a map of meta data for all contained states by their name. */\n    Map<String, StateMetaInfo> getStateNameToPartitionOffsets();\n\n    /** Returns an input stream to read the operator state information. */\n    @Override\n    FSDataInputStream openInputStream() throws IOException;\n\n    /** Returns the underlying stream state handle that points to the state data. */\n    StreamStateHandle getDelegateStateHandle();\n\n    /**\n     * The modes that determine how an {@link OperatorStreamStateHandle} is assigned to tasks during\n     * restore.\n     */\n    enum Mode {\n        SPLIT_DISTRIBUTE, // The operator state partitions in the state handle are split and\n        // distributed to one task each.\n        UNION, // The operator state partitions are UNION-ed upon restoring and sent to all tasks.\n        BROADCAST // The operator states are identical, as the state is produced from a broadcast\n        // stream.\n    }\n\n    /** Meta information about the operator state handle. */\n    class StateMetaInfo implements Serializable {\n\n        private static final long serialVersionUID = 3593817615858941166L;\n\n        private final long[] offsets;\n        private final Mode distributionMode;\n\n        public StateMetaInfo(long[] offsets, Mode distributionMode) {\n            this.offsets = Preconditions.checkNotNull(offsets);\n            this.distributionMode = Preconditions.checkNotNull(distributionMode);\n        }\n\n        public long[] getOffsets() {\n            return offsets;\n        }\n\n        public Mode getDistributionMode() {\n            return distributionMode;\n        }\n\n        @Override\n        public boolean equals(Object o) {\n            if (this == o) {\n                return true;\n            }\n            if (o == null || getClass() != o.getClass()) {\n                return false;\n            }\n\n            StateMetaInfo that = (StateMetaInfo) o;\n\n            return Arrays.equals(getOffsets(), that.getOffsets())\n                    && getDistributionMode() == that.getDistributionMode();\n        }\n\n        @Override\n        public int hashCode() {\n            int result = Arrays.hashCode(getOffsets());\n            result = 31 * result + getDistributionMode().hashCode();\n            return result;\n        }\n\n        @Override\n        public String toString() {\n            return \"StateMetaInfo{\"\n                    + \"offsets=\"\n                    + Arrays.toString(offsets)\n                    + \", distributionMode=\"\n                    + distributionMode\n                    + '}';\n        }\n    }\n}",
+        "relation_evidence": "type appears explicitly in target parameter/return annotations"
+      },
+      {
+        "name": "SnapshotResultSupplier",
+        "qualified_name": "SnapshotStrategy.SnapshotResultSupplier",
+        "language": "java",
+        "file": "flink-runtime/src/main/java/org/apache/flink/runtime/state/SnapshotStrategy.java",
+        "kind": "interface_declaration",
+        "start_line": 77,
+        "end_line": 86,
+        "code": "@FunctionalInterface\n    interface SnapshotResultSupplier<S extends StateObject> {\n        /**\n         * Performs the asynchronous part of a checkpoint and returns the snapshot result.\n         *\n         * @param snapshotCloseableRegistry A registry for io tasks to close on cancel.\n         * @return A snapshot result\n         */\n        SnapshotResult<S> get(CloseableRegistry snapshotCloseableRegistry) throws Exception;\n    }",
+        "relation_evidence": "type appears explicitly in target parameter/return annotations"
+      }
+    ],
+    "specification": "Functional Description:\n`asyncSnapshot` constructs a deferred snapshot operation for the deep-copied operator and broadcast states prepared by `syncPrepareResources`. Empty snapshots return without creating a checkpoint stream; nonempty snapshots serialize state metadata, write all state payloads through the configured compression decorator, record partition offsets and assignment modes, and create the appropriate operator-state handle.\n\nArgs:\n- `syncPartResource` — `DefaultOperatorStateBackendSnapshotResources`; supplies the deep-copied regular and broadcast state maps to snapshot.\n- `checkpointId` — `long`; accepted as part of the snapshot-strategy contract but not read by this implementation.\n- `timestamp` — `long`; accepted as part of the snapshot-strategy contract but not read by this implementation.\n- `streamFactory` — non-null `CheckpointStreamFactory`; creates the exclusive checkpoint output stream and, when it is an `FsMergingCheckpointStorageLocation`, supplies exclusive/shared directory handles.\n- `checkpointOptions` — non-null `CheckpointOptions`; accepted as part of the contract but not read by this implementation.\n\nReturns:\n- A `SnapshotResultSupplier<OperatorStateHandle>`. Invoking it returns an empty result for an empty non-file-merging snapshot, an `EmptyFileMergingOperatorStreamStateHandle` for an empty file-merging snapshot, or a result containing an `OperatorStreamStateHandle`/`FileMergingOperatorStreamStateHandle` for successfully written nonempty state. A null stream state handle produces an empty `SnapshotResult`.\n\nPreconditions:\n- `syncPartResource`, its two maps, `streamFactory`, and `checkpointOptions` are non-null.\n- Entries in nonempty state maps contain usable state objects and metadata, and the supplied closeable registry is active.\n\nPostconditions:\n- Creating the returned supplier performs no checkpoint I/O.\n- For nonempty state, metadata for regular and broadcast states is written first, including whether compression is enabled; each state payload is then written and its offsets and assignment mode are recorded by state name.\n- The checkpoint stream is requested with `CheckpointedStateScope.EXCLUSIVE`, registered before writes, and must be successfully unregistered before `closeAndGetHandle()` is called.\n- File-merging factories produce file-merging handles carrying both directory handles; other factories produce ordinary operator stream handles.\n\nInvariants:\n- The prepared deep-copy maps are read but not mutated.\n- Both regular and broadcast state metadata share the returned handle's state-name-to-offset map.\n\nException:\n- Propagates `IOException` from stream creation, metadata/state serialization, compression, or stream finalization.\n- Throws `IOException` with message `Stream was already unregistered.` if the output stream cannot be unregistered at completion.\n- Runtime exceptions from invalid/null state entries or underlying collaborators are not caught.",
+    "specification_status": "ok"
+  },
+  {
+    "project_root": "/data/home/cjy/Adver_bug/projects/flink",
     "name": "restore",
     "method_key": "restore()",
     "src_file": "flink-runtime/src/main/java/org/apache/flink/runtime/state/OperatorStateRestoreOperation.java",
