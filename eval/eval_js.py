@@ -110,6 +110,20 @@ def _source_key(item: dict[str, Any]) -> str:
     return _normalize_path(src_file)
 
 
+def _target_source_files(item: dict[str, Any]) -> list[str]:
+    """Return normalized target files, including every file in a module."""
+    if str(item.get("target_type") or "").lower() == "module":
+        paths = item.get("files") or []
+        if not isinstance(paths, list):
+            raise ValueError("Module files must be a list")
+        return sorted({
+            _source_key({**item, "src_file": path})
+            for path in paths if isinstance(path, str) and path.strip()
+        } - {""})
+    source = _source_key(item)
+    return [source] if source else []
+
+
 def _find_file_entry(
     coverage: dict[str, Any], item: dict[str, Any]
 ) -> tuple[str | None, dict[str, Any] | None]:
@@ -214,16 +228,43 @@ def _target_function_metrics(
     }
 
 
+def _module_coverage(report: dict[str, Any], item: dict[str, Any]) -> dict[str, Any]:
+    files: dict[str, Any] = {}
+    for source in _target_source_files(item):
+        _, entry = _find_file_entry(report, {"src_file": source})
+        files[source] = (
+            {"report_found": True, **_file_metrics(entry)}
+            if entry is not None else {"report_found": False}
+        )
+    found = sum(entry["report_found"] for entry in files.values())
+    metrics = {}
+    for name in ("line", "branch"):
+        total = sum(entry.get(name, {}).get("total", 0) for entry in files.values())
+        covered = sum(entry.get(name, {}).get("covered", 0) for entry in files.values())
+        metrics[name] = _metric(total, covered)
+    return {
+        "module": item.get("module"),
+        "files_total": len(files),
+        "files_with_report": found,
+        "complete": bool(files) and found == len(files),
+        "files": files,
+        **metrics,
+    }
+
+
 def parse_instance_coverage(path: Path, item: dict[str, Any]) -> dict[str, Any]:
     is_file_target = str(item.get("target_type") or "").lower() == "source_file"
     empty = {"report_found": False}
-    empty["target_file" if is_file_target else "target_function"] = None
+    is_module = str(item.get("target_type") or "").lower() == "module"
+    empty["target_module" if is_module else "target_file" if is_file_target else "target_function"] = None
     if not path.is_file():
         return empty
     try:
         coverage = json.loads(path.read_text(encoding="utf-8"))
     except (OSError, json.JSONDecodeError) as error:
         return {**empty, "parse_error": str(error)}
+    if is_module:
+        return {"report_found": True, "target_module": _module_coverage(coverage, item)}
     file_key, entry = _find_file_entry(coverage, item)
     if entry is None:
         return {**empty, "report_found": True}
@@ -320,6 +361,12 @@ def _stage_item(item: dict[str, Any], stage_dir: Path) -> None:
     _write_text(stage_dir / "test_file.txt", test_paths[0].as_posix() + "\n")
     _write_text(stage_dir / "test_files.txt", "\n".join(path.as_posix() for path in test_paths) + "\n")
     _write_text(stage_dir / "src_file.txt", src_path.as_posix() + "\n")
+    if is_module:
+        sources = [
+            _safe_relative_path(source, "files").as_posix()
+            for source in _target_source_files(item)
+        ]
+        _write_text(stage_dir / "coverage_files.txt", "\n".join(sources) + "\n")
     for config in item.get("generated_config_files") or []:
         if not isinstance(config, dict) or not config.get("path"):
             continue
@@ -532,9 +579,9 @@ def merge_coverage(
     else:
         _atomic_json_dump(merged_path, {})
 
-    source_files = sorted({_source_key(item) for item, _ in eligible if _source_key(item)})
+    source_files = sorted({source for item, _ in eligible for source in _target_source_files(item)})
     file_coverage: dict[str, Any] = {}
-    for src_file in sorted({_source_key(item) for item in results if _source_key(item)}):
+    for src_file in sorted({source for item in results for source in _target_source_files(item)}):
         _, entry = _find_file_entry(merged, {"src_file": src_file})
         base = {"module": ".", "file_key": src_file}
         if entry is None:

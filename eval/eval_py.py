@@ -107,6 +107,20 @@ def _source_key(item: dict[str, Any]) -> str:
     return _normalize_path(src_file)
 
 
+def _target_source_files(item: dict[str, Any]) -> list[str]:
+    """Return normalized target files, including every file in a module."""
+    if str(item.get("target_type") or "").lower() == "module":
+        paths = item.get("files") or []
+        if not isinstance(paths, list):
+            raise ValueError("Module files must be a list")
+        return sorted({
+            _source_key({**item, "src_file": path})
+            for path in paths if isinstance(path, str) and path.strip()
+        } - {""})
+    source = _source_key(item)
+    return [source] if source else []
+
+
 def _find_file_entry(
     report: dict[str, Any], item: dict[str, Any]
 ) -> tuple[str | None, dict[str, Any] | None]:
@@ -220,11 +234,36 @@ def _reported_function_coverage(
     }
 
 
+def _module_coverage(report: dict[str, Any], item: dict[str, Any]) -> dict[str, Any]:
+    files: dict[str, Any] = {}
+    for source in _target_source_files(item):
+        _, entry = _find_file_entry(report, {"src_file": source})
+        files[source] = (
+            {"report_found": True, **_summary_coverage(entry.get("summary") or {})}
+            if entry is not None else {"report_found": False}
+        )
+    found = sum(entry["report_found"] for entry in files.values())
+    metrics = {}
+    for name in ("line", "branch"):
+        total = sum(entry.get(name, {}).get("total", 0) for entry in files.values())
+        covered = sum(entry.get(name, {}).get("covered", 0) for entry in files.values())
+        metrics[name] = _coverage(total, covered)
+    return {
+        "module": item.get("module"),
+        "files_total": len(files),
+        "files_with_report": found,
+        "complete": bool(files) and found == len(files),
+        "files": files,
+        **metrics,
+    }
+
+
 def parse_instance_coverage(json_path: Path, item: dict[str, Any]) -> dict[str, Any]:
     """Read function coverage for function targets (or file coverage for file targets)."""
     is_file_target = str(item.get("target_type") or "").lower() == "source_file"
     empty = {"report_found": False}
-    empty["target_file" if is_file_target else "target_function"] = None
+    is_module = str(item.get("target_type") or "").lower() == "module"
+    empty["target_module" if is_module else "target_file" if is_file_target else "target_function"] = None
     if not json_path.is_file():
         return empty
     try:
@@ -232,6 +271,8 @@ def parse_instance_coverage(json_path: Path, item: dict[str, Any]) -> dict[str, 
     except (OSError, json.JSONDecodeError) as error:
         return {**empty, "parse_error": str(error)}
 
+    if is_module:
+        return {"report_found": True, "target_module": _module_coverage(report, item)}
     file_key, file_data = _find_file_entry(report, item)
     if file_data is None:
         return {**empty, "report_found": True}
@@ -325,6 +366,12 @@ def _stage_item(item: dict[str, Any], stage_dir: Path) -> None:
     _write_text(stage_dir / "test_file.txt", test_paths[0].as_posix() + "\n")
     _write_text(stage_dir / "test_files.txt", "\n".join(path.as_posix() for path in test_paths) + "\n")
     _write_text(stage_dir / "src_file.txt", src_path.as_posix() + "\n")
+    if is_module:
+        sources = [
+            _safe_relative_path(source, "files").as_posix()
+            for source in _target_source_files(item)
+        ]
+        _write_text(stage_dir / "coverage_files.txt", "\n".join(sources) + "\n")
 
     for config in item.get("generated_config_files") or []:
         if not isinstance(config, dict) or not config.get("path"):
@@ -540,17 +587,17 @@ def _write_merge_manifests(
         include = evaluation.get("coverage_data") and (
             kind == "all_executed" or evaluation.get("test_pass") is True
         )
-        src_file = _source_key(item)
+        source_files = _target_source_files(item)
         if include:
             data_path = str(evaluation["coverage_data"])
             data_paths.append(data_path)
-            if src_file:
+            for src_file in source_files:
                 files.add(src_file)
                 file_group_lines.append(
                     "\t".join((_file_slug(src_file), src_file, data_path))
                 )
-        elif src_file:
-            files.add(src_file)
+        else:
+            files.update(source_files)
 
     _write_text(
         output_dir / f"{kind}_exec_manifest.txt",
@@ -580,10 +627,10 @@ def merge_coverage(
         "modules": {".": "root"} if files else {},
         "file_group_count": len(
             {
-                _source_key(item)
+                source
                 for item in results
-                if _source_key(item)
-                and (item.get("evaluation") or {}).get("coverage_data")
+                for source in _target_source_files(item)
+                if (item.get("evaluation") or {}).get("coverage_data")
                 and (
                     kind == "all_executed"
                     or (item.get("evaluation") or {}).get("test_pass") is True
@@ -634,7 +681,7 @@ def collect_merged_file_coverage(
     kind: str,
 ) -> dict[str, Any]:
     wanted_files = sorted(
-        {_source_key(item) for item in results if item.get("evaluation") and _source_key(item)}
+        {source for item in results if item.get("evaluation") for source in _target_source_files(item)}
     )
     collected: dict[str, Any] = {}
     for src_file in wanted_files:

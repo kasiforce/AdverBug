@@ -24,6 +24,10 @@ fi
 cp -a /eval-input/files/. /testbed/
 TEST_FILE="$(tr -d '\r\n' < /eval-input/test_file.txt)"
 SRC_FILE="$(tr -d '\r\n' < /eval-input/src_file.txt)"
+COVERAGE_INCLUDE="$SRC_FILE"
+if [[ -f /eval-input/coverage_files.txt ]]; then
+    COVERAGE_INCLUDE="$(paste -sd, /eval-input/coverage_files.txt)"
+fi
 TEST_FILES=("$TEST_FILE")
 if [[ -f /eval-input/test_files.txt ]]; then
     mapfile -t TEST_FILES < <(tr -d '\r' < /eval-input/test_files.txt | sed '/^$/d')
@@ -61,7 +65,7 @@ if [[ -s /results/.coverage ]]; then
     coverage json \
         --rcfile=/eval/python_coveragerc \
         --data-file=/results/.coverage \
-        --include="$SRC_FILE" \
+        --include="$COVERAGE_INCLUDE" \
         -o /results/coverage.json \
         > /results/coverage.log 2>&1
     printf '%s\n' "$?" > /results/coverage_exit_code.txt

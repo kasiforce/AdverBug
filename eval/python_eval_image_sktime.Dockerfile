@@ -20,3 +20,7 @@ RUN python -m pip install --no-cache-dir \
         coverage \
         pytest-asyncio \
         pytest-mock
+
+# The project defaults to pytest-xdist (-n auto). Coverage runs in the parent
+# process, so keep evaluation tests in that process to record target execution.
+ENV PYTEST_ADDOPTS="-n 0"

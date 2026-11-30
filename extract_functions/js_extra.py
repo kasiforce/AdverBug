@@ -1746,7 +1746,7 @@ module.exports = { normalize };
                 )
 
                 info = self._create_function_info(
-                    func_node, code, file_path, func_name, "object_method",
+                    func_node, code, file_path, func_name, "method",
                     [], class_contexts, imports,
                     is_async=is_async,
                     is_exported=True,
