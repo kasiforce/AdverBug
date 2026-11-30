@@ -1,10 +1,10 @@
-# 四个 Java 项目的生成 Bug 分类与测试检测结果
+# 六个 Java 项目的生成 Bug 分类与测试检测结果
 
-生成日期：2026-11-11（修订：改用 Parquet specification 数据集）
+生成日期：2026-11-11；更新：2026-11-25（加入 Flink、Undertow）
 
 ## 1. 分析范围
 
-本报告分析以下四个项目中已成功匹配 `buggy_code` 并实际运行生成测试的 23 个 bug：
+本报告汇总六个项目中实际运行生成测试的 63 个 buggy 目标。前四项目保留原有分类细节；Flink、Undertow 根据本轮源码/buggy 对照补入分类与严格检错详情。
 
 | 项目 | 执行 Bug 数 | Killed | Survived | Mutation Score |
 |---|---:|---:|---:|---:|
@@ -12,26 +12,33 @@
 | Thymeleaf | 9 | 6 | 3 | 66.67% |
 | Parquet | 3 | 1 | 2 | 33.33% |
 | OFDRW | 2 | 1 | 1 | 50% |
-| **合计** | **23** | **11** | **12** | **47.83%** |
+| Flink | 33 | 16 | 16（另有 1 项编译失败） | 50%* |
+| Undertow | 7 | 2 | 5 | 28.57% |
+| **合计** | **63** | **29** | **33（另有 1 项编译失败）** | **46.77%*** |
 
-这里的 `killed` 表示生成测试在错误代码上出现断言失败或错误，成功检测出 mutation；`survived` 表示错误代码成功编译且生成测试全部通过。
+这里的 `killed` 表示生成测试在错误代码上出现断言失败或错误；`survived` 表示错误代码成功编译且生成测试全部通过。星号分数按 killed/(killed+survived) 计算，排除编译失败项。总分数为 29/62（46.77%），Flink 为 16/32（50%）；另有 1 个 compile_failed，不计入标准 mutation-score 分母。
 
-## 2. 总体错误分类
+严格的“检错”还要求同一目标在源码版本通过、buggy 版本编译成功且测试失败。六项目统一配对后为 53 个目标，满足该条件 20 个（37.74%）。本报告的 63 是 buggy 侧实际执行数；其中 Flink 33 个里有 10 个在源码评测中找不到相同 `instance_id`，所以未纳入 53 个配对目标。反向也有源码测试目标未匹配到 bug（Flink 9 个、Undertow 7 个），它们同样不计入配对分母。
 
-分类依据是错误代码相对源码引入的主要根因。一个 bug 可能有多个表现，本报告为每个 bug 选择一个主要类别。
+## 2. 六个项目的错误分类
 
-| 主要错误类型 | 数量 | Killed | Survived | 检出率 | 具体示例 |
+分类依据是错误代码相对源码引入的主要根因。一个 bug 可能有多个表现，本报告为每个 bug 选择一个主要类别；Flink、Undertow 的新增分类按各自 bug 描述归类。表中纳入 63 个 buggy 目标，1 个编译失败单独列出，不算 killed 或 survived。
+
+| 主要错误类型 | 数量 | Killed | Survived | 编译失败 | 示例 |
 |---|---:|---:|---:|---:|---|
-| 错误变量、字段或数据源 | 8 | 4 | 4 | 50% | TwelveMonkeys BMP：裁剪源图像时将 `getSourceBands()` 错换成 `getDestinationBands()`，导致源通道选择错误。 |
-| 参数顺序、参数角色或坐标计算错误 | 3 | 1 | 2 | 33.33% | TwelveMonkeys WebP：将 `clampAddSubtractFull(left, top, topLeft)` 中的 `top` 与 `topLeft` 对调，重建出错误像素。 |
-| 执行顺序或覆盖优先级错误 | 3 | 3 | 0 | 100% | Thymeleaf：先合并显式 model、后合并 path variables，使路径变量错误覆盖调用者显式提供的同名值。 |
-| 条件强化或守卫条件错误 | 3 | 1 | 2 | 33.33% | Parquet：只有同时存在 Bloom-filter offset 时才复制 length，遗漏可独立存在的 length 元数据。 |
-| 语义反转或逻辑生成错误 | 1 | 1 | 0 | 100% | Parquet：Eq/NotEq 生成代码使用了错误的字段结果处理逻辑。 |
-| 算术公式错误 | 1 | 0 | 1 | 0% | TwelveMonkeys JPEG：预测初始值指数从 `precision - approxLow - 1` 变成 `precision - approxLow - selection - 1`，错误地多减了 `selection`。 |
-| 状态机转换错误 | 1 | 0 | 1 | 0% | Thymeleaf：嵌套表达式关闭后过早设置 `inNothing=true`，使外层字面量替换的结束符被错误解释。 |
-| 配置传播或限制绕过 | 2 | 1 | 1 | 50% | Parquet：同时配置 complete-column encryption 与 plaintext footer 时遗漏 complete-column 标志。 |
-| 输入规范化或符号丢失 | 1 | 0 | 1 | 0% | OFDRW：解析 `-0x...` 前删除负号，把负数颜色编码错误地当作正数颜色解析。 |
-| **合计** | **23** | **11** | **12** | **47.83%** | — |
+| 错误变量、字段或数据源 | 17 | 6 | 11 | 0 | TwelveMonkeys BMP：将 `getSourceBands()` 错换成 `getDestinationBands()`；Flink `MetricStore.add` 使用错误的 vertex 标识来源。 |
+| 参数顺序、参数角色、索引或坐标错误 | 14 | 8 | 6 | 0 | TwelveMonkeys WebP 对调预测参数；Flink Map 子向量构造时 key/value 类型位置颠倒。 |
+| 执行顺序或覆盖优先级错误 | 3 | 3 | 0 | 0 | Thymeleaf：合并顺序使 path variables 覆盖调用者显式 model。 |
+| 条件强化或守卫条件错误 | 8 | 3 | 5 | 0 | Parquet Bloom-filter length 被错误地绑定到 offset 存在条件。 |
+| 语义反转或逻辑生成错误 | 1 | 1 | 0 | 0 | Parquet Eq/NotEq 生成代码使用了错误的字段结果处理逻辑。 |
+| 算术公式错误 | 1 | 0 | 1 | 0 | TwelveMonkeys JPEG predictor 初始值公式额外减去 `selection`。 |
+| 状态机、状态更新或控制流错误 | 6 | 3 | 3 | 0 | Flink 重复 state 名称时覆盖已有状态；Undertow HTTP/2 parser 错报当前 frame 完成状态。 |
+| 配置传播、类型配置或限制绕过 | 8 | 2 | 5 | 1 | Parquet 加密配置遗漏 complete-column 标志；Flink OVER 转换使用错误的输出 row type（该项编译失败）。 |
+| 输入规范化或符号丢失 | 1 | 0 | 1 | 0 | OFDRW 解析 `-0x...` 前删除负号。 |
+| 策略选择、操作数位置或分支优先级错误 | 4 | 3 | 1 | 0 | Flink 分组集改写抢先于 monopole 优化；Undertow 同时支持文本/二进制 decoder 时选择了错误分支。 |
+| **合计** | **63** | **29** | **33** | **1** | — |
+
+该根因分类与源码/buggy 严格配对统计是不同口径：本节按 buggy 侧 63 项归类；其中 10 个 Flink 目标缺少相同 `instance_id` 的源码评测，故不能参与严格检错率计算。分类表中的 killed/survived 是 buggy 侧测试结果，不表示每个 killed 都已通过源码侧基线确认。
 
 ## 3. TwelveMonkeys
 
@@ -126,7 +133,35 @@ Color.decode("0x1a2b3c")  -> RGB(26, 43, 60)
 
 结果文件：`eval_results/java/loc_ge_100/ofdrw_specification_restricted_gpt_20261102_buggy/evaluated_results.json`
 
-## 7. Survived mutation 的二次复核
+## 7. Flink
+
+Flink buggy 评测共 33 个目标：16 个 killed、16 个 survived、1 个编译失败。与源码测试评测匹配的 23 个目标中，8 个满足严格检错条件（源码通过且 buggy 版本编译成功、测试失败）；另有 3 个 buggy 侧 killed，但源码侧评测未通过，不能确认是 bug 检出。其余 12 个配对目标中，9 个源码与 buggy 测试均通过，3 个源码测试未通过且 buggy 侧 survived。
+
+| 严格确认检错的函数 | 主要错误类别 | Bug 行为概述 |
+|---|---|---|
+| `ParquetSplitReaderUtil.createVectorFromConstant` | 类型/存储表示错误 | DATE 常量使用 64 位向量，而内部日期天数要求 32 位表示。 |
+| `ParquetSplitReaderUtil.createWritableColumnVector` | 参数角色/顺序错误 | Map 递归构造时 key、value 子类型位置颠倒。 |
+| `ResultPartitionFactory.create` | 参数顺序错误 | tiered hybrid partition 创建时 partition 数与 subpartition 数传反。 |
+| `JoinDriver.prepare` | 配置/模式错误 | 特定 hash join 路径把 inner join iterator 配成 outer-join 模式。 |
+| `CompactingHashTable.resizeHashTable` | 索引/地址计算错误 | resize 重插时按原 bucket 而非 split partner 计算目标位置。 |
+| `MutableHashTable.buildTableFromSpilledPartition` | 状态/元数据错误 | 新分区记录了源分区递归层级，而不是当前处理层级。 |
+| `MetricStore.add` | 错误标识符/数据源 | 代表 attempt 选择使用 operator name 作为 vertex 标识回退值。 |
+| `OperatorStateRestoreOperation.restore` | 状态覆盖错误 | 遇到重复注册名称时替换已有 state，丢失先前恢复或预注册状态。 |
+
+Flink buggy 结果：`eval_results/java/loc_ge_100/flink_buggy/evaluated_results.json`；源码对照：`eval_results/java/loc_ge_100/flink/evaluated_results.json`。
+
+## 8. Undertow
+
+Undertow 与源代码测试配对的 7 个目标中，2 个严格确认检错，5 个 survived；另外 7 个 buggy 目标没有匹配到这套生成测试。
+
+| 严格确认检错的函数 | 主要错误类别 | Bug 行为概述 |
+|---|---|---|
+| `Http2FrameHeaderParser.handle` | 完成状态/控制流判断错误 | 将尚有 continuation sequence 错当作当前 frame 未完成，即使当前 frame parser 已完成。 |
+| `RewriteHandler.handleRequest` | 错误变量/状态来源 | query-string append 处理使用规则的 evaluation input，而不是当前 URL，导致先重写 URL 后无法正确追加原 query。 |
+
+Undertow buggy 结果：`eval_results/java/loc_ge_100/undertow_buggy/evaluated_results.json`；源码对照：`eval_results/java/loc_ge_100/undertow/evaluated_results.json`。
+
+## 9. Survived mutation 的二次复核（原四项目）
 
 对 12 个 survived mutation 进一步结合生成测试的具体断言和目标方法控制流进行复核。这里区分：
 
@@ -151,15 +186,15 @@ Color.decode("0x1a2b3c")  -> RGB(26, 43, 60)
 
 因此，修订后的原始执行结果为 23 个中 killed 11 个；若按 mutation testing 的通常做法排除 JPEG 这一等价 mutation，则有效 mutation 为 22 个，mutation score 为 `11/22 = 50%`，剩余有效 survived 为 11 个。
 
-## 8. 综合观察
+## 10. 综合观察
 
 1. 错误变量、字段或数据源选择是最常见的类型，占 `7/21 = 33.33%`。这类 bug 通常只修改一个标识符，语法正确且比较自然。
 2. 合并顺序和覆盖优先级错误最容易被当前测试发现，3 个全部 killed。这类错误的触发输入容易构造，输出也直接可见。
 3. 除 JPEG predictor mutation 外，其余 survived bug 都有明确可观察差异；主要缺口包括不同的 source/destination bands、多个 TIFF extra samples、相对分段 VP8、Parquet 加密 metadata、Thymeleaf throttling/processable 状态组合和带符号十六进制颜色。
 4. 23 个 bug 实例不等于 23 种独立错误模式。BMP/PCX 的波段选择错误以及 Spring 5/Spring 6 的 model 合并顺序错误都是明显的重复模式。
-5. 大部分 bug 是局部、可编译、可观察的语义错误，但 JPEG predictor mutation 的错误值会被后续逻辑无条件覆盖，应标记为等价 mutation；此外仍存在大范围无意义重写以及 bug 行为解释不准确的问题。
+5. 原四项目的 23 个 bug 实例不等于 23 种独立错误模式。BMP/PCX 的波段选择错误以及 Spring 5/Spring 6 的 model 合并顺序错误都是明显的重复模式。大部分是局部、可编译、可观察的语义错误，但 JPEG predictor mutation 的错误值会被后续逻辑无条件覆盖，应标记为等价 mutation；此外仍存在大范围无意义重写以及 bug 行为解释不准确的问题。
 
-## 9. 数据来源
+## 11. 数据来源
 
 - `results/loc_ge_100/java/parquet_deepseek_testgen.json`（Parquet source-code-only 生成测试）
 - `results/loc_ge_100/java/twelvemonkeys_deepseek_testgen.json`（TwelveMonkeys source-code-only 生成测试）
@@ -171,3 +206,5 @@ Color.decode("0x1a2b3c")  -> RGB(26, 43, 60)
 - `eval_results/java/loc_ge_100/leaf_buggy/`
 - `eval_results/java/loc_ge_100/parquet_buggy/`
 - `eval_results/java/loc_ge_100/ofdrw_specification_restricted_gpt_20261102_buggy/`
+- `eval_results/java/loc_ge_100/flink_buggy/` 与 `eval_results/java/loc_ge_100/flink/`
+- `eval_results/java/loc_ge_100/undertow_buggy/` 与 `eval_results/java/loc_ge_100/undertow/`
