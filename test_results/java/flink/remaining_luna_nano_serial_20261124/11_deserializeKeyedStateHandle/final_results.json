@@ -1,0 +1,245 @@
+[
+    {
+        "project_root": "/data/home/cjy/Adver_bug/projects/flink",
+        "name": "deserializeKeyedStateHandle",
+        "method_key": "deserializeKeyedStateHandle(\n            DataInputStream dis, @Nullable DeserializationContext context)",
+        "src_file": "flink-runtime/src/main/java/org/apache/flink/runtime/checkpoint/metadata/MetadataV2V3SerializerBase.java",
+        "test_file": "flink-runtime/src/test/java/org/apache/flink/runtime/checkpoint/metadata/MetadataV2V3SerializerBaseDeserializeKeyedStateHandleTests.java",
+        "code": "@VisibleForTesting\n    @Nullable\n    static KeyedStateHandle deserializeKeyedStateHandle(\n            DataInputStream dis, @Nullable DeserializationContext context) throws IOException {\n\n        final int type = dis.readByte();\n        if (NULL_HANDLE == type) {\n\n            return null;\n        } else if (KEY_GROUPS_HANDLE == type\n                || KEY_GROUPS_HANDLE_V2 == type\n                || SAVEPOINT_KEY_GROUPS_HANDLE == type) {\n            int startKeyGroup = dis.readInt();\n            int numKeyGroups = dis.readInt();\n            KeyGroupRange keyGroupRange =\n                    KeyGroupRange.of(startKeyGroup, startKeyGroup + numKeyGroups - 1);\n            long[] offsets = new long[numKeyGroups];\n            for (int i = 0; i < numKeyGroups; ++i) {\n                offsets[i] = dis.readLong();\n            }\n            KeyGroupRangeOffsets keyGroupRangeOffsets =\n                    new KeyGroupRangeOffsets(keyGroupRange, offsets);\n            StreamStateHandle stateHandle = deserializeStreamStateHandle(dis, context);\n            if (SAVEPOINT_KEY_GROUPS_HANDLE == type) {\n                return new KeyGroupsSavepointStateHandle(keyGroupRangeOffsets, stateHandle);\n            } else {\n                StateHandleID stateHandleID =\n                        KEY_GROUPS_HANDLE_V2 == type\n                                ? new StateHandleID(dis.readUTF())\n                                : StateHandleID.randomStateHandleId();\n                return KeyGroupsStateHandle.restore(\n                        keyGroupRangeOffsets, stateHandle, stateHandleID);\n            }\n        } else if (INCREMENTAL_KEY_GROUPS_HANDLE == type\n                || INCREMENTAL_KEY_GROUPS_HANDLE_V2 == type) {\n            return deserializeIncrementalStateHandle(dis, context, type);\n        } else if (CHANGELOG_HANDLE == type || CHANGELOG_HANDLE_V2 == type) {\n\n            int startKeyGroup = dis.readInt();\n            int numKeyGroups = dis.readInt();\n            KeyGroupRange keyGroupRange =\n                    KeyGroupRange.of(startKeyGroup, startKeyGroup + numKeyGroups - 1);\n            long checkpointedSize = dis.readLong();\n\n            int baseSize = dis.readInt();\n            List<KeyedStateHandle> base = new ArrayList<>(baseSize);\n            for (int i = 0; i < baseSize; i++) {\n                KeyedStateHandle handle = deserializeKeyedStateHandle(dis, context);\n                if (handle != null) {\n                    base.add(handle);\n                } else {\n                    LOG.warn(\n                            \"Unexpected null keyed state handle of materialized part when deserializing changelog state-backend handle\");\n                }\n            }\n            int deltaSize = dis.readInt();\n            List<ChangelogStateHandle> delta = new ArrayList<>(deltaSize);\n            for (int i = 0; i < deltaSize; i++) {\n                delta.add((ChangelogStateHandle) deserializeKeyedStateHandle(dis, context));\n            }\n\n            long materializationID = dis.readLong();\n            long checkpointId = CHANGELOG_HANDLE_V2 == type ? dis.readLong() : materializationID;\n            StateHandleID stateHandleId = new StateHandleID(dis.readUTF());\n            return ChangelogStateBackendHandleImpl.restore(\n                    base,\n                    delta,\n                    keyGroupRange,\n                    checkpointId,\n                    materializationID,\n                    checkpointedSize,\n                    stateHandleId);\n\n        } else if (CHANGELOG_BYTE_INCREMENT_HANDLE == type) {\n            int start = dis.readInt();\n            int numKeyGroups = dis.readInt();\n            KeyGroupRange keyGroupRange = KeyGroupRange.of(start, start + numKeyGroups - 1);\n            long from = dis.readLong();\n            long to = dis.readLong();\n            int size = dis.readInt();\n            List<StateChange> changes = new ArrayList<>(size);\n            for (int i = 0; i < size; i++) {\n                int keyGroup = dis.readInt();\n                int bytesSize = dis.readInt();\n                byte[] bytes = new byte[bytesSize];\n                IOUtils.readFully(dis, bytes, 0, bytesSize);\n                StateChange stateChange =\n                        keyGroup == META_KEY_GROUP\n                                ? StateChange.ofMetadataChange(bytes)\n                                : StateChange.ofDataChange(keyGroup, bytes);\n                changes.add(stateChange);\n            }\n            StateHandleID stateHandleId = new StateHandleID(dis.readUTF());\n            return InMemoryChangelogStateHandle.restore(\n                    changes,\n                    SequenceNumber.of(from),\n                    SequenceNumber.of(to),\n                    keyGroupRange,\n                    stateHandleId);\n\n        } else if (CHANGELOG_FILE_INCREMENT_HANDLE == type\n                || CHANGELOG_FILE_INCREMENT_HANDLE_V2 == type) {\n            int start = dis.readInt();\n            int numKeyGroups = dis.readInt();\n            KeyGroupRange keyGroupRange = KeyGroupRange.of(start, start + numKeyGroups - 1);\n            int numHandles = dis.readInt();\n            List<Tuple2<StreamStateHandle, Long>> streamHandleAndOffset =\n                    new ArrayList<>(numHandles);\n            for (int i = 0; i < numHandles; i++) {\n                long o = dis.readLong();\n                StreamStateHandle h = deserializeStreamStateHandle(dis, context);\n                streamHandleAndOffset.add(Tuple2.of(h, o));\n            }\n            long size = dis.readLong();\n            long checkpointedSize = dis.readLong();\n            StateHandleID stateHandleId = new StateHandleID(dis.readUTF());\n            String storageIdentifier =\n                    CHANGELOG_FILE_INCREMENT_HANDLE_V2 == type ? dis.readUTF() : \"filesystem\";\n            return ChangelogStateHandleStreamImpl.restore(\n                    streamHandleAndOffset,\n                    keyGroupRange,\n                    size,\n                    checkpointedSize,\n                    storageIdentifier,\n                    stateHandleId);\n        } else {\n            throw new IllegalStateException(\"Reading invalid KeyedStateHandle, type: \" + type);\n        }\n    }",
+        "is_async": false,
+        "is_static": true,
+        "type": "method",
+        "loc": 120,
+        "complexity": 23,
+        "outgoing_degree": 28,
+        "unique_callee_count": 28,
+        "start_line": 446,
+        "end_line": 574,
+        "class_name": "MetadataV2V3SerializerBase",
+        "full_class_name": "org.apache.flink.runtime.checkpoint.metadata.MetadataV2V3SerializerBase",
+        "class_constructor": [],
+        "class_fields": [],
+        "imports": [
+            "import org.apache.flink.annotation.Internal;",
+            "import org.apache.flink.annotation.VisibleForTesting;",
+            "import org.apache.flink.api.java.tuple.Tuple2;",
+            "import org.apache.flink.core.fs.Path;",
+            "import org.apache.flink.runtime.checkpoint.MasterState;",
+            "import org.apache.flink.runtime.checkpoint.OperatorState;",
+            "import org.apache.flink.runtime.checkpoint.OperatorSubtaskState;",
+            "import org.apache.flink.runtime.checkpoint.StateObjectCollection;",
+            "import org.apache.flink.runtime.checkpoint.filemerging.LogicalFile;",
+            "import org.apache.flink.runtime.state.CheckpointedStateScope;",
+            "import org.apache.flink.runtime.state.IncrementalKeyedStateHandle.HandleAndLocalPath;",
+            "import org.apache.flink.runtime.state.IncrementalRemoteKeyedStateHandle;",
+            "import org.apache.flink.runtime.state.InputStateHandle;",
+            "import org.apache.flink.runtime.state.KeyGroupRange;",
+            "import org.apache.flink.runtime.state.KeyGroupRangeOffsets;",
+            "import org.apache.flink.runtime.state.KeyGroupsSavepointStateHandle;",
+            "import org.apache.flink.runtime.state.KeyGroupsStateHandle;",
+            "import org.apache.flink.runtime.state.KeyedStateHandle;",
+            "import org.apache.flink.runtime.state.OperatorStateHandle;",
+            "import org.apache.flink.runtime.state.OperatorStreamStateHandle;",
+            "import org.apache.flink.runtime.state.OutputStateHandle;",
+            "import org.apache.flink.runtime.state.StateHandleID;",
+            "import org.apache.flink.runtime.state.StateObject;",
+            "import org.apache.flink.runtime.state.StreamStateHandle;",
+            "import org.apache.flink.runtime.state.changelog.ChangelogStateBackendHandle;",
+            "import org.apache.flink.runtime.state.changelog.ChangelogStateBackendHandle.ChangelogStateBackendHandleImpl;",
+            "import org.apache.flink.runtime.state.changelog.ChangelogStateHandle;",
+            "import org.apache.flink.runtime.state.changelog.ChangelogStateHandleStreamImpl;",
+            "import org.apache.flink.runtime.state.changelog.SequenceNumber;",
+            "import org.apache.flink.runtime.state.changelog.StateChange;",
+            "import org.apache.flink.runtime.state.changelog.inmemory.InMemoryChangelogStateHandle;",
+            "import org.apache.flink.runtime.state.filemerging.DirectoryStreamStateHandle;",
+            "import org.apache.flink.runtime.state.filemerging.EmptyFileMergingOperatorStreamStateHandle;",
+            "import org.apache.flink.runtime.state.filemerging.EmptySegmentFileStateHandle;",
+            "import org.apache.flink.runtime.state.filemerging.FileMergingOperatorStreamStateHandle;",
+            "import org.apache.flink.runtime.state.filemerging.SegmentFileStateHandle;",
+            "import org.apache.flink.runtime.state.filesystem.AbstractFsCheckpointStorageAccess;",
+            "import org.apache.flink.runtime.state.filesystem.FileStateHandle;",
+            "import org.apache.flink.runtime.state.filesystem.RelativeFileStateHandle;",
+            "import org.apache.flink.runtime.state.memory.ByteStreamStateHandle;",
+            "import org.apache.flink.util.CollectionUtil;",
+            "import org.apache.flink.util.IOUtils;",
+            "import org.apache.flink.util.Preconditions;",
+            "import org.apache.flink.util.function.BiConsumerWithException;",
+            "import org.apache.flink.util.function.BiFunctionWithException;",
+            "import org.slf4j.Logger;",
+            "import org.slf4j.LoggerFactory;",
+            "import javax.annotation.Nullable;",
+            "import java.io.ByteArrayInputStream;",
+            "import java.io.ByteArrayOutputStream;",
+            "import java.io.DataInputStream;",
+            "import java.io.DataOutputStream;",
+            "import java.io.IOException;",
+            "import java.nio.charset.StandardCharsets;",
+            "import java.util.ArrayList;",
+            "import java.util.Collection;",
+            "import java.util.Collections;",
+            "import java.util.List;",
+            "import java.util.Map;",
+            "import java.util.UUID;",
+            "import static org.apache.flink.runtime.state.IncrementalRemoteKeyedStateHandle.UNKNOWN_CHECKPOINTED_SIZE;",
+            "import static org.apache.flink.runtime.state.changelog.StateChange.META_KEY_GROUP;"
+        ],
+        "related_tests": [],
+        "direct_callers": [
+            {
+                "file": "flink-runtime/src/main/java/org/apache/flink/runtime/checkpoint/metadata/MetadataV2V3SerializerBase.java",
+                "code": "protected OperatorSubtaskState deserializeSubtaskState(\n            DataInputStream dis, @Nullable DeserializationContext context) throws IOException {\n\n        final OperatorSubtaskState.Builder state = OperatorSubtaskState.builder();\n\n        final boolean hasManagedOperatorState = dis.readInt() != 0;\n        if (hasManagedOperatorState) {\n            state.setManagedOperatorState(deserializeOperatorStateHandle(dis, context));\n        }\n\n        final boolean hasRawOperatorState = dis.readInt() != 0;\n        if (hasRawOperatorState) {\n            state.setRawOperatorState(deserializeOperatorStateHandle(dis, context));\n        }\n\n        final KeyedStateHandle managedKeyedState = deserializeKeyedStateHandle(dis, context);\n        if (managedKeyedState != null) {\n            state.setManagedKeyedState(managedKeyedState);\n        }\n        final KeyedStateHandle rawKeyedState = deserializeKeyedStateHandle(dis, context);\n        if (rawKeyedState != null) {\n            state.setRawKeyedState(rawKeyedState);\n        }\n\n        state.setInputChannelState(deserializeInputStateHandle(dis, context));\n        state.setResultSubpartitionState(deserializeOutputStateHandle(dis, context));\n\n        return state.build();\n    }"
+            },
+            {
+                "file": "flink-runtime/src/test/java/org/apache/flink/runtime/checkpoint/metadata/MetadataV3SerializerTest.java",
+                "code": "private void testSerializeChangelogStateBackendHandle(boolean fullSnapshot) throws IOException {\n        ChangelogStateBackendHandle handle = createChangelogStateBackendHandle(fullSnapshot);\n        try (ByteArrayOutputStreamWithPos out = new ByteArrayOutputStreamWithPos()) {\n            MetadataV2V3SerializerBase.serializeKeyedStateHandle(\n                    handle,\n                    new DataOutputStream(out),\n                    MetadataV2V3SerializerBase.SerializationContext.withoutExclusiveDir());\n            try (ByteArrayInputStream in = new ByteArrayInputStream(out.toByteArray())) {\n                KeyedStateHandle deserialized =\n                        MetadataV2V3SerializerBase.deserializeKeyedStateHandle(\n                                new DataInputStream(in), null);\n                assertThat(deserialized)\n                        .isInstanceOfSatisfying(\n                                ChangelogStateBackendHandleImpl.class,\n                                o ->\n                                        assertThat(o.getMaterializedStateHandles())\n                                                .isEqualTo(handle.getMaterializedStateHandles()));\n            }\n        }\n    }"
+            }
+        ],
+        "dependencies": [
+            {
+                "file": "flink-core-api/src/main/java/org/apache/flink/api/java/tuple/Tuple2.java",
+                "code": "/**\n     * Creates a new tuple and assigns the given values to the tuple's fields. This is more\n     * convenient than using the constructor, because the compiler can infer the generic type\n     * arguments implicitly. For example: {@code Tuple3.of(n, x, s)} instead of {@code new\n     * Tuple3<Integer, Double, String>(n, x, s)}\n     */\npublic static <T0, T1> Tuple2<T0, T1> of(T0 f0, T1 f1) {\n        return new Tuple2<>(f0, f1);\n    }"
+            },
+            {
+                "file": "flink-core/src/main/java/org/apache/flink/util/IOUtils.java",
+                "code": "/**\n     * Reads len bytes in a loop.\n     *\n     * @param in The InputStream to read from\n     * @param buf The buffer to fill\n     * @param off offset from the buffer\n     * @param len the length of bytes to read\n     * @throws IOException if it could not read requested number of bytes for any reason (including\n     *     EOF)\n     */\npublic static void readFully(final InputStream in, final byte[] buf, int off, final int len)\n            throws IOException {\n        int toRead = len;\n        while (toRead > 0) {\n            final int ret = in.read(buf, off, toRead);\n            if (ret < 0) {\n                throw new IOException(\"Premature EOF from inputStream\");\n            }\n            toRead -= ret;\n            off += ret;\n        }\n    }"
+            },
+            {
+                "file": "flink-runtime/src/main/java/org/apache/flink/runtime/checkpoint/metadata/MetadataV2V3SerializerBase.java",
+                "code": "private static IncrementalRemoteKeyedStateHandle deserializeIncrementalStateHandle(\n            DataInputStream dis, @Nullable DeserializationContext context, int stateHandleType)\n            throws IOException {\n        boolean isV2Format = INCREMENTAL_KEY_GROUPS_HANDLE_V2 == stateHandleType;\n        long checkpointId = dis.readLong();\n        String backendId = dis.readUTF();\n        int startKeyGroup = dis.readInt();\n        int numKeyGroups = dis.readInt();\n        long checkpointedSize = isV2Format ? dis.readLong() : UNKNOWN_CHECKPOINTED_SIZE;\n\n        KeyGroupRange keyGroupRange =\n                KeyGroupRange.of(startKeyGroup, startKeyGroup + numKeyGroups - 1);\n\n        StreamStateHandle metaDataStateHandle = deserializeStreamStateHandle(dis, context);\n        List<HandleAndLocalPath> sharedStates = deserializeHandleAndLocalPathList(dis, context);\n        List<HandleAndLocalPath> privateStates = deserializeHandleAndLocalPathList(dis, context);\n\n        UUID uuid;\n\n        try {\n            uuid = UUID.fromString(backendId);\n        } catch (Exception ex) {\n            // compatibility with old format pre FLINK-6964:\n            uuid = UUID.nameUUIDFromBytes(backendId.getBytes(StandardCharsets.UTF_8));\n        }\n\n        StateHandleID stateHandleId =\n                isV2Format ? new StateHandleID(dis.readUTF()) : StateHandleID.randomStateHandleId();\n        return IncrementalRemoteKeyedStateHandle.restore(\n                uuid,\n                keyGroupRange,\n                checkpointId,\n                sharedStates,\n                privateStates,\n                metaDataStateHandle,\n                checkpointedSize,\n                stateHandleId);\n    }"
+            },
+            {
+                "file": "flink-runtime/src/main/java/org/apache/flink/runtime/checkpoint/metadata/MetadataV2V3SerializerBase.java",
+                "code": "@Nullable\n    static StreamStateHandle deserializeStreamStateHandle(\n            DataInputStream dis, @Nullable DeserializationContext context) throws IOException {\n\n        final int type = dis.read();\n        if (NULL_HANDLE == type) {\n            return null;\n        } else if (FILE_STREAM_STATE_HANDLE == type) {\n            long size = dis.readLong();\n            String pathString = dis.readUTF();\n            return new FileStateHandle(new Path(pathString), size);\n        } else if (BYTE_STREAM_STATE_HANDLE == type) {\n            String handleName = dis.readUTF();\n            int numBytes = dis.readInt();\n            byte[] data = new byte[numBytes];\n            dis.readFully(data);\n            return new ByteStreamStateHandle(handleName, data);\n        } else if (RELATIVE_STREAM_STATE_HANDLE == type) {\n            if (context == null) {\n                throw new IOException(\n                        \"Cannot deserialize a RelativeFileStateHandle without a context to make it relative to.\");\n            }\n            String relativePath = dis.readUTF();\n            long size = dis.readLong();\n            Path statePath = resolveRelativeHandle(context.getExclusiveDirPath(), relativePath);\n            return new RelativeFileStateHandle(statePath, relativePath, size);\n        } else if (KEY_GROUPS_HANDLE == type) {\n\n            int startKeyGroup = dis.readInt();\n            int numKeyGroups = dis.readInt();\n            KeyGroupRange keyGroupRange =\n                    KeyGroupRange.of(startKeyGroup, startKeyGroup + numKeyGroups - 1);\n            long[] offsets = new long[numKeyGroups];\n            for (int i = 0; i < numKeyGroups; ++i) {\n                offsets[i] = dis.readLong();\n            }\n            KeyGroupRangeOffsets keyGroupRangeOffsets =\n                    new KeyGroupRangeOffsets(keyGroupRange, offsets);\n            StreamStateHandle stateHandle = deserializeStreamStateHandle(dis, context);\n            return new KeyGroupsStateHandle(keyGroupRangeOffsets, stateHandle);\n        } else if (SEGMENT_FILE_HANDLE == type) {\n            long startPos = dis.readLong();\n            long stateSize = dis.readLong();\n            CheckpointedStateScope scope = CheckpointedStateScope.values()[dis.readInt()];\n            Path physicalFilePath = new Path(dis.readUTF());\n            LogicalFile.LogicalFileId logicalFileId = new LogicalFile.LogicalFileId(dis.readUTF());\n            return new SegmentFileStateHandle(\n                    physicalFilePath, startPos, stateSize, scope, logicalFileId);\n        } else if (EMPTY_SEGMENT_FILE_HANDLE == type) {\n            return EmptySegmentFileStateHandle.INSTANCE;\n        } else {\n            throw new IOException(\"Unknown implementation of StreamStateHandle, code: \" + type);\n        }\n    }"
+            },
+            {
+                "file": "flink-runtime/src/main/java/org/apache/flink/runtime/state/KeyGroupRange.java",
+                "code": "/**\n     * Factory method that also handles creation of empty key-groups.\n     *\n     * @param startKeyGroup start of the range (inclusive)\n     * @param endKeyGroup end of the range (inclusive)\n     * @return the key-group from start to end or an empty key-group range.\n     */\npublic static KeyGroupRange of(int startKeyGroup, int endKeyGroup) {\n        return startKeyGroup <= endKeyGroup\n                ? new KeyGroupRange(startKeyGroup, endKeyGroup)\n                : EMPTY_KEY_GROUP_RANGE;\n    }"
+            },
+            {
+                "file": "flink-runtime/src/main/java/org/apache/flink/runtime/state/KeyGroupsSavepointStateHandle.java",
+                "code": "/**\n     * @param groupRangeOffsets range of key-group ids that in the state of this handle\n     * @param streamStateHandle handle to the actual state of the key-groups\n     */\npublic KeyGroupsSavepointStateHandle(\n            KeyGroupRangeOffsets groupRangeOffsets, StreamStateHandle streamStateHandle) {\n        super(groupRangeOffsets, streamStateHandle);\n    }"
+            },
+            {
+                "file": "flink-runtime/src/main/java/org/apache/flink/runtime/state/KeyGroupsStateHandle.java",
+                "code": "public static KeyGroupsStateHandle restore(\n            KeyGroupRangeOffsets groupRangeOffsets,\n            StreamStateHandle streamStateHandle,\n            StateHandleID stateHandleId) {\n        return new KeyGroupsStateHandle(groupRangeOffsets, streamStateHandle, stateHandleId);\n    }"
+            },
+            {
+                "file": "flink-runtime/src/main/java/org/apache/flink/runtime/state/StateHandleID.java",
+                "code": "public StateHandleID(String keyString) {\n        super(keyString);\n    }"
+            },
+            {
+                "file": "flink-runtime/src/main/java/org/apache/flink/runtime/state/StateHandleID.java",
+                "code": "public static StateHandleID randomStateHandleId() {\n        return new StateHandleID(UUID.randomUUID().toString());\n    }"
+            },
+            {
+                "file": "flink-runtime/src/main/java/org/apache/flink/runtime/state/changelog/ChangelogStateBackendHandle.java",
+                "code": "public static ChangelogStateBackendHandleImpl restore(\n                List<KeyedStateHandle> materialized,\n                List<ChangelogStateHandle> nonMaterialized,\n                KeyGroupRange keyGroupRange,\n                long checkpointId,\n                long materializationID,\n                long persistedSizeOfThisCheckpoint,\n                StateHandleID stateHandleId) {\n            return new ChangelogStateBackendHandleImpl(\n                    materialized,\n                    nonMaterialized,\n                    keyGroupRange,\n                    checkpointId,\n                    materializationID,\n                    persistedSizeOfThisCheckpoint,\n                    stateHandleId);\n        }"
+            },
+            {
+                "file": "flink-runtime/src/main/java/org/apache/flink/runtime/state/changelog/ChangelogStateHandleStreamImpl.java",
+                "code": "public static ChangelogStateHandleStreamImpl restore(\n            List<Tuple2<StreamStateHandle, Long>> handlesAndOffsets,\n            KeyGroupRange keyGroupRange,\n            long size,\n            long incrementalSize,\n            String storageIdentifier,\n            StateHandleID stateHandleID) {\n        return new ChangelogStateHandleStreamImpl(\n                handlesAndOffsets,\n                keyGroupRange,\n                size,\n                incrementalSize,\n                storageIdentifier,\n                stateHandleID);\n    }"
+            },
+            {
+                "file": "flink-runtime/src/main/java/org/apache/flink/runtime/state/changelog/SequenceNumber.java",
+                "code": "static SequenceNumber of(long number) {\n        return new GenericSequenceNumber(number);\n    }"
+            },
+            {
+                "file": "flink-runtime/src/main/java/org/apache/flink/runtime/state/changelog/StateChange.java",
+                "code": "public static StateChange ofMetadataChange(byte[] change) {\n        return new StateChange(change);\n    }"
+            },
+            {
+                "file": "flink-runtime/src/main/java/org/apache/flink/runtime/state/changelog/StateChange.java",
+                "code": "public static StateChange ofDataChange(int keyGroup, byte[] change) {\n        return new StateChange(keyGroup, change);\n    }"
+            },
+            {
+                "file": "flink-runtime/src/main/java/org/apache/flink/runtime/state/changelog/inmemory/InMemoryChangelogStateHandle.java",
+                "code": "public static InMemoryChangelogStateHandle restore(\n            List<StateChange> changes,\n            SequenceNumber from,\n            SequenceNumber to,\n            KeyGroupRange keyGroupRange,\n            StateHandleID stateHandleId) {\n        return new InMemoryChangelogStateHandle(changes, from, to, keyGroupRange, stateHandleId);\n    }"
+            }
+        ],
+        "related_types": [
+            {
+                "name": "DeserializationContext",
+                "qualified_name": "MetadataV2V3SerializerBase.DeserializationContext",
+                "language": "java",
+                "file": "flink-runtime/src/main/java/org/apache/flink/runtime/checkpoint/metadata/MetadataV2V3SerializerBase.java",
+                "kind": "class_declaration",
+                "start_line": 1029,
+                "end_line": 1054,
+                "code": "protected static final class DeserializationContext {\n\n        private final String externalPointer;\n\n        private Path cachedExclusiveDirPath;\n\n        DeserializationContext(String externalPointer) {\n            this.externalPointer = externalPointer;\n        }\n\n        Path getExclusiveDirPath() throws IOException {\n            if (cachedExclusiveDirPath == null) {\n                cachedExclusiveDirPath = createExclusiveDirPath(externalPointer);\n            }\n            return cachedExclusiveDirPath;\n        }\n\n        private static Path createExclusiveDirPath(String externalPointer) throws IOException {\n            try {\n                return AbstractFsCheckpointStorageAccess.resolveCheckpointPointer(externalPointer)\n                        .getExclusiveCheckpointDir();\n            } catch (IOException e) {\n                throw new IOException(\"Could not parse external pointer as state base path\", e);\n            }\n        }\n    }",
+                "relation_evidence": "type appears explicitly in target parameter/return annotations"
+            },
+            {
+                "name": "KeyedStateHandle",
+                "qualified_name": "KeyedStateHandle",
+                "language": "java",
+                "file": "flink-runtime/src/main/java/org/apache/flink/runtime/state/KeyedStateHandle.java",
+                "kind": "interface_declaration",
+                "start_line": 29,
+                "end_line": 54,
+                "code": "public interface KeyedStateHandle extends CompositeStateHandle {\n\n    /** Returns the range of the key groups contained in the state. */\n    KeyGroupRange getKeyGroupRange();\n\n    /**\n     * Returns a state over a range that is the intersection between this handle's key-group range\n     * and the provided key-group range.\n     *\n     * @param keyGroupRange The key group range to intersect with, will return null if the\n     *     intersection of this handle's key-group and the provided key-group is empty.\n     */\n    @Nullable\n    KeyedStateHandle getIntersection(KeyGroupRange keyGroupRange);\n\n    /**\n     * Returns a unique state handle id to distinguish with other keyed state handles.\n     *\n     * <p><Note>If this state handle would be used as materialized part of {@link\n     * ChangelogStateBackendHandle}, it should persist this state handle id when serializing of\n     * checkpoint and deserialize it back to ensure the state handle id is constant.\n     *\n     * @return A unique state handle id.\n     */\n    StateHandleID getStateHandleId();\n}",
+                "relation_evidence": "type appears explicitly in target parameter/return annotations"
+            }
+        ],
+        "specification": "Functional Description:\nThe `deserializeKeyedStateHandle` method reads a serialized representation of a `KeyedStateHandle` from a `DataInputStream` and reconstructs the corresponding object. It uses a type identifier to determine the specific kind of state handle being deserialized and invokes appropriate deserialization logic for each type, including handling for various state formats and structures.\n\nArgs:\n- `dis` (DataInputStream): The input stream from which the serialized data is read. It is required and cannot be null.\n- `context` (DeserializationContext, nullable): An optional context that may be used during deserialization. It can be null.\n\nReturns:\n- KeyedStateHandle - Returns a deserialized `KeyedStateHandle` object based on the type read from the input stream. If the type indicates a null handle, it returns null. If the type is unrecognized, it throws an `IllegalStateException`.\n\nPreconditions:\n- None - The method does not enforce any preconditions on the caller.\n\nPostconditions:\n- The method constructs and returns a `KeyedStateHandle` object based on the serialized data read from the input stream. If the type indicates a null handle, it returns null. If the type is recognized, it may create various specific state handle types, including `KeyGroupsSavepointStateHandle`, `KeyGroupsStateHandle`, `ChangelogStateBackendHandleImpl`, and others, depending on the data read.\n\nInvariants:\n- The method maintains the integrity of the input stream by reading data sequentially and correctly interpreting the type of state handle being deserialized. The state of the `DataInputStream` is altered as bytes are read, but the method does not guarantee any specific state of the `KeyedStateHandle` beyond its construction.\n\nException:\n- Throws `IllegalStateException` if an unrecognized type is read from the input stream, specifically when the type does not match any of the expected handle types and the control flow reaches the final else statement.",
+        "specification_status": "ok",
+        "project_outgoing_degree": 15,
+        "loose_project_outgoing_degree": 49,
+        "unresolved_project_candidate_call_sites": 34,
+        "buggy_code": [
+            "@VisibleForTesting\n    @Nullable\n    static KeyedStateHandle deserializeKeyedStateHandle(\n            DataInputStream dis, @Nullable DeserializationContext context) throws IOException {\n\n        final int type = dis.readByte();\n        if (NULL_HANDLE == type) {\n\n            return null;\n        } else if (KEY_GROUPS_HANDLE == type\n                || KEY_GROUPS_HANDLE_V2 == type\n                || SAVEPOINT_KEY_GROUPS_HANDLE == type) {\n            int startKeyGroup = dis.readInt();\n            int numKeyGroups = dis.readInt();\n            KeyGroupRange keyGroupRange =\n                    KeyGroupRange.of(startKeyGroup, startKeyGroup + numKeyGroups - 1);\n            long[] offsets = new long[numKeyGroups];\n            for (int i = 0; i < numKeyGroups; ++i) {\n                offsets[i] = dis.readLong();\n            }\n            KeyGroupRangeOffsets keyGroupRangeOffsets =\n                    new KeyGroupRangeOffsets(keyGroupRange, offsets);\n            StreamStateHandle stateHandle = deserializeStreamStateHandle(dis, context);\n            if (SAVEPOINT_KEY_GROUPS_HANDLE == type) {\n                return new KeyGroupsSavepointStateHandle(keyGroupRangeOffsets, stateHandle);\n            } else {\n                StateHandleID stateHandleID =\n                        KEY_GROUPS_HANDLE_V2 == type\n                                ? new StateHandleID(dis.readUTF())\n                                : StateHandleID.randomStateHandleId();\n                return KeyGroupsStateHandle.restore(\n                        keyGroupRangeOffsets, stateHandle, stateHandleID);\n            }\n        } else if (INCREMENTAL_KEY_GROUPS_HANDLE == type\n                || INCREMENTAL_KEY_GROUPS_HANDLE_V2 == type) {\n            return deserializeIncrementalStateHandle(dis, context, type);\n        } else if (CHANGELOG_HANDLE == type || CHANGELOG_HANDLE_V2 == type) {\n\n            int startKeyGroup = dis.readInt();\n            int numKeyGroups = dis.readInt();\n            KeyGroupRange keyGroupRange =\n                    KeyGroupRange.of(startKeyGroup, startKeyGroup + numKeyGroups - 1);\n            long checkpointedSize = dis.readLong();\n\n            int baseSize = dis.readInt();\n            List<KeyedStateHandle> base = new ArrayList<>(baseSize);\n            for (int i = 0; i < baseSize; i++) {\n                KeyedStateHandle handle = deserializeKeyedStateHandle(dis, context);\n                if (handle != null) {\n                    base.add(handle);\n                } else {\n                    LOG.warn(\n                            \"Unexpected null keyed state handle of materialized part when deserializing changelog state-backend handle\");\n                }\n            }\n            int deltaSize = dis.readInt();\n            List<ChangelogStateHandle> delta = new ArrayList<>(deltaSize);\n            for (int i = 0; i < deltaSize; i++) {\n                delta.add((ChangelogStateHandle) deserializeKeyedStateHandle(dis, context));\n            }\n\n            long materializationID = dis.readLong();\n            long checkpointId = CHANGELOG_HANDLE_V2 == type ? dis.readLong() : materializationID;\n            StateHandleID stateHandleId = new StateHandleID(dis.readUTF());\n            return ChangelogStateBackendHandleImpl.restore(\n                    base,\n                    delta,\n                    keyGroupRange,\n                    materializationID,\n                    checkpointId,\n                    checkpointedSize,\n                    stateHandleId);\n\n        } else if (CHANGELOG_BYTE_INCREMENT_HANDLE == type) {\n            int start = dis.readInt();\n            int numKeyGroups = dis.readInt();\n            KeyGroupRange keyGroupRange = KeyGroupRange.of(start, start + numKeyGroups - 1);\n            long from = dis.readLong();\n            long to = dis.readLong();\n            int size = dis.readInt();\n            List<StateChange> changes = new ArrayList<>(size);\n            for (int i = 0; i < size; i++) {\n                int keyGroup = dis.readInt();\n                int bytesSize = dis.readInt();\n                byte[] bytes = new byte[bytesSize];\n                IOUtils.readFully(dis, bytes, 0, bytesSize);\n                StateChange stateChange =\n                        keyGroup == META_KEY_GROUP\n                                ? StateChange.ofMetadataChange(bytes)\n                                : StateChange.ofDataChange(keyGroup, bytes);\n                changes.add(stateChange);\n            }\n            StateHandleID stateHandleId = new StateHandleID(dis.readUTF());\n            return InMemoryChangelogStateHandle.restore(\n                    changes,\n                    SequenceNumber.of(from),\n                    SequenceNumber.of(to),\n                    keyGroupRange,\n                    stateHandleId);\n\n        } else if (CHANGELOG_FILE_INCREMENT_HANDLE == type\n                || CHANGELOG_FILE_INCREMENT_HANDLE_V2 == type) {\n            int start = dis.readInt();\n            int numKeyGroups = dis.readInt();\n            KeyGroupRange keyGroupRange = KeyGroupRange.of(start, start + numKeyGroups - 1);\n            int numHandles = dis.readInt();\n            List<Tuple2<StreamStateHandle, Long>> streamHandleAndOffset =\n                    new ArrayList<>(numHandles);\n            for (int i = 0; i < numHandles; i++) {\n                long o = dis.readLong();\n                StreamStateHandle h = deserializeStreamStateHandle(dis, context);\n                streamHandleAndOffset.add(Tuple2.of(h, o));\n            }\n            long size = dis.readLong();\n            long checkpointedSize = dis.readLong();\n            StateHandleID stateHandleId = new StateHandleID(dis.readUTF());\n            String storageIdentifier =\n                    CHANGELOG_FILE_INCREMENT_HANDLE_V2 == type ? dis.readUTF() : \"filesystem\";\n            return ChangelogStateHandleStreamImpl.restore(\n                    streamHandleAndOffset,\n                    keyGroupRange,\n                    size,\n                    checkpointedSize,\n                    storageIdentifier,\n                    stateHandleId);\n        } else {\n            throw new IllegalStateException(\"Reading invalid KeyedStateHandle, type: \" + type);\n        }\n    }"
+        ],
+        "tests": [
+            "package org.apache.flink.runtime.checkpoint.metadata;\n\nimport org.apache.flink.runtime.state.KeyedStateHandle;\nimport org.junit.jupiter.api.Test;\n\nimport java.io.ByteArrayInputStream;\nimport java.io.DataInputStream;\nimport java.io.IOException;\nimport java.lang.reflect.Field;\nimport java.lang.reflect.Modifier;\nimport java.util.HashSet;\nimport java.util.Set;\n\nimport static org.junit.jupiter.api.Assertions.*;\n\npublic class MetadataV2V3SerializerBaseDeserializeKeyedStateHandleTests {\n\n    @Test\n    void deserializeNullHandleReturnsNull() throws Exception {\n        byte nullType = readConstantByte(\"NULL_HANDLE\");\n        DataInputStream dis = new DataInputStream(new ByteArrayInputStream(new byte[]{nullType}));\n\n        KeyedStateHandle result = MetadataV2V3SerializerBase.deserializeKeyedStateHandle(dis, null);\n\n        assertNull(result, \"Expected null KeyedStateHandle when type indicates null handle.\");\n    }\n\n    @Test\n    void deserializeUnknownTypeThrowsIllegalStateException() throws Exception {\n        // Collect all known type byte values from private static final fields\n        Set<Byte> known = new HashSet<>();\n        for (Field f : MetadataV2V3SerializerBase.class.getDeclaredFields()) {\n            int mod = f.getModifiers();\n            if (Modifier.isStatic(mod) && Modifier.isFinal(mod) && f.getType() == byte.class) {\n                f.setAccessible(true);\n                known.add(f.getByte(null));\n            }\n        }\n\n        // Find a byte value that is not among the known type constants\n        int candidate = 0;\n        byte unknown = 0;\n        boolean found = false;\n        while (candidate < 256) {\n            byte b = (byte) candidate;\n            if (!known.contains(b)) {\n                unknown = b;\n                found = true;\n                break;\n            }\n            candidate++;\n        }\n\n        if (!found) {\n            // Extremely unlikely edge case; skip this test if all 256 values are used\n            // to avoid false failures in environments with unusual constant coverage.\n            return;\n        }\n\n        DataInputStream dis = new DataInputStream(new ByteArrayInputStream(new byte[]{unknown}));\n\n        IllegalStateException ex = assertThrows(IllegalStateException.class, () -> {\n            MetadataV2V3SerializerBase.deserializeKeyedStateHandle(dis, null);\n        });\n\n        assertNotNull(ex.getMessage(), \"Expected an error message when encountering an unknown type.\");\n        assertTrue(ex.getMessage().contains(String.valueOf((int) unknown)),\n                \"Error message should mention the unknown type value: \" + (int) unknown);\n    }\n\n    private byte readConstantByte(String name) throws Exception {\n        Field f = MetadataV2V3SerializerBase.class.getDeclaredField(name);\n        f.setAccessible(true);\n        return f.getByte(null);\n    }\n}",
+            "package org.apache.flink.runtime.checkpoint.metadata;\n\nimport org.junit.jupiter.api.Test;\n\nimport java.io.ByteArrayInputStream;\nimport java.io.DataInputStream;\n\nimport static org.junit.jupiter.api.Assertions.assertNull;\nimport static org.junit.jupiter.api.Assertions.assertThrows;\n\nclass MetadataV2V3SerializerBaseDeserializeKeyedStateHandleTests {\n\n    @Test\n    void deserializingNullHandleReturnsNull() throws Exception {\n        DataInputStream input =\n                new DataInputStream(new ByteArrayInputStream(new byte[] {0}));\n\n        assertNull(\n                MetadataV2V3SerializerBase.deserializeKeyedStateHandle(input, null));\n    }\n\n    @Test\n    void deserializingUnknownHandleTypeThrowsIllegalStateException() {\n        DataInputStream input =\n                new DataInputStream(new ByteArrayInputStream(new byte[] {(byte) 127}));\n\n        assertThrows(\n                IllegalStateException.class,\n                () -> MetadataV2V3SerializerBase.deserializeKeyedStateHandle(input, null));\n    }\n}"
+        ],
+        "bug_summary": "For version 2 changelog handles, the restored checkpoint and materialization identifiers are supplied in the opposite order. Version 1 handles remain unaffected because both identifiers are derived from the same serialized value.",
+        "flag": "dual_filter_pass",
+        "status": "accepted",
+        "filter_results": {
+            "model_a": {
+                "detected": false,
+                "total_cases": 2,
+                "note": "passed_on_buggy",
+                "auto_repairs": [],
+                "repair_history": [],
+                "suite": 1,
+                "repair_attempts": 0,
+                "suite_diagnostics": [
+                    {
+                        "suite": 1,
+                        "repair_attempts": 0,
+                        "reason": "passed_on_buggy"
+                    }
+                ],
+                "model": "gpt-5-nano"
+            },
+            "model_b": {
+                "detected": false,
+                "total_cases": 2,
+                "note": "passed_on_buggy",
+                "auto_repairs": [],
+                "repair_history": [],
+                "suite": 2,
+                "repair_attempts": 0,
+                "suite_diagnostics": [
+                    {
+                        "suite": 1,
+                        "repair_attempts": 0,
+                        "reason": "test_generation_empty"
+                    },
+                    {
+                        "suite": 2,
+                        "repair_attempts": 0,
+                        "reason": "passed_on_buggy"
+                    }
+                ],
+                "model": "gpt-5.6-luna"
+            }
+        },
+        "validation_result": {
+            "is_valid_bug": true,
+            "reason": "The buggy code swaps the checkpointId and materializationID arguments when calling ChangelogStateBackendHandleImpl.restore. In the original implementation, checkpointId is passed first and materializationID second; the modified version reverses them. For CHANGELOG_HANDLE_V2 inputs where these IDs differ, the reconstructed handle exposes incorrect checkpoint or materialization metadata, producing observable behavior differences. The difference is not visible for legacy handles where checkpointId equals materializationID."
+        },
+        "filter_attempts": 1
+    }
+]
