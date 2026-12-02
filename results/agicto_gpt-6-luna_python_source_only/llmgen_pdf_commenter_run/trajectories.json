@@ -1,0 +1,593 @@
+{
+  "llmgen_pdf_commenter__stream_chat__236__0": {
+    "info": {
+      "model_stats": {
+        "instance_cost": 0.0033505540467779994,
+        "api_calls": 6
+      },
+      "mini_version": "2.4.6",
+      "exit_status": "Submitted",
+      "submission": ""
+    },
+    "messages": [
+      {
+        "role": "system",
+        "content": "You are a software testing agent. Use the computer shell to generate a high-quality, executable test\nsuite focused on the test target provided in the task."
+      },
+      {
+        "role": "user",
+        "content": "<test_generation_task>\nConsider the following target-scoped test generation task:\nTesting framework:\npytest\n\nTest target:\nTarget function or method:\n<target_code>\nasync def stream_chat(\n        self,\n        provider: str,\n        api_key: str,\n        messages: list,\n        temperature: float = 0.7,\n        max_tokens: int = None,\n        **kwargs\n    ) -> AsyncGenerator[str, None]:\n        \"\"\"\n        Stream chat completion from the specified provider\n        \"\"\"\n        print(f\"DEBUG: stream_chat called for {provider}\", flush=True)\n        \n        # Health Check for Local Providers\n        if not await self.check_provider_health(provider):\n             print(f\"WARNING: Provider {provider} is unreachable.\", flush=True)\n             yield f\"⚠️ **Warning**: Provider '{provider}' is unreachable.\\n\\n\"\n             # Note: Fallback logic is now handled in main.py before calling this,\n             # but if we get here directly, we just error out or yield warning.\n             return\n\n        client = self.get_client(provider, api_key)\n        model = self.get_model_name(provider)\n        config = self.get_provider_config(provider)\n        \n        # Determine max_tokens\n        # 1. If max_tokens is NOT provided (None), use the provider's default/max if available, else 4096\n        if max_tokens is None:\n            max_tokens = config.get(\"max_tokens\", 4096)\n            print(f\"DEBUG: Using default max_tokens {max_tokens} for {provider}\", flush=True)\n        \n        # 2. If max_tokens IS provided, but exceeds provider limit, clamp it\n        elif config.get(\"max_tokens\") and max_tokens > config[\"max_tokens\"]:\n            print(f\"DEBUG: Reducing max_tokens from {max_tokens} to {config['max_tokens']} for {provider}\", flush=True)\n            max_tokens = config[\"max_tokens\"]\n        \n        if config[\"type\"] in [\"openai\", \"ollama\"]:\n            try:\n                print(f\"DEBUG: Creating completion stream for {model} via {provider}\", flush=True)\n                \n                # Yield model info at the start - MOVED to main.py as metadata\n                # yield f\"**[Model: {model}]**\\n\\n\"\n                \n                stream = await client.chat.completions.create(\n                    model=model,\n                    messages=messages,\n                    stream=True,\n                    temperature=temperature,\n                    max_tokens=max_tokens,\n                    **kwargs\n                )\n                \n                print(\"DEBUG: Stream created, iterating...\", flush=True)\n                buffer = \"\"\n                is_thinking = False\n                total_content_len = 0\n                full_content_preview = \"\"  # Accumulate first part to detect error messages\n                started_yielding = False\n                \n                async for chunk in stream:\n                    delta = chunk.choices[0].delta\n                    \n                    # 1. Handle Reasoning Content (DeepSeek Reasoner)\n                    # Safe access to reasoning_content (it might be in model_extra or direct attribute)\n                    reasoning = getattr(delta, \"reasoning_content\", None)\n                    \n                    if reasoning:\n                        if not is_thinking:\n                            yield \"<thinking>\"\n                            is_thinking = True\n                        yield reasoning\n                        total_content_len += len(reasoning)\n                        started_yielding = True\n                    \n                    # 2. Handle Regular Content\n                    if delta.content:\n                        # If we were thinking and now got content, close the tag\n                        if is_thinking:\n                            yield \"</thinking>\"\n                            is_thinking = False\n                            \n                        content = delta.content\n                        buffer += content\n                        total_content_len += len(content)\n                        \n                        # Accumulate preview for error detection\n                        if len(full_content_preview) < 300:\n                            full_content_preview += content\n                        \n                        # Yield if buffer is long enough or contains punctuation\n                        if len(buffer) >= 50 or any(p in buffer for p in \".,!?;:。\\n\"):\n                            # Before first yield, check if this looks like an error message\n                            if not started_yielding and total_content_len < 300:\n                                # Don't yield yet — accumulate more to check for errors\n                                pass\n                            else:\n                                if not started_yielding:\n                                    started_yielding = True\n                                yield buffer\n                                buffer = \"\"\n                            \n                # Stream finished\n                if is_thinking:\n                    yield \"</thinking>\"\n                \n                print(f\"DEBUG: Stream iteration finished. Total content: {total_content_len} chars\", flush=True)\n                print(f\"DEBUG: Content preview: {full_content_preview[:200]}\", flush=True)\n                \n                # Check if the response is actually an error message from the proxy/model\n                # Short responses with error keywords indicate model unavailability\n                unavailable_in_content = [\n                    \"not available\", \"no longer available\", \"not found\",\n                    \"not supported\", \"decommissioned\", \"deprecated\",\n                    \"does not exist\", \"currently overloaded\", \"error\",\n                ]\n                preview_lower = full_content_preview.lower()\n                if total_content_len < 300 and any(kw in preview_lower for kw in unavailable_in_content):\n                    print(f\"WARNING: Response looks like an error message from {provider}/{model}: {full_content_preview[:200]}\", flush=True)\n                    raise ProviderUnavailableError(f\"Provider {provider} returned error: {full_content_preview[:200]}\")\n                \n                # If stream returned no content at all, the model might be unavailable\n                if total_content_len == 0:\n                    print(f\"WARNING: Empty response from {provider}/{model}. Model may be unavailable.\", flush=True)\n                    raise ProviderUnavailableError(f\"Provider {provider} returned empty response (model {model} may be unavailable)\")\n                    \n                # Yield remaining buffer\n                if buffer:\n                    yield buffer\n            except Exception as e:\n                error_str = str(e)\n                error_lower = error_str.lower()\n                # Check for context length error (OpenAI/vLLM style)\n                if \"maximum context length\" in error_str or \"context_length_exceeded\" in error_str:\n                    print(f\"WARNING: Context window exceeded for {provider}: {e}\", flush=True)\n                    raise ContextWindowExceededError(f\"Context window exceeded: {e}\")\n\n                # Check for model/provider unavailable errors\n                unavailable_keywords = [\n                    \"not available\", \"not found\", \"model not found\",\n                    \"not supported\", \"decommissioned\", \"deprecated\",\n                    \"does not exist\", \"no longer available\",\n                    \"is not available\", \"currently overloaded\",\n                ]\n                status_code = getattr(e, 'status_code', None)\n                if any(kw in error_lower for kw in unavailable_keywords) or status_code in (404, 503):\n                    print(f\"WARNING: Provider/model unavailable for {provider}: {e}\", flush=True)\n                    raise ProviderUnavailableError(f\"Provider {provider} unavailable: {e}\")\n\n                print(f\"ERROR in stream_chat: {e}\", flush=True)\n                yield f\"\\n\\n❌ Error: {str(e)}\"\n        \n        else:\n            yield f\"❌ Error: Unsupported provider type for streaming: {config['type']}\"\n</target_code>\n\nProduction file:\nbackend/services/llm_service.py\n\nTarget class:\nLLMService\n\n\nTesting focus:\nExercise the specified function or method through its intended callable or public entry point. Cover its observable outcomes, important branches, error paths, side effects, and meaningful interactions with direct collaborators. Do not call out-of-scope helpers directly merely to increase their coverage.\n\nRequired test file:\nYou MUST write the complete generated test suite to exactly `tests/backend/services/Testllm_service/test_stream_chat.py`.\n\n</test_generation_task>\n\n<instructions>\n# Task Instructions\n\n## Overview\n\nCreate a complete, executable test suite that verifies the provided target's observable behavior. When\navailable, use the provided specification as the primary source of expected behavior, and use relevant\nproduction code and repository configuration to fill in missing context.\n\n<IMPORTANT>This is an interactive process where you will think and issue AT LEAST ONE command,\nsee the result, then think and issue your next command(s).</IMPORTANT>\n\nFor each response, include a THOUGHT section explaining your immediate goal and at least one bash tool call.\n\n## Target Scope\n\nTreat the provided test object as the authoritative boundary; do not replace or broaden it. Independently\nchoose a deterministic, practical level of isolation appropriate for each behavior under test.\n\n## Dependency and Test Boundaries\n\n- Control external, nondeterministic, unavailable, unsafe, or expensive boundaries with existing\n  abstractions or lightweight substitutes such as in-memory implementations and temporary directories.\n- When replacing a collaborator, assert only behavior or interactions in the target's observable\n  contract, not incidental implementation details.\n- Do not require credentials, internet access, pre-existing services, or persistent external changes.\n\n## Repository Boundaries\n\n- READ: The supplied target evidence, minimum relevant production context allowed by the task's\n  scenario-specific testing focus, direct collaborators, and test configuration.\n- DO NOT READ existing test source files; infer behavior from the supplied target and production context.\n- CREATE/MODIFY: The exact required test file, or for a module target, files under the exact required\n  test module. If essential, minimally modify a relevant build, dependency, lock, or test-runner configuration.\n- DO NOT MODIFY: Production source, existing tests, CI files, generated artifacts, or unrelated files.\n- DEPENDENCIES: Prefer existing dependencies. Additions must be test-scoped or development-only. Do not\n  change unrelated versions, install global tools, vendor packages, or run remote install scripts.\n\n## Test Quality Requirements\n\n- Cover applicable normal cases, boundaries, invalid inputs, exceptions, and observable side effects.\n- Use meaningful assertions; no assertion-free smoke tests, tautologies, or expected values that\n  reproduce the production algorithm.\n- Keep tests deterministic and independent; isolate or restore test-controlled state such as temporary\n  files, environment variables, global state, clocks, randomness, and other shared resources.\n- Match the project layout and prefer distinct behavioral cases over redundant coverage.\n\n## Recommended Workflow\n\n1. Inspect the minimum production code and configuration needed to understand the target.\n2. Design focused behavioral cases and decide which external boundaries require control.\n3. Create the required test output and only essential test-related configuration changes.\n4. Run only the generated test file or test module when practical. Repair compilation, collection,\n   import, and test setup errors.\n5. For assertion failures, determine whether the test expectation is incorrect or the production code\n   contains a defect. Correct an incorrect test expectation. If the production code is defective, keep\n   the test that exposes the defect failing and do not modify production code to make it pass.\n6. Inspect the final output and `git status` for policy violations.\n\n## Command Execution Rules\n\nYou are operating in an environment where\n\n1. You issue at least one command\n2. The system executes the command(s) in a subshell\n3. You see the result(s)\n4. You write your next command(s)\n\n**CRITICAL REQUIREMENTS:**\n\n- Every response MUST include at least one bash tool call.\n- Multiple calls are allowed when the commands are independent.\n- Directory and environment changes do not persist between calls; include required setup each time.\n- Use non-interactive commands and avoid tools such as `vi` or `nano`.\n\n## Environment Details\n\n- You have a full Linux shell environment.\n- Use the project's existing build and test tools.\n- Do not install global tools or create helper files in the project.\n\n## Submission\n\nWhen the test is complete and only allowed files have changed, submit with this exact command:\n\n```bash\necho COMPLETE_TASK_AND_SUBMIT_FINAL_OUTPUT\n```\n\n<CRITICAL>\n- Do not create a patch.\n- Do not continue reading, editing, or testing after submitting.\n</CRITICAL>\n</instructions>"
+      },
+      {
+        "content": "THOUGHT: I’ll inspect the repository layout and the target’s relevant class/import context, without opening existing test sources, then design isolated async tests around the streaming contract.",
+        "role": "assistant",
+        "tool_calls": [
+          {
+            "function": {
+              "arguments": "{\"command\":\"pwd && ls && sed -n '1,260p' backend/services/llm_service.py && printf '\\\\n--- test/config layout ---\\\\n' && find . -maxdepth 3 \\\\( -name 'pytest.ini' -o -name 'pyproject.toml' -o -name 'setup.cfg' -o -name 'conftest.py' \\\\) -print\"}",
+              "name": "bash"
+            },
+            "id": "call_FpHsvDZ4NpgMST5khcFL8fFP",
+            "type": "function"
+          }
+        ],
+        "function_call": null,
+        "provider_specific_fields": {
+          "refusal": null
+        },
+        "extra": {
+          "actions": [
+            {
+              "command": "pwd && ls && sed -n '1,260p' backend/services/llm_service.py && printf '\\n--- test/config layout ---\\n' && find . -maxdepth 3 \\( -name 'pytest.ini' -o -name 'pyproject.toml' -o -name 'setup.cfg' -o -name 'conftest.py' \\) -print",
+              "tool_call_id": "call_FpHsvDZ4NpgMST5khcFL8fFP"
+            }
+          ],
+          "response": {
+            "id": "resp_09a9218871f12d8f016b0ee83c2690819381ed1b6172864702",
+            "created": 1796139072,
+            "model": "gpt-6-luna",
+            "object": "chat.completion",
+            "system_fingerprint": null,
+            "choices": [
+              {
+                "finish_reason": "tool_calls",
+                "index": 0,
+                "message": {
+                  "content": "THOUGHT: I’ll inspect the repository layout and the target’s relevant class/import context, without opening existing test sources, then design isolated async tests around the streaming contract.",
+                  "role": "assistant",
+                  "tool_calls": [
+                    {
+                      "function": {
+                        "arguments": "{\"command\":\"pwd && ls && sed -n '1,260p' backend/services/llm_service.py && printf '\\\\n--- test/config layout ---\\\\n' && find . -maxdepth 3 \\\\( -name 'pytest.ini' -o -name 'pyproject.toml' -o -name 'setup.cfg' -o -name 'conftest.py' \\\\) -print\"}",
+                        "name": "bash"
+                      },
+                      "id": "call_FpHsvDZ4NpgMST5khcFL8fFP",
+                      "type": "function"
+                    }
+                  ],
+                  "function_call": null,
+                  "provider_specific_fields": {
+                    "refusal": null
+                  }
+                },
+                "provider_specific_fields": {}
+              }
+            ],
+            "usage": {
+              "completion_tokens": 160,
+              "prompt_tokens": 2521,
+              "total_tokens": 2681,
+              "completion_tokens_details": {
+                "accepted_prediction_tokens": null,
+                "audio_tokens": null,
+                "reasoning_tokens": 19,
+                "rejected_prediction_tokens": null
+              },
+              "prompt_tokens_details": {
+                "audio_tokens": null,
+                "cache_write_tokens": 2518,
+                "cached_tokens": null,
+                "cache_creation_tokens": 2518
+              }
+            },
+            "moderation": null,
+            "service_tier": "default"
+          },
+          "cost": 0.0003907928096862928,
+          "timestamp": 1796139072.8240752
+        }
+      },
+      {
+        "content": "<returncode>0</returncode>\n<warning>\nThe output of your last command was too long.\nPlease try a different command that produces less output.\nIf you're looking at a file you can try use head, tail or sed to view a smaller number of lines selectively.\nIf you're using grep or find and it produced too much output you can use a more selective search pattern.\nIf you really need to see something from the full command output, redirect it to a file and then search\nwithin that file.\n</warning><output_head>\n/testbed\nBACKLOG.md\nLICENSE\nREADME.md\nbackend\ndocs\neslint.config.mjs\nhci\nimport_cmu_pdfs.py\nindex.html\nios\noutput.pdf\npackage-lock.json\npackage.json\npostcss.config.cjs\npublic\nreader_full.html\nremote_import.py\nsample_script.md\nsample_script_zh.md\nsample_script_zh_slides.md\nsrc\ntailwind.config.js\ntest_doc.pdf\ntest_lecturer.py\ntests\ntsconfig.json\ntsconfig.node.json\nvite.config.ts\n\"\"\"\nLLM Service - Flexible abstraction layer for multiple LLM providers\n\nSupports:\n- DeepSeek (via OpenAI SDK)\n- OpenAI (GPT-4o-mini)\n- Gemini (2.0 Flash Thinking / 2.5 Flash)\n\nEasy provider switching - just change the provider string!\n\"\"\"\n\nfrom typing import AsyncGenerator, Dict, Any\nfrom openai import AsyncOpenAI\nimport os\n\nclass ContextWindowExceededError(Exception):\n    \"\"\"Raised when the input context exceeds the model's limit\"\"\"\n    pass\n\nclass ProviderUnavailableError(Exception):\n    \"\"\"Raised when a provider/model is unavailable (e.g. deprecated, 404, 503)\"\"\"\n    pass\n\nclass LLMService:\n    \n    # Provider Registry\n    PROVIDER_CONFIGS = {\n        \"deepseek\": {\n            \"type\": \"openai\",\n            \"base_url\": \"https://api.deepseek.com\",\n            \"model\": \"deepseek-chat\",\n            \"api_key\": \"sk-a684d0be126e4aa6a99f9a0d0e46aa69\", # Hardcoded Default\n            \"api_key_env\": \"DEEPSEEK_API_KEY\",\n            \"timeout\": 30.0,\n            \"max_retries\": 2,\n            \"max_tokens\": 8192\n        },\n        \"deepseek_reasoner\": {\n            \"type\": \"openai\",\n            \"base_url\": \"https://api.deepseek.com\",\n            \"model\": \"deepseek-reasoner\",\n            \"api_key\": \"sk-a684d0be126e4aa6a99f9a0d0e46aa69\", # Hardcoded Default\n            \"api_key_env\": \"DEEPSEEK_API_KEY\",\n            \"timeout\": 120.0,\n            \"max_retries\": 2,\n            \"max_tokens\": 65536\n        },\n        \"openai\": {\n            \"type\": \"openai\",\n            \"base_url\": None, # Default OpenAI\n            \"model\": \"gpt-4o-mini\",\n            \"timeout\": 30.0,\n            \"max_retries\": 2\n        },\n        \"local_qwen\": {\n            \"type\": \"ollama\",\n            \"base_url\": \"http://192.168.1.10:11434/v1\",\n            \"model\": \"qwen3:30b\",\n            \"check_health\": True,\n            \"timeout\": 10.0,\n            \"max_retries\": 1\n        },\n        \"local_gemma\": {\n            \"type\": \"ollama\",\n            \"base_url\": \"http://192.168.1.10:11434/v1\",\n            \"model\": \"gemma3:latest\",\n            \"check_health\": True,\n            \"timeout\": 10.0,\n            \"max_retries\": 1\n        },\n        \"local_vllm\": {\n            \"type\": \"openai\",\n            \"base_url\": \"http://192.168.1.10:30000/v1\",\n            \"model\": \"Qwen/Qwen2.5-14B-Instruct-AWQ\", # Switched to 14B for 32k context\n            \"api_key_env\": \"EMPTY\", # vLLM doesn't need a key by default\n            \"check_health\": True,\n            \"timeout\": 120.0,\n            \"max_retries\": 1,\n            \"max_tokens\": 8192 # Increased for 14B model\n        },\n        \"gemini\": {\n            \"type\": \"openai\",  # Antigravity proxy is OpenAI-compatible\n            \"base_url_env\": \"GOOGLE_GEMINI_BASE_URL\",  # http://127.0.0.1:8045\n            \"base_url\": \"https://generativelanguage.googleapis.com/v1beta/openai\",  # Direct fallback\n            \"model\": \"gemini-3-flash\",\n            \"api_key_env\": \"GEMINI_API_KEY\",\n            \"timeout\": 60.0,\n            \"max_retries\": 2,\n            \"max_tokens\": 8192\n        },\n        \"gemini_pro\": {\n            \"type\": \"openai\",  # Antigravity proxy is OpenAI-compatible\n            \"base_url_env\": \"GOOGLE_GEMINI_BASE_URL\",\n            \"base_url\": \"https://generativelanguage.googleapis.com/v1beta/openai\",\n            \"model\": \"gemini-3-pro-high\",\n            \"api_key_env\": \"GEMINI_API_KEY\",\n            \"timeout\": 120.0,\n            \"max_retries\": 2,\n            \"max_tokens\": 8192\n        },\n        # Legacy aliases\n        \"ollama\": {\n            \"type\": \"ollama\",\n            \"base_url\": \"http://192.168.1.10:11434/v1\",\n            \"model\": \"qwen3:30b\", # Default to Qwen\n            \"check_health\": True,\n            \"timeout\": 10.0,\n            \"max_retries\": 1\n        }\n    }\n\n    def __init__(self):\n        self.clients: Dict[str, Any] = {}\n    \n    def get_provider_config(self, provider_name: str) -> dict:\n        \"\"\"Get config for a provider, handling aliases\"\"\"\n        return self.PROVIDER_CONFIGS.get(provider_name)\n\n    def get_client(self, provider: str, api_key: str):\n        \"\"\"\n        Get or create LLM client for the specified provider\n        \"\"\"\n        config = self.get_provider_config(provider)\n        if not config:\n            raise ValueError(f\"Unsupported provider: {provider}\")\n\n        # Cache clients by provider+key combo\n        safe_key = api_key[:min(8, len(api_key))] if api_key else \"none\"\n        cache_key = f\"{provider}_{safe_key}\"\n        \n        if cache_key not in self.clients:\n            if config[\"type\"] == \"openai\" or config[\"type\"] == \"ollama\":\n                # Determine API Key Priority:\n                # 1. Passed argumen\n</output_head>\n<elided_chars>\n675 characters elided\n</elided_chars>\n<output_tail>\nback to hardcoded key if available\n                    if config.get(\"api_key\"):\n                        final_api_key = config[\"api_key\"]\n                    \n                    # Fallback to ENV variable if configured\n                    elif config.get(\"api_key_env\"):\n                        if config[\"api_key_env\"] == \"EMPTY\":\n                             final_api_key = \"EMPTY\"\n                        else:\n                             final_api_key = os.getenv(config[\"api_key_env\"])\n                \n                # Final safety net\n                if not final_api_key:\n                    final_api_key = \"ollama\" # Default for local providers\n\n                # Determine base_url: check env override first\n                base_url = None\n                if config.get(\"base_url_env\"):\n                    base_url = os.getenv(config[\"base_url_env\"])\n                    # Ensure base_url ends with /v1 for OpenAI SDK compatibility\n                    if base_url and not base_url.rstrip('/').endswith('/v1'):\n                        base_url = base_url.rstrip('/') + '/v1'\n                if not base_url and config.get(\"base_url\"):\n                    base_url = config[\"base_url\"]\n\n                # Both use OpenAI SDK\n                client_args = {\n                    \"api_key\": final_api_key,\n                    \"timeout\": config.get(\"timeout\", 30.0),\n                    \"max_retries\": config.get(\"max_retries\", 2)\n                }\n                \n                if base_url:\n                    client_args[\"base_url\"] = base_url\n                \n                print(f\"DEBUG get_client: provider={provider}, cache_key={cache_key}, base_url={base_url}, api_key={final_api_key[:15] if final_api_key else 'NONE'}...\", flush=True)\n                self.clients[cache_key] = AsyncOpenAI(**client_args)\n            \n            elif config[\"type\"] == \"gemini\":\n                # Gemini will be implemented later\n                raise NotImplementedError(\"Gemini integration coming soon!\")\n            \n            else:\n                raise ValueError(f\"Unsupported provider type: {config['type']}\")\n        \n        return self.clients[cache_key]\n    \n    def get_model_name(self, provider: str) -> str:\n        \"\"\"Get the default model name for each provider\"\"\"\n        config = self.get_provider_config(provider)\n        if config:\n            return config.get(\"model\", \"gpt-3.5-turbo\")\n        return \"gpt-3.5-turbo\"\n    \n    async def check_provider_health(self, provider: str) -> bool:\n        \"\"\"Check if a provider is reachable (mostly for local/ollama)\"\"\"\n        config = self.get_provider_config(provider)\n        if not config or not config.get(\"check_health\"):\n            return True # Assume cloud providers are healthy or don't need check\n            \n        try:\n            import httpx\n            # Construct health check URL\n            base = config[\"base_url\"].replace(\"/v1\", \"\")\n            \n            # For Ollama\n            if config[\"type\"] == \"ollama\":\n                url = f\"{base}/api/version\"\n            # For SGLang / OpenAI compatible\n            else:\n                url = f\"{base}/health\" # SGLang has a /health endpoint\n                # Fallback to /v1/models if /health fails? \n                # SGLang docs say /health returns 200 OK\n            \n            async with httpx.AsyncClient(timeout=2.0) as client:\n                resp = await client.get(url)\n                if resp.status_code == 200:\n                    return True\n                \n                # If /health failed, try /v1/models as fallback\n                if config[\"type\"] != \"ollama\":\n                    url = f\"{base}/v1/models\"\n                    resp = await client.get(url)\n                    return resp.status_code == 200\n                    \n                return False\n        except Exception as e:\n            print(f\"WARNING: Health check failed for {provider}: {e}\")\n            return False\n\n    async def stream_chat(\n        self,\n        provider: str,\n        api_key: str,\n        messages: list,\n        temperature: float = 0.7,\n        max_tokens: int = None,\n        **kwargs\n    ) -> AsyncGenerator[str, None]:\n        \"\"\"\n        Stream chat completion from the specified provider\n        \"\"\"\n        print(f\"DEBUG: stream_chat called for {provider}\", flush=True)\n        \n        # Health Check for Local Providers\n        if not await self.check_provider_health(provider):\n             print(f\"WARNING: Provider {provider} is unreachable.\", flush=True)\n             yield f\"⚠️ **Warning**: Provider '{provider}' is unreachable.\\n\\n\"\n             # Note: Fallback logic is now handled in main.py before calling this,\n             # but if we get here directly, we just error out or yield warning.\n             return\n\n        client = self.get_client(provider, api_key)\n        model = self.get_model_name(provider)\n        config = self.get_provider_config(provider)\n\n--- test/config layout ---\n./backend/pyproject.toml\n\n</output_tail>",
+        "extra": {
+          "raw_output": "/testbed\nBACKLOG.md\nLICENSE\nREADME.md\nbackend\ndocs\neslint.config.mjs\nhci\nimport_cmu_pdfs.py\nindex.html\nios\noutput.pdf\npackage-lock.json\npackage.json\npostcss.config.cjs\npublic\nreader_full.html\nremote_import.py\nsample_script.md\nsample_script_zh.md\nsample_script_zh_slides.md\nsrc\ntailwind.config.js\ntest_doc.pdf\ntest_lecturer.py\ntests\ntsconfig.json\ntsconfig.node.json\nvite.config.ts\n\"\"\"\nLLM Service - Flexible abstraction layer for multiple LLM providers\n\nSupports:\n- DeepSeek (via OpenAI SDK)\n- OpenAI (GPT-4o-mini)\n- Gemini (2.0 Flash Thinking / 2.5 Flash)\n\nEasy provider switching - just change the provider string!\n\"\"\"\n\nfrom typing import AsyncGenerator, Dict, Any\nfrom openai import AsyncOpenAI\nimport os\n\nclass ContextWindowExceededError(Exception):\n    \"\"\"Raised when the input context exceeds the model's limit\"\"\"\n    pass\n\nclass ProviderUnavailableError(Exception):\n    \"\"\"Raised when a provider/model is unavailable (e.g. deprecated, 404, 503)\"\"\"\n    pass\n\nclass LLMService:\n    \n    # Provider Registry\n    PROVIDER_CONFIGS = {\n        \"deepseek\": {\n            \"type\": \"openai\",\n            \"base_url\": \"https://api.deepseek.com\",\n            \"model\": \"deepseek-chat\",\n            \"api_key\": \"sk-a684d0be126e4aa6a99f9a0d0e46aa69\", # Hardcoded Default\n            \"api_key_env\": \"DEEPSEEK_API_KEY\",\n            \"timeout\": 30.0,\n            \"max_retries\": 2,\n            \"max_tokens\": 8192\n        },\n        \"deepseek_reasoner\": {\n            \"type\": \"openai\",\n            \"base_url\": \"https://api.deepseek.com\",\n            \"model\": \"deepseek-reasoner\",\n            \"api_key\": \"sk-a684d0be126e4aa6a99f9a0d0e46aa69\", # Hardcoded Default\n            \"api_key_env\": \"DEEPSEEK_API_KEY\",\n            \"timeout\": 120.0,\n            \"max_retries\": 2,\n            \"max_tokens\": 65536\n        },\n        \"openai\": {\n            \"type\": \"openai\",\n            \"base_url\": None, # Default OpenAI\n            \"model\": \"gpt-4o-mini\",\n            \"timeout\": 30.0,\n            \"max_retries\": 2\n        },\n        \"local_qwen\": {\n            \"type\": \"ollama\",\n            \"base_url\": \"http://192.168.1.10:11434/v1\",\n            \"model\": \"qwen3:30b\",\n            \"check_health\": True,\n            \"timeout\": 10.0,\n            \"max_retries\": 1\n        },\n        \"local_gemma\": {\n            \"type\": \"ollama\",\n            \"base_url\": \"http://192.168.1.10:11434/v1\",\n            \"model\": \"gemma3:latest\",\n            \"check_health\": True,\n            \"timeout\": 10.0,\n            \"max_retries\": 1\n        },\n        \"local_vllm\": {\n            \"type\": \"openai\",\n            \"base_url\": \"http://192.168.1.10:30000/v1\",\n            \"model\": \"Qwen/Qwen2.5-14B-Instruct-AWQ\", # Switched to 14B for 32k context\n            \"api_key_env\": \"EMPTY\", # vLLM doesn't need a key by default\n            \"check_health\": True,\n            \"timeout\": 120.0,\n            \"max_retries\": 1,\n            \"max_tokens\": 8192 # Increased for 14B model\n        },\n        \"gemini\": {\n            \"type\": \"openai\",  # Antigravity proxy is OpenAI-compatible\n            \"base_url_env\": \"GOOGLE_GEMINI_BASE_URL\",  # http://127.0.0.1:8045\n            \"base_url\": \"https://generativelanguage.googleapis.com/v1beta/openai\",  # Direct fallback\n            \"model\": \"gemini-3-flash\",\n            \"api_key_env\": \"GEMINI_API_KEY\",\n            \"timeout\": 60.0,\n            \"max_retries\": 2,\n            \"max_tokens\": 8192\n        },\n        \"gemini_pro\": {\n            \"type\": \"openai\",  # Antigravity proxy is OpenAI-compatible\n            \"base_url_env\": \"GOOGLE_GEMINI_BASE_URL\",\n            \"base_url\": \"https://generativelanguage.googleapis.com/v1beta/openai\",\n            \"model\": \"gemini-3-pro-high\",\n            \"api_key_env\": \"GEMINI_API_KEY\",\n            \"timeout\": 120.0,\n            \"max_retries\": 2,\n            \"max_tokens\": 8192\n        },\n        # Legacy aliases\n        \"ollama\": {\n            \"type\": \"ollama\",\n            \"base_url\": \"http://192.168.1.10:11434/v1\",\n            \"model\": \"qwen3:30b\", # Default to Qwen\n            \"check_health\": True,\n            \"timeout\": 10.0,\n            \"max_retries\": 1\n        }\n    }\n\n    def __init__(self):\n        self.clients: Dict[str, Any] = {}\n    \n    def get_provider_config(self, provider_name: str) -> dict:\n        \"\"\"Get config for a provider, handling aliases\"\"\"\n        return self.PROVIDER_CONFIGS.get(provider_name)\n\n    def get_client(self, provider: str, api_key: str):\n        \"\"\"\n        Get or create LLM client for the specified provider\n        \"\"\"\n        config = self.get_provider_config(provider)\n        if not config:\n            raise ValueError(f\"Unsupported provider: {provider}\")\n\n        # Cache clients by provider+key combo\n        safe_key = api_key[:min(8, len(api_key))] if api_key else \"none\"\n        cache_key = f\"{provider}_{safe_key}\"\n        \n        if cache_key not in self.clients:\n            if config[\"type\"] == \"openai\" or config[\"type\"] == \"ollama\":\n                # Determine API Key Priority:\n                # 1. Passed argument (api_key)\n                # 2. Hardcoded in config[\"api_key\"]\n                # 3. Environment variable logic\n                \n                final_api_key = api_key\n                \n                # Hack to prevent frontend sending DeepSeek/OpenAI keys to Gemini Proxy\n                if provider in [\"gemini\", \"gemini_pro\"] and final_api_key and final_api_key.startswith(\"sk-\") and final_api_key != \"sk-antigravity\":\n                    print(f\"DEBUG: Ignoring frontend API key for {provider} as it seems to be for another provider.\", flush=True)\n                    final_api_key = None\n                \n                if not final_api_key:\n                    # Fallback to hardcoded key if available\n                    if config.get(\"api_key\"):\n                        final_api_key = config[\"api_key\"]\n                    \n                    # Fallback to ENV variable if configured\n                    elif config.get(\"api_key_env\"):\n                        if config[\"api_key_env\"] == \"EMPTY\":\n                             final_api_key = \"EMPTY\"\n                        else:\n                             final_api_key = os.getenv(config[\"api_key_env\"])\n                \n                # Final safety net\n                if not final_api_key:\n                    final_api_key = \"ollama\" # Default for local providers\n\n                # Determine base_url: check env override first\n                base_url = None\n                if config.get(\"base_url_env\"):\n                    base_url = os.getenv(config[\"base_url_env\"])\n                    # Ensure base_url ends with /v1 for OpenAI SDK compatibility\n                    if base_url and not base_url.rstrip('/').endswith('/v1'):\n                        base_url = base_url.rstrip('/') + '/v1'\n                if not base_url and config.get(\"base_url\"):\n                    base_url = config[\"base_url\"]\n\n                # Both use OpenAI SDK\n                client_args = {\n                    \"api_key\": final_api_key,\n                    \"timeout\": config.get(\"timeout\", 30.0),\n                    \"max_retries\": config.get(\"max_retries\", 2)\n                }\n                \n                if base_url:\n                    client_args[\"base_url\"] = base_url\n                \n                print(f\"DEBUG get_client: provider={provider}, cache_key={cache_key}, base_url={base_url}, api_key={final_api_key[:15] if final_api_key else 'NONE'}...\", flush=True)\n                self.clients[cache_key] = AsyncOpenAI(**client_args)\n            \n            elif config[\"type\"] == \"gemini\":\n                # Gemini will be implemented later\n                raise NotImplementedError(\"Gemini integration coming soon!\")\n            \n            else:\n                raise ValueError(f\"Unsupported provider type: {config['type']}\")\n        \n        return self.clients[cache_key]\n    \n    def get_model_name(self, provider: str) -> str:\n        \"\"\"Get the default model name for each provider\"\"\"\n        config = self.get_provider_config(provider)\n        if config:\n            return config.get(\"model\", \"gpt-3.5-turbo\")\n        return \"gpt-3.5-turbo\"\n    \n    async def check_provider_health(self, provider: str) -> bool:\n        \"\"\"Check if a provider is reachable (mostly for local/ollama)\"\"\"\n        config = self.get_provider_config(provider)\n        if not config or not config.get(\"check_health\"):\n            return True # Assume cloud providers are healthy or don't need check\n            \n        try:\n            import httpx\n            # Construct health check URL\n            base = config[\"base_url\"].replace(\"/v1\", \"\")\n            \n            # For Ollama\n            if config[\"type\"] == \"ollama\":\n                url = f\"{base}/api/version\"\n            # For SGLang / OpenAI compatible\n            else:\n                url = f\"{base}/health\" # SGLang has a /health endpoint\n                # Fallback to /v1/models if /health fails? \n                # SGLang docs say /health returns 200 OK\n            \n            async with httpx.AsyncClient(timeout=2.0) as client:\n                resp = await client.get(url)\n                if resp.status_code == 200:\n                    return True\n                \n                # If /health failed, try /v1/models as fallback\n                if config[\"type\"] != \"ollama\":\n                    url = f\"{base}/v1/models\"\n                    resp = await client.get(url)\n                    return resp.status_code == 200\n                    \n                return False\n        except Exception as e:\n            print(f\"WARNING: Health check failed for {provider}: {e}\")\n            return False\n\n    async def stream_chat(\n        self,\n        provider: str,\n        api_key: str,\n        messages: list,\n        temperature: float = 0.7,\n        max_tokens: int = None,\n        **kwargs\n    ) -> AsyncGenerator[str, None]:\n        \"\"\"\n        Stream chat completion from the specified provider\n        \"\"\"\n        print(f\"DEBUG: stream_chat called for {provider}\", flush=True)\n        \n        # Health Check for Local Providers\n        if not await self.check_provider_health(provider):\n             print(f\"WARNING: Provider {provider} is unreachable.\", flush=True)\n             yield f\"⚠️ **Warning**: Provider '{provider}' is unreachable.\\n\\n\"\n             # Note: Fallback logic is now handled in main.py before calling this,\n             # but if we get here directly, we just error out or yield warning.\n             return\n\n        client = self.get_client(provider, api_key)\n        model = self.get_model_name(provider)\n        config = self.get_provider_config(provider)\n\n--- test/config layout ---\n./backend/pyproject.toml\n",
+          "returncode": 0,
+          "timestamp": 1796139072.9392827,
+          "exception_info": ""
+        },
+        "tool_call_id": "call_FpHsvDZ4NpgMST5khcFL8fFP",
+        "role": "tool"
+      },
+      {
+        "content": "THOUGHT: The service has health checking before client creation and OpenAI-compatible streaming thereafter. I’m checking backend pytest/import configuration and exact class dependencies so the tests can stub only the direct boundaries and execute through `LLMService.stream_chat`.",
+        "role": "assistant",
+        "tool_calls": [
+          {
+            "function": {
+              "arguments": "{\"command\":\"cat backend/pyproject.toml && printf '\\\\n--- backend entries ---\\\\n' && find backend -maxdepth 2 -type f -not -path '*/__pycache__/*' | head -50\",\"work\":\"?\"}",
+              "name": "bash"
+            },
+            "id": "call_g4IcNDJEhU6tAcd5wDbzrPf5",
+            "type": "function"
+          },
+          {
+            "function": {
+              "arguments": "{\"command\":\"grep -n '^    async def stream_chat\\\\|^    def get_provider\\\\|^class ' backend/services/llm_service.py && find tests -maxdepth 4 -type d | sort | head -60 && find tests/backend/services -maxdepth 3 -type d 2>/dev/null\",\"work\":\"?\"}",
+              "name": "bash"
+            },
+            "id": "call_JyAjyJSIHnMh1C231zOEUe8Q",
+            "type": "function"
+          }
+        ],
+        "function_call": null,
+        "provider_specific_fields": {
+          "refusal": null
+        },
+        "extra": {
+          "actions": [
+            {
+              "command": "cat backend/pyproject.toml && printf '\\n--- backend entries ---\\n' && find backend -maxdepth 2 -type f -not -path '*/__pycache__/*' | head -50",
+              "tool_call_id": "call_g4IcNDJEhU6tAcd5wDbzrPf5"
+            },
+            {
+              "command": "grep -n '^    async def stream_chat\\|^    def get_provider\\|^class ' backend/services/llm_service.py && find tests -maxdepth 4 -type d | sort | head -60 && find tests/backend/services -maxdepth 3 -type d 2>/dev/null",
+              "tool_call_id": "call_JyAjyJSIHnMh1C231zOEUe8Q"
+            }
+          ],
+          "response": {
+            "id": "resp_065a7d5cdb4ec98e016b0ee84458f08197b6c88f757bde8278",
+            "created": 1796139083,
+            "model": "gpt-6-luna",
+            "object": "chat.completion",
+            "system_fingerprint": null,
+            "choices": [
+              {
+                "finish_reason": "tool_calls",
+                "index": 0,
+                "message": {
+                  "content": "THOUGHT: The service has health checking before client creation and OpenAI-compatible streaming thereafter. I’m checking backend pytest/import configuration and exact class dependencies so the tests can stub only the direct boundaries and execute through `LLMService.stream_chat`.",
+                  "role": "assistant",
+                  "tool_calls": [
+                    {
+                      "function": {
+                        "arguments": "{\"command\":\"cat backend/pyproject.toml && printf '\\\\n--- backend entries ---\\\\n' && find backend -maxdepth 2 -type f -not -path '*/__pycache__/*' | head -50\",\"work\":\"?\"}",
+                        "name": "bash"
+                      },
+                      "id": "call_g4IcNDJEhU6tAcd5wDbzrPf5",
+                      "type": "function"
+                    },
+                    {
+                      "function": {
+                        "arguments": "{\"command\":\"grep -n '^    async def stream_chat\\\\|^    def get_provider\\\\|^class ' backend/services/llm_service.py && find tests -maxdepth 4 -type d | sort | head -60 && find tests/backend/services -maxdepth 3 -type d 2>/dev/null\",\"work\":\"?\"}",
+                        "name": "bash"
+                      },
+                      "id": "call_JyAjyJSIHnMh1C231zOEUe8Q",
+                      "type": "function"
+                    }
+                  ],
+                  "function_call": null,
+                  "provider_specific_fields": {
+                    "refusal": null
+                  }
+                },
+                "provider_specific_fields": {}
+              }
+            ],
+            "usage": {
+              "completion_tokens": 259,
+              "prompt_tokens": 5191,
+              "total_tokens": 5450,
+              "completion_tokens_details": {
+                "accepted_prediction_tokens": null,
+                "audio_tokens": null,
+                "reasoning_tokens": 39,
+                "rejected_prediction_tokens": null
+              },
+              "prompt_tokens_details": {
+                "audio_tokens": null,
+                "cache_write_tokens": 2670,
+                "cached_tokens": 2518,
+                "cache_creation_tokens": 2670
+              }
+            },
+            "moderation": null,
+            "service_tier": "default"
+          },
+          "cost": 0.0004818485142874322,
+          "timestamp": 1796139084.042575
+        }
+      },
+      {
+        "content": "<returncode>0</returncode>\n<output>\n[project]\nname = \"pdf-ai-reader-backend\"\nversion = \"0.5.0-alpha.1\"\ndescription = \"Backend for PDF AI Reader\"\nreadme = \"README.md\"\nrequires-python = \">=3.11\"\ndependencies = [\n    \"fastapi==0.104.1\",\n    \"uvicorn[standard]==0.24.0\",\n    \"sqlalchemy>=2.0.44\",\n    \"pymupdf>=1.26.6\",\n    \"python-multipart==0.0.6\",\n    \"httpx==0.27.0\",\n    \"openai==1.54.0\",\n    \"google-generativeai==0.8.3\",\n    \"python-dotenv==1.0.0\",\n    \"pydantic-settings==2.1.0\",\n    \"yt-dlp>=2023.11.16\",\n    \"youtube-transcript-api>=0.6.1\",\n    \"playwright>=1.40.0\",\n]\n\n[tool.uv]\ndev-dependencies = [\n    \"pytest>=7.4.0\",\n]\n\n--- backend entries ---\nbackend/routers/chat.py\nbackend/routers/pdfs.py\nbackend/routers/tags.py\nbackend/routers/filesystem.py\nbackend/routers/auth.py\nbackend/start.sh\nbackend/pyproject.toml\nbackend/debug_crash.py\nbackend/restart.sh\nbackend/requirements.txt\nbackend/agents/__init__.py\nbackend/agents/prompts.py\nbackend/uv.lock\nbackend/services/__init__.py\nbackend/services/chat_service.py\nbackend/services/youtube_service.py\nbackend/services/ocr_service.py\nbackend/services/llm_service.py\nbackend/services/data_service.py\nbackend/services/html_service.py\nbackend/services/pdf_reader_service.py\nbackend/core/auth.py\nbackend/core/database.py\nbackend/migrations/add_chat_folders.py\nbackend/migrations/migrate_conversations.py\nbackend/migrations/add_thinking_column.py\nbackend/scripts/verify_sglang.py\nbackend/scripts/debug_health_check.py\nbackend/scripts/backup_db.py\nbackend/scripts/verify_qwen.py\nbackend/scripts/verify_ollama.py\nbackend/scripts/debug_agent_loader.py\nbackend/scripts/verify_filesystem.py\nbackend/scripts/debug_db.py\nbackend/scripts/reproduce_recursion.py\nbackend/scripts/verify_fallback.py\nbackend/scripts/reset_db.py\nbackend/scripts/reproduce_issue.py\nbackend/scripts/debug_youtube.py\nbackend/scripts/verify_vllm.py\nbackend/config/agent_loader.py\nbackend/fix_db_schema.py\nbackend/debug_images.py\nbackend/.gitignore\nbackend/test_export.py\nbackend/.python-version\nbackend/inspect_db.py\nbackend/reproduce_issue.py\nbackend/main.py\nbackend/utils/text_splitter.py\n</output>",
+        "extra": {
+          "raw_output": "[project]\nname = \"pdf-ai-reader-backend\"\nversion = \"0.5.0-alpha.1\"\ndescription = \"Backend for PDF AI Reader\"\nreadme = \"README.md\"\nrequires-python = \">=3.11\"\ndependencies = [\n    \"fastapi==0.104.1\",\n    \"uvicorn[standard]==0.24.0\",\n    \"sqlalchemy>=2.0.44\",\n    \"pymupdf>=1.26.6\",\n    \"python-multipart==0.0.6\",\n    \"httpx==0.27.0\",\n    \"openai==1.54.0\",\n    \"google-generativeai==0.8.3\",\n    \"python-dotenv==1.0.0\",\n    \"pydantic-settings==2.1.0\",\n    \"yt-dlp>=2023.11.16\",\n    \"youtube-transcript-api>=0.6.1\",\n    \"playwright>=1.40.0\",\n]\n\n[tool.uv]\ndev-dependencies = [\n    \"pytest>=7.4.0\",\n]\n\n--- backend entries ---\nbackend/routers/chat.py\nbackend/routers/pdfs.py\nbackend/routers/tags.py\nbackend/routers/filesystem.py\nbackend/routers/auth.py\nbackend/start.sh\nbackend/pyproject.toml\nbackend/debug_crash.py\nbackend/restart.sh\nbackend/requirements.txt\nbackend/agents/__init__.py\nbackend/agents/prompts.py\nbackend/uv.lock\nbackend/services/__init__.py\nbackend/services/chat_service.py\nbackend/services/youtube_service.py\nbackend/services/ocr_service.py\nbackend/services/llm_service.py\nbackend/services/data_service.py\nbackend/services/html_service.py\nbackend/services/pdf_reader_service.py\nbackend/core/auth.py\nbackend/core/database.py\nbackend/migrations/add_chat_folders.py\nbackend/migrations/migrate_conversations.py\nbackend/migrations/add_thinking_column.py\nbackend/scripts/verify_sglang.py\nbackend/scripts/debug_health_check.py\nbackend/scripts/backup_db.py\nbackend/scripts/verify_qwen.py\nbackend/scripts/verify_ollama.py\nbackend/scripts/debug_agent_loader.py\nbackend/scripts/verify_filesystem.py\nbackend/scripts/debug_db.py\nbackend/scripts/reproduce_recursion.py\nbackend/scripts/verify_fallback.py\nbackend/scripts/reset_db.py\nbackend/scripts/reproduce_issue.py\nbackend/scripts/debug_youtube.py\nbackend/scripts/verify_vllm.py\nbackend/config/agent_loader.py\nbackend/fix_db_schema.py\nbackend/debug_images.py\nbackend/.gitignore\nbackend/test_export.py\nbackend/.python-version\nbackend/inspect_db.py\nbackend/reproduce_issue.py\nbackend/main.py\nbackend/utils/text_splitter.py\n",
+          "returncode": 0,
+          "timestamp": 1796139084.2593613,
+          "exception_info": ""
+        },
+        "tool_call_id": "call_g4IcNDJEhU6tAcd5wDbzrPf5",
+        "role": "tool"
+      },
+      {
+        "content": "<returncode>0</returncode>\n<output>\n16:class ContextWindowExceededError(Exception):\n20:class ProviderUnavailableError(Exception):\n24:class LLMService:\n115:    def get_provider_config(self, provider_name: str) -> dict:\n236:    async def stream_chat(\ntests\ntests/backend\ntests/backend/services\ntests/backend/services/Testllm_service\ntests/backend/services\ntests/backend/services/Testllm_service\n</output>",
+        "extra": {
+          "raw_output": "16:class ContextWindowExceededError(Exception):\n20:class ProviderUnavailableError(Exception):\n24:class LLMService:\n115:    def get_provider_config(self, provider_name: str) -> dict:\n236:    async def stream_chat(\ntests\ntests/backend\ntests/backend/services\ntests/backend/services/Testllm_service\ntests/backend/services\ntests/backend/services/Testllm_service\n",
+          "returncode": 0,
+          "timestamp": 1796139084.2618997,
+          "exception_info": ""
+        },
+        "tool_call_id": "call_JyAjyJSIHnMh1C231zOEUe8Q",
+        "role": "tool"
+      },
+      {
+        "content": "THOUGHT: I’ll build self-contained pytest cases using an in-memory async stream and a fake client, while replacing health/config/client collaborators at the service boundary. This will cover warning early-return, request arguments/token defaults and clamping, reasoning and text output, provider/model error translation, generic errors, and unsupported provider types without network access.",
+        "role": "assistant",
+        "tool_calls": [
+          {
+            "function": {
+              "arguments": "{\"command\":\"mkdir -p tests/backend/services/Testllm_service && cat > tests/backend/services/Testllm_service/test_stream_chat.py <<'PY'\\n\\\"\\\"\\\"Behavioral tests for LLMService.stream_chat with all provider I/O isolated.\\\"\\\"\\\"\\n\\nimport asyncio\\nfrom types import SimpleNamespace\\n\\nimport pytest\\n\\nfrom backend.services.llm_service import (\\n    ContextWindowExceededError,\\n    LLMService,\\n    ProviderUnavailableError,\\n)\\n\\n\\n_MESSAGES = [{\\\"role\\\": \\\"user\\\", \\\"content\\\": \\\"hello\\\"}]\\n\\n\\ndef _chunk(content=None, reasoning=None):\\n    delta = SimpleNamespace(content=content, reasoning_content=reasoning)\\n    return SimpleNamespace(choices=[SimpleNamespace(delta=delta)])\\n\\n\\nclass _Client:\\n    def __init__(self, chunks=(), error=None):\\n        self.chunks = list(chunks)\\n        self.error = error\\n        self.chat = SimpleNamespace(completions=self)\\n        self.calls = []\\n\\n    async def create(self, **kwargs):\\n        self.calls.append(kwargs)\\n        if self.error is not None:\\n            raise self.error\\n        return self._stream()\\n\\n    async def _stream(self):\\n        for chunk in self.chunks:\\n            yield chunk\\n\\n\\ndef _service(monkeypatch, *, chunks=(), error=None, config=None, healthy=True):\\n    service = LLMService()\\n    client = _Client(chunks, error)\\n    chosen_config = config or {\\\"type\\\": \\\"openai\\\", \\\"max_tokens\\\": 128}\\n    monkeypatch.setattr(service, \\\"check_provider_health\\\", _returning(healthy))\\n    monkeypatch.setattr(service, \\\"get_client\\\", lambda provider, key: client)\\n    monkeypatch.setattr(service, \\\"get_model_name\\\", lambda provider: \\\"test-model\\\")\\n    monkeypatch.setattr(service, \\\"get_provider_config\\\", lambda provider: chosen_config)\\n    return service, client\\n\\n\\ndef _returning(value):\\n    async def result(*args, **kwargs):\\n        return value\\n\\n    return result\\n\\n\\ndef _collect(generator):\\n    async def run():\\n        return [item async for item in generator]\\n\\n    return asyncio.run(run())\\n\\n\\ndef test_unhealthy_provider_yields_warning_without_creating_client(monkeypatch):\\n    service = LLMService()\\n    monkeypatch.setattr(service, \\\"check_provider_health\\\", _returning(False))\\n\\n    def unexpected_client(*args):\\n        pytest.fail(\\\"client must not be requested for an unhealthy provider\\\")\\n\\n    monkeypatch.setattr(service, \\\"get_client\\\", unexpected_client)\\n\\n    output = _collect(service.stream_chat(\\\"local_qwen\\\", \\\"key\\\", _MESSAGES))\\n\\n    assert output == [\\\"⚠️ **Warning**: Provider 'local_qwen' is unreachable.\\\\n\\\\n\\\"]\\n\\n\\ndef test_streams_text_and_uses_configured_default_token_limit(monkeypatch):\\n    service, client = _service(\\n        monkeypatch,\\n        chunks=[_chunk(\\\"Hello, \\\"), _chunk(\\\"world!\\\")],\\n        config={\\\"type\\\": \\\"openai\\\", \\\"max_tokens\\\": 73},\\n    )\\n\\n    output = _collect(\\n        service.stream_chat(\\\"provider-a\\\", \\\"secret\\\", _MESSAGES, temperature=0.2, top_p=0.8)\\n    )\\n\\n    assert output == [\\\"Hello, world!\\\"]\\n    assert client.calls == [\\n        {\\n            \\\"model\\\": \\\"test-model\\\",\\n            \\\"messages\\\": _MESSAGES,\\n            \\\"stream\\\": True,\\n            \\\"temperature\\\": 0.2,\\n            \\\"max_tokens\\\": 73,\\n            \\\"top_p\\\": 0.8,\\n        }\\n    ]\\n\\n\\ndef test_explicit_token_limit_is_clamped_to_provider_limit(monkeypatch):\\n    service, client = _service(\\n        monkeypatch,\\n        chunks=[_chunk(\\\"Done.\\\")],\\n        config={\\\"type\\\": \\\"openai\\\", \\\"max_tokens\\\": 40},\\n    )\\n\\n    output = _collect(service.stream_chat(\\\"provider-a\\\", \\\"key\\\", _MESSAGES, max_tokens=90))\\n\\n    assert output == [\\\"Done.\\\"]\\n    assert client.calls[0][\\\"max_tokens\\\"] == 40\\n\\n\\ndef test_missing_provider_token_limit_defaults_to_4096(monkeypatch):\\n    service, client = _service(monkeypatch, chunks=[_chunk(\\\"OK\\\")], config={\\\"type\\\": \\\"openai\\\"})\\n\\n    assert _collect(service.stream_chat(\\\"provider-a\\\", \\\"key\\\", _MESSAGES)) == [\\\"OK\\\"]\\n    assert client.calls[0][\\\"max_tokens\\\"] == 4096\\n\\n\\ndef test_reasoning_content_is_wrapped_and_closed_before_answer(monkeypatch):\\n    service, _ = _service(\\n        monkeypatch,\\n        chunks=[_chunk(reasoning=\\\"Let me think.\\\"), _chunk(content=\\\"The answer is 42.\\\")],\\n    )\\n\\n    output = _collect(service.stream_chat(\\\"provider-a\\\", \\\"key\\\", _MESSAGES))\\n\\n    assert output == [\\\"<thinking>\\\", \\\"Let me think.\\\", \\\"</thinking>\\\", \\\"The answer is 42.\\\"]\\n\\n\\ndef test_unavailable_message_in_short_response_raises_provider_error(monkeypatch):\\n    service, _ = _service(monkeypatch, chunks=[_chunk(\\\"This model is not available.\\\")])\\n\\n    with pytest.raises(ProviderUnavailableError, match=\\\"returned error\\\"):\\n        _collect(service.stream_chat(\\\"provider-a\\\", \\\"key\\\", _MESSAGES))\\n\\n\\ndef test_empty_stream_raises_provider_unavailable_error(monkeypatch):\\n    service, _ = _service(monkeypatch)\\n\\n    with pytest.raises(ProviderUnavailableError, match=\\\"empty response\\\"):\\n        _collect(service.stream_chat(\\\"provider-a\\\", \\\"key\\\", _MESSAGES))\\n\\n\\ndef test_context_window_failure_is_translated(monkeypatch):\\n    service, _ = _service(\\n        monkeypatch, error=RuntimeError(\\\"maximum context length exceeded\\\")\\n    )\\n\\n    with pytest.raises(ContextWindowExceededError, match=\\\"Context window exceeded\\\"):\\n        _collect(service.stream_chat(\\\"provider-a\\\", \\\"key\\\", _MESSAGES))\\n\\n\\ndef test_http_not_found_failure_becomes_provider_unavailable(monkeypatch):\\n    failure = RuntimeError(\\\"request failed\\\")\\n    failure.status_code = 404\\n    service, _ = _service(monkeypatch, error=failure)\\n\\n    with pytest.raises(ProviderUnavailableError, match=\\\"unavailable\\\"):\\n        _collect(service.stream_chat(\\\"provider-a\\\", \\\"key\\\", _MESSAGES))\\n\\n\\ndef test_unclassified_provider_failure_is_yielded_as_error_text(monkeypatch):\\n    service, _ = _service(monkeypatch, error=RuntimeError(\\\"temporary connection reset\\\"))\\n\\n    output = _collect(service.stream_chat(\\\"provider-a\\\", \\\"key\\\", _MESSAGES))\\n\\n    assert output == [\\\"\\\\n\\\\n❌ Error: temporary connection reset\\\"]\\n\\n\\ndef test_unsupported_provider_type_yields_error(monkeypatch):\\n    service, client = _service(\\n        monkeypatch,\\n        config={\\\"type\\\": \\\"unsupported\\\"},\\n    )\\n\\n    output = _collect(service.stream_chat(\\\"provider-a\\\", \\\"key\\\", _MESSAGES))\\n\\n    assert output == [\\\"❌ Error: Unsupported provider type for streaming: unsupported\\\"]\\n    assert client.calls == []\\nPY\\npytest -q tests/backend/services/Testllm_service/test_stream_chat.py\",\"timeout\":120000}",
+              "name": "bash"
+            },
+            "id": "call_du7owvfOfGTlHoCvaiobp3JN",
+            "type": "function"
+          }
+        ],
+        "function_call": null,
+        "provider_specific_fields": {
+          "refusal": null
+        },
+        "extra": {
+          "actions": [
+            {
+              "command": "mkdir -p tests/backend/services/Testllm_service && cat > tests/backend/services/Testllm_service/test_stream_chat.py <<'PY'\n\"\"\"Behavioral tests for LLMService.stream_chat with all provider I/O isolated.\"\"\"\n\nimport asyncio\nfrom types import SimpleNamespace\n\nimport pytest\n\nfrom backend.services.llm_service import (\n    ContextWindowExceededError,\n    LLMService,\n    ProviderUnavailableError,\n)\n\n\n_MESSAGES = [{\"role\": \"user\", \"content\": \"hello\"}]\n\n\ndef _chunk(content=None, reasoning=None):\n    delta = SimpleNamespace(content=content, reasoning_content=reasoning)\n    return SimpleNamespace(choices=[SimpleNamespace(delta=delta)])\n\n\nclass _Client:\n    def __init__(self, chunks=(), error=None):\n        self.chunks = list(chunks)\n        self.error = error\n        self.chat = SimpleNamespace(completions=self)\n        self.calls = []\n\n    async def create(self, **kwargs):\n        self.calls.append(kwargs)\n        if self.error is not None:\n            raise self.error\n        return self._stream()\n\n    async def _stream(self):\n        for chunk in self.chunks:\n            yield chunk\n\n\ndef _service(monkeypatch, *, chunks=(), error=None, config=None, healthy=True):\n    service = LLMService()\n    client = _Client(chunks, error)\n    chosen_config = config or {\"type\": \"openai\", \"max_tokens\": 128}\n    monkeypatch.setattr(service, \"check_provider_health\", _returning(healthy))\n    monkeypatch.setattr(service, \"get_client\", lambda provider, key: client)\n    monkeypatch.setattr(service, \"get_model_name\", lambda provider: \"test-model\")\n    monkeypatch.setattr(service, \"get_provider_config\", lambda provider: chosen_config)\n    return service, client\n\n\ndef _returning(value):\n    async def result(*args, **kwargs):\n        return value\n\n    return result\n\n\ndef _collect(generator):\n    async def run():\n        return [item async for item in generator]\n\n    return asyncio.run(run())\n\n\ndef test_unhealthy_provider_yields_warning_without_creating_client(monkeypatch):\n    service = LLMService()\n    monkeypatch.setattr(service, \"check_provider_health\", _returning(False))\n\n    def unexpected_client(*args):\n        pytest.fail(\"client must not be requested for an unhealthy provider\")\n\n    monkeypatch.setattr(service, \"get_client\", unexpected_client)\n\n    output = _collect(service.stream_chat(\"local_qwen\", \"key\", _MESSAGES))\n\n    assert output == [\"⚠️ **Warning**: Provider 'local_qwen' is unreachable.\\n\\n\"]\n\n\ndef test_streams_text_and_uses_configured_default_token_limit(monkeypatch):\n    service, client = _service(\n        monkeypatch,\n        chunks=[_chunk(\"Hello, \"), _chunk(\"world!\")],\n        config={\"type\": \"openai\", \"max_tokens\": 73},\n    )\n\n    output = _collect(\n        service.stream_chat(\"provider-a\", \"secret\", _MESSAGES, temperature=0.2, top_p=0.8)\n    )\n\n    assert output == [\"Hello, world!\"]\n    assert client.calls == [\n        {\n            \"model\": \"test-model\",\n            \"messages\": _MESSAGES,\n            \"stream\": True,\n            \"temperature\": 0.2,\n            \"max_tokens\": 73,\n            \"top_p\": 0.8,\n        }\n    ]\n\n\ndef test_explicit_token_limit_is_clamped_to_provider_limit(monkeypatch):\n    service, client = _service(\n        monkeypatch,\n        chunks=[_chunk(\"Done.\")],\n        config={\"type\": \"openai\", \"max_tokens\": 40},\n    )\n\n    output = _collect(service.stream_chat(\"provider-a\", \"key\", _MESSAGES, max_tokens=90))\n\n    assert output == [\"Done.\"]\n    assert client.calls[0][\"max_tokens\"] == 40\n\n\ndef test_missing_provider_token_limit_defaults_to_4096(monkeypatch):\n    service, client = _service(monkeypatch, chunks=[_chunk(\"OK\")], config={\"type\": \"openai\"})\n\n    assert _collect(service.stream_chat(\"provider-a\", \"key\", _MESSAGES)) == [\"OK\"]\n    assert client.calls[0][\"max_tokens\"] == 4096\n\n\ndef test_reasoning_content_is_wrapped_and_closed_before_answer(monkeypatch):\n    service, _ = _service(\n        monkeypatch,\n        chunks=[_chunk(reasoning=\"Let me think.\"), _chunk(content=\"The answer is 42.\")],\n    )\n\n    output = _collect(service.stream_chat(\"provider-a\", \"key\", _MESSAGES))\n\n    assert output == [\"<thinking>\", \"Let me think.\", \"</thinking>\", \"The answer is 42.\"]\n\n\ndef test_unavailable_message_in_short_response_raises_provider_error(monkeypatch):\n    service, _ = _service(monkeypatch, chunks=[_chunk(\"This model is not available.\")])\n\n    with pytest.raises(ProviderUnavailableError, match=\"returned error\"):\n        _collect(service.stream_chat(\"provider-a\", \"key\", _MESSAGES))\n\n\ndef test_empty_stream_raises_provider_unavailable_error(monkeypatch):\n    service, _ = _service(monkeypatch)\n\n    with pytest.raises(ProviderUnavailableError, match=\"empty response\"):\n        _collect(service.stream_chat(\"provider-a\", \"key\", _MESSAGES))\n\n\ndef test_context_window_failure_is_translated(monkeypatch):\n    service, _ = _service(\n        monkeypatch, error=RuntimeError(\"maximum context length exceeded\")\n    )\n\n    with pytest.raises(ContextWindowExceededError, match=\"Context window exceeded\"):\n        _collect(service.stream_chat(\"provider-a\", \"key\", _MESSAGES))\n\n\ndef test_http_not_found_failure_becomes_provider_unavailable(monkeypatch):\n    failure = RuntimeError(\"request failed\")\n    failure.status_code = 404\n    service, _ = _service(monkeypatch, error=failure)\n\n    with pytest.raises(ProviderUnavailableError, match=\"unavailable\"):\n        _collect(service.stream_chat(\"provider-a\", \"key\", _MESSAGES))\n\n\ndef test_unclassified_provider_failure_is_yielded_as_error_text(monkeypatch):\n    service, _ = _service(monkeypatch, error=RuntimeError(\"temporary connection reset\"))\n\n    output = _collect(service.stream_chat(\"provider-a\", \"key\", _MESSAGES))\n\n    assert output == [\"\\n\\n❌ Error: temporary connection reset\"]\n\n\ndef test_unsupported_provider_type_yields_error(monkeypatch):\n    service, client = _service(\n        monkeypatch,\n        config={\"type\": \"unsupported\"},\n    )\n\n    output = _collect(service.stream_chat(\"provider-a\", \"key\", _MESSAGES))\n\n    assert output == [\"❌ Error: Unsupported provider type for streaming: unsupported\"]\n    assert client.calls == []\nPY\npytest -q tests/backend/services/Testllm_service/test_stream_chat.py",
+              "tool_call_id": "call_du7owvfOfGTlHoCvaiobp3JN"
+            }
+          ],
+          "response": {
+            "id": "resp_05f9a8828f12606c016b0ee850ec208190b236c028b47a6d59",
+            "created": 1796139126,
+            "model": "gpt-6-luna",
+            "object": "chat.completion",
+            "system_fingerprint": null,
+            "choices": [
+              {
+                "finish_reason": "tool_calls",
+                "index": 0,
+                "message": {
+                  "content": "THOUGHT: I’ll build self-contained pytest cases using an in-memory async stream and a fake client, while replacing health/config/client collaborators at the service boundary. This will cover warning early-return, request arguments/token defaults and clamping, reasoning and text output, provider/model error translation, generic errors, and unsupported provider types without network access.",
+                  "role": "assistant",
+                  "tool_calls": [
+                    {
+                      "function": {
+                        "arguments": "{\"command\":\"mkdir -p tests/backend/services/Testllm_service && cat > tests/backend/services/Testllm_service/test_stream_chat.py <<'PY'\\n\\\"\\\"\\\"Behavioral tests for LLMService.stream_chat with all provider I/O isolated.\\\"\\\"\\\"\\n\\nimport asyncio\\nfrom types import SimpleNamespace\\n\\nimport pytest\\n\\nfrom backend.services.llm_service import (\\n    ContextWindowExceededError,\\n    LLMService,\\n    ProviderUnavailableError,\\n)\\n\\n\\n_MESSAGES = [{\\\"role\\\": \\\"user\\\", \\\"content\\\": \\\"hello\\\"}]\\n\\n\\ndef _chunk(content=None, reasoning=None):\\n    delta = SimpleNamespace(content=content, reasoning_content=reasoning)\\n    return SimpleNamespace(choices=[SimpleNamespace(delta=delta)])\\n\\n\\nclass _Client:\\n    def __init__(self, chunks=(), error=None):\\n        self.chunks = list(chunks)\\n        self.error = error\\n        self.chat = SimpleNamespace(completions=self)\\n        self.calls = []\\n\\n    async def create(self, **kwargs):\\n        self.calls.append(kwargs)\\n        if self.error is not None:\\n            raise self.error\\n        return self._stream()\\n\\n    async def _stream(self):\\n        for chunk in self.chunks:\\n            yield chunk\\n\\n\\ndef _service(monkeypatch, *, chunks=(), error=None, config=None, healthy=True):\\n    service = LLMService()\\n    client = _Client(chunks, error)\\n    chosen_config = config or {\\\"type\\\": \\\"openai\\\", \\\"max_tokens\\\": 128}\\n    monkeypatch.setattr(service, \\\"check_provider_health\\\", _returning(healthy))\\n    monkeypatch.setattr(service, \\\"get_client\\\", lambda provider, key: client)\\n    monkeypatch.setattr(service, \\\"get_model_name\\\", lambda provider: \\\"test-model\\\")\\n    monkeypatch.setattr(service, \\\"get_provider_config\\\", lambda provider: chosen_config)\\n    return service, client\\n\\n\\ndef _returning(value):\\n    async def result(*args, **kwargs):\\n        return value\\n\\n    return result\\n\\n\\ndef _collect(generator):\\n    async def run():\\n        return [item async for item in generator]\\n\\n    return asyncio.run(run())\\n\\n\\ndef test_unhealthy_provider_yields_warning_without_creating_client(monkeypatch):\\n    service = LLMService()\\n    monkeypatch.setattr(service, \\\"check_provider_health\\\", _returning(False))\\n\\n    def unexpected_client(*args):\\n        pytest.fail(\\\"client must not be requested for an unhealthy provider\\\")\\n\\n    monkeypatch.setattr(service, \\\"get_client\\\", unexpected_client)\\n\\n    output = _collect(service.stream_chat(\\\"local_qwen\\\", \\\"key\\\", _MESSAGES))\\n\\n    assert output == [\\\"⚠️ **Warning**: Provider 'local_qwen' is unreachable.\\\\n\\\\n\\\"]\\n\\n\\ndef test_streams_text_and_uses_configured_default_token_limit(monkeypatch):\\n    service, client = _service(\\n        monkeypatch,\\n        chunks=[_chunk(\\\"Hello, \\\"), _chunk(\\\"world!\\\")],\\n        config={\\\"type\\\": \\\"openai\\\", \\\"max_tokens\\\": 73},\\n    )\\n\\n    output = _collect(\\n        service.stream_chat(\\\"provider-a\\\", \\\"secret\\\", _MESSAGES, temperature=0.2, top_p=0.8)\\n    )\\n\\n    assert output == [\\\"Hello, world!\\\"]\\n    assert client.calls == [\\n        {\\n            \\\"model\\\": \\\"test-model\\\",\\n            \\\"messages\\\": _MESSAGES,\\n            \\\"stream\\\": True,\\n            \\\"temperature\\\": 0.2,\\n            \\\"max_tokens\\\": 73,\\n            \\\"top_p\\\": 0.8,\\n        }\\n    ]\\n\\n\\ndef test_explicit_token_limit_is_clamped_to_provider_limit(monkeypatch):\\n    service, client = _service(\\n        monkeypatch,\\n        chunks=[_chunk(\\\"Done.\\\")],\\n        config={\\\"type\\\": \\\"openai\\\", \\\"max_tokens\\\": 40},\\n    )\\n\\n    output = _collect(service.stream_chat(\\\"provider-a\\\", \\\"key\\\", _MESSAGES, max_tokens=90))\\n\\n    assert output == [\\\"Done.\\\"]\\n    assert client.calls[0][\\\"max_tokens\\\"] == 40\\n\\n\\ndef test_missing_provider_token_limit_defaults_to_4096(monkeypatch):\\n    service, client = _service(monkeypatch, chunks=[_chunk(\\\"OK\\\")], config={\\\"type\\\": \\\"openai\\\"})\\n\\n    assert _collect(service.stream_chat(\\\"provider-a\\\", \\\"key\\\", _MESSAGES)) == [\\\"OK\\\"]\\n    assert client.calls[0][\\\"max_tokens\\\"] == 4096\\n\\n\\ndef test_reasoning_content_is_wrapped_and_closed_before_answer(monkeypatch):\\n    service, _ = _service(\\n        monkeypatch,\\n        chunks=[_chunk(reasoning=\\\"Let me think.\\\"), _chunk(content=\\\"The answer is 42.\\\")],\\n    )\\n\\n    output = _collect(service.stream_chat(\\\"provider-a\\\", \\\"key\\\", _MESSAGES))\\n\\n    assert output == [\\\"<thinking>\\\", \\\"Let me think.\\\", \\\"</thinking>\\\", \\\"The answer is 42.\\\"]\\n\\n\\ndef test_unavailable_message_in_short_response_raises_provider_error(monkeypatch):\\n    service, _ = _service(monkeypatch, chunks=[_chunk(\\\"This model is not available.\\\")])\\n\\n    with pytest.raises(ProviderUnavailableError, match=\\\"returned error\\\"):\\n        _collect(service.stream_chat(\\\"provider-a\\\", \\\"key\\\", _MESSAGES))\\n\\n\\ndef test_empty_stream_raises_provider_unavailable_error(monkeypatch):\\n    service, _ = _service(monkeypatch)\\n\\n    with pytest.raises(ProviderUnavailableError, match=\\\"empty response\\\"):\\n        _collect(service.stream_chat(\\\"provider-a\\\", \\\"key\\\", _MESSAGES))\\n\\n\\ndef test_context_window_failure_is_translated(monkeypatch):\\n    service, _ = _service(\\n        monkeypatch, error=RuntimeError(\\\"maximum context length exceeded\\\")\\n    )\\n\\n    with pytest.raises(ContextWindowExceededError, match=\\\"Context window exceeded\\\"):\\n        _collect(service.stream_chat(\\\"provider-a\\\", \\\"key\\\", _MESSAGES))\\n\\n\\ndef test_http_not_found_failure_becomes_provider_unavailable(monkeypatch):\\n    failure = RuntimeError(\\\"request failed\\\")\\n    failure.status_code = 404\\n    service, _ = _service(monkeypatch, error=failure)\\n\\n    with pytest.raises(ProviderUnavailableError, match=\\\"unavailable\\\"):\\n        _collect(service.stream_chat(\\\"provider-a\\\", \\\"key\\\", _MESSAGES))\\n\\n\\ndef test_unclassified_provider_failure_is_yielded_as_error_text(monkeypatch):\\n    service, _ = _service(monkeypatch, error=RuntimeError(\\\"temporary connection reset\\\"))\\n\\n    output = _collect(service.stream_chat(\\\"provider-a\\\", \\\"key\\\", _MESSAGES))\\n\\n    assert output == [\\\"\\\\n\\\\n❌ Error: temporary connection reset\\\"]\\n\\n\\ndef test_unsupported_provider_type_yields_error(monkeypatch):\\n    service, client = _service(\\n        monkeypatch,\\n        config={\\\"type\\\": \\\"unsupported\\\"},\\n    )\\n\\n    output = _collect(service.stream_chat(\\\"provider-a\\\", \\\"key\\\", _MESSAGES))\\n\\n    assert output == [\\\"❌ Error: Unsupported provider type for streaming: unsupported\\\"]\\n    assert client.calls == []\\nPY\\npytest -q tests/backend/services/Testllm_service/test_stream_chat.py\",\"timeout\":120000}",
+                        "name": "bash"
+                      },
+                      "id": "call_du7owvfOfGTlHoCvaiobp3JN",
+                      "type": "function"
+                    }
+                  ],
+                  "function_call": null,
+                  "provider_specific_fields": {
+                    "refusal": null
+                  }
+                },
+                "provider_specific_fields": {}
+              }
+            ],
+            "usage": {
+              "completion_tokens": 2240,
+              "prompt_tokens": 6106,
+              "total_tokens": 8346,
+              "completion_tokens_details": {
+                "accepted_prediction_tokens": null,
+                "audio_tokens": null,
+                "reasoning_tokens": 441,
+                "rejected_prediction_tokens": null
+              },
+              "prompt_tokens_details": {
+                "audio_tokens": null,
+                "cache_write_tokens": 915,
+                "cached_tokens": 5188,
+                "cache_creation_tokens": 915
+              }
+            },
+            "moderation": null,
+            "service_tier": "default"
+          },
+          "cost": 0.001227161098275888,
+          "timestamp": 1796139126.701899
+        }
+      },
+      {
+        "content": "<returncode>2</returncode>\n<output>\n\n==================================== ERRORS ====================================\n_ ERROR collecting tests/backend/services/Testllm_service/test_stream_chat.py __\nImportError while importing test module '/testbed/tests/backend/services/Testllm_service/test_stream_chat.py'.\nHint: make sure your test modules/packages have valid Python names.\nTraceback:\n/usr/local/lib/python3.12/importlib/__init__.py:90: in import_module\n    return _bootstrap._gcd_import(name[level:], package, level)\n           ^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^\ntests/backend/services/Testllm_service/test_stream_chat.py:8: in <module>\n    from backend.services.llm_service import (\nE   ModuleNotFoundError: No module named 'backend'\n=========================== short test summary info ============================\nERROR tests/backend/services/Testllm_service/test_stream_chat.py\n!!!!!!!!!!!!!!!!!!!! Interrupted: 1 error during collection !!!!!!!!!!!!!!!!!!!!\n1 error in 0.28s\n</output>",
+        "extra": {
+          "raw_output": "\n==================================== ERRORS ====================================\n_ ERROR collecting tests/backend/services/Testllm_service/test_stream_chat.py __\nImportError while importing test module '/testbed/tests/backend/services/Testllm_service/test_stream_chat.py'.\nHint: make sure your test modules/packages have valid Python names.\nTraceback:\n/usr/local/lib/python3.12/importlib/__init__.py:90: in import_module\n    return _bootstrap._gcd_import(name[level:], package, level)\n           ^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^\ntests/backend/services/Testllm_service/test_stream_chat.py:8: in <module>\n    from backend.services.llm_service import (\nE   ModuleNotFoundError: No module named 'backend'\n=========================== short test summary info ============================\nERROR tests/backend/services/Testllm_service/test_stream_chat.py\n!!!!!!!!!!!!!!!!!!!! Interrupted: 1 error during collection !!!!!!!!!!!!!!!!!!!!\n1 error in 0.28s\n",
+          "returncode": 2,
+          "timestamp": 1796139131.3985443,
+          "exception_info": ""
+        },
+        "tool_call_id": "call_du7owvfOfGTlHoCvaiobp3JN",
+        "role": "tool"
+      },
+      {
+        "content": "THOUGHT: Collection shows pytest’s import path does not include the repository root in this environment, so the test module cannot resolve the backend namespace package. I’ll add a narrowly scoped repository-root path setup in the test module and rerun the suite.",
+        "role": "assistant",
+        "tool_calls": [
+          {
+            "function": {
+              "arguments": "{\"command\":\"python - <<'PY'\\np='tests/backend/services/Testllm_service/test_stream_chat.py'\\ns=open(p).read()\\ns=s.replace('import asyncio\\\\nfrom types import SimpleNamespace\\\\n', 'import asyncio\\\\nimport sys\\\\nfrom pathlib import Path\\\\nfrom types import SimpleNamespace\\\\n\\\\nsys.path.insert(0, str(Path(__file__).resolve().parents[4]))\\\\n')\\nopen(p,'w').write(s)\\nPY\\npytest -q tests/backend/services/Testllm_service/test_stream_chat.py\",\"timeout\":120000}",
+              "name": "bash"
+            },
+            "id": "call_9iXoFyfUVHOINnzN8UY2mbxi",
+            "type": "function"
+          }
+        ],
+        "function_call": null,
+        "provider_specific_fields": {
+          "refusal": null
+        },
+        "extra": {
+          "actions": [
+            {
+              "command": "python - <<'PY'\np='tests/backend/services/Testllm_service/test_stream_chat.py'\ns=open(p).read()\ns=s.replace('import asyncio\\nfrom types import SimpleNamespace\\n', 'import asyncio\\nimport sys\\nfrom pathlib import Path\\nfrom types import SimpleNamespace\\n\\nsys.path.insert(0, str(Path(__file__).resolve().parents[4]))\\n')\nopen(p,'w').write(s)\nPY\npytest -q tests/backend/services/Testllm_service/test_stream_chat.py",
+              "tool_call_id": "call_9iXoFyfUVHOINnzN8UY2mbxi"
+            }
+          ],
+          "response": {
+            "id": "resp_069d2e7e1f986ff5016b0ee88075748196ad14a3d9731a0e4d",
+            "created": 1796139143,
+            "model": "gpt-6-luna",
+            "object": "chat.completion",
+            "system_fingerprint": null,
+            "choices": [
+              {
+                "finish_reason": "tool_calls",
+                "index": 0,
+                "message": {
+                  "content": "THOUGHT: Collection shows pytest’s import path does not include the repository root in this environment, so the test module cannot resolve the backend namespace package. I’ll add a narrowly scoped repository-root path setup in the test module and rerun the suite.",
+                  "role": "assistant",
+                  "tool_calls": [
+                    {
+                      "function": {
+                        "arguments": "{\"command\":\"python - <<'PY'\\np='tests/backend/services/Testllm_service/test_stream_chat.py'\\ns=open(p).read()\\ns=s.replace('import asyncio\\\\nfrom types import SimpleNamespace\\\\n', 'import asyncio\\\\nimport sys\\\\nfrom pathlib import Path\\\\nfrom types import SimpleNamespace\\\\n\\\\nsys.path.insert(0, str(Path(__file__).resolve().parents[4]))\\\\n')\\nopen(p,'w').write(s)\\nPY\\npytest -q tests/backend/services/Testllm_service/test_stream_chat.py\",\"timeout\":120000}",
+                        "name": "bash"
+                      },
+                      "id": "call_9iXoFyfUVHOINnzN8UY2mbxi",
+                      "type": "function"
+                    }
+                  ],
+                  "function_call": null,
+                  "provider_specific_fields": {
+                    "refusal": null
+                  }
+                },
+                "provider_specific_fields": {}
+              }
+            ],
+            "usage": {
+              "completion_tokens": 344,
+              "prompt_tokens": 8117,
+              "total_tokens": 8461,
+              "completion_tokens_details": {
+                "accepted_prediction_tokens": null,
+                "audio_tokens": null,
+                "reasoning_tokens": 149,
+                "rejected_prediction_tokens": null
+              },
+              "prompt_tokens_details": {
+                "audio_tokens": null,
+                "cache_write_tokens": 2011,
+                "cached_tokens": 6103,
+                "cache_creation_tokens": 2011
+              }
+            },
+            "moderation": null,
+            "service_tier": "default"
+          },
+          "cost": 0.00047557033136921844,
+          "timestamp": 1796139144.3260856
+        }
+      },
+      {
+        "content": "<returncode>1</returncode>\n<output>\n......F....                                                              [100%]\n=================================== FAILURES ===================================\n_____________ test_empty_stream_raises_provider_unavailable_error ______________\n\nmonkeypatch = <_pytest.monkeypatch.MonkeyPatch object at 0x7f6943b6ede0>\n\n    def test_empty_stream_raises_provider_unavailable_error(monkeypatch):\n        service, _ = _service(monkeypatch)\n    \n>       with pytest.raises(ProviderUnavailableError, match=\"empty response\"):\n             ^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^\nE       Failed: DID NOT RAISE ProviderUnavailableError\n\ntests/backend/services/Testllm_service/test_stream_chat.py:149: Failed\n----------------------------- Captured stdout call -----------------------------\nDEBUG: stream_chat called for provider-a\nDEBUG: Using default max_tokens 128 for provider-a\nDEBUG: Creating completion stream for test-model via provider-a\nDEBUG: Stream created, iterating...\nDEBUG: Stream iteration finished. Total content: 0 chars\nDEBUG: Content preview: \nWARNING: Empty response from provider-a/test-model. Model may be unavailable.\nERROR in stream_chat: Provider provider-a returned empty response (model test-model may be unavailable)\n=========================== short test summary info ============================\nFAILED tests/backend/services/Testllm_service/test_stream_chat.py::test_empty_stream_raises_provider_unavailable_error\n1 failed, 10 passed in 2.46s\n</output>",
+        "extra": {
+          "raw_output": "......F....                                                              [100%]\n=================================== FAILURES ===================================\n_____________ test_empty_stream_raises_provider_unavailable_error ______________\n\nmonkeypatch = <_pytest.monkeypatch.MonkeyPatch object at 0x7f6943b6ede0>\n\n    def test_empty_stream_raises_provider_unavailable_error(monkeypatch):\n        service, _ = _service(monkeypatch)\n    \n>       with pytest.raises(ProviderUnavailableError, match=\"empty response\"):\n             ^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^\nE       Failed: DID NOT RAISE ProviderUnavailableError\n\ntests/backend/services/Testllm_service/test_stream_chat.py:149: Failed\n----------------------------- Captured stdout call -----------------------------\nDEBUG: stream_chat called for provider-a\nDEBUG: Using default max_tokens 128 for provider-a\nDEBUG: Creating completion stream for test-model via provider-a\nDEBUG: Stream created, iterating...\nDEBUG: Stream iteration finished. Total content: 0 chars\nDEBUG: Content preview: \nWARNING: Empty response from provider-a/test-model. Model may be unavailable.\nERROR in stream_chat: Provider provider-a returned empty response (model test-model may be unavailable)\n=========================== short test summary info ============================\nFAILED tests/backend/services/Testllm_service/test_stream_chat.py::test_empty_stream_raises_provider_unavailable_error\n1 failed, 10 passed in 2.46s\n",
+          "returncode": 1,
+          "timestamp": 1796139147.4013956,
+          "exception_info": ""
+        },
+        "tool_call_id": "call_9iXoFyfUVHOINnzN8UY2mbxi",
+        "role": "tool"
+      },
+      {
+        "content": "THOUGHT: Ten cases pass, but the empty-stream case reveals a production defect: the target raises `ProviderUnavailableError` inside a broad `except`, then fails to classify its own “empty response” message and yields a generic error instead. The test is intentionally retained as the regression expectation per the instructions; I’ll inspect only the generated file/status before submission.",
+        "role": "assistant",
+        "tool_calls": [
+          {
+            "function": {
+              "arguments": "{\"command\":\"sed -n '1,240p' tests/backend/services/Testllm_service/test_stream_chat.py && printf '\\\\n--- status ---\\\\n' && git status --short\"}",
+              "name": "bash"
+            },
+            "id": "call_qZX3VzrWshZSHb0HA1NxS9oD",
+            "type": "function"
+          }
+        ],
+        "function_call": null,
+        "provider_specific_fields": {
+          "refusal": null
+        },
+        "extra": {
+          "actions": [
+            {
+              "command": "sed -n '1,240p' tests/backend/services/Testllm_service/test_stream_chat.py && printf '\\n--- status ---\\n' && git status --short",
+              "tool_call_id": "call_qZX3VzrWshZSHb0HA1NxS9oD"
+            }
+          ],
+          "response": {
+            "id": "resp_0770258c5397c17c016b0ee88f0de88194815439b533f75795",
+            "created": 1796139162,
+            "model": "gpt-6-luna",
+            "object": "chat.completion",
+            "system_fingerprint": null,
+            "choices": [
+              {
+                "finish_reason": "tool_calls",
+                "index": 0,
+                "message": {
+                  "content": "THOUGHT: Ten cases pass, but the empty-stream case reveals a production defect: the target raises `ProviderUnavailableError` inside a broad `except`, then fails to classify its own “empty response” message and yields a generic error instead. The test is intentionally retained as the regression expectation per the instructions; I’ll inspect only the generated file/status before submission.",
+                  "role": "assistant",
+                  "tool_calls": [
+                    {
+                      "function": {
+                        "arguments": "{\"command\":\"sed -n '1,240p' tests/backend/services/Testllm_service/test_stream_chat.py && printf '\\\\n--- status ---\\\\n' && git status --short\"}",
+                        "name": "bash"
+                      },
+                      "id": "call_qZX3VzrWshZSHb0HA1NxS9oD",
+                      "type": "function"
+                    }
+                  ],
+                  "function_call": null,
+                  "provider_specific_fields": {
+                    "refusal": null
+                  }
+                },
+                "provider_specific_fields": {}
+              }
+            ],
+            "usage": {
+              "completion_tokens": 530,
+              "prompt_tokens": 8621,
+              "total_tokens": 9151,
+              "completion_tokens_details": {
+                "accepted_prediction_tokens": null,
+                "audio_tokens": null,
+                "reasoning_tokens": 395,
+                "rejected_prediction_tokens": null
+              },
+              "prompt_tokens_details": {
+                "audio_tokens": null,
+                "cache_write_tokens": 504,
+                "cached_tokens": 8114,
+                "cache_creation_tokens": 504
+              }
+            },
+            "moderation": null,
+            "service_tier": "default"
+          },
+          "cost": 0.0003953748369834804,
+          "timestamp": 1796139162.5281804
+        }
+      },
+      {
+        "content": "<returncode>0</returncode>\n<output>\n\"\"\"Behavioral tests for LLMService.stream_chat with all provider I/O isolated.\"\"\"\n\nimport asyncio\nimport sys\nfrom pathlib import Path\nfrom types import SimpleNamespace\n\nsys.path.insert(0, str(Path(__file__).resolve().parents[4]))\n\nimport pytest\n\nfrom backend.services.llm_service import (\n    ContextWindowExceededError,\n    LLMService,\n    ProviderUnavailableError,\n)\n\n\n_MESSAGES = [{\"role\": \"user\", \"content\": \"hello\"}]\n\n\ndef _chunk(content=None, reasoning=None):\n    delta = SimpleNamespace(content=content, reasoning_content=reasoning)\n    return SimpleNamespace(choices=[SimpleNamespace(delta=delta)])\n\n\nclass _Client:\n    def __init__(self, chunks=(), error=None):\n        self.chunks = list(chunks)\n        self.error = error\n        self.chat = SimpleNamespace(completions=self)\n        self.calls = []\n\n    async def create(self, **kwargs):\n        self.calls.append(kwargs)\n        if self.error is not None:\n            raise self.error\n        return self._stream()\n\n    async def _stream(self):\n        for chunk in self.chunks:\n            yield chunk\n\n\ndef _service(monkeypatch, *, chunks=(), error=None, config=None, healthy=True):\n    service = LLMService()\n    client = _Client(chunks, error)\n    chosen_config = config or {\"type\": \"openai\", \"max_tokens\": 128}\n    monkeypatch.setattr(service, \"check_provider_health\", _returning(healthy))\n    monkeypatch.setattr(service, \"get_client\", lambda provider, key: client)\n    monkeypatch.setattr(service, \"get_model_name\", lambda provider: \"test-model\")\n    monkeypatch.setattr(service, \"get_provider_config\", lambda provider: chosen_config)\n    return service, client\n\n\ndef _returning(value):\n    async def result(*args, **kwargs):\n        return value\n\n    return result\n\n\ndef _collect(generator):\n    async def run():\n        return [item async for item in generator]\n\n    return asyncio.run(run())\n\n\ndef test_unhealthy_provider_yields_warning_without_creating_client(monkeypatch):\n    service = LLMService()\n    monkeypatch.setattr(service, \"check_provider_health\", _returning(False))\n\n    def unexpected_client(*args):\n        pytest.fail(\"client must not be requested for an unhealthy provider\")\n\n    monkeypatch.setattr(service, \"get_client\", unexpected_client)\n\n    output = _collect(service.stream_chat(\"local_qwen\", \"key\", _MESSAGES))\n\n    assert output == [\"⚠️ **Warning**: Provider 'local_qwen' is unreachable.\\n\\n\"]\n\n\ndef test_streams_text_and_uses_configured_default_token_limit(monkeypatch):\n    service, client = _service(\n        monkeypatch,\n        chunks=[_chunk(\"Hello, \"), _chunk(\"world!\")],\n        config={\"type\": \"openai\", \"max_tokens\": 73},\n    )\n\n    output = _collect(\n        service.stream_chat(\"provider-a\", \"secret\", _MESSAGES, temperature=0.2, top_p=0.8)\n    )\n\n    assert output == [\"Hello, world!\"]\n    assert client.calls == [\n        {\n            \"model\": \"test-model\",\n            \"messages\": _MESSAGES,\n            \"stream\": True,\n            \"temperature\": 0.2,\n            \"max_tokens\": 73,\n            \"top_p\": 0.8,\n        }\n    ]\n\n\ndef test_explicit_token_limit_is_clamped_to_provider_limit(monkeypatch):\n    service, client = _service(\n        monkeypatch,\n        chunks=[_chunk(\"Done.\")],\n        config={\"type\": \"openai\", \"max_tokens\": 40},\n    )\n\n    output = _collect(service.stream_chat(\"provider-a\", \"key\", _MESSAGES, max_tokens=90))\n\n    assert output == [\"Done.\"]\n    assert client.calls[0][\"max_tokens\"] == 40\n\n\ndef test_missing_provider_token_limit_defaults_to_4096(monkeypatch):\n    service, client = _service(monkeypatch, chunks=[_chunk(\"OK\")], config={\"type\": \"openai\"})\n\n    assert _collect(service.stream_chat(\"provider-a\", \"key\", _MESSAGES)) == [\"OK\"]\n    assert client.calls[0][\"max_tokens\"] == 4096\n\n\ndef test_reasoning_content_is_wrapped_and_closed_before_answer(monkeypatch):\n    service, _ = _service(\n        monkeypatch,\n        chunks=[_chunk(reasoning=\"Let me think.\"), _chunk(content=\"The answer is 42.\")],\n    )\n\n    output = _collect(service.stream_chat(\"provider-a\", \"key\", _MESSAGES))\n\n    assert output == [\"<thinking>\", \"Let me think.\", \"</thinking>\", \"The answer is 42.\"]\n\n\ndef test_unavailable_message_in_short_response_raises_provider_error(monkeypatch):\n    service, _ = _service(monkeypatch, chunks=[_chunk(\"This model is not available.\")])\n\n    with pytest.raises(ProviderUnavailableError, match=\"returned error\"):\n        _collect(service.stream_chat(\"provider-a\", \"key\", _MESSAGES))\n\n\ndef test_empty_stream_raises_provider_unavailable_error(monkeypatch):\n    service, _ = _service(monkeypatch)\n\n    with pytest.raises(ProviderUnavailableError, match=\"empty response\"):\n        _collect(service.stream_chat(\"provider-a\", \"key\", _MESSAGES))\n\n\ndef test_context_window_failure_is_translated(monkeypatch):\n    service, _ = _service(\n        monkeypatch, error=RuntimeError(\"maximum context length exceeded\")\n    )\n\n    with pytest.raises(ContextWindowExceededError, match=\"Context window exceeded\"):\n        _collect(service.stream_chat(\"provider-a\", \"key\", _MESSAGES))\n\n\ndef test_http_not_found_failure_becomes_provider_unavailable(monkeypatch):\n    failure = RuntimeError(\"request failed\")\n    failure.status_code = 404\n    service, _ = _service(monkeypatch, error=failure)\n\n    with pytest.raises(ProviderUnavailableError, match=\"unavailable\"):\n        _collect(service.stream_chat(\"provider-a\", \"key\", _MESSAGES))\n\n\ndef test_unclassified_provider_failure_is_yielded_as_error_text(monkeypatch):\n    service, _ = _service(monkeypatch, error=RuntimeError(\"temporary connection reset\"))\n\n    output = _collect(service.stream_chat(\"provider-a\", \"key\", _MESSAGES))\n\n    assert output == [\"\\n\\n❌ Error: temporary connection reset\"]\n\n\ndef test_unsupported_provider_type_yields_error(monkeypatch):\n    service, client = _service(\n        monkeypatch,\n        config={\"type\": \"unsupported\"},\n    )\n\n    output = _collect(service.stream_chat(\"provider-a\", \"key\", _MESSAGES))\n\n    assert output == [\"❌ Error: Unsupported provider type for streaming: unsupported\"]\n    assert client.calls == []\n\n--- status ---\n?? tests/\n</output>",
+        "extra": {
+          "raw_output": "\"\"\"Behavioral tests for LLMService.stream_chat with all provider I/O isolated.\"\"\"\n\nimport asyncio\nimport sys\nfrom pathlib import Path\nfrom types import SimpleNamespace\n\nsys.path.insert(0, str(Path(__file__).resolve().parents[4]))\n\nimport pytest\n\nfrom backend.services.llm_service import (\n    ContextWindowExceededError,\n    LLMService,\n    ProviderUnavailableError,\n)\n\n\n_MESSAGES = [{\"role\": \"user\", \"content\": \"hello\"}]\n\n\ndef _chunk(content=None, reasoning=None):\n    delta = SimpleNamespace(content=content, reasoning_content=reasoning)\n    return SimpleNamespace(choices=[SimpleNamespace(delta=delta)])\n\n\nclass _Client:\n    def __init__(self, chunks=(), error=None):\n        self.chunks = list(chunks)\n        self.error = error\n        self.chat = SimpleNamespace(completions=self)\n        self.calls = []\n\n    async def create(self, **kwargs):\n        self.calls.append(kwargs)\n        if self.error is not None:\n            raise self.error\n        return self._stream()\n\n    async def _stream(self):\n        for chunk in self.chunks:\n            yield chunk\n\n\ndef _service(monkeypatch, *, chunks=(), error=None, config=None, healthy=True):\n    service = LLMService()\n    client = _Client(chunks, error)\n    chosen_config = config or {\"type\": \"openai\", \"max_tokens\": 128}\n    monkeypatch.setattr(service, \"check_provider_health\", _returning(healthy))\n    monkeypatch.setattr(service, \"get_client\", lambda provider, key: client)\n    monkeypatch.setattr(service, \"get_model_name\", lambda provider: \"test-model\")\n    monkeypatch.setattr(service, \"get_provider_config\", lambda provider: chosen_config)\n    return service, client\n\n\ndef _returning(value):\n    async def result(*args, **kwargs):\n        return value\n\n    return result\n\n\ndef _collect(generator):\n    async def run():\n        return [item async for item in generator]\n\n    return asyncio.run(run())\n\n\ndef test_unhealthy_provider_yields_warning_without_creating_client(monkeypatch):\n    service = LLMService()\n    monkeypatch.setattr(service, \"check_provider_health\", _returning(False))\n\n    def unexpected_client(*args):\n        pytest.fail(\"client must not be requested for an unhealthy provider\")\n\n    monkeypatch.setattr(service, \"get_client\", unexpected_client)\n\n    output = _collect(service.stream_chat(\"local_qwen\", \"key\", _MESSAGES))\n\n    assert output == [\"⚠️ **Warning**: Provider 'local_qwen' is unreachable.\\n\\n\"]\n\n\ndef test_streams_text_and_uses_configured_default_token_limit(monkeypatch):\n    service, client = _service(\n        monkeypatch,\n        chunks=[_chunk(\"Hello, \"), _chunk(\"world!\")],\n        config={\"type\": \"openai\", \"max_tokens\": 73},\n    )\n\n    output = _collect(\n        service.stream_chat(\"provider-a\", \"secret\", _MESSAGES, temperature=0.2, top_p=0.8)\n    )\n\n    assert output == [\"Hello, world!\"]\n    assert client.calls == [\n        {\n            \"model\": \"test-model\",\n            \"messages\": _MESSAGES,\n            \"stream\": True,\n            \"temperature\": 0.2,\n            \"max_tokens\": 73,\n            \"top_p\": 0.8,\n        }\n    ]\n\n\ndef test_explicit_token_limit_is_clamped_to_provider_limit(monkeypatch):\n    service, client = _service(\n        monkeypatch,\n        chunks=[_chunk(\"Done.\")],\n        config={\"type\": \"openai\", \"max_tokens\": 40},\n    )\n\n    output = _collect(service.stream_chat(\"provider-a\", \"key\", _MESSAGES, max_tokens=90))\n\n    assert output == [\"Done.\"]\n    assert client.calls[0][\"max_tokens\"] == 40\n\n\ndef test_missing_provider_token_limit_defaults_to_4096(monkeypatch):\n    service, client = _service(monkeypatch, chunks=[_chunk(\"OK\")], config={\"type\": \"openai\"})\n\n    assert _collect(service.stream_chat(\"provider-a\", \"key\", _MESSAGES)) == [\"OK\"]\n    assert client.calls[0][\"max_tokens\"] == 4096\n\n\ndef test_reasoning_content_is_wrapped_and_closed_before_answer(monkeypatch):\n    service, _ = _service(\n        monkeypatch,\n        chunks=[_chunk(reasoning=\"Let me think.\"), _chunk(content=\"The answer is 42.\")],\n    )\n\n    output = _collect(service.stream_chat(\"provider-a\", \"key\", _MESSAGES))\n\n    assert output == [\"<thinking>\", \"Let me think.\", \"</thinking>\", \"The answer is 42.\"]\n\n\ndef test_unavailable_message_in_short_response_raises_provider_error(monkeypatch):\n    service, _ = _service(monkeypatch, chunks=[_chunk(\"This model is not available.\")])\n\n    with pytest.raises(ProviderUnavailableError, match=\"returned error\"):\n        _collect(service.stream_chat(\"provider-a\", \"key\", _MESSAGES))\n\n\ndef test_empty_stream_raises_provider_unavailable_error(monkeypatch):\n    service, _ = _service(monkeypatch)\n\n    with pytest.raises(ProviderUnavailableError, match=\"empty response\"):\n        _collect(service.stream_chat(\"provider-a\", \"key\", _MESSAGES))\n\n\ndef test_context_window_failure_is_translated(monkeypatch):\n    service, _ = _service(\n        monkeypatch, error=RuntimeError(\"maximum context length exceeded\")\n    )\n\n    with pytest.raises(ContextWindowExceededError, match=\"Context window exceeded\"):\n        _collect(service.stream_chat(\"provider-a\", \"key\", _MESSAGES))\n\n\ndef test_http_not_found_failure_becomes_provider_unavailable(monkeypatch):\n    failure = RuntimeError(\"request failed\")\n    failure.status_code = 404\n    service, _ = _service(monkeypatch, error=failure)\n\n    with pytest.raises(ProviderUnavailableError, match=\"unavailable\"):\n        _collect(service.stream_chat(\"provider-a\", \"key\", _MESSAGES))\n\n\ndef test_unclassified_provider_failure_is_yielded_as_error_text(monkeypatch):\n    service, _ = _service(monkeypatch, error=RuntimeError(\"temporary connection reset\"))\n\n    output = _collect(service.stream_chat(\"provider-a\", \"key\", _MESSAGES))\n\n    assert output == [\"\\n\\n❌ Error: temporary connection reset\"]\n\n\ndef test_unsupported_provider_type_yields_error(monkeypatch):\n    service, client = _service(\n        monkeypatch,\n        config={\"type\": \"unsupported\"},\n    )\n\n    output = _collect(service.stream_chat(\"provider-a\", \"key\", _MESSAGES))\n\n    assert output == [\"❌ Error: Unsupported provider type for streaming: unsupported\"]\n    assert client.calls == []\n\n--- status ---\n?? tests/\n",
+          "returncode": 0,
+          "timestamp": 1796139162.6575987,
+          "exception_info": ""
+        },
+        "tool_call_id": "call_qZX3VzrWshZSHb0HA1NxS9oD",
+        "role": "tool"
+      },
+      {
+        "content": "THOUGHT: The final inspection confirms only the required test file is newly created. The suite exercises streaming and error outcomes without external I/O; 10 tests pass and the empty-response regression test fails against the provided implementation as intended. I’m submitting now.",
+        "role": "assistant",
+        "tool_calls": [
+          {
+            "function": {
+              "arguments": "{\"command\":\"echo COMPLETE_TASK_AND_SUBMIT_FINAL_OUTPUT\"}",
+              "name": "bash"
+            },
+            "id": "call_0hBgO0gPgZB4fU0PcefnvpDg",
+            "type": "function"
+          }
+        ],
+        "function_call": null,
+        "provider_specific_fields": {
+          "refusal": null
+        },
+        "extra": {
+          "actions": [
+            {
+              "command": "echo COMPLETE_TASK_AND_SUBMIT_FINAL_OUTPUT",
+              "tool_call_id": "call_0hBgO0gPgZB4fU0PcefnvpDg"
+            }
+          ],
+          "response": {
+            "id": "resp_0d4259591ecb038a016b0ee89dbf6c8190bbf54b5ea41a6748",
+            "created": 1796139169,
+            "model": "gpt-6-luna",
+            "object": "chat.completion",
+            "system_fingerprint": null,
+            "choices": [
+              {
+                "finish_reason": "tool_calls",
+                "index": 0,
+                "message": {
+                  "content": "THOUGHT: The final inspection confirms only the required test file is newly created. The suite exercises streaming and error outcomes without external I/O; 10 tests pass and the empty-response regression test fails against the provided implementation as intended. I’m submitting now.",
+                  "role": "assistant",
+                  "tool_calls": [
+                    {
+                      "function": {
+                        "arguments": "{\"command\":\"echo COMPLETE_TASK_AND_SUBMIT_FINAL_OUTPUT\"}",
+                        "name": "bash"
+                      },
+                      "id": "call_0hBgO0gPgZB4fU0PcefnvpDg",
+                      "type": "function"
+                    }
+                  ],
+                  "function_call": null,
+                  "provider_specific_fields": {
+                    "refusal": null
+                  }
+                },
+                "provider_specific_fields": {}
+              }
+            ],
+            "usage": {
+              "completion_tokens": 204,
+              "prompt_tokens": 10195,
+              "total_tokens": 10399,
+              "completion_tokens_details": {
+                "accepted_prediction_tokens": null,
+                "audio_tokens": null,
+                "reasoning_tokens": 118,
+                "rejected_prediction_tokens": null
+              },
+              "prompt_tokens_details": {
+                "audio_tokens": null,
+                "cache_write_tokens": 1574,
+                "cached_tokens": 8618,
+                "cache_creation_tokens": 1574
+              }
+            },
+            "moderation": null,
+            "service_tier": "default"
+          },
+          "cost": 0.00037980645617568805,
+          "timestamp": 1796139170.427488
+        }
+      },
+      {
+        "role": "exit",
+        "content": "",
+        "extra": {
+          "exit_status": "Submitted",
+          "submission": ""
+        }
+      }
+    ],
+    "trajectory_format": "mini-swe-agent-1.1",
+    "instance_id": "llmgen_pdf_commenter__stream_chat__236__0"
+  }
+}

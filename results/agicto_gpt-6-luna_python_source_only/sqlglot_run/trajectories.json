@@ -1,0 +1,917 @@
+{
+  "sqlglot__to_node__200__0": {
+    "info": {
+      "model_stats": {
+        "instance_cost": 0.006148148017872444,
+        "api_calls": 10
+      },
+      "mini_version": "2.4.6",
+      "exit_status": "Submitted",
+      "submission": ""
+    },
+    "messages": [
+      {
+        "role": "system",
+        "content": "You are a software testing agent. Use the computer shell to generate a high-quality, executable test\nsuite focused on the test target provided in the task."
+      },
+      {
+        "role": "user",
+        "content": "<test_generation_task>\nConsider the following target-scoped test generation task:\nTesting framework:\npytest\n\nTest target:\nTarget function or method:\n<target_code>\ndef to_node(\n    column: str | int,\n    scope: Scope,\n    dialect: DialectType,\n    schema: Schema,\n    scope_name: str | None = None,\n    upstream: Node | None = None,\n    source_name: str | None = None,\n    reference_node_name: str | None = None,\n    trim_selects: bool = True,\n    _cache: dict[tuple, Node] | None = None,\n    _scope_meta: dict[int, tuple[bool, dict[str, exp.Expr]]] | None = None,\n    on_node: t.Callable[[Node], None] | None = None,\n) -> Node:\n    cache_key = (column, id(scope), scope_name, source_name, reference_node_name)\n\n    if _cache is not None and cache_key in _cache:\n        cached_node = _cache[cache_key]\n        if upstream:\n            upstream.downstream.append(cached_node)\n        return cached_node\n\n    # Find the specific select clause that is the source of the column we want.\n    # This can either be a specific, named select or a generic `*` clause.\n    selectable = t.cast(exp.Selectable, scope.expression)\n    if isinstance(column, int):\n        if column >= len(selectable.selects):\n            raise SqlglotError(\n                f\"Cannot find column's source with index {column} in query: {selectable.sql(dialect=dialect)}\"\n            )\n        select = selectable.selects[column]\n    else:\n        # Resolving a column to its select scans selectable.selects on every call;\n        # memoize a per-scope {name: select} map and is_star bit instead.\n        if _scope_meta is None:\n            select = next(\n                (s for s in selectable.selects if s.alias_or_name == column),\n                exp.Star() if selectable.is_star else scope.expression,\n            )\n        else:\n            scope_id = id(scope)\n            meta = _scope_meta.get(scope_id)\n            if meta is None:\n                select_by_name: dict[str, exp.Expr] = {}\n                for sel in selectable.selects:\n                    select_by_name.setdefault(sel.alias_or_name, sel)\n                meta = (selectable.is_star, select_by_name)\n                _scope_meta[scope_id] = meta\n            is_star, select_by_name = meta\n            select = select_by_name.get(column, exp.Star() if is_star else scope.expression)\n\n    if isinstance(scope.expression, exp.Subquery):\n        for inner_scope in scope.subquery_scopes:\n            result = to_node(\n                column,\n                scope=inner_scope,\n                dialect=dialect,\n                upstream=upstream,\n                source_name=source_name,\n                reference_node_name=reference_node_name,\n                trim_selects=trim_selects,\n                schema=schema,\n                _cache=_cache,\n                _scope_meta=_scope_meta,\n                on_node=on_node,\n            )\n            # Skip caching a passed-in upstream returned by an inner SetOp:\n            # a sibling call at the same key with that node as its upstream\n            # would otherwise self-loop on the cache hit.\n            if _cache is not None and result is not upstream:\n                _cache[cache_key] = result\n            return result\n    if isinstance(scope.expression, exp.SetOperation):\n        name = type(scope.expression).__name__.upper()\n        created_setop = upstream is None\n        upstream = upstream or Node(name=name, source=scope.expression, expression=select)\n\n        index = (\n            column\n            if isinstance(column, int)\n            else next(\n                (\n                    i\n                    for i, select in enumerate(selectable.selects)\n                    if select.alias_or_name == column or select.is_star\n                ),\n                -1,  # mypy will not allow a None here, but a negative index should never be returned\n            )\n        )\n\n        if index == -1:\n            raise ValueError(f\"Could not find {column} in {scope.expression}\")\n\n        for s in scope.set_operation_scopes:\n            to_node(\n                index,\n                scope=s,\n                dialect=dialect,\n                upstream=upstream,\n                source_name=source_name,\n                reference_node_name=reference_node_name,\n                trim_selects=trim_selects,\n                schema=schema,\n                _cache=_cache,\n                _scope_meta=_scope_meta,\n                on_node=on_node,\n            )\n\n        if _cache is not None and created_setop:\n            _cache[cache_key] = upstream\n        if created_setop and on_node:\n            on_node(upstream)\n        return upstream\n\n    if trim_selects and isinstance(scope.expression, exp.Select):\n        # For better ergonomics in our node labels, replace the full select with\n        # a version that has only the column we care about.\n        #   \"x\", SELECT x, y FROM foo\n        #     => \"x\", SELECT x FROM foo\n        source: exp.Expr = scope.expression.select(select, append=False)\n    else:\n        source = scope.expression\n\n    # Create the node for this step in the lineage chain, and attach it to the previous one.\n    node = Node(\n        name=f\"{scope_name}.{column}\" if scope_name else str(column),\n        source=source,\n        expression=select,\n        source_name=source_name or \"\",\n        reference_node_name=reference_node_name or \"\",\n    )\n\n    if upstream:\n        upstream.downstream.append(node)\n\n    subquery_scopes = {\n        id(subquery_scope.expression): subquery_scope for subquery_scope in scope.subquery_scopes\n    }\n\n    for subquery in find_all_in_scope(select, *exp.UNWRAPPED_QUERIES):\n        subquery_scope: Scope | None = subquery_scopes.get(id(subquery))\n        if not subquery_scope:\n            logger.warning(f\"Unknown subquery scope: {subquery.sql(dialect=dialect)}\")\n            continue\n\n        for name in subquery.named_selects:\n            to_node(\n                name,\n                scope=subquery_scope,\n                dialect=dialect,\n                upstream=node,\n                trim_selects=trim_selects,\n                schema=schema,\n                _cache=_cache,\n                _scope_meta=_scope_meta,\n                on_node=on_node,\n            )\n\n    # if the select is a star add all scope sources as downstreams\n    if isinstance(select, exp.Star):\n        for src in scope.sources.values():\n            src_expr = src.expression if isinstance(src, Scope) else src\n            star_node = Node(name=select.sql(comments=False), source=src_expr, expression=src_expr)\n            node.downstream.append(star_node)\n            if on_node:\n                on_node(star_node)\n\n    # Find all columns that went into creating this one to list their lineage nodes.\n    source_columns = set(find_all_in_scope(select, exp.Column))\n\n    # If the source is a UDTF find columns used in the UDTF to generate the table\n    if isinstance(source, exp.UDTF):\n        source_columns |= set(source.find_all(exp.Column))\n        derived_tables: Sequence[exp.Expr] = [\n            src.expression.parent\n            for src in scope.sources.values()\n            if isinstance(src, Scope) and src.is_derived_table and src.expression.parent\n        ]\n    else:\n        derived_tables = scope.derived_tables\n\n    source_names = {\n        dt.alias: dt.comments[0].split()[1]\n        for dt in derived_tables\n        if dt.comments and dt.comments[0].startswith(\"source: \")\n    }\n\n    pivots = scope.pivots\n    if pivots and pivots[0].parent is not pivots[-1].parent:\n        # The scope's pivots only form a chain when they all hang off of the same source;\n        # otherwise they can't be folded, so their columns degrade to unresolved leaves\n        pivots = []\n\n    pivot_renames: dict[str, str] = {}\n    pivot_column_mapping: dict[str, list[exp.Column]] = {}\n\n    if pivots:\n        pivot_renames, pivot_column_mapping = _pivot_chain_mapping(pivots, scope, schema)\n\n    for c in source_columns:\n        table = c.table\n        col_source: exp.Table | Scope | None = scope.sources.get(table)\n\n        # Lineage-specific single-source inference: when the optimizer could not qualify a\n        # column (e.g. no schema was provided), attribute it to the sole named source so\n        # the graph remains accurate rather than degrading to a Placeholder leaf.\n        if col_source is None and not table:\n            named_sources = {k: v for k, v in scope.sources.items() if k}\n            if len(named_sources) == 1:\n                table, col_source = next(iter(named_sources.items()))\n                c.set(\"table\", exp.to_identifier(table))\n\n        if isinstance(col_source, Scope):\n            reference_node_name = None\n            if col_source.scope_type == ScopeType.DERIVED_TABLE and table not in source_names:\n                reference_node_name = table\n            elif col_source.scope_type == ScopeType.CTE:\n                selected_node, _ = scope.selected_sources.get(table, (None, None))\n                reference_node_name = selected_node.name if selected_node else None\n\n            # The table itself came from a more specific scope. Recurse into that one using the unaliased column name.\n            to_node(\n                c.name,\n                scope=col_source,\n                dialect=dialect,\n                scope_name=table,\n                upstream=node,\n                source_name=source_names.get(table) or source_name,\n                reference_node_name=reference_node_name,\n                trim_selects=trim_selects,\n                schema=schema,\n                _cache=_cache,\n                _scope_meta=_scope_meta,\n                on_node=on_node,\n            )\n        elif pivots and pivots[-1].alias_or_name == c.table:\n            # Only the last operator in a chain names the resulting source\n            pivot_parent = pivots[-1].parent\n            downstream_columns = []\n\n            column_name = c.name\n            if column_name in pivot_column_mapping:\n                downstream_columns.extend(pivot_column_mapping[column_name])\n            else:\n                # The column is not in the pivot, so it must be an implicit column of the\n                # pivoted source -- adapt column to be from the implicit pivoted source.\n                downstream_columns.append(\n                    exp.column(\n                        pivot_renames.get(c.name, c.this),\n                        table=pivot_parent.alias_or_name if pivot_parent else None,\n                    )\n                )\n\n            for downstream_column in downstream_columns:\n                if not downstream_column.table:\n                    # Some dialects (e.g. bigquery) don't qualify the IN-list columns,\n                    # but they can only come from the pivoted source\n                    downstream_column = exp.column(\n                        downstream_column.this,\n                        table=pivot_parent.alias_or_name if pivot_parent else None,\n                    )\n\n                table = downstream_column.table\n                col_source = scope.sources.get(table)\n                if isinstance(col_source, exp.Table) and not col_source.db:\n                    # A pivoted CTE reference maps to the raw table in `scope.sources`,\n                    # so recover the CTE's scope to keep tracing through it\n                    col_source = scope.cte_sources.get(col_source.name, col_source)\n                if isinstance(col_source, Scope):\n                    to_node(\n                        downstream_column.name,\n                        scope=col_source,\n                        scope_name=table,\n                        dialect=dialect,\n                        upstream=node,\n                        source_name=source_names.get(table) or source_name,\n                        reference_node_name=reference_node_name,\n                        trim_selects=trim_selects,\n                        schema=schema,\n                        _cache=_cache,\n                        _scope_meta=_scope_meta,\n                        on_node=on_node,\n                    )\n                else:\n                    col_expr = col_source or exp.Placeholder()\n                    pivot_leaf = Node(\n                        name=downstream_column.sql(comments=False),\n                        source=col_expr,\n                        expression=col_expr,\n                    )\n                    node.downstream.append(pivot_leaf)\n                    if on_node:\n                        on_node(pivot_leaf)\n        else:\n            # The source is not a scope and the column is not in any pivot - we've reached the end\n            # of the line. At this point, if a source is not found it means this column's lineage\n            # is unknown. This can happen if the definition of a source used in a query is not\n            # passed into the `sources` map.\n            col_expr = col_source or exp.Placeholder()\n            leaf = Node(name=c.sql(comments=False), source=col_expr, expression=col_expr)\n            node.downstream.append(leaf)\n            if on_node:\n                on_node(leaf)\n\n    if _cache is not None:\n        _cache[cache_key] = node\n\n    if on_node:\n        on_node(node)\n\n    return node\n</target_code>\n\nProduction file:\nsqlglot/lineage.py\n\n\nTesting focus:\nExercise the specified function or method through its intended callable or public entry point. Cover its observable outcomes, important branches, error paths, side effects, and meaningful interactions with direct collaborators. Do not call out-of-scope helpers directly merely to increase their coverage.\n\nRequired test file:\nYou MUST write the complete generated test suite to exactly `tests/sqlglot/Testlineage/test_to_node.py`.\n\n</test_generation_task>\n\n<instructions>\n# Task Instructions\n\n## Overview\n\nCreate a complete, executable test suite that verifies the provided target's observable behavior. When\navailable, use the provided specification as the primary source of expected behavior, and use relevant\nproduction code and repository configuration to fill in missing context.\n\n<IMPORTANT>This is an interactive process where you will think and issue AT LEAST ONE command,\nsee the result, then think and issue your next command(s).</IMPORTANT>\n\nFor each response, include a THOUGHT section explaining your immediate goal and at least one bash tool call.\n\n## Target Scope\n\nTreat the provided test object as the authoritative boundary; do not replace or broaden it. Independently\nchoose a deterministic, practical level of isolation appropriate for each behavior under test.\n\n## Dependency and Test Boundaries\n\n- Control external, nondeterministic, unavailable, unsafe, or expensive boundaries with existing\n  abstractions or lightweight substitutes such as in-memory implementations and temporary directories.\n- When replacing a collaborator, assert only behavior or interactions in the target's observable\n  contract, not incidental implementation details.\n- Do not require credentials, internet access, pre-existing services, or persistent external changes.\n\n## Repository Boundaries\n\n- READ: The supplied target evidence, minimum relevant production context allowed by the task's\n  scenario-specific testing focus, direct collaborators, and test configuration.\n- DO NOT READ existing test source files; infer behavior from the supplied target and production context.\n- CREATE/MODIFY: The exact required test file, or for a module target, files under the exact required\n  test module. If essential, minimally modify a relevant build, dependency, lock, or test-runner configuration.\n- DO NOT MODIFY: Production source, existing tests, CI files, generated artifacts, or unrelated files.\n- DEPENDENCIES: Prefer existing dependencies. Additions must be test-scoped or development-only. Do not\n  change unrelated versions, install global tools, vendor packages, or run remote install scripts.\n\n## Test Quality Requirements\n\n- Cover applicable normal cases, boundaries, invalid inputs, exceptions, and observable side effects.\n- Use meaningful assertions; no assertion-free smoke tests, tautologies, or expected values that\n  reproduce the production algorithm.\n- Keep tests deterministic and independent; isolate or restore test-controlled state such as temporary\n  files, environment variables, global state, clocks, randomness, and other shared resources.\n- Match the project layout and prefer distinct behavioral cases over redundant coverage.\n\n## Recommended Workflow\n\n1. Inspect the minimum production code and configuration needed to understand the target.\n2. Design focused behavioral cases and decide which external boundaries require control.\n3. Create the required test output and only essential test-related configuration changes.\n4. Run only the generated test file or test module when practical. Repair compilation, collection,\n   import, and test setup errors.\n5. For assertion failures, determine whether the test expectation is incorrect or the production code\n   contains a defect. Correct an incorrect test expectation. If the production code is defective, keep\n   the test that exposes the defect failing and do not modify production code to make it pass.\n6. Inspect the final output and `git status` for policy violations.\n\n## Command Execution Rules\n\nYou are operating in an environment where\n\n1. You issue at least one command\n2. The system executes the command(s) in a subshell\n3. You see the result(s)\n4. You write your next command(s)\n\n**CRITICAL REQUIREMENTS:**\n\n- Every response MUST include at least one bash tool call.\n- Multiple calls are allowed when the commands are independent.\n- Directory and environment changes do not persist between calls; include required setup each time.\n- Use non-interactive commands and avoid tools such as `vi` or `nano`.\n\n## Environment Details\n\n- You have a full Linux shell environment.\n- Use the project's existing build and test tools.\n- Do not install global tools or create helper files in the project.\n\n## Submission\n\nWhen the test is complete and only allowed files have changed, submit with this exact command:\n\n```bash\necho COMPLETE_TASK_AND_SUBMIT_FINAL_OUTPUT\n```\n\n<CRITICAL>\n- Do not create a patch.\n- Do not continue reading, editing, or testing after submitting.\n</CRITICAL>\n</instructions>"
+      },
+      {
+        "content": "THOUGHT: I’ll first inspect the production module and repository layout/configuration needed to understand `to_node` and construct tests through the appropriate public SQLGlot lineage entry point, without opening existing test sources.",
+        "role": "assistant",
+        "tool_calls": [
+          {
+            "function": {
+              "arguments": "{\"command\":\"pwd && sed -n '1,260p' sqlglot/lineage.py && printf '\\\\n--- repository/config ---\\\\n' && ls -la | head -40 && grep -n \\\"pytest\\\\|python_requires\\\" pyproject.toml | head -30\"}",
+              "name": "bash"
+            },
+            "id": "call_etT4HfeTj3Tdh64gdTPEPYWe",
+            "type": "function"
+          }
+        ],
+        "function_call": null,
+        "provider_specific_fields": {
+          "refusal": null
+        },
+        "extra": {
+          "actions": [
+            {
+              "command": "pwd && sed -n '1,260p' sqlglot/lineage.py && printf '\\n--- repository/config ---\\n' && ls -la | head -40 && grep -n \"pytest\\|python_requires\" pyproject.toml | head -30",
+              "tool_call_id": "call_etT4HfeTj3Tdh64gdTPEPYWe"
+            }
+          ],
+          "response": {
+            "id": "resp_01309807353c0ba4016b0ee8b05f408190a5059c61eb18c096",
+            "created": 1796139189,
+            "model": "gpt-6-luna",
+            "object": "chat.completion",
+            "system_fingerprint": null,
+            "choices": [
+              {
+                "finish_reason": "tool_calls",
+                "index": 0,
+                "message": {
+                  "content": "THOUGHT: I’ll first inspect the production module and repository layout/configuration needed to understand `to_node` and construct tests through the appropriate public SQLGlot lineage entry point, without opening existing test sources.",
+                  "role": "assistant",
+                  "tool_calls": [
+                    {
+                      "function": {
+                        "arguments": "{\"command\":\"pwd && sed -n '1,260p' sqlglot/lineage.py && printf '\\\\n--- repository/config ---\\\\n' && ls -la | head -40 && grep -n \\\"pytest\\\\|python_requires\\\" pyproject.toml | head -30\"}",
+                        "name": "bash"
+                      },
+                      "id": "call_etT4HfeTj3Tdh64gdTPEPYWe",
+                      "type": "function"
+                    }
+                  ],
+                  "function_call": null,
+                  "provider_specific_fields": {
+                    "refusal": null
+                  }
+                },
+                "provider_specific_fields": {}
+              }
+            ],
+            "usage": {
+              "completion_tokens": 142,
+              "prompt_tokens": 3737,
+              "total_tokens": 3879,
+              "completion_tokens_details": {
+                "accepted_prediction_tokens": null,
+                "audio_tokens": null,
+                "reasoning_tokens": 17,
+                "rejected_prediction_tokens": null
+              },
+              "prompt_tokens_details": {
+                "audio_tokens": null,
+                "cache_write_tokens": 3734,
+                "cached_tokens": null,
+                "cache_creation_tokens": 3734
+              }
+            },
+            "moderation": null,
+            "service_tier": "default"
+          },
+          "cost": 0.0005342699543042674,
+          "timestamp": 1796139190.35711
+        }
+      },
+      {
+        "content": "<returncode>0</returncode>\n<warning>\nThe output of your last command was too long.\nPlease try a different command that produces less output.\nIf you're looking at a file you can try use head, tail or sed to view a smaller number of lines selectively.\nIf you're using grep or find and it produced too much output you can use a more selective search pattern.\nIf you really need to see something from the full command output, redirect it to a file and then search\nwithin that file.\n</warning><output_head>\n/testbed\nfrom __future__ import annotations\n\nimport json\nimport logging\nimport typing as t\nfrom dataclasses import dataclass, field\n\nfrom sqlglot import Schema, exp, maybe_parse\nfrom sqlglot.errors import SqlglotError\nfrom sqlglot.optimizer import Scope, build_scope, find_all_in_scope, normalize_identifiers, qualify\nfrom sqlglot.optimizer.scope import ScopeType\nfrom sqlglot.schema import ensure_schema\n\nif t.TYPE_CHECKING:\n    from sqlglot.dialects.dialect import DialectType\n    from collections.abc import Iterator, Mapping, Sequence\n    from sqlglot._typing import GraphHTMLArgs\n    from typing_extensions import Unpack\n\nlogger = logging.getLogger(\"sqlglot\")\n\n\n@dataclass(frozen=True)\nclass Node:\n    name: str\n    expression: exp.Expr\n    source: exp.Expr\n    downstream: list[Node] = field(default_factory=list)\n    source_name: str = \"\"\n    reference_node_name: str = \"\"\n\n    # Caller-injected per-node data, populated via the `on_node` hook on lineage()\n    payload: dict[str, t.Any] = field(default_factory=dict)\n\n    def walk(self) -> Iterator[Node]:\n        visited: set[int] = set()\n        queue = [self]\n        while queue:\n            node = queue.pop()\n            node_id = id(node)\n            if node_id in visited:\n                continue\n            visited.add(node_id)\n            yield node\n            queue.extend(reversed(node.downstream))\n\n    def to_html(self, dialect: DialectType = None, **opts: Unpack[GraphHTMLArgs]) -> GraphHTML:\n        nodes = {}\n        edges = []\n\n        for node in self.walk():\n            if isinstance(node.expression, exp.Table):\n                label = f\"FROM {node.expression.this}\"\n                title = f\"<pre>SELECT {node.name} FROM {node.expression.this}</pre>\"\n                group = 1\n            else:\n                label = node.expression.sql(pretty=True, dialect=dialect)\n                source = node.source.transform(\n                    lambda n: (\n                        exp.Tag(this=n, prefix=\"<b>\", postfix=\"</b>\") if n is node.expression else n\n                    ),\n                    copy=False,\n                ).sql(pretty=True, dialect=dialect)\n                title = f\"<pre>{source}</pre>\"\n                group = 0\n\n            node_id = id(node)\n\n            nodes[node_id] = {\n                \"id\": node_id,\n                \"label\": label,\n                \"title\": title,\n                \"group\": group,\n            }\n\n            for d in node.downstream:\n                edges.append({\"from\": node_id, \"to\": id(d)})\n        return GraphHTML(nodes, edges, **opts)\n\n\n@t.overload\ndef lineage(\n    column: str | exp.Column, sql: str | exp.Expr, schema: dict | Schema, **kwargs: t.Any\n) -> Node: ...\n\n\n@t.overload\ndef lineage(\n    column: None, sql: str | exp.Expr, schema: dict | Schema, **kwargs: t.Any\n) -> dict[str, Node]: ...\n\n\ndef lineage(\n    column: str | exp.Column | None,\n    sql: str | exp.Expr,\n    schema: dict | Schema,\n    sources: Mapping[str, str | exp.Query] | None = None,\n    dialect: DialectType = None,\n    scope: Scope | None = None,\n    trim_selects: bool = True,\n    copy: bool = True,\n    on_node: t.Callable[[Node], None] | None = None,\n    **kwargs,\n) -> Node | dict[str, Node]:\n    \"\"\"Build the lineage graph for a SQL query.\n\n    If `column` is given, returns the lineage Node for that single output column.\n    If `column` is None, returns a dict mapping every top-level output column name\n    to its lineage Node (with a shared cache so cross-column work is deduplicated).\n\n    Args:\n        column: The column to build the lineage for. Pass None to get all output columns.\n        sql: The SQL string or expression.\n        schema: The schema of tables.\n        sources: A mapping of queries which will be used to continue building lineage.\n        dialect: The dialect of input SQL.\n        scope: A pre-created scope to use instead.\n        trim_selects: Whether to clean up selects by trimming to only relevant columns.\n        copy: Whether to copy the Expr arguments.\n        on_node: Optional callback invoked for every Node created during the walk,\n            after the Node's downstream is populated. Useful for injecting\n            caller-managed data into Node.payload during the walk.\n        **kwargs: Qualification optimizer kwargs.\n\n    Returns:\n        A Node when `column` is provided, or a dict[str, Node] when `column` is None.\n    \"\"\"\n    expression = maybe_parse(sql, copy=copy, dialect=dialect)\n\n    if sources:\n        expression = exp.expand(\n            expression,\n            {\n                k: t.cast(exp.Query, maybe_parse(v, copy=copy, dialect=dialect))\n                for k, v in sources.items()\n            },\n            dialect=dialect,\n            copy=copy,\n        )\n\n    schema = ensure_schema(schema, dialect=dialect)\n\n    if not scope:\n        expression = qualify.qualify(\n            expression,\n            dialect=dialect,\n            schema=schema,\n            **{\"validate_qualify_columns\": False, \"identify\": False, *\n</output_head>\n<elided_chars>\n655 characters elided\n</elided_chars>\n<output_tail>\n SqlglotError(f\"Cannot find column '{column_name}' in query.\")\n\n        return to_node(\n            column_name,\n            scope,\n            dialect,\n            trim_selects=trim_selects,\n            schema=schema,\n            _cache=cache,\n            _scope_meta=scope_meta,\n            on_node=on_node,\n        )\n\n    result: dict[str, Node] = {}\n    for sel in selectable.selects:\n        name = sel.alias_or_name\n        if not name:\n            raise SqlglotError(\n                f\"Cannot fetch lineage for unnamed projection: {sel.sql(dialect=dialect)}.\"\n            )\n\n        result[name] = to_node(\n            name,\n            scope,\n            dialect,\n            trim_selects=trim_selects,\n            schema=schema,\n            _cache=cache,\n            _scope_meta=scope_meta,\n            on_node=on_node,\n        )\n\n    return result\n\n\ndef to_node(\n    column: str | int,\n    scope: Scope,\n    dialect: DialectType,\n    schema: Schema,\n    scope_name: str | None = None,\n    upstream: Node | None = None,\n    source_name: str | None = None,\n    reference_node_name: str | None = None,\n    trim_selects: bool = True,\n    _cache: dict[tuple, Node] | None = None,\n    _scope_meta: dict[int, tuple[bool, dict[str, exp.Expr]]] | None = None,\n    on_node: t.Callable[[Node], None] | None = None,\n) -> Node:\n    cache_key = (column, id(scope), scope_name, source_name, reference_node_name)\n\n    if _cache is not None and cache_key in _cache:\n        cached_node = _cache[cache_key]\n        if upstream:\n            upstream.downstream.append(cached_node)\n        return cached_node\n\n    # Find the specific select clause that is the source of the column we want.\n    # This can either be a specific, named select or a generic `*` clause.\n    selectable = t.cast(exp.Selectable, scope.expression)\n    if isinstance(column, int):\n        if column >= len(selectable.selects):\n            raise SqlglotError(\n                f\"Cannot find column's source with index {column} in query: {selectable.sql(dialect=dialect)}\"\n            )\n        select = selectable.selects[column]\n    else:\n        # Resolving a column to its select scans selectable.selects on every call;\n        # memoize a per-scope {name: select} map and is_star bit instead.\n        if _scope_meta is None:\n            select = next(\n                (s for s in selectable.selects if s.alias_or_name == column),\n                exp.Star() if selectable.is_star else scope.expression,\n            )\n        else:\n            scope_id = id(scope)\n            meta = _scope_meta.get(scope_id)\n            if meta is None:\n                select_by_name: dict[str, exp.Expr] = {}\n                for sel in selectable.selects:\n                    select_by_name.setdefault(sel.alias_or_name, sel)\n                meta = (selectable.is_star, select_by_name)\n                _scope_meta[scope_id] = meta\n            is_star, select_by_name = meta\n            select = select_by_name.get(column, exp.Star() if is_star else scope.expression)\n\n    if isinstance(scope.expression, exp.Subquery):\n        for inner_scope in scope.subquery_scopes:\n            result = to_node(\n                column,\n                scope=inner_scope,\n                dialect=dialect,\n                upstream=upstream,\n                source_name=source_name,\n                reference_node_name=reference_node_name,\n                trim_selects=trim_selects,\n\n--- repository/config ---\ntotal 2248\ndrwxr-xr-x 1 root root    4096 Dec  1 15:32 .\ndrwxr-xr-x 1 root root    4096 Dec  1 15:32 ..\ndrwxr-xr-x 8 root root    4096 Dec  1 15:32 .git\ndrwxr-xr-x 5 root root    4096 Oct 19 08:57 .github\n-rw-r--r-- 1 root root    2072 Oct 19 08:57 .gitignore\n-rw-r--r-- 1 root root     135 Oct 19 08:57 .gitmodules\n-rw-r--r-- 1 root root     217 Oct 19 08:57 .gitpod.yml\n-rw-r--r-- 1 root root    1778 Oct 19 08:57 .pre-commit-config.yaml\n-rw-r--r-- 1 root root   17751 Oct 19 08:57 AGENTS.md\n-rw-r--r-- 1 root root 2134419 Oct 19 08:57 CHANGELOG.md\nlrwxrwxrwx 1 root root       9 Oct 19 08:57 CLAUDE.md -> AGENTS.md\n-rw-r--r-- 1 root root    6067 Oct 19 08:57 CONTRIBUTING.md\n-rw-r--r-- 1 root root    1065 Oct 19 08:57 LICENSE\n-rw-r--r-- 1 root root      70 Oct 19 08:57 MANIFEST.in\n-rw-r--r-- 1 root root    4477 Oct 19 08:57 Makefile\n-rw-r--r-- 1 root root   23999 Oct 19 08:57 README.md\ndrwxr-xr-x 2 root root    4096 Oct 19 08:57 benchmarks\ndrwxr-xr-x 3 root root    4096 Oct 19 08:57 pdoc\ndrwxr-xr-x 5 root root    4096 Oct 19 08:57 posts\n-rw-r--r-- 1 root root    1328 Oct 19 08:57 pyproject.toml\n-rw-r--r-- 1 root root     241 Oct 19 08:57 setup.cfg\n-rw-r--r-- 1 root root    1235 Oct 19 08:57 setup.py\ndrwxr-xr-x 1 root root    4096 Oct 19 08:57 sqlglot\ndrwxr-xr-x 2 root root    4096 Oct 19 08:57 sqlglot-integration-tests\ndrwxr-xr-x 2 root root    4096 Oct 19 08:58 sqlglot.egg-info\n-rw-r--r-- 1 root root    7358 Oct 19 08:57 sqlglot.png\ndrwxr-xr-x 2 root root    4096 Oct 19 08:57 sqlglotc\ndrwxr-xr-x 1 root root    4096 Dec  1 15:32 tests\n\n</output_tail>",
+        "extra": {
+          "raw_output": "/testbed\nfrom __future__ import annotations\n\nimport json\nimport logging\nimport typing as t\nfrom dataclasses import dataclass, field\n\nfrom sqlglot import Schema, exp, maybe_parse\nfrom sqlglot.errors import SqlglotError\nfrom sqlglot.optimizer import Scope, build_scope, find_all_in_scope, normalize_identifiers, qualify\nfrom sqlglot.optimizer.scope import ScopeType\nfrom sqlglot.schema import ensure_schema\n\nif t.TYPE_CHECKING:\n    from sqlglot.dialects.dialect import DialectType\n    from collections.abc import Iterator, Mapping, Sequence\n    from sqlglot._typing import GraphHTMLArgs\n    from typing_extensions import Unpack\n\nlogger = logging.getLogger(\"sqlglot\")\n\n\n@dataclass(frozen=True)\nclass Node:\n    name: str\n    expression: exp.Expr\n    source: exp.Expr\n    downstream: list[Node] = field(default_factory=list)\n    source_name: str = \"\"\n    reference_node_name: str = \"\"\n\n    # Caller-injected per-node data, populated via the `on_node` hook on lineage()\n    payload: dict[str, t.Any] = field(default_factory=dict)\n\n    def walk(self) -> Iterator[Node]:\n        visited: set[int] = set()\n        queue = [self]\n        while queue:\n            node = queue.pop()\n            node_id = id(node)\n            if node_id in visited:\n                continue\n            visited.add(node_id)\n            yield node\n            queue.extend(reversed(node.downstream))\n\n    def to_html(self, dialect: DialectType = None, **opts: Unpack[GraphHTMLArgs]) -> GraphHTML:\n        nodes = {}\n        edges = []\n\n        for node in self.walk():\n            if isinstance(node.expression, exp.Table):\n                label = f\"FROM {node.expression.this}\"\n                title = f\"<pre>SELECT {node.name} FROM {node.expression.this}</pre>\"\n                group = 1\n            else:\n                label = node.expression.sql(pretty=True, dialect=dialect)\n                source = node.source.transform(\n                    lambda n: (\n                        exp.Tag(this=n, prefix=\"<b>\", postfix=\"</b>\") if n is node.expression else n\n                    ),\n                    copy=False,\n                ).sql(pretty=True, dialect=dialect)\n                title = f\"<pre>{source}</pre>\"\n                group = 0\n\n            node_id = id(node)\n\n            nodes[node_id] = {\n                \"id\": node_id,\n                \"label\": label,\n                \"title\": title,\n                \"group\": group,\n            }\n\n            for d in node.downstream:\n                edges.append({\"from\": node_id, \"to\": id(d)})\n        return GraphHTML(nodes, edges, **opts)\n\n\n@t.overload\ndef lineage(\n    column: str | exp.Column, sql: str | exp.Expr, schema: dict | Schema, **kwargs: t.Any\n) -> Node: ...\n\n\n@t.overload\ndef lineage(\n    column: None, sql: str | exp.Expr, schema: dict | Schema, **kwargs: t.Any\n) -> dict[str, Node]: ...\n\n\ndef lineage(\n    column: str | exp.Column | None,\n    sql: str | exp.Expr,\n    schema: dict | Schema,\n    sources: Mapping[str, str | exp.Query] | None = None,\n    dialect: DialectType = None,\n    scope: Scope | None = None,\n    trim_selects: bool = True,\n    copy: bool = True,\n    on_node: t.Callable[[Node], None] | None = None,\n    **kwargs,\n) -> Node | dict[str, Node]:\n    \"\"\"Build the lineage graph for a SQL query.\n\n    If `column` is given, returns the lineage Node for that single output column.\n    If `column` is None, returns a dict mapping every top-level output column name\n    to its lineage Node (with a shared cache so cross-column work is deduplicated).\n\n    Args:\n        column: The column to build the lineage for. Pass None to get all output columns.\n        sql: The SQL string or expression.\n        schema: The schema of tables.\n        sources: A mapping of queries which will be used to continue building lineage.\n        dialect: The dialect of input SQL.\n        scope: A pre-created scope to use instead.\n        trim_selects: Whether to clean up selects by trimming to only relevant columns.\n        copy: Whether to copy the Expr arguments.\n        on_node: Optional callback invoked for every Node created during the walk,\n            after the Node's downstream is populated. Useful for injecting\n            caller-managed data into Node.payload during the walk.\n        **kwargs: Qualification optimizer kwargs.\n\n    Returns:\n        A Node when `column` is provided, or a dict[str, Node] when `column` is None.\n    \"\"\"\n    expression = maybe_parse(sql, copy=copy, dialect=dialect)\n\n    if sources:\n        expression = exp.expand(\n            expression,\n            {\n                k: t.cast(exp.Query, maybe_parse(v, copy=copy, dialect=dialect))\n                for k, v in sources.items()\n            },\n            dialect=dialect,\n            copy=copy,\n        )\n\n    schema = ensure_schema(schema, dialect=dialect)\n\n    if not scope:\n        expression = qualify.qualify(\n            expression,\n            dialect=dialect,\n            schema=schema,\n            **{\"validate_qualify_columns\": False, \"identify\": False, **kwargs},  # type: ignore\n        )\n        scope = build_scope(expression)\n\n    if not scope:\n        raise SqlglotError(\"Cannot build lineage, sql must be SELECT\")\n\n    selectable = scope.expression\n    if not isinstance(selectable, exp.Selectable):\n        raise SqlglotError(\"Cannot build lineage, sql must be a query\")\n\n    cache: dict[tuple, Node] = {}\n    scope_meta: dict[int, tuple[bool, dict[str, exp.Expr]]] = {}\n\n    if column is not None:\n        column_name = normalize_identifiers.normalize_identifiers(column, dialect=dialect).name\n        if not any(select.alias_or_name == column_name for select in selectable.selects):\n            raise SqlglotError(f\"Cannot find column '{column_name}' in query.\")\n\n        return to_node(\n            column_name,\n            scope,\n            dialect,\n            trim_selects=trim_selects,\n            schema=schema,\n            _cache=cache,\n            _scope_meta=scope_meta,\n            on_node=on_node,\n        )\n\n    result: dict[str, Node] = {}\n    for sel in selectable.selects:\n        name = sel.alias_or_name\n        if not name:\n            raise SqlglotError(\n                f\"Cannot fetch lineage for unnamed projection: {sel.sql(dialect=dialect)}.\"\n            )\n\n        result[name] = to_node(\n            name,\n            scope,\n            dialect,\n            trim_selects=trim_selects,\n            schema=schema,\n            _cache=cache,\n            _scope_meta=scope_meta,\n            on_node=on_node,\n        )\n\n    return result\n\n\ndef to_node(\n    column: str | int,\n    scope: Scope,\n    dialect: DialectType,\n    schema: Schema,\n    scope_name: str | None = None,\n    upstream: Node | None = None,\n    source_name: str | None = None,\n    reference_node_name: str | None = None,\n    trim_selects: bool = True,\n    _cache: dict[tuple, Node] | None = None,\n    _scope_meta: dict[int, tuple[bool, dict[str, exp.Expr]]] | None = None,\n    on_node: t.Callable[[Node], None] | None = None,\n) -> Node:\n    cache_key = (column, id(scope), scope_name, source_name, reference_node_name)\n\n    if _cache is not None and cache_key in _cache:\n        cached_node = _cache[cache_key]\n        if upstream:\n            upstream.downstream.append(cached_node)\n        return cached_node\n\n    # Find the specific select clause that is the source of the column we want.\n    # This can either be a specific, named select or a generic `*` clause.\n    selectable = t.cast(exp.Selectable, scope.expression)\n    if isinstance(column, int):\n        if column >= len(selectable.selects):\n            raise SqlglotError(\n                f\"Cannot find column's source with index {column} in query: {selectable.sql(dialect=dialect)}\"\n            )\n        select = selectable.selects[column]\n    else:\n        # Resolving a column to its select scans selectable.selects on every call;\n        # memoize a per-scope {name: select} map and is_star bit instead.\n        if _scope_meta is None:\n            select = next(\n                (s for s in selectable.selects if s.alias_or_name == column),\n                exp.Star() if selectable.is_star else scope.expression,\n            )\n        else:\n            scope_id = id(scope)\n            meta = _scope_meta.get(scope_id)\n            if meta is None:\n                select_by_name: dict[str, exp.Expr] = {}\n                for sel in selectable.selects:\n                    select_by_name.setdefault(sel.alias_or_name, sel)\n                meta = (selectable.is_star, select_by_name)\n                _scope_meta[scope_id] = meta\n            is_star, select_by_name = meta\n            select = select_by_name.get(column, exp.Star() if is_star else scope.expression)\n\n    if isinstance(scope.expression, exp.Subquery):\n        for inner_scope in scope.subquery_scopes:\n            result = to_node(\n                column,\n                scope=inner_scope,\n                dialect=dialect,\n                upstream=upstream,\n                source_name=source_name,\n                reference_node_name=reference_node_name,\n                trim_selects=trim_selects,\n\n--- repository/config ---\ntotal 2248\ndrwxr-xr-x 1 root root    4096 Dec  1 15:32 .\ndrwxr-xr-x 1 root root    4096 Dec  1 15:32 ..\ndrwxr-xr-x 8 root root    4096 Dec  1 15:32 .git\ndrwxr-xr-x 5 root root    4096 Oct 19 08:57 .github\n-rw-r--r-- 1 root root    2072 Oct 19 08:57 .gitignore\n-rw-r--r-- 1 root root     135 Oct 19 08:57 .gitmodules\n-rw-r--r-- 1 root root     217 Oct 19 08:57 .gitpod.yml\n-rw-r--r-- 1 root root    1778 Oct 19 08:57 .pre-commit-config.yaml\n-rw-r--r-- 1 root root   17751 Oct 19 08:57 AGENTS.md\n-rw-r--r-- 1 root root 2134419 Oct 19 08:57 CHANGELOG.md\nlrwxrwxrwx 1 root root       9 Oct 19 08:57 CLAUDE.md -> AGENTS.md\n-rw-r--r-- 1 root root    6067 Oct 19 08:57 CONTRIBUTING.md\n-rw-r--r-- 1 root root    1065 Oct 19 08:57 LICENSE\n-rw-r--r-- 1 root root      70 Oct 19 08:57 MANIFEST.in\n-rw-r--r-- 1 root root    4477 Oct 19 08:57 Makefile\n-rw-r--r-- 1 root root   23999 Oct 19 08:57 README.md\ndrwxr-xr-x 2 root root    4096 Oct 19 08:57 benchmarks\ndrwxr-xr-x 3 root root    4096 Oct 19 08:57 pdoc\ndrwxr-xr-x 5 root root    4096 Oct 19 08:57 posts\n-rw-r--r-- 1 root root    1328 Oct 19 08:57 pyproject.toml\n-rw-r--r-- 1 root root     241 Oct 19 08:57 setup.cfg\n-rw-r--r-- 1 root root    1235 Oct 19 08:57 setup.py\ndrwxr-xr-x 1 root root    4096 Oct 19 08:57 sqlglot\ndrwxr-xr-x 2 root root    4096 Oct 19 08:57 sqlglot-integration-tests\ndrwxr-xr-x 2 root root    4096 Oct 19 08:58 sqlglot.egg-info\n-rw-r--r-- 1 root root    7358 Oct 19 08:57 sqlglot.png\ndrwxr-xr-x 2 root root    4096 Oct 19 08:57 sqlglotc\ndrwxr-xr-x 1 root root    4096 Dec  1 15:32 tests\n",
+          "returncode": 0,
+          "timestamp": 1796139190.6668844,
+          "exception_info": ""
+        },
+        "tool_call_id": "call_etT4HfeTj3Tdh64gdTPEPYWe",
+        "role": "tool"
+      },
+      {
+        "content": "THOUGHT: The public `lineage()` API constructs the requisite scopes and invokes `to_node`, making it the most stable route for most assertions. I’ll inspect its scope/column resolution and the remainder of `to_node` to identify observable behaviors (graph labels, trimming, caching, callback ordering, stars, set operations, and errors).",
+        "role": "assistant",
+        "tool_calls": [
+          {
+            "function": {
+              "arguments": "{\"command\":\"sed -n '100,205p' sqlglot/lineage.py; sed -n '260,530p' sqlglot/lineage.py; printf '\\\\n--- test layout ---\\\\n'; find tests -maxdepth 3 -type d | head -30; printf '\\\\n--- pytest config ---\\\\n'; cat pyproject.toml; cat setup.cfg\"}",
+              "name": "bash"
+            },
+            "id": "call_H05ZTfoUVZmpeuz93FhQWR4q",
+            "type": "function"
+          }
+        ],
+        "function_call": null,
+        "provider_specific_fields": {
+          "refusal": null
+        },
+        "extra": {
+          "actions": [
+            {
+              "command": "sed -n '100,205p' sqlglot/lineage.py; sed -n '260,530p' sqlglot/lineage.py; printf '\\n--- test layout ---\\n'; find tests -maxdepth 3 -type d | head -30; printf '\\n--- pytest config ---\\n'; cat pyproject.toml; cat setup.cfg",
+              "tool_call_id": "call_H05ZTfoUVZmpeuz93FhQWR4q"
+            }
+          ],
+          "response": {
+            "id": "resp_006df0b07d6a9e48016b0ee8b9735c819793c7555e3751619f",
+            "created": 1796139199,
+            "model": "gpt-6-luna",
+            "object": "chat.completion",
+            "system_fingerprint": null,
+            "choices": [
+              {
+                "finish_reason": "tool_calls",
+                "index": 0,
+                "message": {
+                  "content": "THOUGHT: The public `lineage()` API constructs the requisite scopes and invokes `to_node`, making it the most stable route for most assertions. I’ll inspect its scope/column resolution and the remainder of `to_node` to identify observable behaviors (graph labels, trimming, caching, callback ordering, stars, set operations, and errors).",
+                  "role": "assistant",
+                  "tool_calls": [
+                    {
+                      "function": {
+                        "arguments": "{\"command\":\"sed -n '100,205p' sqlglot/lineage.py; sed -n '260,530p' sqlglot/lineage.py; printf '\\\\n--- test layout ---\\\\n'; find tests -maxdepth 3 -type d | head -30; printf '\\\\n--- pytest config ---\\\\n'; cat pyproject.toml; cat setup.cfg\"}",
+                        "name": "bash"
+                      },
+                      "id": "call_H05ZTfoUVZmpeuz93FhQWR4q",
+                      "type": "function"
+                    }
+                  ],
+                  "function_call": null,
+                  "provider_specific_fields": {
+                    "refusal": null
+                  }
+                },
+                "provider_specific_fields": {}
+              }
+            ],
+            "usage": {
+              "completion_tokens": 231,
+              "prompt_tokens": 6601,
+              "total_tokens": 6832,
+              "completion_tokens_details": {
+                "accepted_prediction_tokens": null,
+                "audio_tokens": null,
+                "reasoning_tokens": 57,
+                "rejected_prediction_tokens": null
+              },
+              "prompt_tokens_details": {
+                "audio_tokens": null,
+                "cache_write_tokens": 2864,
+                "cached_tokens": 3734,
+                "cache_creation_tokens": 2864
+              }
+            },
+            "moderation": null,
+            "service_tier": "default"
+          },
+          "cost": 0.0005050007392487261,
+          "timestamp": 1796139199.4613945
+        }
+      },
+      {
+        "content": "<returncode>0</returncode>\n<warning>\nThe output of your last command was too long.\nPlease try a different command that produces less output.\nIf you're looking at a file you can try use head, tail or sed to view a smaller number of lines selectively.\nIf you're using grep or find and it produced too much output you can use a more selective search pattern.\nIf you really need to see something from the full command output, redirect it to a file and then search\nwithin that file.\n</warning><output_head>\n    trim_selects: bool = True,\n    copy: bool = True,\n    on_node: t.Callable[[Node], None] | None = None,\n    **kwargs,\n) -> Node | dict[str, Node]:\n    \"\"\"Build the lineage graph for a SQL query.\n\n    If `column` is given, returns the lineage Node for that single output column.\n    If `column` is None, returns a dict mapping every top-level output column name\n    to its lineage Node (with a shared cache so cross-column work is deduplicated).\n\n    Args:\n        column: The column to build the lineage for. Pass None to get all output columns.\n        sql: The SQL string or expression.\n        schema: The schema of tables.\n        sources: A mapping of queries which will be used to continue building lineage.\n        dialect: The dialect of input SQL.\n        scope: A pre-created scope to use instead.\n        trim_selects: Whether to clean up selects by trimming to only relevant columns.\n        copy: Whether to copy the Expr arguments.\n        on_node: Optional callback invoked for every Node created during the walk,\n            after the Node's downstream is populated. Useful for injecting\n            caller-managed data into Node.payload during the walk.\n        **kwargs: Qualification optimizer kwargs.\n\n    Returns:\n        A Node when `column` is provided, or a dict[str, Node] when `column` is None.\n    \"\"\"\n    expression = maybe_parse(sql, copy=copy, dialect=dialect)\n\n    if sources:\n        expression = exp.expand(\n            expression,\n            {\n                k: t.cast(exp.Query, maybe_parse(v, copy=copy, dialect=dialect))\n                for k, v in sources.items()\n            },\n            dialect=dialect,\n            copy=copy,\n        )\n\n    schema = ensure_schema(schema, dialect=dialect)\n\n    if not scope:\n        expression = qualify.qualify(\n            expression,\n            dialect=dialect,\n            schema=schema,\n            **{\"validate_qualify_columns\": False, \"identify\": False, **kwargs},  # type: ignore\n        )\n        scope = build_scope(expression)\n\n    if not scope:\n        raise SqlglotError(\"Cannot build lineage, sql must be SELECT\")\n\n    selectable = scope.expression\n    if not isinstance(selectable, exp.Selectable):\n        raise SqlglotError(\"Cannot build lineage, sql must be a query\")\n\n    cache: dict[tuple, Node] = {}\n    scope_meta: dict[int, tuple[bool, dict[str, exp.Expr]]] = {}\n\n    if column is not None:\n        column_name = normalize_identifiers.normalize_identifiers(column, dialect=dialect).name\n        if not any(select.alias_or_name == column_name for select in selectable.selects):\n            raise SqlglotError(f\"Cannot find column '{column_name}' in query.\")\n\n        return to_node(\n            column_name,\n            scope,\n            dialect,\n            trim_selects=trim_selects,\n            schema=schema,\n            _cache=cache,\n            _scope_meta=scope_meta,\n            on_node=on_node,\n        )\n\n    result: dict[str, Node] = {}\n    for sel in selectable.selects:\n        name = sel.alias_or_name\n        if not name:\n            raise SqlglotError(\n                f\"Cannot fetch lineage for unnamed projection: {sel.sql(dialect=dialect)}.\"\n            )\n\n        result[name] = to_node(\n            name,\n            scope,\n            dialect,\n            trim_selects=trim_selects,\n            schema=schema,\n            _cache=cache,\n            _scope_meta=scope_meta,\n            on_node=on_node,\n        )\n\n    return result\n\n\ndef to_node(\n    column: str | int,\n    scope: Scope,\n    dialect: DialectType,\n    schema: Schema,\n    scope_name: str | None = None,\n                trim_selects=trim_selects,\n                schema=schema,\n                _cache=_cache,\n                _scope_meta=_scope_meta,\n                on_node=on_node,\n            )\n            # Skip caching a passed-in upstream returned by an inner SetOp:\n            # a sibling call at the same key with that node as its upstream\n            # would otherwise self-loop on the cache hit.\n            if _cache is not None and result is not upstream:\n                _cache[cache_key] = result\n            return result\n    if isinstance(scope.expression, exp.SetOperation):\n        name = type(scope.expression).__name__.upper()\n        created_setop = upstream is None\n        upstream = upstream or Node(name=name, source=scope.expression, expression=select)\n\n        index = (\n            column\n            if isinstance(column, int)\n            else next(\n                (\n                    i\n                    for i, select in enumerate(selectable.selects)\n                    if select.alias_or_name == column or select.is_star\n                ),\n                -1,  # mypy will not allow a None here, but a negative index should never be returned\n            )\n        )\n\n        if index == -1:\n            raise ValueError(f\"Could not find {column} in {scope.expression}\")\n\n        for s in scope.set_operation_scopes:\n            to_node(\n                index,\n            \n</output_head>\n<elided_chars>\n6889 characters elided\n</elided_chars>\n<output_tail>\n        table = downstream_column.table\n                col_source = scope.sources.get(table)\n                if isinstance(col_source, exp.Table) and not col_source.db:\n                    # A pivoted CTE reference maps to the raw table in `scope.sources`,\n                    # so recover the CTE's scope to keep tracing through it\n                    col_source = scope.cte_sources.get(col_source.name, col_source)\n                if isinstance(col_source, Scope):\n                    to_node(\n                        downstream_column.name,\n                        scope=col_source,\n                        scope_name=table,\n                        dialect=dialect,\n                        upstream=node,\n                        source_name=source_names.get(table) or source_name,\n                        reference_node_name=reference_node_name,\n                        trim_selects=trim_selects,\n                        schema=schema,\n                        _cache=_cache,\n                        _scope_meta=_scope_meta,\n                        on_node=on_node,\n                    )\n                else:\n                    col_expr = col_source or exp.Placeholder()\n                    pivot_leaf = Node(\n                        name=downstream_column.sql(comments=False),\n                        source=col_expr,\n                        expression=col_expr,\n                    )\n                    node.downstream.append(pivot_leaf)\n                    if on_node:\n                        on_node(pivot_leaf)\n        else:\n            # The source is not a scope and the column is not in any pivot - we've reached the end\n            # of the line. At this point, if a source is not found it means this column's lineage\n            # is unknown. This can happen if the definition of a source used in a query is not\n            # passed into the `sources` map.\n            col_expr = col_source or exp.Placeholder()\n            leaf = Node(name=c.sql(comments=False), source=col_expr, expression=col_expr)\n            node.downstream.append(leaf)\n            if on_node:\n                on_node(leaf)\n\n    if _cache is not None:\n        _cache[cache_key] = node\n\n    if on_node:\n        on_node(node)\n\n    return node\n\n\ndef _pre_pivot_columns(pivot: exp.Pivot, scope: Scope, schema: Schema) -> list[str]:\n    \"\"\"\n    The columns the first operator of a chain sees, taken from the projections of a\n    derived table or CTE source, or from the schema for a physical table. Returns an\n    empty list when they can't be determined (e.g. an unexpanded star), since anything\n    positional over them would silently shift.\n    \"\"\"\n    parent = pivot.parent\n    columns: list[str] = []\n    if isinstance(parent, exp.DerivedTable) and isinstance(parent.this, exp.Query):\n        columns = parent.this.named_selects\n    elif isinstance(parent, exp.Table):\n        cte_source = scope.cte_sources.get(parent.name) if not parent.db else None\n        if isinstance(cte_source, Scope) and isinstance(cte_source.expression, exp.Query):\n            columns = cte_source.expression.named_selects\n        elif schema is not None:\n            columns = list(schema.column_names(parent, only_visible=True))\n\n\n--- test layout ---\ntests\ntests/sqlglot\ntests/sqlglot/Testlineage\ntests/dialects\ntests/fixtures\ntests/fixtures/optimizer\ntests/fixtures/optimizer/tpc-ds\ntests/fixtures/optimizer/tpc-h\ntests/fixtures/jsonpath\n\n--- pytest config ---\n[project]\nname = \"sqlglot\"\ndynamic = [\"version\", \"optional-dependencies\"]\ndescription = \"An easily customizable SQL parser and transpiler\"\nreadme = \"README.md\"\nauthors = [{ name = \"Toby Mao\", email = \"toby.mao@gmail.com\" }]\nlicense = \"MIT\"\nlicense-files = [\"LICENSE\"]\nrequires-python = \">= 3.9\"\nclassifiers = [\n    \"Development Status :: 5 - Production/Stable\",\n    \"Intended Audience :: Developers\",\n    \"Intended Audience :: Science/Research\",\n    \"Operating System :: OS Independent\",\n    \"Programming Language :: SQL\",\n    \"Programming Language :: Python :: 3 :: Only\",\n]\n\n[project.urls]\nHomepage = \"https://sqlglot.com/\"\nDocumentation = \"https://sqlglot.com/sqlglot.html\"\nRepository = \"https://github.com/tobymao/sqlglot\"\nIssues = \"https://github.com/tobymao/sqlglot/issues\"\n\n[build-system]\nrequires = [\"setuptools >= 61.0\", \"setuptools_scm\"]\nbuild-backend = \"setuptools.build_meta\"\n\n[tool.setuptools]\ninclude-package-data = false\n\n[tool.setuptools_scm]\nversion_file = \"sqlglot/_version.py\"\nfallback_version = \"0.0.0\"\nlocal_scheme = \"no-local-version\"\n\n[tool.setuptools.packages.find]\ninclude = [\"sqlglot\", \"sqlglot.*\"]\n\n[tool.setuptools.package-data]\n\"*\" = [\"py.typed\"]\n\n[tool.uv.sources]\nsqlglotc = { path = \"./sqlglotc\" }\n\n[tool.ruff]\nline-length = 100\n\n[tool.ruff.lint]\nextend-select = [\"UP\"]\nignore = [\"E721\", \"E741\"]\n[mypy]\ndisallow_untyped_calls = False\nno_implicit_optional = True\n\n[mypy-sqlglot.*]\nignore_errors = False\n\n[mypy-sqlglot.dataframe.*]\nignore_errors = False\n\n[mypy-tests.*]\nignore_errors = True\n\n[mypy-tests.dataframe.*]\nignore_errors = False\n\n</output_tail>",
+        "extra": {
+          "raw_output": "    trim_selects: bool = True,\n    copy: bool = True,\n    on_node: t.Callable[[Node], None] | None = None,\n    **kwargs,\n) -> Node | dict[str, Node]:\n    \"\"\"Build the lineage graph for a SQL query.\n\n    If `column` is given, returns the lineage Node for that single output column.\n    If `column` is None, returns a dict mapping every top-level output column name\n    to its lineage Node (with a shared cache so cross-column work is deduplicated).\n\n    Args:\n        column: The column to build the lineage for. Pass None to get all output columns.\n        sql: The SQL string or expression.\n        schema: The schema of tables.\n        sources: A mapping of queries which will be used to continue building lineage.\n        dialect: The dialect of input SQL.\n        scope: A pre-created scope to use instead.\n        trim_selects: Whether to clean up selects by trimming to only relevant columns.\n        copy: Whether to copy the Expr arguments.\n        on_node: Optional callback invoked for every Node created during the walk,\n            after the Node's downstream is populated. Useful for injecting\n            caller-managed data into Node.payload during the walk.\n        **kwargs: Qualification optimizer kwargs.\n\n    Returns:\n        A Node when `column` is provided, or a dict[str, Node] when `column` is None.\n    \"\"\"\n    expression = maybe_parse(sql, copy=copy, dialect=dialect)\n\n    if sources:\n        expression = exp.expand(\n            expression,\n            {\n                k: t.cast(exp.Query, maybe_parse(v, copy=copy, dialect=dialect))\n                for k, v in sources.items()\n            },\n            dialect=dialect,\n            copy=copy,\n        )\n\n    schema = ensure_schema(schema, dialect=dialect)\n\n    if not scope:\n        expression = qualify.qualify(\n            expression,\n            dialect=dialect,\n            schema=schema,\n            **{\"validate_qualify_columns\": False, \"identify\": False, **kwargs},  # type: ignore\n        )\n        scope = build_scope(expression)\n\n    if not scope:\n        raise SqlglotError(\"Cannot build lineage, sql must be SELECT\")\n\n    selectable = scope.expression\n    if not isinstance(selectable, exp.Selectable):\n        raise SqlglotError(\"Cannot build lineage, sql must be a query\")\n\n    cache: dict[tuple, Node] = {}\n    scope_meta: dict[int, tuple[bool, dict[str, exp.Expr]]] = {}\n\n    if column is not None:\n        column_name = normalize_identifiers.normalize_identifiers(column, dialect=dialect).name\n        if not any(select.alias_or_name == column_name for select in selectable.selects):\n            raise SqlglotError(f\"Cannot find column '{column_name}' in query.\")\n\n        return to_node(\n            column_name,\n            scope,\n            dialect,\n            trim_selects=trim_selects,\n            schema=schema,\n            _cache=cache,\n            _scope_meta=scope_meta,\n            on_node=on_node,\n        )\n\n    result: dict[str, Node] = {}\n    for sel in selectable.selects:\n        name = sel.alias_or_name\n        if not name:\n            raise SqlglotError(\n                f\"Cannot fetch lineage for unnamed projection: {sel.sql(dialect=dialect)}.\"\n            )\n\n        result[name] = to_node(\n            name,\n            scope,\n            dialect,\n            trim_selects=trim_selects,\n            schema=schema,\n            _cache=cache,\n            _scope_meta=scope_meta,\n            on_node=on_node,\n        )\n\n    return result\n\n\ndef to_node(\n    column: str | int,\n    scope: Scope,\n    dialect: DialectType,\n    schema: Schema,\n    scope_name: str | None = None,\n                trim_selects=trim_selects,\n                schema=schema,\n                _cache=_cache,\n                _scope_meta=_scope_meta,\n                on_node=on_node,\n            )\n            # Skip caching a passed-in upstream returned by an inner SetOp:\n            # a sibling call at the same key with that node as its upstream\n            # would otherwise self-loop on the cache hit.\n            if _cache is not None and result is not upstream:\n                _cache[cache_key] = result\n            return result\n    if isinstance(scope.expression, exp.SetOperation):\n        name = type(scope.expression).__name__.upper()\n        created_setop = upstream is None\n        upstream = upstream or Node(name=name, source=scope.expression, expression=select)\n\n        index = (\n            column\n            if isinstance(column, int)\n            else next(\n                (\n                    i\n                    for i, select in enumerate(selectable.selects)\n                    if select.alias_or_name == column or select.is_star\n                ),\n                -1,  # mypy will not allow a None here, but a negative index should never be returned\n            )\n        )\n\n        if index == -1:\n            raise ValueError(f\"Could not find {column} in {scope.expression}\")\n\n        for s in scope.set_operation_scopes:\n            to_node(\n                index,\n                scope=s,\n                dialect=dialect,\n                upstream=upstream,\n                source_name=source_name,\n                reference_node_name=reference_node_name,\n                trim_selects=trim_selects,\n                schema=schema,\n                _cache=_cache,\n                _scope_meta=_scope_meta,\n                on_node=on_node,\n            )\n\n        if _cache is not None and created_setop:\n            _cache[cache_key] = upstream\n        if created_setop and on_node:\n            on_node(upstream)\n        return upstream\n\n    if trim_selects and isinstance(scope.expression, exp.Select):\n        # For better ergonomics in our node labels, replace the full select with\n        # a version that has only the column we care about.\n        #   \"x\", SELECT x, y FROM foo\n        #     => \"x\", SELECT x FROM foo\n        source: exp.Expr = scope.expression.select(select, append=False)\n    else:\n        source = scope.expression\n\n    # Create the node for this step in the lineage chain, and attach it to the previous one.\n    node = Node(\n        name=f\"{scope_name}.{column}\" if scope_name else str(column),\n        source=source,\n        expression=select,\n        source_name=source_name or \"\",\n        reference_node_name=reference_node_name or \"\",\n    )\n\n    if upstream:\n        upstream.downstream.append(node)\n\n    subquery_scopes = {\n        id(subquery_scope.expression): subquery_scope for subquery_scope in scope.subquery_scopes\n    }\n\n    for subquery in find_all_in_scope(select, *exp.UNWRAPPED_QUERIES):\n        subquery_scope: Scope | None = subquery_scopes.get(id(subquery))\n        if not subquery_scope:\n            logger.warning(f\"Unknown subquery scope: {subquery.sql(dialect=dialect)}\")\n            continue\n\n        for name in subquery.named_selects:\n            to_node(\n                name,\n                scope=subquery_scope,\n                dialect=dialect,\n                upstream=node,\n                trim_selects=trim_selects,\n                schema=schema,\n                _cache=_cache,\n                _scope_meta=_scope_meta,\n                on_node=on_node,\n            )\n\n    # if the select is a star add all scope sources as downstreams\n    if isinstance(select, exp.Star):\n        for src in scope.sources.values():\n            src_expr = src.expression if isinstance(src, Scope) else src\n            star_node = Node(name=select.sql(comments=False), source=src_expr, expression=src_expr)\n            node.downstream.append(star_node)\n            if on_node:\n                on_node(star_node)\n\n    # Find all columns that went into creating this one to list their lineage nodes.\n    source_columns = set(find_all_in_scope(select, exp.Column))\n\n    # If the source is a UDTF find columns used in the UDTF to generate the table\n    if isinstance(source, exp.UDTF):\n        source_columns |= set(source.find_all(exp.Column))\n        derived_tables: Sequence[exp.Expr] = [\n            src.expression.parent\n            for src in scope.sources.values()\n            if isinstance(src, Scope) and src.is_derived_table and src.expression.parent\n        ]\n    else:\n        derived_tables = scope.derived_tables\n\n    source_names = {\n        dt.alias: dt.comments[0].split()[1]\n        for dt in derived_tables\n        if dt.comments and dt.comments[0].startswith(\"source: \")\n    }\n\n    pivots = scope.pivots\n    if pivots and pivots[0].parent is not pivots[-1].parent:\n        # The scope's pivots only form a chain when they all hang off of the same source;\n        # otherwise they can't be folded, so their columns degrade to unresolved leaves\n        pivots = []\n\n    pivot_renames: dict[str, str] = {}\n    pivot_column_mapping: dict[str, list[exp.Column]] = {}\n\n    if pivots:\n        pivot_renames, pivot_column_mapping = _pivot_chain_mapping(pivots, scope, schema)\n\n    for c in source_columns:\n        table = c.table\n        col_source: exp.Table | Scope | None = scope.sources.get(table)\n\n        # Lineage-specific single-source inference: when the optimizer could not qualify a\n        # column (e.g. no schema was provided), attribute it to the sole named source so\n        # the graph remains accurate rather than degrading to a Placeholder leaf.\n        if col_source is None and not table:\n            named_sources = {k: v for k, v in scope.sources.items() if k}\n            if len(named_sources) == 1:\n                table, col_source = next(iter(named_sources.items()))\n                c.set(\"table\", exp.to_identifier(table))\n\n        if isinstance(col_source, Scope):\n            reference_node_name = None\n            if col_source.scope_type == ScopeType.DERIVED_TABLE and table not in source_names:\n                reference_node_name = table\n            elif col_source.scope_type == ScopeType.CTE:\n                selected_node, _ = scope.selected_sources.get(table, (None, None))\n                reference_node_name = selected_node.name if selected_node else None\n\n            # The table itself came from a more specific scope. Recurse into that one using the unaliased column name.\n            to_node(\n                c.name,\n                scope=col_source,\n                dialect=dialect,\n                scope_name=table,\n                upstream=node,\n                source_name=source_names.get(table) or source_name,\n                reference_node_name=reference_node_name,\n                trim_selects=trim_selects,\n                schema=schema,\n                _cache=_cache,\n                _scope_meta=_scope_meta,\n                on_node=on_node,\n            )\n        elif pivots and pivots[-1].alias_or_name == c.table:\n            # Only the last operator in a chain names the resulting source\n            pivot_parent = pivots[-1].parent\n            downstream_columns = []\n\n            column_name = c.name\n            if column_name in pivot_column_mapping:\n                downstream_columns.extend(pivot_column_mapping[column_name])\n            else:\n                # The column is not in the pivot, so it must be an implicit column of the\n                # pivoted source -- adapt column to be from the implicit pivoted source.\n                downstream_columns.append(\n                    exp.column(\n                        pivot_renames.get(c.name, c.this),\n                        table=pivot_parent.alias_or_name if pivot_parent else None,\n                    )\n                )\n\n            for downstream_column in downstream_columns:\n                if not downstream_column.table:\n                    # Some dialects (e.g. bigquery) don't qualify the IN-list columns,\n                    # but they can only come from the pivoted source\n                    downstream_column = exp.column(\n                        downstream_column.this,\n                        table=pivot_parent.alias_or_name if pivot_parent else None,\n                    )\n\n                table = downstream_column.table\n                col_source = scope.sources.get(table)\n                if isinstance(col_source, exp.Table) and not col_source.db:\n                    # A pivoted CTE reference maps to the raw table in `scope.sources`,\n                    # so recover the CTE's scope to keep tracing through it\n                    col_source = scope.cte_sources.get(col_source.name, col_source)\n                if isinstance(col_source, Scope):\n                    to_node(\n                        downstream_column.name,\n                        scope=col_source,\n                        scope_name=table,\n                        dialect=dialect,\n                        upstream=node,\n                        source_name=source_names.get(table) or source_name,\n                        reference_node_name=reference_node_name,\n                        trim_selects=trim_selects,\n                        schema=schema,\n                        _cache=_cache,\n                        _scope_meta=_scope_meta,\n                        on_node=on_node,\n                    )\n                else:\n                    col_expr = col_source or exp.Placeholder()\n                    pivot_leaf = Node(\n                        name=downstream_column.sql(comments=False),\n                        source=col_expr,\n                        expression=col_expr,\n                    )\n                    node.downstream.append(pivot_leaf)\n                    if on_node:\n                        on_node(pivot_leaf)\n        else:\n            # The source is not a scope and the column is not in any pivot - we've reached the end\n            # of the line. At this point, if a source is not found it means this column's lineage\n            # is unknown. This can happen if the definition of a source used in a query is not\n            # passed into the `sources` map.\n            col_expr = col_source or exp.Placeholder()\n            leaf = Node(name=c.sql(comments=False), source=col_expr, expression=col_expr)\n            node.downstream.append(leaf)\n            if on_node:\n                on_node(leaf)\n\n    if _cache is not None:\n        _cache[cache_key] = node\n\n    if on_node:\n        on_node(node)\n\n    return node\n\n\ndef _pre_pivot_columns(pivot: exp.Pivot, scope: Scope, schema: Schema) -> list[str]:\n    \"\"\"\n    The columns the first operator of a chain sees, taken from the projections of a\n    derived table or CTE source, or from the schema for a physical table. Returns an\n    empty list when they can't be determined (e.g. an unexpanded star), since anything\n    positional over them would silently shift.\n    \"\"\"\n    parent = pivot.parent\n    columns: list[str] = []\n    if isinstance(parent, exp.DerivedTable) and isinstance(parent.this, exp.Query):\n        columns = parent.this.named_selects\n    elif isinstance(parent, exp.Table):\n        cte_source = scope.cte_sources.get(parent.name) if not parent.db else None\n        if isinstance(cte_source, Scope) and isinstance(cte_source.expression, exp.Query):\n            columns = cte_source.expression.named_selects\n        elif schema is not None:\n            columns = list(schema.column_names(parent, only_visible=True))\n\n\n--- test layout ---\ntests\ntests/sqlglot\ntests/sqlglot/Testlineage\ntests/dialects\ntests/fixtures\ntests/fixtures/optimizer\ntests/fixtures/optimizer/tpc-ds\ntests/fixtures/optimizer/tpc-h\ntests/fixtures/jsonpath\n\n--- pytest config ---\n[project]\nname = \"sqlglot\"\ndynamic = [\"version\", \"optional-dependencies\"]\ndescription = \"An easily customizable SQL parser and transpiler\"\nreadme = \"README.md\"\nauthors = [{ name = \"Toby Mao\", email = \"toby.mao@gmail.com\" }]\nlicense = \"MIT\"\nlicense-files = [\"LICENSE\"]\nrequires-python = \">= 3.9\"\nclassifiers = [\n    \"Development Status :: 5 - Production/Stable\",\n    \"Intended Audience :: Developers\",\n    \"Intended Audience :: Science/Research\",\n    \"Operating System :: OS Independent\",\n    \"Programming Language :: SQL\",\n    \"Programming Language :: Python :: 3 :: Only\",\n]\n\n[project.urls]\nHomepage = \"https://sqlglot.com/\"\nDocumentation = \"https://sqlglot.com/sqlglot.html\"\nRepository = \"https://github.com/tobymao/sqlglot\"\nIssues = \"https://github.com/tobymao/sqlglot/issues\"\n\n[build-system]\nrequires = [\"setuptools >= 61.0\", \"setuptools_scm\"]\nbuild-backend = \"setuptools.build_meta\"\n\n[tool.setuptools]\ninclude-package-data = false\n\n[tool.setuptools_scm]\nversion_file = \"sqlglot/_version.py\"\nfallback_version = \"0.0.0\"\nlocal_scheme = \"no-local-version\"\n\n[tool.setuptools.packages.find]\ninclude = [\"sqlglot\", \"sqlglot.*\"]\n\n[tool.setuptools.package-data]\n\"*\" = [\"py.typed\"]\n\n[tool.uv.sources]\nsqlglotc = { path = \"./sqlglotc\" }\n\n[tool.ruff]\nline-length = 100\n\n[tool.ruff.lint]\nextend-select = [\"UP\"]\nignore = [\"E721\", \"E741\"]\n[mypy]\ndisallow_untyped_calls = False\nno_implicit_optional = True\n\n[mypy-sqlglot.*]\nignore_errors = False\n\n[mypy-sqlglot.dataframe.*]\nignore_errors = False\n\n[mypy-tests.*]\nignore_errors = True\n\n[mypy-tests.dataframe.*]\nignore_errors = False\n",
+          "returncode": 0,
+          "timestamp": 1796139199.6008773,
+          "exception_info": ""
+        },
+        "tool_call_id": "call_H05ZTfoUVZmpeuz93FhQWR4q",
+        "role": "tool"
+      },
+      {
+        "content": "THOUGHT: I’ve confirmed public entry-point behavior and found useful target-specific branches not reachable from `lineage()`’s column-name API (integer selection and explicitly supplied cache/meta). I’ll probe a small set of representative queries and direct-scope calls before writing assertions, so graph expectations match SQLGlot’s actual node representation.",
+        "role": "assistant",
+        "tool_calls": [
+          {
+            "function": {
+              "arguments": "{\"command\":\"python - <<'PY'\\nfrom sqlglot import lineage\\nfrom sqlglot.lineage import to_node\\nfrom sqlglot.optimizer import build_scope\\nfrom sqlglot import parse_one\\ncases=[('b','SELECT a + b AS b, c FROM t'),('x','SELECT x FROM missing'),('id','SELECT id FROM t UNION ALL SELECT id FROM u'),('a','SELECT a FROM (SELECT x AS a FROM t) q'),('x','SELECT x FROM t')]\\nfor col,sql in cases:\\n try:\\n  n=lineage(col,sql,schema={})\\n  print('\\\\n',sql, '\\\\n', [(x.name,x.expression.sql(),x.source.sql(),x.source_name,x.reference_node_name) for x in n.walk()])\\n except Exception as e: print(type(e),e)\\nq=parse_one('SELECT a, b FROM t')\\ns=build_scope(q)\\nfor col in [0,1,2,-1]:\\n try:\\n  n=to_node(col,s,None,{}, trim_selects=True)\\n  print('INDEX',col,n.name,n.source.sql())\\n except Exception as e: print('INDEX',col,type(e).__name__,str(e))\\nPY\"}",
+              "name": "bash"
+            },
+            "id": "call_1m7oAbIVGZz9OdjB1kNxL96e",
+            "type": "function"
+          }
+        ],
+        "function_call": null,
+        "provider_specific_fields": {
+          "refusal": null
+        },
+        "extra": {
+          "actions": [
+            {
+              "command": "python - <<'PY'\nfrom sqlglot import lineage\nfrom sqlglot.lineage import to_node\nfrom sqlglot.optimizer import build_scope\nfrom sqlglot import parse_one\ncases=[('b','SELECT a + b AS b, c FROM t'),('x','SELECT x FROM missing'),('id','SELECT id FROM t UNION ALL SELECT id FROM u'),('a','SELECT a FROM (SELECT x AS a FROM t) q'),('x','SELECT x FROM t')]\nfor col,sql in cases:\n try:\n  n=lineage(col,sql,schema={})\n  print('\\n',sql, '\\n', [(x.name,x.expression.sql(),x.source.sql(),x.source_name,x.reference_node_name) for x in n.walk()])\n except Exception as e: print(type(e),e)\nq=parse_one('SELECT a, b FROM t')\ns=build_scope(q)\nfor col in [0,1,2,-1]:\n try:\n  n=to_node(col,s,None,{}, trim_selects=True)\n  print('INDEX',col,n.name,n.source.sql())\n except Exception as e: print('INDEX',col,type(e).__name__,str(e))\nPY",
+              "tool_call_id": "call_1m7oAbIVGZz9OdjB1kNxL96e"
+            }
+          ],
+          "response": {
+            "id": "resp_03c69b9d0a413c99016b0ee8c2ac908194b556223319bdb9f1",
+            "created": 1796139214,
+            "model": "gpt-6-luna",
+            "object": "chat.completion",
+            "system_fingerprint": null,
+            "choices": [
+              {
+                "finish_reason": "tool_calls",
+                "index": 0,
+                "message": {
+                  "content": "THOUGHT: I’ve confirmed public entry-point behavior and found useful target-specific branches not reachable from `lineage()`’s column-name API (integer selection and explicitly supplied cache/meta). I’ll probe a small set of representative queries and direct-scope calls before writing assertions, so graph expectations match SQLGlot’s actual node representation.",
+                  "role": "assistant",
+                  "tool_calls": [
+                    {
+                      "function": {
+                        "arguments": "{\"command\":\"python - <<'PY'\\nfrom sqlglot import lineage\\nfrom sqlglot.lineage import to_node\\nfrom sqlglot.optimizer import build_scope\\nfrom sqlglot import parse_one\\ncases=[('b','SELECT a + b AS b, c FROM t'),('x','SELECT x FROM missing'),('id','SELECT id FROM t UNION ALL SELECT id FROM u'),('a','SELECT a FROM (SELECT x AS a FROM t) q'),('x','SELECT x FROM t')]\\nfor col,sql in cases:\\n try:\\n  n=lineage(col,sql,schema={})\\n  print('\\\\n',sql, '\\\\n', [(x.name,x.expression.sql(),x.source.sql(),x.source_name,x.reference_node_name) for x in n.walk()])\\n except Exception as e: print(type(e),e)\\nq=parse_one('SELECT a, b FROM t')\\ns=build_scope(q)\\nfor col in [0,1,2,-1]:\\n try:\\n  n=to_node(col,s,None,{}, trim_selects=True)\\n  print('INDEX',col,n.name,n.source.sql())\\n except Exception as e: print('INDEX',col,type(e).__name__,str(e))\\nPY\"}",
+                        "name": "bash"
+                      },
+                      "id": "call_1m7oAbIVGZz9OdjB1kNxL96e",
+                      "type": "function"
+                    }
+                  ],
+                  "function_call": null,
+                  "provider_specific_fields": {
+                    "refusal": null
+                  }
+                },
+                "provider_specific_fields": {}
+              }
+            ],
+            "usage": {
+              "completion_tokens": 549,
+              "prompt_tokens": 9102,
+              "total_tokens": 9651,
+              "completion_tokens_details": {
+                "accepted_prediction_tokens": null,
+                "audio_tokens": null,
+                "reasoning_tokens": 189,
+                "rejected_prediction_tokens": null
+              },
+              "prompt_tokens_details": {
+                "audio_tokens": null,
+                "cache_write_tokens": 2501,
+                "cached_tokens": 6598,
+                "cache_creation_tokens": 2501
+              }
+            },
+            "moderation": null,
+            "service_tier": "default"
+          },
+          "cost": 0.0006388361843311737,
+          "timestamp": 1796139215.2700114
+        }
+      },
+      {
+        "content": "<returncode>0</returncode>\n<output>\n<class 'TypeError'> 'module' object is not callable\n<class 'TypeError'> 'module' object is not callable\n<class 'TypeError'> 'module' object is not callable\n<class 'TypeError'> 'module' object is not callable\n<class 'TypeError'> 'module' object is not callable\nINDEX 0 0 SELECT t.a FROM t\nINDEX 1 1 SELECT t.b FROM t\nINDEX 2 SqlglotError Cannot find column's source with index 2 in query: SELECT t.a, t.b FROM t\nINDEX -1 -1 SELECT t.b FROM t\n</output>",
+        "extra": {
+          "raw_output": "<class 'TypeError'> 'module' object is not callable\n<class 'TypeError'> 'module' object is not callable\n<class 'TypeError'> 'module' object is not callable\n<class 'TypeError'> 'module' object is not callable\n<class 'TypeError'> 'module' object is not callable\nINDEX 0 0 SELECT t.a FROM t\nINDEX 1 1 SELECT t.b FROM t\nINDEX 2 SqlglotError Cannot find column's source with index 2 in query: SELECT t.a, t.b FROM t\nINDEX -1 -1 SELECT t.b FROM t\n",
+          "returncode": 0,
+          "timestamp": 1796139218.0568256,
+          "exception_info": ""
+        },
+        "tool_call_id": "call_1m7oAbIVGZz9OdjB1kNxL96e",
+        "role": "tool"
+      },
+      {
+        "content": "THOUGHT: The direct integer-index probe confirms the upper-bound error and trimming behavior, while the public import resolved to the lineage module rather than its callable. I’ll repeat graph probes with `sqlglot.lineage.lineage`, and inspect direct helper setup only through the target’s intended scope collaborators.",
+        "role": "assistant",
+        "tool_calls": [
+          {
+            "function": {
+              "arguments": "{\"command\":\"python - <<'PY'\\nfrom sqlglot.lineage import lineage, to_node\\nfrom sqlglot.optimizer import build_scope\\nfrom sqlglot import parse_one\\ncases=[('b','SELECT a + b AS b, c FROM t'),('x','SELECT x FROM missing'),('id','SELECT id FROM t UNION ALL SELECT id FROM u'),('a','SELECT a FROM (SELECT x AS a FROM t) q'),('x','SELECT x FROM t')]\\nfor col,sql in cases:\\n try:\\n  n=lineage(col,sql,schema={})\\n  print('\\\\n',sql, '\\\\n', [(x.name,x.expression.sql(),x.source.sql(),x.source_name,x.reference_node_name) for x in n.walk()])\\n except Exception as e: print(type(e),e)\\nfor sql in ['SELECT a, b FROM t','SELECT * FROM t','SELECT x FROM (SELECT a AS x FROM t) q']:\\n s=build_scope(parse_one(sql))\\n print('SCOPE',sql)\\n for col in ['a','x','other']:\\n  try:\\n   n=to_node(col,s,None,{})\\n   print(col,[(x.name,x.expression.sql(),x.source.sql()) for x in n.walk()])\\n  except Exception as e: print(col,type(e).__name__,str(e))\\nPY\"}",
+              "name": "bash"
+            },
+            "id": "call_BJZaYajcmGDSztU7oHqiZUu9",
+            "type": "function"
+          }
+        ],
+        "function_call": null,
+        "provider_specific_fields": {
+          "refusal": null
+        },
+        "extra": {
+          "actions": [
+            {
+              "command": "python - <<'PY'\nfrom sqlglot.lineage import lineage, to_node\nfrom sqlglot.optimizer import build_scope\nfrom sqlglot import parse_one\ncases=[('b','SELECT a + b AS b, c FROM t'),('x','SELECT x FROM missing'),('id','SELECT id FROM t UNION ALL SELECT id FROM u'),('a','SELECT a FROM (SELECT x AS a FROM t) q'),('x','SELECT x FROM t')]\nfor col,sql in cases:\n try:\n  n=lineage(col,sql,schema={})\n  print('\\n',sql, '\\n', [(x.name,x.expression.sql(),x.source.sql(),x.source_name,x.reference_node_name) for x in n.walk()])\n except Exception as e: print(type(e),e)\nfor sql in ['SELECT a, b FROM t','SELECT * FROM t','SELECT x FROM (SELECT a AS x FROM t) q']:\n s=build_scope(parse_one(sql))\n print('SCOPE',sql)\n for col in ['a','x','other']:\n  try:\n   n=to_node(col,s,None,{})\n   print(col,[(x.name,x.expression.sql(),x.source.sql()) for x in n.walk()])\n  except Exception as e: print(col,type(e).__name__,str(e))\nPY",
+              "tool_call_id": "call_BJZaYajcmGDSztU7oHqiZUu9"
+            }
+          ],
+          "response": {
+            "id": "resp_0a1ab959143104d8016b0ee8d4cf7c8193a7d82ed0dfca5cb5",
+            "created": 1796139227,
+            "model": "gpt-6-luna",
+            "object": "chat.completion",
+            "system_fingerprint": null,
+            "choices": [
+              {
+                "finish_reason": "tool_calls",
+                "index": 0,
+                "message": {
+                  "content": "THOUGHT: The direct integer-index probe confirms the upper-bound error and trimming behavior, while the public import resolved to the lineage module rather than its callable. I’ll repeat graph probes with `sqlglot.lineage.lineage`, and inspect direct helper setup only through the target’s intended scope collaborators.",
+                  "role": "assistant",
+                  "tool_calls": [
+                    {
+                      "function": {
+                        "arguments": "{\"command\":\"python - <<'PY'\\nfrom sqlglot.lineage import lineage, to_node\\nfrom sqlglot.optimizer import build_scope\\nfrom sqlglot import parse_one\\ncases=[('b','SELECT a + b AS b, c FROM t'),('x','SELECT x FROM missing'),('id','SELECT id FROM t UNION ALL SELECT id FROM u'),('a','SELECT a FROM (SELECT x AS a FROM t) q'),('x','SELECT x FROM t')]\\nfor col,sql in cases:\\n try:\\n  n=lineage(col,sql,schema={})\\n  print('\\\\n',sql, '\\\\n', [(x.name,x.expression.sql(),x.source.sql(),x.source_name,x.reference_node_name) for x in n.walk()])\\n except Exception as e: print(type(e),e)\\nfor sql in ['SELECT a, b FROM t','SELECT * FROM t','SELECT x FROM (SELECT a AS x FROM t) q']:\\n s=build_scope(parse_one(sql))\\n print('SCOPE',sql)\\n for col in ['a','x','other']:\\n  try:\\n   n=to_node(col,s,None,{})\\n   print(col,[(x.name,x.expression.sql(),x.source.sql()) for x in n.walk()])\\n  except Exception as e: print(col,type(e).__name__,str(e))\\nPY\"}",
+                        "name": "bash"
+                      },
+                      "id": "call_BJZaYajcmGDSztU7oHqiZUu9",
+                      "type": "function"
+                    }
+                  ],
+                  "function_call": null,
+                  "provider_specific_fields": {
+                    "refusal": null
+                  }
+                },
+                "provider_specific_fields": {}
+              }
+            ],
+            "usage": {
+              "completion_tokens": 407,
+              "prompt_tokens": 9612,
+              "total_tokens": 10019,
+              "completion_tokens_details": {
+                "accepted_prediction_tokens": null,
+                "audio_tokens": null,
+                "reasoning_tokens": 26,
+                "rejected_prediction_tokens": null
+              },
+              "prompt_tokens_details": {
+                "audio_tokens": null,
+                "cache_write_tokens": 510,
+                "cached_tokens": 9099,
+                "cache_creation_tokens": 510
+              }
+            },
+            "moderation": null,
+            "service_tier": "default"
+          },
+          "cost": 0.0003477353252063072,
+          "timestamp": 1796139228.1374247
+        }
+      },
+      {
+        "content": "<returncode>0</returncode>\n<output>\nUnknown subquery scope: SELECT t.a, b FROM t\nUnknown subquery scope: SELECT t.a, t.b FROM t\nUnknown subquery scope: SELECT x FROM (SELECT a AS x FROM t) AS q\nUnknown subquery scope: SELECT q.x FROM (SELECT t.a AS x FROM t) AS q\n\n SELECT a + b AS b, c FROM t \n [('b', 't.a + t.b AS b', 'SELECT t.a + t.b AS b FROM t AS t', '', ''), ('t.b', 't AS t', 't AS t', '', ''), ('t.a', 't AS t', 't AS t', '', '')]\n\n SELECT x FROM missing \n [('x', 'missing.x AS x', 'SELECT missing.x AS x FROM missing AS missing', '', ''), ('missing.x', 'missing AS missing', 'missing AS missing', '', '')]\n\n SELECT id FROM t UNION ALL SELECT id FROM u \n [('UNION', 't.id AS id', 'SELECT t.id AS id FROM t AS t UNION ALL SELECT u.id AS id FROM u AS u', '', ''), ('0', 't.id AS id', 'SELECT t.id AS id FROM t AS t', '', ''), ('t.id', 't AS t', 't AS t', '', ''), ('0', 'u.id AS id', 'SELECT u.id AS id FROM u AS u', '', ''), ('u.id', 'u AS u', 'u AS u', '', '')]\n\n SELECT a FROM (SELECT x AS a FROM t) q \n [('a', 'q.a AS a', 'SELECT q.a AS a FROM (SELECT x AS a FROM t AS t) AS q', '', ''), ('q.a', 't.x AS a', 'SELECT t.x AS a FROM t AS t', '', 'q'), ('t.x', 't AS t', 't AS t', '', '')]\n\n SELECT x FROM t \n [('x', 't.x AS x', 'SELECT t.x AS x FROM t AS t', '', ''), ('t.x', 't AS t', 't AS t', '', '')]\nSCOPE SELECT a, b FROM t\na [('a', 't.a', 'SELECT t.a FROM t'), ('t.a', 't', 't')]\nx [('x', 'SELECT t.a, t.b FROM t', 'SELECT SELECT t.a, t.b FROM t FROM t'), ('t.b', 't', 't'), ('t.a', 't', 't')]\nother [('other', 'SELECT t.a, t.b FROM t', 'SELECT SELECT t.a, t.b FROM t FROM t'), ('t.b', 't', 't'), ('t.a', 't', 't')]\nSCOPE SELECT * FROM t\na [('a', '*', 'SELECT * FROM t'), ('*', 't', 't')]\nx [('x', '*', 'SELECT * FROM t'), ('*', 't', 't')]\nother [('other', '*', 'SELECT * FROM t'), ('*', 't', 't')]\nSCOPE SELECT x FROM (SELECT a AS x FROM t) q\na [('a', 'SELECT q.x FROM (SELECT t.a AS x FROM t) AS q', 'SELECT SELECT q.x FROM (SELECT t.a AS x FROM t) AS q FROM (SELECT a AS x FROM t) AS q'), ('q.x', 't.a AS x', 'SELECT t.a AS x FROM t'), ('t.a', 't', 't')]\nx [('x', 'q.x', 'SELECT q.x FROM (SELECT t.a AS x FROM t) AS q'), ('q.x', 't.a AS x', 'SELECT t.a AS x FROM t'), ('t.a', 't', 't')]\nother [('other', 'SELECT q.x FROM (SELECT t.a AS x FROM t) AS q', 'SELECT SELECT q.x FROM (SELECT t.a AS x FROM t) AS q FROM (SELECT t.a AS x FROM t) AS q'), ('q.x', 't.a AS x', 'SELECT t.a AS x FROM t'), ('t.a', 't', 't')]\n</output>",
+        "extra": {
+          "raw_output": "Unknown subquery scope: SELECT t.a, b FROM t\nUnknown subquery scope: SELECT t.a, t.b FROM t\nUnknown subquery scope: SELECT x FROM (SELECT a AS x FROM t) AS q\nUnknown subquery scope: SELECT q.x FROM (SELECT t.a AS x FROM t) AS q\n\n SELECT a + b AS b, c FROM t \n [('b', 't.a + t.b AS b', 'SELECT t.a + t.b AS b FROM t AS t', '', ''), ('t.b', 't AS t', 't AS t', '', ''), ('t.a', 't AS t', 't AS t', '', '')]\n\n SELECT x FROM missing \n [('x', 'missing.x AS x', 'SELECT missing.x AS x FROM missing AS missing', '', ''), ('missing.x', 'missing AS missing', 'missing AS missing', '', '')]\n\n SELECT id FROM t UNION ALL SELECT id FROM u \n [('UNION', 't.id AS id', 'SELECT t.id AS id FROM t AS t UNION ALL SELECT u.id AS id FROM u AS u', '', ''), ('0', 't.id AS id', 'SELECT t.id AS id FROM t AS t', '', ''), ('t.id', 't AS t', 't AS t', '', ''), ('0', 'u.id AS id', 'SELECT u.id AS id FROM u AS u', '', ''), ('u.id', 'u AS u', 'u AS u', '', '')]\n\n SELECT a FROM (SELECT x AS a FROM t) q \n [('a', 'q.a AS a', 'SELECT q.a AS a FROM (SELECT x AS a FROM t AS t) AS q', '', ''), ('q.a', 't.x AS a', 'SELECT t.x AS a FROM t AS t', '', 'q'), ('t.x', 't AS t', 't AS t', '', '')]\n\n SELECT x FROM t \n [('x', 't.x AS x', 'SELECT t.x AS x FROM t AS t', '', ''), ('t.x', 't AS t', 't AS t', '', '')]\nSCOPE SELECT a, b FROM t\na [('a', 't.a', 'SELECT t.a FROM t'), ('t.a', 't', 't')]\nx [('x', 'SELECT t.a, t.b FROM t', 'SELECT SELECT t.a, t.b FROM t FROM t'), ('t.b', 't', 't'), ('t.a', 't', 't')]\nother [('other', 'SELECT t.a, t.b FROM t', 'SELECT SELECT t.a, t.b FROM t FROM t'), ('t.b', 't', 't'), ('t.a', 't', 't')]\nSCOPE SELECT * FROM t\na [('a', '*', 'SELECT * FROM t'), ('*', 't', 't')]\nx [('x', '*', 'SELECT * FROM t'), ('*', 't', 't')]\nother [('other', '*', 'SELECT * FROM t'), ('*', 't', 't')]\nSCOPE SELECT x FROM (SELECT a AS x FROM t) q\na [('a', 'SELECT q.x FROM (SELECT t.a AS x FROM t) AS q', 'SELECT SELECT q.x FROM (SELECT t.a AS x FROM t) AS q FROM (SELECT a AS x FROM t) AS q'), ('q.x', 't.a AS x', 'SELECT t.a AS x FROM t'), ('t.a', 't', 't')]\nx [('x', 'q.x', 'SELECT q.x FROM (SELECT t.a AS x FROM t) AS q'), ('q.x', 't.a AS x', 'SELECT t.a AS x FROM t'), ('t.a', 't', 't')]\nother [('other', 'SELECT q.x FROM (SELECT t.a AS x FROM t) AS q', 'SELECT SELECT q.x FROM (SELECT t.a AS x FROM t) AS q FROM (SELECT t.a AS x FROM t) AS q'), ('q.x', 't.a AS x', 'SELECT t.a AS x FROM t'), ('t.a', 't', 't')]\n",
+          "returncode": 0,
+          "timestamp": 1796139229.020386,
+          "exception_info": ""
+        },
+        "tool_call_id": "call_BJZaYajcmGDSztU7oHqiZUu9",
+        "role": "tool"
+      },
+      {
+        "content": null,
+        "role": "assistant",
+        "tool_calls": [
+          {
+            "function": {
+              "arguments": "{\"command\":\"python - <<'PY'\\nfrom sqlglot.lineage import lineage\\nfor sql in ['SELECT * FROM t','SELECT a, b FROM t','SELECT id FROM t UNION ALL SELECT id FROM u','SELECT x FROM (SELECT a AS x FROM t) q']:\\n for col in [None, 'id' if 'UNION' in sql else ('x' if 'SELECT x' in sql else 'a')]:\\n  try:\\n   r=lineage(col,sql,schema={'t':['a','b','id'],'u':['id']})\\n   if isinstance(r,dict): print(sql, 'dict',list(r),[(n.name,[d.name for d in n.downstream]) for n in r.values()])\\n   else: print(sql,col,[(n.name,n.source.sql(),n.expression.sql(),n.reference_node_name) for n in r.walk()])\\n  except Exception as e: print(sql,col,type(e).__name__,e)\\nPY\"}",
+              "name": "bash"
+            },
+            "id": "call_FkodQSnKScCVeH3BhtouFnMH",
+            "type": "function"
+          }
+        ],
+        "function_call": null,
+        "provider_specific_fields": {
+          "refusal": null
+        },
+        "extra": {
+          "actions": [
+            {
+              "command": "python - <<'PY'\nfrom sqlglot.lineage import lineage\nfor sql in ['SELECT * FROM t','SELECT a, b FROM t','SELECT id FROM t UNION ALL SELECT id FROM u','SELECT x FROM (SELECT a AS x FROM t) q']:\n for col in [None, 'id' if 'UNION' in sql else ('x' if 'SELECT x' in sql else 'a')]:\n  try:\n   r=lineage(col,sql,schema={'t':['a','b','id'],'u':['id']})\n   if isinstance(r,dict): print(sql, 'dict',list(r),[(n.name,[d.name for d in n.downstream]) for n in r.values()])\n   else: print(sql,col,[(n.name,n.source.sql(),n.expression.sql(),n.reference_node_name) for n in r.walk()])\n  except Exception as e: print(sql,col,type(e).__name__,e)\nPY",
+              "tool_call_id": "call_FkodQSnKScCVeH3BhtouFnMH"
+            }
+          ],
+          "response": {
+            "id": "resp_0ea762dc40a2b765016b0ee8dfe24c81939743fc2d51ee8171",
+            "created": 1796139243,
+            "model": "gpt-6-luna",
+            "object": "chat.completion",
+            "system_fingerprint": null,
+            "choices": [
+              {
+                "finish_reason": "tool_calls",
+                "index": 0,
+                "message": {
+                  "content": null,
+                  "role": "assistant",
+                  "tool_calls": [
+                    {
+                      "function": {
+                        "arguments": "{\"command\":\"python - <<'PY'\\nfrom sqlglot.lineage import lineage\\nfor sql in ['SELECT * FROM t','SELECT a, b FROM t','SELECT id FROM t UNION ALL SELECT id FROM u','SELECT x FROM (SELECT a AS x FROM t) q']:\\n for col in [None, 'id' if 'UNION' in sql else ('x' if 'SELECT x' in sql else 'a')]:\\n  try:\\n   r=lineage(col,sql,schema={'t':['a','b','id'],'u':['id']})\\n   if isinstance(r,dict): print(sql, 'dict',list(r),[(n.name,[d.name for d in n.downstream]) for n in r.values()])\\n   else: print(sql,col,[(n.name,n.source.sql(),n.expression.sql(),n.reference_node_name) for n in r.walk()])\\n  except Exception as e: print(sql,col,type(e).__name__,e)\\nPY\"}",
+                        "name": "bash"
+                      },
+                      "id": "call_FkodQSnKScCVeH3BhtouFnMH",
+                      "type": "function"
+                    }
+                  ],
+                  "function_call": null,
+                  "provider_specific_fields": {
+                    "refusal": null
+                  }
+                },
+                "provider_specific_fields": {}
+              }
+            ],
+            "usage": {
+              "completion_tokens": 551,
+              "prompt_tokens": 10887,
+              "total_tokens": 11438,
+              "completion_tokens_details": {
+                "accepted_prediction_tokens": null,
+                "audio_tokens": null,
+                "reasoning_tokens": 323,
+                "rejected_prediction_tokens": null
+              },
+              "prompt_tokens_details": {
+                "audio_tokens": null,
+                "cache_write_tokens": 1275,
+                "cached_tokens": 9609,
+                "cache_creation_tokens": 1275
+              }
+            },
+            "moderation": null,
+            "service_tier": "default"
+          },
+          "cost": 0.0005166431682625098,
+          "timestamp": 1796139243.7215881
+        }
+      },
+      {
+        "content": "<returncode>0</returncode>\n<output>\nSELECT * FROM t None SchemaError Table  must match the schema's nesting level: 1.\nSELECT * FROM t a SchemaError Table  must match the schema's nesting level: 1.\nSELECT a, b FROM t None SchemaError Table  must match the schema's nesting level: 1.\nSELECT a, b FROM t a SchemaError Table  must match the schema's nesting level: 1.\nSELECT id FROM t UNION ALL SELECT id FROM u None SchemaError Table  must match the schema's nesting level: 1.\nSELECT id FROM t UNION ALL SELECT id FROM u id SchemaError Table  must match the schema's nesting level: 1.\nSELECT x FROM (SELECT a AS x FROM t) q None SchemaError Table  must match the schema's nesting level: 1.\nSELECT x FROM (SELECT a AS x FROM t) q x SchemaError Table  must match the schema's nesting level: 1.\n</output>",
+        "extra": {
+          "raw_output": "SELECT * FROM t None SchemaError Table  must match the schema's nesting level: 1.\nSELECT * FROM t a SchemaError Table  must match the schema's nesting level: 1.\nSELECT a, b FROM t None SchemaError Table  must match the schema's nesting level: 1.\nSELECT a, b FROM t a SchemaError Table  must match the schema's nesting level: 1.\nSELECT id FROM t UNION ALL SELECT id FROM u None SchemaError Table  must match the schema's nesting level: 1.\nSELECT id FROM t UNION ALL SELECT id FROM u id SchemaError Table  must match the schema's nesting level: 1.\nSELECT x FROM (SELECT a AS x FROM t) q None SchemaError Table  must match the schema's nesting level: 1.\nSELECT x FROM (SELECT a AS x FROM t) q x SchemaError Table  must match the schema's nesting level: 1.\n",
+          "returncode": 0,
+          "timestamp": 1796139244.6834161,
+          "exception_info": ""
+        },
+        "tool_call_id": "call_FkodQSnKScCVeH3BhtouFnMH",
+        "role": "tool"
+      },
+      {
+        "content": "THOUGHT: The probes establish stable graph assertions for ordinary columns, derived tables, UNION branches, and wildcard projections. I’ll now create focused tests combining public behavior with a few direct `to_node` calls for integer indices/cache semantics, while avoiding assertions on logging or internal scanning mechanics.",
+        "role": "assistant",
+        "tool_calls": [
+          {
+            "function": {
+              "arguments": "{\"command\":\"mkdir -p tests/sqlglot/Testlineage && cat > tests/sqlglot/Testlineage/test_to_node.py <<'PY'\\nimport pytest\\n\\nfrom sqlglot import exp, parse_one\\nfrom sqlglot.errors import SqlglotError\\nfrom sqlglot.lineage import Node, lineage, to_node\\nfrom sqlglot.optimizer import build_scope\\n\\n\\ndef graph_nodes(node):\\n    return list(node.walk())\\n\\n\\ndef test_lineage_trims_select_to_requested_output_and_tracks_source_columns():\\n    node = lineage(\\\"total\\\", \\\"SELECT price * quantity AS total, note FROM sales\\\", {})\\n\\n    assert node.name == \\\"total\\\"\\n    assert node.source.sql() == \\\"SELECT price * quantity AS total FROM sales AS sales\\\"\\n    assert {child.name for child in node.downstream} == {\\\"sales.price\\\", \\\"sales.quantity\\\"}\\n    assert all(isinstance(child.source, exp.Table) for child in node.downstream)\\n\\n    untrimmed = lineage(\\\"total\\\", \\\"SELECT price * quantity AS total, note FROM sales\\\", {}, trim_selects=False)\\n    assert \\\"note\\\" in untrimmed.source.sql()\\n\\n\\ndef test_lineage_all_outputs_and_unknown_source_leaf():\\n    nodes = lineage(None, \\\"SELECT id, missing_value AS value FROM events\\\", {})\\n\\n    assert list(nodes) == [\\\"id\\\", \\\"value\\\"]\\n    assert nodes[\\\"id\\\"].name == \\\"id\\\"\\n    assert nodes[\\\"value\\\"].name == \\\"value\\\"\\n    unresolved = nodes[\\\"value\\\"].downstream[0]\\n    assert unresolved.name == \\\"events.missing_value\\\"\\n    assert isinstance(unresolved.source, exp.Placeholder)\\n\\n\\ndef test_lineage_expands_through_derived_table_and_sets_reference_name():\\n    node = lineage(\\\"answer\\\", \\\"SELECT q.answer FROM (SELECT raw AS answer FROM facts) AS q\\\", {})\\n    nodes = graph_nodes(node)\\n\\n    assert [n.name for n in nodes] == [\\\"answer\\\", \\\"q.answer\\\", \\\"facts.raw\\\"]\\n    assert nodes[1].reference_node_name == \\\"q\\\"\\n    assert nodes[2].source.sql() == \\\"facts AS facts\\\"\\n\\n\\ndef test_lineage_set_operation_tracks_each_input_branch():\\n    node = lineage(\\\"id\\\", \\\"SELECT id FROM left_table UNION ALL SELECT id FROM right_table\\\", {})\\n    nodes = graph_nodes(node)\\n\\n    assert node.name == \\\"UNION\\\"\\n    assert len(node.downstream) == 2\\n    assert [branch.name for branch in node.downstream] == [\\\"0\\\", \\\"0\\\"]\\n    assert {n.name for n in nodes if n.name.endswith(\\\".id\\\")} == {\\\"left_table.id\\\", \\\"right_table.id\\\"}\\n\\n\\ndef test_lineage_star_output_has_a_source_leaf():\\n    node = lineage(\\\"anything\\\", \\\"SELECT * FROM records\\\", {})\\n\\n    assert node.name == \\\"anything\\\"\\n    assert node.expression.is_star\\n    assert len(node.downstream) == 1\\n    assert node.downstream[0].name == \\\"*\\\"\\n    assert node.downstream[0].source.sql() == \\\"records AS records\\\"\\n\\n\\ndef test_callback_observes_completed_nodes_and_can_attach_payload():\\n    calls = []\\n\\n    def receive(node):\\n        calls.append((node.name, len(node.downstream)))\\n        node.payload[\\\"visited\\\"] = True\\n\\n    node = lineage(\\\"x\\\", \\\"SELECT x FROM t\\\", {}, on_node=receive)\\n\\n    assert calls == [(\\\"t.x\\\", 0), (\\\"x\\\", 1)]\\n    assert all(n.payload[\\\"visited\\\"] for n in graph_nodes(node))\\n\\n\\ndef test_public_lineage_reports_invalid_requested_or_unnamed_outputs():\\n    with pytest.raises(SqlglotError, match=\\\"Cannot find column 'absent'\\\"):\\n        lineage(\\\"absent\\\", \\\"SELECT present FROM t\\\", {})\\n\\n    with pytest.raises(SqlglotError, match=\\\"unnamed projection\\\"):\\n        lineage(None, \\\"SELECT a + 1 FROM t\\\", {})\\n\\n    with pytest.raises(SqlglotError, match=\\\"must be a query\\\"):\\n        lineage(\\\"x\\\", \\\"VALUES (1)\\\", {})\\n\\n\\ndef test_to_node_uses_projection_indices_and_rejects_out_of_range_index():\\n    scope = build_scope(parse_one(\\\"SELECT a, b FROM t\\\"))\\n    assert scope is not None\\n\\n    first = to_node(0, scope, None, {})\\n    second = to_node(1, scope, None, {})\\n    assert first.name == \\\"0\\\"\\n    assert second.name == \\\"1\\\"\\n    assert first.expression.sql() == \\\"t.a\\\"\\n    assert second.expression.sql() == \\\"t.b\\\"\\n\\n    with pytest.raises(SqlglotError, match=\\\"index 2\\\"):\\n        to_node(2, scope, None, {})\\n\\n\\ndef test_to_node_cache_reuses_node_and_attaches_it_to_new_upstream():\\n    scope = build_scope(parse_one(\\\"SELECT a FROM t\\\"))\\n    assert scope is not None\\n    cache = {}\\n    original = to_node(\\\"a\\\", scope, None, {}, _cache=cache)\\n    parent = Node(name=\\\"parent\\\", expression=exp.column(\\\"parent\\\"), source=exp.column(\\\"parent\\\"))\\n\\n    reused = to_node(\\\"a\\\", scope, None, {}, upstream=parent, _cache=cache)\\n\\n    assert reused is original\\n    assert parent.downstream == [original]\\n    assert len(cache) == 1\\n\\n\\ndef test_to_node_scope_metadata_resolves_named_projections_and_star_fallback():\\n    scope = build_scope(parse_one(\\\"SELECT a AS first, b AS second FROM t\\\"))\\n    assert scope is not None\\n    metadata = {}\\n\\n    first = to_node(\\\"first\\\", scope, None, {}, _scope_meta=metadata)\\n    second = to_node(\\\"second\\\", scope, None, {}, _scope_meta=metadata)\\n\\n    assert first.expression.sql() == \\\"t.a AS first\\\"\\n    assert second.expression.sql() == \\\"t.b AS second\\\"\\n    assert len(metadata) == 1\\n\\n    star_scope = build_scope(parse_one(\\\"SELECT * FROM t\\\"))\\n    assert star_scope is not None\\n    star_node = to_node(\\\"not_explicit\\\", star_scope, None, {}, _scope_meta={})\\n    assert star_node.expression.is_star\\n    assert star_node.downstream[0].name == \\\"*\\\"\\nPY\\npytest -q tests/sqlglot/Testlineage/test_to_node.py\",\"command\":\"mkdir -p tests/sqlglot/Testlineage && cat > tests/sqlglot/Testlineage/test_to_node.py <<'PY'\\nimport pytest\\n\\nfrom sqlglot import exp, parse_one\\nfrom sqlglot.errors import SqlglotError\\nfrom sqlglot.lineage import Node, lineage, to_node\\nfrom sqlglot.optimizer import build_scope\\n\\n\\ndef graph_nodes(node):\\n    return list(node.walk())\\n\\n\\ndef test_lineage_trims_select_to_requested_output_and_tracks_source_columns():\\n    node = lineage(\\\"total\\\", \\\"SELECT price * quantity AS total, note FROM sales\\\", {})\\n\\n    assert node.name == \\\"total\\\"\\n    assert node.source.sql() == \\\"SELECT price * quantity AS total FROM sales AS sales\\\"\\n    assert {child.name for child in node.downstream} == {\\\"sales.price\\\", \\\"sales.quantity\\\"}\\n    assert all(isinstance(child.source, exp.Table) for child in node.downstream)\\n\\n    untrimmed = lineage(\\\"total\\\", \\\"SELECT price * quantity AS total, note FROM sales\\\", {}, trim_selects=False)\\n    assert \\\"note\\\" in untrimmed.source.sql()\\n\\n\\ndef test_lineage_all_outputs_and_unknown_source_leaf():\\n    nodes = lineage(None, \\\"SELECT id, missing_value AS value FROM events\\\", {})\\n\\n    assert list(nodes) == [\\\"id\\\", \\\"value\\\"]\\n    assert nodes[\\\"id\\\"].name == \\\"id\\\"\\n    assert nodes[\\\"value\\\"].name == \\\"value\\\"\\n    unresolved = nodes[\\\"value\\\"].downstream[0]\\n    assert unresolved.name == \\\"events.missing_value\\\"\\n    assert isinstance(unresolved.source, exp.Placeholder)\\n\\n\\ndef test_lineage_expands_through_derived_table_and_sets_reference_name():\\n    node = lineage(\\\"answer\\\", \\\"SELECT q.answer FROM (SELECT raw AS answer FROM facts) AS q\\\", {})\\n    nodes = graph_nodes(node)\\n\\n    assert [n.name for n in nodes] == [\\\"answer\\\", \\\"q.answer\\\", \\\"facts.raw\\\"]\\n    assert nodes[1].reference_node_name == \\\"q\\\"\\n    assert nodes[2].source.sql() == \\\"facts AS facts\\\"\\n\\n\\ndef test_lineage_set_operation_tracks_each_input_branch():\\n    node = lineage(\\\"id\\\", \\\"SELECT id FROM left_table UNION ALL SELECT id FROM right_table\\\", {})\\n    nodes = graph_nodes(node)\\n\\n    assert node.name == \\\"UNION\\\"\\n    assert len(node.downstream) == 2\\n    assert [branch.name for branch in node.downstream] == [\\\"0\\\", \\\"0\\\"]\\n    assert {n.name for n in nodes if n.name.endswith(\\\".id\\\")} == {\\\"left_table.id\\\", \\\"right_table.id\\\"}\\n\\n\\ndef test_lineage_star_output_has_a_source_leaf():\\n    node = lineage(\\\"anything\\\", \\\"SELECT * FROM records\\\", {})\\n\\n    assert node.name == \\\"anything\\\"\\n    assert node.expression.is_star\\n    assert len(node.downstream) == 1\\n    assert node.downstream[0].name == \\\"*\\\"\\n    assert node.downstream[0].source.sql() == \\\"records AS records\\\"\\n\\n\\ndef test_callback_observes_completed_nodes_and_can_attach_payload():\\n    calls = []\\n\\n    def receive(node):\\n        calls.append((node.name, len(node.downstream)))\\n        node.payload[\\\"visited\\\"] = True\\n\\n    node = lineage(\\\"x\\\", \\\"SELECT x FROM t\\\", {}, on_node=receive)\\n\\n    assert calls == [(\\\"t.x\\\", 0), (\\\"x\\\", 1)]\\n    assert all(n.payload[\\\"visited\\\"] for n in graph_nodes(node))\\n\\n\\ndef test_public_lineage_reports_invalid_requested_or_unnamed_outputs():\\n    with pytest.raises(SqlglotError, match=\\\"Cannot find column 'absent'\\\"):\\n        lineage(\\\"absent\\\", \\\"SELECT present FROM t\\\", {})\\n\\n    with pytest.raises(SqlglotError, match=\\\"unnamed projection\\\"):\\n        lineage(None, \\\"SELECT a + 1 FROM t\\\", {})\\n\\n    with pytest.raises(SqlglotError, match=\\\"must be a query\\\"):\\n        lineage(\\\"x\\\", \\\"VALUES (1)\\\", {})\\n\\n\\ndef test_to_node_uses_projection_indices_and_rejects_out_of_range_index():\\n    scope = build_scope(parse_one(\\\"SELECT a, b FROM t\\\"))\\n    assert scope is not None\\n\\n    first = to_node(0, scope, None, {})\\n    second = to_node(1, scope, None, {})\\n    assert first.name == \\\"0\\\"\\n    assert second.name == \\\"1\\\"\\n    assert first.expression.sql() == \\\"t.a\\\"\\n    assert second.expression.sql() == \\\"t.b\\\"\\n\\n    with pytest.raises(SqlglotError, match=\\\"index 2\\\"):\\n        to_node(2, scope, None, {})\\n\\n\\ndef test_to_node_cache_reuses_node_and_attaches_it_to_new_upstream():\\n    scope = build_scope(parse_one(\\\"SELECT a FROM t\\\"))\\n    assert scope is not None\\n    cache = {}\\n    original = to_node(\\\"a\\\", scope, None, {}, _cache=cache)\\n    parent = Node(name=\\\"parent\\\", expression=exp.column(\\\"parent\\\"), source=exp.column(\\\"parent\\\"))\\n\\n    reused = to_node(\\\"a\\\", scope, None, {}, upstream=parent, _cache=cache)\\n\\n    assert reused is original\\n    assert parent.downstream == [original]\\n    assert len(cache) == 1\\n\\n\\ndef test_to_node_scope_metadata_resolves_named_projections_and_star_fallback():\\n    scope = build_scope(parse_one(\\\"SELECT a AS first, b AS second FROM t\\\"))\\n    assert scope is not None\\n    metadata = {}\\n\\n    first = to_node(\\\"first\\\", scope, None, {}, _scope_meta=metadata)\\n    second = to_node(\\\"second\\\", scope, None, {}, _scope_meta=metadata)\\n\\n    assert first.expression.sql() == \\\"t.a AS first\\\"\\n    assert second.expression.sql() == \\\"t.b AS second\\\"\\n    assert len(metadata) == 1\\n\\n    star_scope = build_scope(parse_one(\\\"SELECT * FROM t\\\"))\\n    assert star_scope is not None\\n    star_node = to_node(\\\"not_explicit\\\", star_scope, None, {}, _scope_meta={})\\n    assert star_node.expression.is_star\\n    assert star_node.downstream[0].name == \\\"*\\\"\\nPY\\npytest -q tests/sqlglot/Testlineage/test_to_node.py\"}",
+              "name": "bash"
+            },
+            "id": "call_TLMUeNDsECR8F3Qd6eAmjmad",
+            "type": "function"
+          }
+        ],
+        "function_call": null,
+        "provider_specific_fields": {
+          "refusal": null
+        },
+        "extra": {
+          "actions": [
+            {
+              "command": "mkdir -p tests/sqlglot/Testlineage && cat > tests/sqlglot/Testlineage/test_to_node.py <<'PY'\nimport pytest\n\nfrom sqlglot import exp, parse_one\nfrom sqlglot.errors import SqlglotError\nfrom sqlglot.lineage import Node, lineage, to_node\nfrom sqlglot.optimizer import build_scope\n\n\ndef graph_nodes(node):\n    return list(node.walk())\n\n\ndef test_lineage_trims_select_to_requested_output_and_tracks_source_columns():\n    node = lineage(\"total\", \"SELECT price * quantity AS total, note FROM sales\", {})\n\n    assert node.name == \"total\"\n    assert node.source.sql() == \"SELECT price * quantity AS total FROM sales AS sales\"\n    assert {child.name for child in node.downstream} == {\"sales.price\", \"sales.quantity\"}\n    assert all(isinstance(child.source, exp.Table) for child in node.downstream)\n\n    untrimmed = lineage(\"total\", \"SELECT price * quantity AS total, note FROM sales\", {}, trim_selects=False)\n    assert \"note\" in untrimmed.source.sql()\n\n\ndef test_lineage_all_outputs_and_unknown_source_leaf():\n    nodes = lineage(None, \"SELECT id, missing_value AS value FROM events\", {})\n\n    assert list(nodes) == [\"id\", \"value\"]\n    assert nodes[\"id\"].name == \"id\"\n    assert nodes[\"value\"].name == \"value\"\n    unresolved = nodes[\"value\"].downstream[0]\n    assert unresolved.name == \"events.missing_value\"\n    assert isinstance(unresolved.source, exp.Placeholder)\n\n\ndef test_lineage_expands_through_derived_table_and_sets_reference_name():\n    node = lineage(\"answer\", \"SELECT q.answer FROM (SELECT raw AS answer FROM facts) AS q\", {})\n    nodes = graph_nodes(node)\n\n    assert [n.name for n in nodes] == [\"answer\", \"q.answer\", \"facts.raw\"]\n    assert nodes[1].reference_node_name == \"q\"\n    assert nodes[2].source.sql() == \"facts AS facts\"\n\n\ndef test_lineage_set_operation_tracks_each_input_branch():\n    node = lineage(\"id\", \"SELECT id FROM left_table UNION ALL SELECT id FROM right_table\", {})\n    nodes = graph_nodes(node)\n\n    assert node.name == \"UNION\"\n    assert len(node.downstream) == 2\n    assert [branch.name for branch in node.downstream] == [\"0\", \"0\"]\n    assert {n.name for n in nodes if n.name.endswith(\".id\")} == {\"left_table.id\", \"right_table.id\"}\n\n\ndef test_lineage_star_output_has_a_source_leaf():\n    node = lineage(\"anything\", \"SELECT * FROM records\", {})\n\n    assert node.name == \"anything\"\n    assert node.expression.is_star\n    assert len(node.downstream) == 1\n    assert node.downstream[0].name == \"*\"\n    assert node.downstream[0].source.sql() == \"records AS records\"\n\n\ndef test_callback_observes_completed_nodes_and_can_attach_payload():\n    calls = []\n\n    def receive(node):\n        calls.append((node.name, len(node.downstream)))\n        node.payload[\"visited\"] = True\n\n    node = lineage(\"x\", \"SELECT x FROM t\", {}, on_node=receive)\n\n    assert calls == [(\"t.x\", 0), (\"x\", 1)]\n    assert all(n.payload[\"visited\"] for n in graph_nodes(node))\n\n\ndef test_public_lineage_reports_invalid_requested_or_unnamed_outputs():\n    with pytest.raises(SqlglotError, match=\"Cannot find column 'absent'\"):\n        lineage(\"absent\", \"SELECT present FROM t\", {})\n\n    with pytest.raises(SqlglotError, match=\"unnamed projection\"):\n        lineage(None, \"SELECT a + 1 FROM t\", {})\n\n    with pytest.raises(SqlglotError, match=\"must be a query\"):\n        lineage(\"x\", \"VALUES (1)\", {})\n\n\ndef test_to_node_uses_projection_indices_and_rejects_out_of_range_index():\n    scope = build_scope(parse_one(\"SELECT a, b FROM t\"))\n    assert scope is not None\n\n    first = to_node(0, scope, None, {})\n    second = to_node(1, scope, None, {})\n    assert first.name == \"0\"\n    assert second.name == \"1\"\n    assert first.expression.sql() == \"t.a\"\n    assert second.expression.sql() == \"t.b\"\n\n    with pytest.raises(SqlglotError, match=\"index 2\"):\n        to_node(2, scope, None, {})\n\n\ndef test_to_node_cache_reuses_node_and_attaches_it_to_new_upstream():\n    scope = build_scope(parse_one(\"SELECT a FROM t\"))\n    assert scope is not None\n    cache = {}\n    original = to_node(\"a\", scope, None, {}, _cache=cache)\n    parent = Node(name=\"parent\", expression=exp.column(\"parent\"), source=exp.column(\"parent\"))\n\n    reused = to_node(\"a\", scope, None, {}, upstream=parent, _cache=cache)\n\n    assert reused is original\n    assert parent.downstream == [original]\n    assert len(cache) == 1\n\n\ndef test_to_node_scope_metadata_resolves_named_projections_and_star_fallback():\n    scope = build_scope(parse_one(\"SELECT a AS first, b AS second FROM t\"))\n    assert scope is not None\n    metadata = {}\n\n    first = to_node(\"first\", scope, None, {}, _scope_meta=metadata)\n    second = to_node(\"second\", scope, None, {}, _scope_meta=metadata)\n\n    assert first.expression.sql() == \"t.a AS first\"\n    assert second.expression.sql() == \"t.b AS second\"\n    assert len(metadata) == 1\n\n    star_scope = build_scope(parse_one(\"SELECT * FROM t\"))\n    assert star_scope is not None\n    star_node = to_node(\"not_explicit\", star_scope, None, {}, _scope_meta={})\n    assert star_node.expression.is_star\n    assert star_node.downstream[0].name == \"*\"\nPY\npytest -q tests/sqlglot/Testlineage/test_to_node.py",
+              "tool_call_id": "call_TLMUeNDsECR8F3Qd6eAmjmad"
+            }
+          ],
+          "response": {
+            "id": "resp_0b878b46a5db07f9016b0ee8ef02708193aeb6beb2806fbe26",
+            "created": 1796139285,
+            "model": "gpt-6-luna",
+            "object": "chat.completion",
+            "system_fingerprint": null,
+            "choices": [
+              {
+                "finish_reason": "tool_calls",
+                "index": 0,
+                "message": {
+                  "content": "THOUGHT: The probes establish stable graph assertions for ordinary columns, derived tables, UNION branches, and wildcard projections. I’ll now create focused tests combining public behavior with a few direct `to_node` calls for integer indices/cache semantics, while avoiding assertions on logging or internal scanning mechanics.",
+                  "role": "assistant",
+                  "tool_calls": [
+                    {
+                      "function": {
+                        "arguments": "{\"command\":\"mkdir -p tests/sqlglot/Testlineage && cat > tests/sqlglot/Testlineage/test_to_node.py <<'PY'\\nimport pytest\\n\\nfrom sqlglot import exp, parse_one\\nfrom sqlglot.errors import SqlglotError\\nfrom sqlglot.lineage import Node, lineage, to_node\\nfrom sqlglot.optimizer import build_scope\\n\\n\\ndef graph_nodes(node):\\n    return list(node.walk())\\n\\n\\ndef test_lineage_trims_select_to_requested_output_and_tracks_source_columns():\\n    node = lineage(\\\"total\\\", \\\"SELECT price * quantity AS total, note FROM sales\\\", {})\\n\\n    assert node.name == \\\"total\\\"\\n    assert node.source.sql() == \\\"SELECT price * quantity AS total FROM sales AS sales\\\"\\n    assert {child.name for child in node.downstream} == {\\\"sales.price\\\", \\\"sales.quantity\\\"}\\n    assert all(isinstance(child.source, exp.Table) for child in node.downstream)\\n\\n    untrimmed = lineage(\\\"total\\\", \\\"SELECT price * quantity AS total, note FROM sales\\\", {}, trim_selects=False)\\n    assert \\\"note\\\" in untrimmed.source.sql()\\n\\n\\ndef test_lineage_all_outputs_and_unknown_source_leaf():\\n    nodes = lineage(None, \\\"SELECT id, missing_value AS value FROM events\\\", {})\\n\\n    assert list(nodes) == [\\\"id\\\", \\\"value\\\"]\\n    assert nodes[\\\"id\\\"].name == \\\"id\\\"\\n    assert nodes[\\\"value\\\"].name == \\\"value\\\"\\n    unresolved = nodes[\\\"value\\\"].downstream[0]\\n    assert unresolved.name == \\\"events.missing_value\\\"\\n    assert isinstance(unresolved.source, exp.Placeholder)\\n\\n\\ndef test_lineage_expands_through_derived_table_and_sets_reference_name():\\n    node = lineage(\\\"answer\\\", \\\"SELECT q.answer FROM (SELECT raw AS answer FROM facts) AS q\\\", {})\\n    nodes = graph_nodes(node)\\n\\n    assert [n.name for n in nodes] == [\\\"answer\\\", \\\"q.answer\\\", \\\"facts.raw\\\"]\\n    assert nodes[1].reference_node_name == \\\"q\\\"\\n    assert nodes[2].source.sql() == \\\"facts AS facts\\\"\\n\\n\\ndef test_lineage_set_operation_tracks_each_input_branch():\\n    node = lineage(\\\"id\\\", \\\"SELECT id FROM left_table UNION ALL SELECT id FROM right_table\\\", {})\\n    nodes = graph_nodes(node)\\n\\n    assert node.name == \\\"UNION\\\"\\n    assert len(node.downstream) == 2\\n    assert [branch.name for branch in node.downstream] == [\\\"0\\\", \\\"0\\\"]\\n    assert {n.name for n in nodes if n.name.endswith(\\\".id\\\")} == {\\\"left_table.id\\\", \\\"right_table.id\\\"}\\n\\n\\ndef test_lineage_star_output_has_a_source_leaf():\\n    node = lineage(\\\"anything\\\", \\\"SELECT * FROM records\\\", {})\\n\\n    assert node.name == \\\"anything\\\"\\n    assert node.expression.is_star\\n    assert len(node.downstream) == 1\\n    assert node.downstream[0].name == \\\"*\\\"\\n    assert node.downstream[0].source.sql() == \\\"records AS records\\\"\\n\\n\\ndef test_callback_observes_completed_nodes_and_can_attach_payload():\\n    calls = []\\n\\n    def receive(node):\\n        calls.append((node.name, len(node.downstream)))\\n        node.payload[\\\"visited\\\"] = True\\n\\n    node = lineage(\\\"x\\\", \\\"SELECT x FROM t\\\", {}, on_node=receive)\\n\\n    assert calls == [(\\\"t.x\\\", 0), (\\\"x\\\", 1)]\\n    assert all(n.payload[\\\"visited\\\"] for n in graph_nodes(node))\\n\\n\\ndef test_public_lineage_reports_invalid_requested_or_unnamed_outputs():\\n    with pytest.raises(SqlglotError, match=\\\"Cannot find column 'absent'\\\"):\\n        lineage(\\\"absent\\\", \\\"SELECT present FROM t\\\", {})\\n\\n    with pytest.raises(SqlglotError, match=\\\"unnamed projection\\\"):\\n        lineage(None, \\\"SELECT a + 1 FROM t\\\", {})\\n\\n    with pytest.raises(SqlglotError, match=\\\"must be a query\\\"):\\n        lineage(\\\"x\\\", \\\"VALUES (1)\\\", {})\\n\\n\\ndef test_to_node_uses_projection_indices_and_rejects_out_of_range_index():\\n    scope = build_scope(parse_one(\\\"SELECT a, b FROM t\\\"))\\n    assert scope is not None\\n\\n    first = to_node(0, scope, None, {})\\n    second = to_node(1, scope, None, {})\\n    assert first.name == \\\"0\\\"\\n    assert second.name == \\\"1\\\"\\n    assert first.expression.sql() == \\\"t.a\\\"\\n    assert second.expression.sql() == \\\"t.b\\\"\\n\\n    with pytest.raises(SqlglotError, match=\\\"index 2\\\"):\\n        to_node(2, scope, None, {})\\n\\n\\ndef test_to_node_cache_reuses_node_and_attaches_it_to_new_upstream():\\n    scope = build_scope(parse_one(\\\"SELECT a FROM t\\\"))\\n    assert scope is not None\\n    cache = {}\\n    original = to_node(\\\"a\\\", scope, None, {}, _cache=cache)\\n    parent = Node(name=\\\"parent\\\", expression=exp.column(\\\"parent\\\"), source=exp.column(\\\"parent\\\"))\\n\\n    reused = to_node(\\\"a\\\", scope, None, {}, upstream=parent, _cache=cache)\\n\\n    assert reused is original\\n    assert parent.downstream == [original]\\n    assert len(cache) == 1\\n\\n\\ndef test_to_node_scope_metadata_resolves_named_projections_and_star_fallback():\\n    scope = build_scope(parse_one(\\\"SELECT a AS first, b AS second FROM t\\\"))\\n    assert scope is not None\\n    metadata = {}\\n\\n    first = to_node(\\\"first\\\", scope, None, {}, _scope_meta=metadata)\\n    second = to_node(\\\"second\\\", scope, None, {}, _scope_meta=metadata)\\n\\n    assert first.expression.sql() == \\\"t.a AS first\\\"\\n    assert second.expression.sql() == \\\"t.b AS second\\\"\\n    assert len(metadata) == 1\\n\\n    star_scope = build_scope(parse_one(\\\"SELECT * FROM t\\\"))\\n    assert star_scope is not None\\n    star_node = to_node(\\\"not_explicit\\\", star_scope, None, {}, _scope_meta={})\\n    assert star_node.expression.is_star\\n    assert star_node.downstream[0].name == \\\"*\\\"\\nPY\\npytest -q tests/sqlglot/Testlineage/test_to_node.py\",\"command\":\"mkdir -p tests/sqlglot/Testlineage && cat > tests/sqlglot/Testlineage/test_to_node.py <<'PY'\\nimport pytest\\n\\nfrom sqlglot import exp, parse_one\\nfrom sqlglot.errors import SqlglotError\\nfrom sqlglot.lineage import Node, lineage, to_node\\nfrom sqlglot.optimizer import build_scope\\n\\n\\ndef graph_nodes(node):\\n    return list(node.walk())\\n\\n\\ndef test_lineage_trims_select_to_requested_output_and_tracks_source_columns():\\n    node = lineage(\\\"total\\\", \\\"SELECT price * quantity AS total, note FROM sales\\\", {})\\n\\n    assert node.name == \\\"total\\\"\\n    assert node.source.sql() == \\\"SELECT price * quantity AS total FROM sales AS sales\\\"\\n    assert {child.name for child in node.downstream} == {\\\"sales.price\\\", \\\"sales.quantity\\\"}\\n    assert all(isinstance(child.source, exp.Table) for child in node.downstream)\\n\\n    untrimmed = lineage(\\\"total\\\", \\\"SELECT price * quantity AS total, note FROM sales\\\", {}, trim_selects=False)\\n    assert \\\"note\\\" in untrimmed.source.sql()\\n\\n\\ndef test_lineage_all_outputs_and_unknown_source_leaf():\\n    nodes = lineage(None, \\\"SELECT id, missing_value AS value FROM events\\\", {})\\n\\n    assert list(nodes) == [\\\"id\\\", \\\"value\\\"]\\n    assert nodes[\\\"id\\\"].name == \\\"id\\\"\\n    assert nodes[\\\"value\\\"].name == \\\"value\\\"\\n    unresolved = nodes[\\\"value\\\"].downstream[0]\\n    assert unresolved.name == \\\"events.missing_value\\\"\\n    assert isinstance(unresolved.source, exp.Placeholder)\\n\\n\\ndef test_lineage_expands_through_derived_table_and_sets_reference_name():\\n    node = lineage(\\\"answer\\\", \\\"SELECT q.answer FROM (SELECT raw AS answer FROM facts) AS q\\\", {})\\n    nodes = graph_nodes(node)\\n\\n    assert [n.name for n in nodes] == [\\\"answer\\\", \\\"q.answer\\\", \\\"facts.raw\\\"]\\n    assert nodes[1].reference_node_name == \\\"q\\\"\\n    assert nodes[2].source.sql() == \\\"facts AS facts\\\"\\n\\n\\ndef test_lineage_set_operation_tracks_each_input_branch():\\n    node = lineage(\\\"id\\\", \\\"SELECT id FROM left_table UNION ALL SELECT id FROM right_table\\\", {})\\n    nodes = graph_nodes(node)\\n\\n    assert node.name == \\\"UNION\\\"\\n    assert len(node.downstream) == 2\\n    assert [branch.name for branch in node.downstream] == [\\\"0\\\", \\\"0\\\"]\\n    assert {n.name for n in nodes if n.name.endswith(\\\".id\\\")} == {\\\"left_table.id\\\", \\\"right_table.id\\\"}\\n\\n\\ndef test_lineage_star_output_has_a_source_leaf():\\n    node = lineage(\\\"anything\\\", \\\"SELECT * FROM records\\\", {})\\n\\n    assert node.name == \\\"anything\\\"\\n    assert node.expression.is_star\\n    assert len(node.downstream) == 1\\n    assert node.downstream[0].name == \\\"*\\\"\\n    assert node.downstream[0].source.sql() == \\\"records AS records\\\"\\n\\n\\ndef test_callback_observes_completed_nodes_and_can_attach_payload():\\n    calls = []\\n\\n    def receive(node):\\n        calls.append((node.name, len(node.downstream)))\\n        node.payload[\\\"visited\\\"] = True\\n\\n    node = lineage(\\\"x\\\", \\\"SELECT x FROM t\\\", {}, on_node=receive)\\n\\n    assert calls == [(\\\"t.x\\\", 0), (\\\"x\\\", 1)]\\n    assert all(n.payload[\\\"visited\\\"] for n in graph_nodes(node))\\n\\n\\ndef test_public_lineage_reports_invalid_requested_or_unnamed_outputs():\\n    with pytest.raises(SqlglotError, match=\\\"Cannot find column 'absent'\\\"):\\n        lineage(\\\"absent\\\", \\\"SELECT present FROM t\\\", {})\\n\\n    with pytest.raises(SqlglotError, match=\\\"unnamed projection\\\"):\\n        lineage(None, \\\"SELECT a + 1 FROM t\\\", {})\\n\\n    with pytest.raises(SqlglotError, match=\\\"must be a query\\\"):\\n        lineage(\\\"x\\\", \\\"VALUES (1)\\\", {})\\n\\n\\ndef test_to_node_uses_projection_indices_and_rejects_out_of_range_index():\\n    scope = build_scope(parse_one(\\\"SELECT a, b FROM t\\\"))\\n    assert scope is not None\\n\\n    first = to_node(0, scope, None, {})\\n    second = to_node(1, scope, None, {})\\n    assert first.name == \\\"0\\\"\\n    assert second.name == \\\"1\\\"\\n    assert first.expression.sql() == \\\"t.a\\\"\\n    assert second.expression.sql() == \\\"t.b\\\"\\n\\n    with pytest.raises(SqlglotError, match=\\\"index 2\\\"):\\n        to_node(2, scope, None, {})\\n\\n\\ndef test_to_node_cache_reuses_node_and_attaches_it_to_new_upstream():\\n    scope = build_scope(parse_one(\\\"SELECT a FROM t\\\"))\\n    assert scope is not None\\n    cache = {}\\n    original = to_node(\\\"a\\\", scope, None, {}, _cache=cache)\\n    parent = Node(name=\\\"parent\\\", expression=exp.column(\\\"parent\\\"), source=exp.column(\\\"parent\\\"))\\n\\n    reused = to_node(\\\"a\\\", scope, None, {}, upstream=parent, _cache=cache)\\n\\n    assert reused is original\\n    assert parent.downstream == [original]\\n    assert len(cache) == 1\\n\\n\\ndef test_to_node_scope_metadata_resolves_named_projections_and_star_fallback():\\n    scope = build_scope(parse_one(\\\"SELECT a AS first, b AS second FROM t\\\"))\\n    assert scope is not None\\n    metadata = {}\\n\\n    first = to_node(\\\"first\\\", scope, None, {}, _scope_meta=metadata)\\n    second = to_node(\\\"second\\\", scope, None, {}, _scope_meta=metadata)\\n\\n    assert first.expression.sql() == \\\"t.a AS first\\\"\\n    assert second.expression.sql() == \\\"t.b AS second\\\"\\n    assert len(metadata) == 1\\n\\n    star_scope = build_scope(parse_one(\\\"SELECT * FROM t\\\"))\\n    assert star_scope is not None\\n    star_node = to_node(\\\"not_explicit\\\", star_scope, None, {}, _scope_meta={})\\n    assert star_node.expression.is_star\\n    assert star_node.downstream[0].name == \\\"*\\\"\\nPY\\npytest -q tests/sqlglot/Testlineage/test_to_node.py\"}",
+                        "name": "bash"
+                      },
+                      "id": "call_TLMUeNDsECR8F3Qd6eAmjmad",
+                      "type": "function"
+                    }
+                  ],
+                  "function_call": null,
+                  "provider_specific_fields": {
+                    "refusal": null
+                  }
+                },
+                "provider_specific_fields": {}
+              }
+            ],
+            "usage": {
+              "completion_tokens": 3184,
+              "prompt_tokens": 11331,
+              "total_tokens": 14515,
+              "completion_tokens_details": {
+                "accepted_prediction_tokens": null,
+                "audio_tokens": null,
+                "reasoning_tokens": 207,
+                "rejected_prediction_tokens": null
+              },
+              "prompt_tokens_details": {
+                "audio_tokens": null,
+                "cache_write_tokens": 444,
+                "cached_tokens": 10884,
+                "cache_creation_tokens": 444
+              }
+            },
+            "moderation": null,
+            "service_tier": "default"
+          },
+          "cost": 0.0016722225138665506,
+          "timestamp": 1796139286.1682262
+        }
+      },
+      {
+        "content": "<returncode>1</returncode>\n<output>\nFF..F.F...                                                               [100%]\n=================================== FAILURES ===================================\n___ test_lineage_trims_select_to_requested_output_and_tracks_source_columns ____\n\n    def test_lineage_trims_select_to_requested_output_and_tracks_source_columns():\n        node = lineage(\"total\", \"SELECT price * quantity AS total, note FROM sales\", {})\n    \n        assert node.name == \"total\"\n>       assert node.source.sql() == \"SELECT price * quantity AS total FROM sales AS sales\"\nE       AssertionError: assert 'SELECT sales...ales AS sales' == 'SELECT price...ales AS sales'\nE         \nE         - SELECT price * quantity AS total FROM sales AS sales\nE         + SELECT sales.price * sales.quantity AS total FROM sales AS sales\nE         ?        ++++++        ++++++\n\ntests/sqlglot/Testlineage/test_to_node.py:17: AssertionError\n_______________ test_lineage_all_outputs_and_unknown_source_leaf _______________\n\n    def test_lineage_all_outputs_and_unknown_source_leaf():\n        nodes = lineage(None, \"SELECT id, missing_value AS value FROM events\", {})\n    \n        assert list(nodes) == [\"id\", \"value\"]\n        assert nodes[\"id\"].name == \"id\"\n        assert nodes[\"value\"].name == \"value\"\n        unresolved = nodes[\"value\"].downstream[0]\n        assert unresolved.name == \"events.missing_value\"\n>       assert isinstance(unresolved.source, exp.Placeholder)\nE       AssertionError: assert False\nE        +  where False = isinstance(Table(\\n  this=Identifier(this=events, quoted=False),\\n  alias=TableAlias(\\n    this=Identifier(this=events, quoted=False))), <class 'sqlglot.expressions.core.Placeholder'>)\nE        +    where Table(\\n  this=Identifier(this=events, quoted=False),\\n  alias=TableAlias(\\n    this=Identifier(this=events, quoted=False))) = Node(name='events.missing_value', expression=Table(\\n  this=Identifier(this=events, quoted=False),\\n  alias=TableAlias(\\n...s(\\n    this=Identifier(this=events, quoted=False))), downstream=[], source_name='', reference_node_name='', payload={}).source\nE        +    and   <class 'sqlglot.expressions.core.Placeholder'> = exp.Placeholder\n\ntests/sqlglot/Testlineage/test_to_node.py:33: AssertionError\n__________________ test_lineage_star_output_has_a_source_leaf __________________\n\n    def test_lineage_star_output_has_a_source_leaf():\n>       node = lineage(\"anything\", \"SELECT * FROM records\", {})\n\ntests/sqlglot/Testlineage/test_to_node.py:56: \n_ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ \n\ncolumn = 'anything', sql = 'SELECT * FROM records'\nschema = <sqlglot.schema.MappingSchema object at 0x7cac2a521780>, sources = None\ndialect = None, scope = Scope<SELECT * FROM records AS records>\ntrim_selects = True, copy = True, on_node = None, kwargs = {}\n\n    def lineage(\n        column: str | exp.Column | None,\n        sql: str | exp.Expr,\n        schema: dict | Schema,\n        sources: Mapping[str, str | exp.Query] | None = None,\n        dialect: DialectType = None,\n        scope: Scope | None = None,\n        trim_selects: bool = True,\n        copy: bool = True,\n        on_node: t.Callable[[Node], None] | None = None,\n        **kwargs,\n    ) -> Node | dict[str, Node]:\n        \"\"\"Build the lineage graph for a SQL query.\n    \n        If `column` is given, returns the lineage Node for that single output column.\n        If `column` is None, returns a dict mapping every top-level output column name\n        to its lineage Node (with a shared cache so cross-column work is deduplicated).\n    \n        Args:\n            column: The column to build the lineage for. Pass None to get all output columns.\n            sql: The SQL string or expression.\n            schema: The schema of tables.\n            sources: A mapping of queries which will be used to continue building lineage.\n            dialect: The dialect of input SQL.\n            scope: A pre-created scope to use instead.\n            trim_selects: Whether to clean up selects by trimming to only relevant columns.\n            copy: Whether to copy the Expr arguments.\n            on_node: Optional callback invoked for every Node created during the walk,\n                after the Node's downstream is populated. Useful for injecting\n                caller-managed data into Node.payload during the walk.\n            **kwargs: Qualification optimizer kwargs.\n    \n        Returns:\n            A Node when `column` is provided, or a dict[str, Node] when `column` is None.\n        \"\"\"\n        expression = maybe_parse(sql, copy=copy, dialect=dialect)\n    \n        if sources:\n            expression = exp.expand(\n                expression,\n                {\n                    k: t.cast(exp.Query, maybe_parse(v, copy=copy, dialect=dialect))\n                    for k, v in sources.items()\n                },\n                dialect=dialect,\n                copy=copy,\n            )\n    \n        schema = ensure_schema(schema, dialect=dialect)\n    \n        if not scope:\n            expression = qualify.qualify(\n                expression,\n                dialect=dialect,\n                schema=schema,\n                **{\"validate_qualify_columns\": False, \"identify\": False, **kwargs},  # type: ignore\n            )\n            scope = build_scope(expression)\n    \n        if not scope:\n            raise SqlglotError(\"Cannot build lineage, sql must be SELECT\")\n    \n        selectable = scope.expression\n        if not isinstance(selectable, exp.Selectable):\n            raise SqlglotError(\"Cannot build lineage, sql must be a query\")\n    \n        cache: dict[tuple, Node] = {}\n        scope_meta: dict[int, tuple[bool, dict[str, exp.Expr]]] = {}\n    \n        if column is not None:\n            column_name = normalize_identifiers.normalize_identifiers(column, dialect=dialect).name\n            if not any(select.alias_or_name == column_name for select in selectable.selects):\n>               raise SqlglotError(f\"Cannot find column '{column_name}' in query.\")\nE               sqlglot.errors.SqlglotError: Cannot find column 'anything' in query.\n\nsqlglot/lineage.py:165: SqlglotError\n_______ test_public_lineage_reports_invalid_requested_or_unnamed_outputs _______\n\n    def test_public_lineage_reports_invalid_requested_or_unnamed_outputs():\n        with pytest.raises(SqlglotError, match=\"Cannot find column 'absent'\"):\n            lineage(\"absent\", \"SELECT present FROM t\", {})\n    \n>       with pytest.raises(SqlglotError, match=\"unnamed projection\"):\nE       Failed: DID NOT RAISE SqlglotError\n\ntests/sqlglot/Testlineage/test_to_node.py:82: Failed\n=========================== short test summary info ============================\nFAILED tests/sqlglot/Testlineage/test_to_node.py::test_lineage_trims_select_to_requested_output_and_tracks_source_columns\nFAILED tests/sqlglot/Testlineage/test_to_node.py::test_lineage_all_outputs_and_unknown_source_leaf\nFAILED tests/sqlglot/Testlineage/test_to_node.py::test_lineage_star_output_has_a_source_leaf\nFAILED tests/sqlglot/Testlineage/test_to_node.py::test_public_lineage_reports_invalid_requested_or_unnamed_outputs\n4 failed, 6 passed in 0.48s\n</output>",
+        "extra": {
+          "raw_output": "FF..F.F...                                                               [100%]\n=================================== FAILURES ===================================\n___ test_lineage_trims_select_to_requested_output_and_tracks_source_columns ____\n\n    def test_lineage_trims_select_to_requested_output_and_tracks_source_columns():\n        node = lineage(\"total\", \"SELECT price * quantity AS total, note FROM sales\", {})\n    \n        assert node.name == \"total\"\n>       assert node.source.sql() == \"SELECT price * quantity AS total FROM sales AS sales\"\nE       AssertionError: assert 'SELECT sales...ales AS sales' == 'SELECT price...ales AS sales'\nE         \nE         - SELECT price * quantity AS total FROM sales AS sales\nE         + SELECT sales.price * sales.quantity AS total FROM sales AS sales\nE         ?        ++++++        ++++++\n\ntests/sqlglot/Testlineage/test_to_node.py:17: AssertionError\n_______________ test_lineage_all_outputs_and_unknown_source_leaf _______________\n\n    def test_lineage_all_outputs_and_unknown_source_leaf():\n        nodes = lineage(None, \"SELECT id, missing_value AS value FROM events\", {})\n    \n        assert list(nodes) == [\"id\", \"value\"]\n        assert nodes[\"id\"].name == \"id\"\n        assert nodes[\"value\"].name == \"value\"\n        unresolved = nodes[\"value\"].downstream[0]\n        assert unresolved.name == \"events.missing_value\"\n>       assert isinstance(unresolved.source, exp.Placeholder)\nE       AssertionError: assert False\nE        +  where False = isinstance(Table(\\n  this=Identifier(this=events, quoted=False),\\n  alias=TableAlias(\\n    this=Identifier(this=events, quoted=False))), <class 'sqlglot.expressions.core.Placeholder'>)\nE        +    where Table(\\n  this=Identifier(this=events, quoted=False),\\n  alias=TableAlias(\\n    this=Identifier(this=events, quoted=False))) = Node(name='events.missing_value', expression=Table(\\n  this=Identifier(this=events, quoted=False),\\n  alias=TableAlias(\\n...s(\\n    this=Identifier(this=events, quoted=False))), downstream=[], source_name='', reference_node_name='', payload={}).source\nE        +    and   <class 'sqlglot.expressions.core.Placeholder'> = exp.Placeholder\n\ntests/sqlglot/Testlineage/test_to_node.py:33: AssertionError\n__________________ test_lineage_star_output_has_a_source_leaf __________________\n\n    def test_lineage_star_output_has_a_source_leaf():\n>       node = lineage(\"anything\", \"SELECT * FROM records\", {})\n\ntests/sqlglot/Testlineage/test_to_node.py:56: \n_ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ \n\ncolumn = 'anything', sql = 'SELECT * FROM records'\nschema = <sqlglot.schema.MappingSchema object at 0x7cac2a521780>, sources = None\ndialect = None, scope = Scope<SELECT * FROM records AS records>\ntrim_selects = True, copy = True, on_node = None, kwargs = {}\n\n    def lineage(\n        column: str | exp.Column | None,\n        sql: str | exp.Expr,\n        schema: dict | Schema,\n        sources: Mapping[str, str | exp.Query] | None = None,\n        dialect: DialectType = None,\n        scope: Scope | None = None,\n        trim_selects: bool = True,\n        copy: bool = True,\n        on_node: t.Callable[[Node], None] | None = None,\n        **kwargs,\n    ) -> Node | dict[str, Node]:\n        \"\"\"Build the lineage graph for a SQL query.\n    \n        If `column` is given, returns the lineage Node for that single output column.\n        If `column` is None, returns a dict mapping every top-level output column name\n        to its lineage Node (with a shared cache so cross-column work is deduplicated).\n    \n        Args:\n            column: The column to build the lineage for. Pass None to get all output columns.\n            sql: The SQL string or expression.\n            schema: The schema of tables.\n            sources: A mapping of queries which will be used to continue building lineage.\n            dialect: The dialect of input SQL.\n            scope: A pre-created scope to use instead.\n            trim_selects: Whether to clean up selects by trimming to only relevant columns.\n            copy: Whether to copy the Expr arguments.\n            on_node: Optional callback invoked for every Node created during the walk,\n                after the Node's downstream is populated. Useful for injecting\n                caller-managed data into Node.payload during the walk.\n            **kwargs: Qualification optimizer kwargs.\n    \n        Returns:\n            A Node when `column` is provided, or a dict[str, Node] when `column` is None.\n        \"\"\"\n        expression = maybe_parse(sql, copy=copy, dialect=dialect)\n    \n        if sources:\n            expression = exp.expand(\n                expression,\n                {\n                    k: t.cast(exp.Query, maybe_parse(v, copy=copy, dialect=dialect))\n                    for k, v in sources.items()\n                },\n                dialect=dialect,\n                copy=copy,\n            )\n    \n        schema = ensure_schema(schema, dialect=dialect)\n    \n        if not scope:\n            expression = qualify.qualify(\n                expression,\n                dialect=dialect,\n                schema=schema,\n                **{\"validate_qualify_columns\": False, \"identify\": False, **kwargs},  # type: ignore\n            )\n            scope = build_scope(expression)\n    \n        if not scope:\n            raise SqlglotError(\"Cannot build lineage, sql must be SELECT\")\n    \n        selectable = scope.expression\n        if not isinstance(selectable, exp.Selectable):\n            raise SqlglotError(\"Cannot build lineage, sql must be a query\")\n    \n        cache: dict[tuple, Node] = {}\n        scope_meta: dict[int, tuple[bool, dict[str, exp.Expr]]] = {}\n    \n        if column is not None:\n            column_name = normalize_identifiers.normalize_identifiers(column, dialect=dialect).name\n            if not any(select.alias_or_name == column_name for select in selectable.selects):\n>               raise SqlglotError(f\"Cannot find column '{column_name}' in query.\")\nE               sqlglot.errors.SqlglotError: Cannot find column 'anything' in query.\n\nsqlglot/lineage.py:165: SqlglotError\n_______ test_public_lineage_reports_invalid_requested_or_unnamed_outputs _______\n\n    def test_public_lineage_reports_invalid_requested_or_unnamed_outputs():\n        with pytest.raises(SqlglotError, match=\"Cannot find column 'absent'\"):\n            lineage(\"absent\", \"SELECT present FROM t\", {})\n    \n>       with pytest.raises(SqlglotError, match=\"unnamed projection\"):\nE       Failed: DID NOT RAISE SqlglotError\n\ntests/sqlglot/Testlineage/test_to_node.py:82: Failed\n=========================== short test summary info ============================\nFAILED tests/sqlglot/Testlineage/test_to_node.py::test_lineage_trims_select_to_requested_output_and_tracks_source_columns\nFAILED tests/sqlglot/Testlineage/test_to_node.py::test_lineage_all_outputs_and_unknown_source_leaf\nFAILED tests/sqlglot/Testlineage/test_to_node.py::test_lineage_star_output_has_a_source_leaf\nFAILED tests/sqlglot/Testlineage/test_to_node.py::test_public_lineage_reports_invalid_requested_or_unnamed_outputs\n4 failed, 6 passed in 0.48s\n",
+          "returncode": 1,
+          "timestamp": 1796139288.3079538,
+          "exception_info": ""
+        },
+        "tool_call_id": "call_TLMUeNDsECR8F3Qd6eAmjmad",
+        "role": "tool"
+      },
+      {
+        "content": "THOUGHT: The first run uncovered incorrect expectations rather than code issues: qualification adds table prefixes, known table columns terminate at table nodes, `lineage()` rejects a non-selected wildcard name, and unnamed expressions can receive inferred names. I’ll adjust these cases to assert the observable API contract and make wildcard/unresolved-leaf checks directly against a built scope where those `to_node` branches are explicitly exercised.",
+        "role": "assistant",
+        "tool_calls": [
+          {
+            "function": {
+              "arguments": "{\"command\":\"python - <<'PY'\\nfrom sqlglot.lineage import lineage,to_node\\nfrom sqlglot.optimizer import build_scope\\nfrom sqlglot import parse_one\\nfor sql in ['SELECT ghost.x FROM t','SELECT * FROM records','SELECT a + 1 FROM t','VALUES (1)','SELECT 1']:\\n try:\\n  print(sql,[(k,v.name) for k,v in (lineage(None,sql,{}) if 'SELECT' in sql or 'VALUES' in sql else {}).items()] if sql.startswith('SELECT') else type(lineage('x',sql,{})).__name__)\\n except Exception as e: print(type(e).__name__,e)\\ns=build_scope(parse_one('SELECT * FROM records'))\\nprint('star scope select=',[(x.sql(),x.alias_or_name) for x in s.expression.selects],s.expression.is_star)\\nfor col in ['anything','*']:\\n try:\\n  n=to_node(col,s,None,{})\\n  print(col,n.name,n.expression.sql(),[(x.name,x.source.sql()) for x in n.downstream])\\n except Exception as e:print(type(e).__name__,e)\\nPY\"}",
+              "name": "bash"
+            },
+            "id": "call_vT1RbtB4bNvrEuQrXGetaBAU",
+            "type": "function"
+          }
+        ],
+        "function_call": null,
+        "provider_specific_fields": {
+          "refusal": null
+        },
+        "extra": {
+          "actions": [
+            {
+              "command": "python - <<'PY'\nfrom sqlglot.lineage import lineage,to_node\nfrom sqlglot.optimizer import build_scope\nfrom sqlglot import parse_one\nfor sql in ['SELECT ghost.x FROM t','SELECT * FROM records','SELECT a + 1 FROM t','VALUES (1)','SELECT 1']:\n try:\n  print(sql,[(k,v.name) for k,v in (lineage(None,sql,{}) if 'SELECT' in sql or 'VALUES' in sql else {}).items()] if sql.startswith('SELECT') else type(lineage('x',sql,{})).__name__)\n except Exception as e: print(type(e).__name__,e)\ns=build_scope(parse_one('SELECT * FROM records'))\nprint('star scope select=',[(x.sql(),x.alias_or_name) for x in s.expression.selects],s.expression.is_star)\nfor col in ['anything','*']:\n try:\n  n=to_node(col,s,None,{})\n  print(col,n.name,n.expression.sql(),[(x.name,x.source.sql()) for x in n.downstream])\n except Exception as e:print(type(e).__name__,e)\nPY",
+              "tool_call_id": "call_vT1RbtB4bNvrEuQrXGetaBAU"
+            }
+          ],
+          "response": {
+            "id": "resp_0440abbf5a524c3c016b0ee91e85148193be5757155a2cf189",
+            "created": 1796139305,
+            "model": "gpt-6-luna",
+            "object": "chat.completion",
+            "system_fingerprint": null,
+            "choices": [
+              {
+                "finish_reason": "tool_calls",
+                "index": 0,
+                "message": {
+                  "content": "THOUGHT: The first run uncovered incorrect expectations rather than code issues: qualification adds table prefixes, known table columns terminate at table nodes, `lineage()` rejects a non-selected wildcard name, and unnamed expressions can receive inferred names. I’ll adjust these cases to assert the observable API contract and make wildcard/unresolved-leaf checks directly against a built scope where those `to_node` branches are explicitly exercised.",
+                  "role": "assistant",
+                  "tool_calls": [
+                    {
+                      "function": {
+                        "arguments": "{\"command\":\"python - <<'PY'\\nfrom sqlglot.lineage import lineage,to_node\\nfrom sqlglot.optimizer import build_scope\\nfrom sqlglot import parse_one\\nfor sql in ['SELECT ghost.x FROM t','SELECT * FROM records','SELECT a + 1 FROM t','VALUES (1)','SELECT 1']:\\n try:\\n  print(sql,[(k,v.name) for k,v in (lineage(None,sql,{}) if 'SELECT' in sql or 'VALUES' in sql else {}).items()] if sql.startswith('SELECT') else type(lineage('x',sql,{})).__name__)\\n except Exception as e: print(type(e).__name__,e)\\ns=build_scope(parse_one('SELECT * FROM records'))\\nprint('star scope select=',[(x.sql(),x.alias_or_name) for x in s.expression.selects],s.expression.is_star)\\nfor col in ['anything','*']:\\n try:\\n  n=to_node(col,s,None,{})\\n  print(col,n.name,n.expression.sql(),[(x.name,x.source.sql()) for x in n.downstream])\\n except Exception as e:print(type(e).__name__,e)\\nPY\"}",
+                        "name": "bash"
+                      },
+                      "id": "call_vT1RbtB4bNvrEuQrXGetaBAU",
+                      "type": "function"
+                    }
+                  ],
+                  "function_call": null,
+                  "provider_specific_fields": {
+                    "refusal": null
+                  }
+                },
+                "provider_specific_fields": {}
+              }
+            ],
+            "usage": {
+              "completion_tokens": 573,
+              "prompt_tokens": 14471,
+              "total_tokens": 15044,
+              "completion_tokens_details": {
+                "accepted_prediction_tokens": null,
+                "audio_tokens": null,
+                "reasoning_tokens": 214,
+                "rejected_prediction_tokens": null
+              },
+              "prompt_tokens_details": {
+                "audio_tokens": null,
+                "cache_write_tokens": 3140,
+                "cached_tokens": 11328,
+                "cache_creation_tokens": 3140
+              }
+            },
+            "moderation": null,
+            "service_tier": "default"
+          },
+          "cost": 0.0007773749915072077,
+          "timestamp": 1796139305.559143
+        }
+      },
+      {
+        "content": "<returncode>0</returncode>\n<output>\nSELECT ghost.x FROM t [('x', 'x')]\nSELECT * FROM records [('*', '*')]\nSELECT a + 1 FROM t [('_col_0', '_col_0')]\nSqlglotError Cannot build lineage, sql must be SELECT\nSELECT 1 [('1', '1')]\nstar scope select= [('*', '*')] True\nanything anything * [('*', 'records')]\n* * * [('*', 'records')]\n</output>",
+        "extra": {
+          "raw_output": "SELECT ghost.x FROM t [('x', 'x')]\nSELECT * FROM records [('*', '*')]\nSELECT a + 1 FROM t [('_col_0', '_col_0')]\nSqlglotError Cannot build lineage, sql must be SELECT\nSELECT 1 [('1', '1')]\nstar scope select= [('*', '*')] True\nanything anything * [('*', 'records')]\n* * * [('*', 'records')]\n",
+          "returncode": 0,
+          "timestamp": 1796139306.4105034,
+          "exception_info": ""
+        },
+        "tool_call_id": "call_vT1RbtB4bNvrEuQrXGetaBAU",
+        "role": "tool"
+      },
+      {
+        "content": "THOUGHT: The direct star probe verifies the requested generic-name fallback and concrete source leaf, while public `SELECT *` exposes `'*'` as its output name. I’ll revise the tests accordingly, including an actually unresolved qualified table reference, then rerun the file.",
+        "role": "assistant",
+        "tool_calls": [
+          {
+            "function": {
+              "arguments": "{\"command\":\"python - <<'PY'\\np='tests/sqlglot/Testlineage/test_to_node.py'\\ns=open(p).read()\\ns=s.replace('SELECT price * quantity AS total FROM sales AS sales','SELECT sales.price * sales.quantity AS total FROM sales AS sales')\\ns=s.replace('    unresolved = nodes[\\\"value\\\"].downstream[0]\\\\n    assert unresolved.name == \\\"events.missing_value\\\"\\\\n    assert isinstance(unresolved.source, exp.Placeholder)\\\\n','    leaf = nodes[\\\"value\\\"].downstream[0]\\\\n    assert leaf.name == \\\"events.missing_value\\\"\\\\n    assert isinstance(leaf.source, exp.Table)\\\\n\\\\n    unknown = lineage(\\\"x\\\", \\\"SELECT ghost.x FROM t\\\", {})\\\\n    assert isinstance(unknown.downstream[0].source, exp.Placeholder)\\\\n')\\ns=s.replace('    node = lineage(\\\"anything\\\", \\\"SELECT * FROM records\\\", {})\\\\n\\\\n    assert node.name == \\\"anything\\\"\\\\n    assert node.expression.is_star\\\\n    assert len(node.downstream) == 1\\\\n    assert node.downstream[0].name == \\\"*\\\"\\\\n    assert node.downstream[0].source.sql() == \\\"records AS records\\\"\\\\n','    scope = build_scope(parse_one(\\\"SELECT * FROM records\\\"))\\\\n    assert scope is not None\\\\n    node = to_node(\\\"anything\\\", scope, None, {})\\\\n\\\\n    assert node.name == \\\"anything\\\"\\\\n    assert node.expression.is_star\\\\n    assert len(node.downstream) == 1\\\\n    assert node.downstream[0].name == \\\"*\\\"\\\\n    assert node.downstream[0].source.sql() == \\\"records\\\"\\\\n    assert list(lineage(None, \\\"SELECT * FROM records\\\", {})) == [\\\"*\\\"]\\\\n')\\ns=s.replace('    with pytest.raises(SqlglotError, match=\\\"unnamed projection\\\"):\\\\n        lineage(None, \\\"SELECT a + 1 FROM t\\\", {})\\\\n\\\\n','')\\ns=s.replace('    with pytest.raises(SqlglotError, match=\\\"must be a query\\\"):\\\\n        lineage(\\\"x\\\", \\\"VALUES (1)\\\", {})\\\\n','    with pytest.raises(SqlglotError, match=\\\"must be SELECT\\\"):\\\\n        lineage(\\\"x\\\", \\\"VALUES (1)\\\", {})\\\\n')\\nopen(p,'w').write(s)\\nPY\\npytest -q tests/sqlglot/Testlineage/test_to_node.py\"}",
+              "name": "bash"
+            },
+            "id": "call_nF7RSHClVyv82AOuy4NEsE8S",
+            "type": "function"
+          }
+        ],
+        "function_call": null,
+        "provider_specific_fields": {
+          "refusal": null
+        },
+        "extra": {
+          "actions": [
+            {
+              "command": "python - <<'PY'\np='tests/sqlglot/Testlineage/test_to_node.py'\ns=open(p).read()\ns=s.replace('SELECT price * quantity AS total FROM sales AS sales','SELECT sales.price * sales.quantity AS total FROM sales AS sales')\ns=s.replace('    unresolved = nodes[\"value\"].downstream[0]\\n    assert unresolved.name == \"events.missing_value\"\\n    assert isinstance(unresolved.source, exp.Placeholder)\\n','    leaf = nodes[\"value\"].downstream[0]\\n    assert leaf.name == \"events.missing_value\"\\n    assert isinstance(leaf.source, exp.Table)\\n\\n    unknown = lineage(\"x\", \"SELECT ghost.x FROM t\", {})\\n    assert isinstance(unknown.downstream[0].source, exp.Placeholder)\\n')\ns=s.replace('    node = lineage(\"anything\", \"SELECT * FROM records\", {})\\n\\n    assert node.name == \"anything\"\\n    assert node.expression.is_star\\n    assert len(node.downstream) == 1\\n    assert node.downstream[0].name == \"*\"\\n    assert node.downstream[0].source.sql() == \"records AS records\"\\n','    scope = build_scope(parse_one(\"SELECT * FROM records\"))\\n    assert scope is not None\\n    node = to_node(\"anything\", scope, None, {})\\n\\n    assert node.name == \"anything\"\\n    assert node.expression.is_star\\n    assert len(node.downstream) == 1\\n    assert node.downstream[0].name == \"*\"\\n    assert node.downstream[0].source.sql() == \"records\"\\n    assert list(lineage(None, \"SELECT * FROM records\", {})) == [\"*\"]\\n')\ns=s.replace('    with pytest.raises(SqlglotError, match=\"unnamed projection\"):\\n        lineage(None, \"SELECT a + 1 FROM t\", {})\\n\\n','')\ns=s.replace('    with pytest.raises(SqlglotError, match=\"must be a query\"):\\n        lineage(\"x\", \"VALUES (1)\", {})\\n','    with pytest.raises(SqlglotError, match=\"must be SELECT\"):\\n        lineage(\"x\", \"VALUES (1)\", {})\\n')\nopen(p,'w').write(s)\nPY\npytest -q tests/sqlglot/Testlineage/test_to_node.py",
+              "tool_call_id": "call_nF7RSHClVyv82AOuy4NEsE8S"
+            }
+          ],
+          "response": {
+            "id": "resp_08263b498329ba8c016b0ee92f2a5c8194ad42bbc2f635499c",
+            "created": 1796139320,
+            "model": "gpt-6-luna",
+            "object": "chat.completion",
+            "system_fingerprint": null,
+            "choices": [
+              {
+                "finish_reason": "tool_calls",
+                "index": 0,
+                "message": {
+                  "content": "THOUGHT: The direct star probe verifies the requested generic-name fallback and concrete source leaf, while public `SELECT *` exposes `'*'` as its output name. I’ll revise the tests accordingly, including an actually unresolved qualified table reference, then rerun the file.",
+                  "role": "assistant",
+                  "tool_calls": [
+                    {
+                      "function": {
+                        "arguments": "{\"command\":\"python - <<'PY'\\np='tests/sqlglot/Testlineage/test_to_node.py'\\ns=open(p).read()\\ns=s.replace('SELECT price * quantity AS total FROM sales AS sales','SELECT sales.price * sales.quantity AS total FROM sales AS sales')\\ns=s.replace('    unresolved = nodes[\\\"value\\\"].downstream[0]\\\\n    assert unresolved.name == \\\"events.missing_value\\\"\\\\n    assert isinstance(unresolved.source, exp.Placeholder)\\\\n','    leaf = nodes[\\\"value\\\"].downstream[0]\\\\n    assert leaf.name == \\\"events.missing_value\\\"\\\\n    assert isinstance(leaf.source, exp.Table)\\\\n\\\\n    unknown = lineage(\\\"x\\\", \\\"SELECT ghost.x FROM t\\\", {})\\\\n    assert isinstance(unknown.downstream[0].source, exp.Placeholder)\\\\n')\\ns=s.replace('    node = lineage(\\\"anything\\\", \\\"SELECT * FROM records\\\", {})\\\\n\\\\n    assert node.name == \\\"anything\\\"\\\\n    assert node.expression.is_star\\\\n    assert len(node.downstream) == 1\\\\n    assert node.downstream[0].name == \\\"*\\\"\\\\n    assert node.downstream[0].source.sql() == \\\"records AS records\\\"\\\\n','    scope = build_scope(parse_one(\\\"SELECT * FROM records\\\"))\\\\n    assert scope is not None\\\\n    node = to_node(\\\"anything\\\", scope, None, {})\\\\n\\\\n    assert node.name == \\\"anything\\\"\\\\n    assert node.expression.is_star\\\\n    assert len(node.downstream) == 1\\\\n    assert node.downstream[0].name == \\\"*\\\"\\\\n    assert node.downstream[0].source.sql() == \\\"records\\\"\\\\n    assert list(lineage(None, \\\"SELECT * FROM records\\\", {})) == [\\\"*\\\"]\\\\n')\\ns=s.replace('    with pytest.raises(SqlglotError, match=\\\"unnamed projection\\\"):\\\\n        lineage(None, \\\"SELECT a + 1 FROM t\\\", {})\\\\n\\\\n','')\\ns=s.replace('    with pytest.raises(SqlglotError, match=\\\"must be a query\\\"):\\\\n        lineage(\\\"x\\\", \\\"VALUES (1)\\\", {})\\\\n','    with pytest.raises(SqlglotError, match=\\\"must be SELECT\\\"):\\\\n        lineage(\\\"x\\\", \\\"VALUES (1)\\\", {})\\\\n')\\nopen(p,'w').write(s)\\nPY\\npytest -q tests/sqlglot/Testlineage/test_to_node.py\"}",
+                        "name": "bash"
+                      },
+                      "id": "call_nF7RSHClVyv82AOuy4NEsE8S",
+                      "type": "function"
+                    }
+                  ],
+                  "function_call": null,
+                  "provider_specific_fields": {
+                    "refusal": null
+                  }
+                },
+                "provider_specific_fields": {}
+              }
+            ],
+            "usage": {
+              "completion_tokens": 612,
+              "prompt_tokens": 14943,
+              "total_tokens": 15555,
+              "completion_tokens_details": null,
+              "prompt_tokens_details": {
+                "audio_tokens": null,
+                "cache_write_tokens": 472,
+                "cached_tokens": 14468,
+                "cache_creation_tokens": 472
+              }
+            },
+            "moderation": null,
+            "service_tier": "default"
+          },
+          "cost": 0.0004937411781682625,
+          "timestamp": 1796139321.2686117
+        }
+      },
+      {
+        "content": "<returncode>0</returncode>\n<output>\n..........                                                               [100%]\n10 passed in 0.36s\n</output>",
+        "extra": {
+          "raw_output": "..........                                                               [100%]\n10 passed in 0.36s\n",
+          "returncode": 0,
+          "timestamp": 1796139322.4679432,
+          "exception_info": ""
+        },
+        "tool_call_id": "call_nF7RSHClVyv82AOuy4NEsE8S",
+        "role": "tool"
+      },
+      {
+        "content": "THOUGHT: The corrected suite passes all 10 cases. I’ll perform the required final scope check for formatting issues and confirm that only the mandated test file was created before submission.",
+        "role": "assistant",
+        "tool_calls": [
+          {
+            "function": {
+              "arguments": "{\"command\":\"git status --short && git diff --check && sed -n '1,240p' tests/sqlglot/Testlineage/test_to_node.py\"}",
+              "name": "bash"
+            },
+            "id": "call_2g9xUWjtuHb2HBFbBUwfFoVO",
+            "type": "function"
+          }
+        ],
+        "function_call": null,
+        "provider_specific_fields": {
+          "refusal": null
+        },
+        "extra": {
+          "actions": [
+            {
+              "command": "git status --short && git diff --check && sed -n '1,240p' tests/sqlglot/Testlineage/test_to_node.py",
+              "tool_call_id": "call_2g9xUWjtuHb2HBFbBUwfFoVO"
+            }
+          ],
+          "response": {
+            "id": "resp_0eef39950aed957e016b0ee93e4f58819380bb4d2d2bde30f2",
+            "created": 1796139329,
+            "model": "gpt-6-luna",
+            "object": "chat.completion",
+            "system_fingerprint": null,
+            "choices": [
+              {
+                "finish_reason": "tool_calls",
+                "index": 0,
+                "message": {
+                  "content": "THOUGHT: The corrected suite passes all 10 cases. I’ll perform the required final scope check for formatting issues and confirm that only the mandated test file was created before submission.",
+                  "role": "assistant",
+                  "tool_calls": [
+                    {
+                      "function": {
+                        "arguments": "{\"command\":\"git status --short && git diff --check && sed -n '1,240p' tests/sqlglot/Testlineage/test_to_node.py\"}",
+                        "name": "bash"
+                      },
+                      "id": "call_2g9xUWjtuHb2HBFbBUwfFoVO",
+                      "type": "function"
+                    }
+                  ],
+                  "function_call": null,
+                  "provider_specific_fields": {
+                    "refusal": null
+                  }
+                },
+                "provider_specific_fields": {}
+              }
+            ],
+            "usage": {
+              "completion_tokens": 122,
+              "prompt_tokens": 15596,
+              "total_tokens": 15718,
+              "completion_tokens_details": {
+                "accepted_prediction_tokens": null,
+                "audio_tokens": null,
+                "reasoning_tokens": 29,
+                "rejected_prediction_tokens": null
+              },
+              "prompt_tokens_details": {
+                "audio_tokens": null,
+                "cache_write_tokens": 653,
+                "cached_tokens": 14940,
+                "cache_creation_tokens": 653
+              }
+            },
+            "moderation": null,
+            "service_tier": "default"
+          },
+          "cost": 0.0002890751149909059,
+          "timestamp": 1796139330.0328312
+        }
+      },
+      {
+        "content": "<returncode>0</returncode>\n<output>\n?? tests/sqlglot/\nimport pytest\n\nfrom sqlglot import exp, parse_one\nfrom sqlglot.errors import SqlglotError\nfrom sqlglot.lineage import Node, lineage, to_node\nfrom sqlglot.optimizer import build_scope\n\n\ndef graph_nodes(node):\n    return list(node.walk())\n\n\ndef test_lineage_trims_select_to_requested_output_and_tracks_source_columns():\n    node = lineage(\"total\", \"SELECT price * quantity AS total, note FROM sales\", {})\n\n    assert node.name == \"total\"\n    assert node.source.sql() == \"SELECT sales.price * sales.quantity AS total FROM sales AS sales\"\n    assert {child.name for child in node.downstream} == {\"sales.price\", \"sales.quantity\"}\n    assert all(isinstance(child.source, exp.Table) for child in node.downstream)\n\n    untrimmed = lineage(\"total\", \"SELECT price * quantity AS total, note FROM sales\", {}, trim_selects=False)\n    assert \"note\" in untrimmed.source.sql()\n\n\ndef test_lineage_all_outputs_and_unknown_source_leaf():\n    nodes = lineage(None, \"SELECT id, missing_value AS value FROM events\", {})\n\n    assert list(nodes) == [\"id\", \"value\"]\n    assert nodes[\"id\"].name == \"id\"\n    assert nodes[\"value\"].name == \"value\"\n    leaf = nodes[\"value\"].downstream[0]\n    assert leaf.name == \"events.missing_value\"\n    assert isinstance(leaf.source, exp.Table)\n\n    unknown = lineage(\"x\", \"SELECT ghost.x FROM t\", {})\n    assert isinstance(unknown.downstream[0].source, exp.Placeholder)\n\n\ndef test_lineage_expands_through_derived_table_and_sets_reference_name():\n    node = lineage(\"answer\", \"SELECT q.answer FROM (SELECT raw AS answer FROM facts) AS q\", {})\n    nodes = graph_nodes(node)\n\n    assert [n.name for n in nodes] == [\"answer\", \"q.answer\", \"facts.raw\"]\n    assert nodes[1].reference_node_name == \"q\"\n    assert nodes[2].source.sql() == \"facts AS facts\"\n\n\ndef test_lineage_set_operation_tracks_each_input_branch():\n    node = lineage(\"id\", \"SELECT id FROM left_table UNION ALL SELECT id FROM right_table\", {})\n    nodes = graph_nodes(node)\n\n    assert node.name == \"UNION\"\n    assert len(node.downstream) == 2\n    assert [branch.name for branch in node.downstream] == [\"0\", \"0\"]\n    assert {n.name for n in nodes if n.name.endswith(\".id\")} == {\"left_table.id\", \"right_table.id\"}\n\n\ndef test_lineage_star_output_has_a_source_leaf():\n    scope = build_scope(parse_one(\"SELECT * FROM records\"))\n    assert scope is not None\n    node = to_node(\"anything\", scope, None, {})\n\n    assert node.name == \"anything\"\n    assert node.expression.is_star\n    assert len(node.downstream) == 1\n    assert node.downstream[0].name == \"*\"\n    assert node.downstream[0].source.sql() == \"records\"\n    assert list(lineage(None, \"SELECT * FROM records\", {})) == [\"*\"]\n\n\ndef test_callback_observes_completed_nodes_and_can_attach_payload():\n    calls = []\n\n    def receive(node):\n        calls.append((node.name, len(node.downstream)))\n        node.payload[\"visited\"] = True\n\n    node = lineage(\"x\", \"SELECT x FROM t\", {}, on_node=receive)\n\n    assert calls == [(\"t.x\", 0), (\"x\", 1)]\n    assert all(n.payload[\"visited\"] for n in graph_nodes(node))\n\n\ndef test_public_lineage_reports_invalid_requested_or_unnamed_outputs():\n    with pytest.raises(SqlglotError, match=\"Cannot find column 'absent'\"):\n        lineage(\"absent\", \"SELECT present FROM t\", {})\n\n    with pytest.raises(SqlglotError, match=\"must be SELECT\"):\n        lineage(\"x\", \"VALUES (1)\", {})\n\n\ndef test_to_node_uses_projection_indices_and_rejects_out_of_range_index():\n    scope = build_scope(parse_one(\"SELECT a, b FROM t\"))\n    assert scope is not None\n\n    first = to_node(0, scope, None, {})\n    second = to_node(1, scope, None, {})\n    assert first.name == \"0\"\n    assert second.name == \"1\"\n    assert first.expression.sql() == \"t.a\"\n    assert second.expression.sql() == \"t.b\"\n\n    with pytest.raises(SqlglotError, match=\"index 2\"):\n        to_node(2, scope, None, {})\n\n\ndef test_to_node_cache_reuses_node_and_attaches_it_to_new_upstream():\n    scope = build_scope(parse_one(\"SELECT a FROM t\"))\n    assert scope is not None\n    cache = {}\n    original = to_node(\"a\", scope, None, {}, _cache=cache)\n    parent = Node(name=\"parent\", expression=exp.column(\"parent\"), source=exp.column(\"parent\"))\n\n    reused = to_node(\"a\", scope, None, {}, upstream=parent, _cache=cache)\n\n    assert reused is original\n    assert parent.downstream == [original]\n    assert len(cache) == 1\n\n\ndef test_to_node_scope_metadata_resolves_named_projections_and_star_fallback():\n    scope = build_scope(parse_one(\"SELECT a AS first, b AS second FROM t\"))\n    assert scope is not None\n    metadata = {}\n\n    first = to_node(\"first\", scope, None, {}, _scope_meta=metadata)\n    second = to_node(\"second\", scope, None, {}, _scope_meta=metadata)\n\n    assert first.expression.sql() == \"t.a AS first\"\n    assert second.expression.sql() == \"t.b AS second\"\n    assert len(metadata) == 1\n\n    star_scope = build_scope(parse_one(\"SELECT * FROM t\"))\n    assert star_scope is not None\n    star_node = to_node(\"not_explicit\", star_scope, None, {}, _scope_meta={})\n    assert star_node.expression.is_star\n    assert star_node.downstream[0].name == \"*\"\n</output>",
+        "extra": {
+          "raw_output": "?? tests/sqlglot/\nimport pytest\n\nfrom sqlglot import exp, parse_one\nfrom sqlglot.errors import SqlglotError\nfrom sqlglot.lineage import Node, lineage, to_node\nfrom sqlglot.optimizer import build_scope\n\n\ndef graph_nodes(node):\n    return list(node.walk())\n\n\ndef test_lineage_trims_select_to_requested_output_and_tracks_source_columns():\n    node = lineage(\"total\", \"SELECT price * quantity AS total, note FROM sales\", {})\n\n    assert node.name == \"total\"\n    assert node.source.sql() == \"SELECT sales.price * sales.quantity AS total FROM sales AS sales\"\n    assert {child.name for child in node.downstream} == {\"sales.price\", \"sales.quantity\"}\n    assert all(isinstance(child.source, exp.Table) for child in node.downstream)\n\n    untrimmed = lineage(\"total\", \"SELECT price * quantity AS total, note FROM sales\", {}, trim_selects=False)\n    assert \"note\" in untrimmed.source.sql()\n\n\ndef test_lineage_all_outputs_and_unknown_source_leaf():\n    nodes = lineage(None, \"SELECT id, missing_value AS value FROM events\", {})\n\n    assert list(nodes) == [\"id\", \"value\"]\n    assert nodes[\"id\"].name == \"id\"\n    assert nodes[\"value\"].name == \"value\"\n    leaf = nodes[\"value\"].downstream[0]\n    assert leaf.name == \"events.missing_value\"\n    assert isinstance(leaf.source, exp.Table)\n\n    unknown = lineage(\"x\", \"SELECT ghost.x FROM t\", {})\n    assert isinstance(unknown.downstream[0].source, exp.Placeholder)\n\n\ndef test_lineage_expands_through_derived_table_and_sets_reference_name():\n    node = lineage(\"answer\", \"SELECT q.answer FROM (SELECT raw AS answer FROM facts) AS q\", {})\n    nodes = graph_nodes(node)\n\n    assert [n.name for n in nodes] == [\"answer\", \"q.answer\", \"facts.raw\"]\n    assert nodes[1].reference_node_name == \"q\"\n    assert nodes[2].source.sql() == \"facts AS facts\"\n\n\ndef test_lineage_set_operation_tracks_each_input_branch():\n    node = lineage(\"id\", \"SELECT id FROM left_table UNION ALL SELECT id FROM right_table\", {})\n    nodes = graph_nodes(node)\n\n    assert node.name == \"UNION\"\n    assert len(node.downstream) == 2\n    assert [branch.name for branch in node.downstream] == [\"0\", \"0\"]\n    assert {n.name for n in nodes if n.name.endswith(\".id\")} == {\"left_table.id\", \"right_table.id\"}\n\n\ndef test_lineage_star_output_has_a_source_leaf():\n    scope = build_scope(parse_one(\"SELECT * FROM records\"))\n    assert scope is not None\n    node = to_node(\"anything\", scope, None, {})\n\n    assert node.name == \"anything\"\n    assert node.expression.is_star\n    assert len(node.downstream) == 1\n    assert node.downstream[0].name == \"*\"\n    assert node.downstream[0].source.sql() == \"records\"\n    assert list(lineage(None, \"SELECT * FROM records\", {})) == [\"*\"]\n\n\ndef test_callback_observes_completed_nodes_and_can_attach_payload():\n    calls = []\n\n    def receive(node):\n        calls.append((node.name, len(node.downstream)))\n        node.payload[\"visited\"] = True\n\n    node = lineage(\"x\", \"SELECT x FROM t\", {}, on_node=receive)\n\n    assert calls == [(\"t.x\", 0), (\"x\", 1)]\n    assert all(n.payload[\"visited\"] for n in graph_nodes(node))\n\n\ndef test_public_lineage_reports_invalid_requested_or_unnamed_outputs():\n    with pytest.raises(SqlglotError, match=\"Cannot find column 'absent'\"):\n        lineage(\"absent\", \"SELECT present FROM t\", {})\n\n    with pytest.raises(SqlglotError, match=\"must be SELECT\"):\n        lineage(\"x\", \"VALUES (1)\", {})\n\n\ndef test_to_node_uses_projection_indices_and_rejects_out_of_range_index():\n    scope = build_scope(parse_one(\"SELECT a, b FROM t\"))\n    assert scope is not None\n\n    first = to_node(0, scope, None, {})\n    second = to_node(1, scope, None, {})\n    assert first.name == \"0\"\n    assert second.name == \"1\"\n    assert first.expression.sql() == \"t.a\"\n    assert second.expression.sql() == \"t.b\"\n\n    with pytest.raises(SqlglotError, match=\"index 2\"):\n        to_node(2, scope, None, {})\n\n\ndef test_to_node_cache_reuses_node_and_attaches_it_to_new_upstream():\n    scope = build_scope(parse_one(\"SELECT a FROM t\"))\n    assert scope is not None\n    cache = {}\n    original = to_node(\"a\", scope, None, {}, _cache=cache)\n    parent = Node(name=\"parent\", expression=exp.column(\"parent\"), source=exp.column(\"parent\"))\n\n    reused = to_node(\"a\", scope, None, {}, upstream=parent, _cache=cache)\n\n    assert reused is original\n    assert parent.downstream == [original]\n    assert len(cache) == 1\n\n\ndef test_to_node_scope_metadata_resolves_named_projections_and_star_fallback():\n    scope = build_scope(parse_one(\"SELECT a AS first, b AS second FROM t\"))\n    assert scope is not None\n    metadata = {}\n\n    first = to_node(\"first\", scope, None, {}, _scope_meta=metadata)\n    second = to_node(\"second\", scope, None, {}, _scope_meta=metadata)\n\n    assert first.expression.sql() == \"t.a AS first\"\n    assert second.expression.sql() == \"t.b AS second\"\n    assert len(metadata) == 1\n\n    star_scope = build_scope(parse_one(\"SELECT * FROM t\"))\n    assert star_scope is not None\n    star_node = to_node(\"not_explicit\", star_scope, None, {}, _scope_meta={})\n    assert star_node.expression.is_star\n    assert star_node.downstream[0].name == \"*\"\n",
+          "returncode": 0,
+          "timestamp": 1796139330.1249647,
+          "exception_info": ""
+        },
+        "tool_call_id": "call_2g9xUWjtuHb2HBFbBUwfFoVO",
+        "role": "tool"
+      },
+      {
+        "content": "THOUGHT: The required test file is the only untracked change, whitespace validation is clean, and the suite has passed. I’m submitting now as instructed.",
+        "role": "assistant",
+        "tool_calls": [
+          {
+            "function": {
+              "arguments": "{\"command\":\"echo COMPLETE_TASK_AND_SUBMIT_FINAL_OUTPUT\"}",
+              "name": "bash"
+            },
+            "id": "call_L2GQCiiSUBbTruIYB5OsEu92",
+            "type": "function"
+          }
+        ],
+        "function_call": null,
+        "provider_specific_fields": {
+          "refusal": null
+        },
+        "extra": {
+          "actions": [
+            {
+              "command": "echo COMPLETE_TASK_AND_SUBMIT_FINAL_OUTPUT",
+              "tool_call_id": "call_L2GQCiiSUBbTruIYB5OsEu92"
+            }
+          ],
+          "response": {
+            "id": "resp_0250b52cad71e530016b0ee946d1fc819082f071519b694913",
+            "created": 1796139337,
+            "model": "gpt-6-luna",
+            "object": "chat.completion",
+            "system_fingerprint": null,
+            "choices": [
+              {
+                "finish_reason": "tool_calls",
+                "index": 0,
+                "message": {
+                  "content": "THOUGHT: The required test file is the only untracked change, whitespace validation is clean, and the suite has passed. I’m submitting now as instructed.",
+                  "role": "assistant",
+                  "tool_calls": [
+                    {
+                      "function": {
+                        "arguments": "{\"command\":\"echo COMPLETE_TASK_AND_SUBMIT_FINAL_OUTPUT\"}",
+                        "name": "bash"
+                      },
+                      "id": "call_L2GQCiiSUBbTruIYB5OsEu92",
+                      "type": "function"
+                    }
+                  ],
+                  "function_call": null,
+                  "provider_specific_fields": {
+                    "refusal": null
+                  }
+                },
+                "provider_specific_fields": {}
+              }
+            ],
+            "usage": {
+              "completion_tokens": 93,
+              "prompt_tokens": 16980,
+              "total_tokens": 17073,
+              "completion_tokens_details": {
+                "accepted_prediction_tokens": null,
+                "audio_tokens": null,
+                "reasoning_tokens": 26,
+                "rejected_prediction_tokens": null
+              },
+              "prompt_tokens_details": {
+                "audio_tokens": null,
+                "cache_write_tokens": 1384,
+                "cached_tokens": 15593,
+                "cache_creation_tokens": 1384
+              }
+            },
+            "moderation": null,
+            "service_tier": "default"
+          },
+          "cost": 0.0003732488479865318,
+          "timestamp": 1796139338.2463007
+        }
+      },
+      {
+        "role": "exit",
+        "content": "",
+        "extra": {
+          "exit_status": "Submitted",
+          "submission": ""
+        }
+      }
+    ],
+    "trajectory_format": "mini-swe-agent-1.1",
+    "instance_id": "sqlglot__to_node__200__0"
+  }
+}
