@@ -1,6 +1,6 @@
 # DeepSeek V4.1 Flash Python 源码评估汇总
 
-统计范围是 `dataset/loc_ge_100_out_3_loose/python` 最终数据集的 108 个目标。sktime 使用 `original/sktime_serial` 的 14 个单进程评估结果；旧目录 `original/sktime` 中的数据集外目标不计入。
+统计范围是 `dataset/loc_ge_100_out_3_loose/python` 最终数据集的 108 个目标。sktime 使用 `original/sktime_serial` 的 14 个单进程评估结果；旧版 sktime 评估结果已删除。
 
 ## 总体
 
