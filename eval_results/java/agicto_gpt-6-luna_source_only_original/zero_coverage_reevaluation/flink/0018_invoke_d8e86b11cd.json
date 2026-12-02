@@ -1,0 +1,189 @@
+{
+  "project": "flink",
+  "original_index": 18,
+  "child_jvm_instrumented": false,
+  "input": {
+    "project_root": "/data/home/cjy/Adver_bug/projects/flink",
+    "name": "invoke",
+    "method_key": "invoke()",
+    "src_file": "flink-runtime/src/main/java/org/apache/flink/runtime/operators/DataSourceTask.java",
+    "test_file": "flink-runtime/src/test/java/org/apache/flink/runtime/operators/DataSourceTaskInvokeTests.java",
+    "code": "@Override\n    public void invoke() throws Exception {\n        // --------------------------------------------------------------------\n        // Initialize\n        // --------------------------------------------------------------------\n        initInputFormat();\n\n        LOG.debug(getLogString(\"Start registering input and output\"));\n\n        try {\n            initOutputs(getEnvironment().getUserCodeClassLoader());\n        } catch (Exception ex) {\n            throw new RuntimeException(\n                    \"The initialization of the DataSource's outputs caused an error: \"\n                            + ex.getMessage(),\n                    ex);\n        }\n\n        LOG.debug(getLogString(\"Finished registering input and output\"));\n\n        // --------------------------------------------------------------------\n        // Invoke\n        // --------------------------------------------------------------------\n        LOG.debug(getLogString(\"Starting data source operator\"));\n\n        RuntimeContext ctx = createRuntimeContext();\n\n        final Counter numRecordsOut;\n        {\n            Counter tmpNumRecordsOut;\n            try {\n                InternalOperatorIOMetricGroup ioMetricGroup =\n                        ((InternalOperatorMetricGroup) ctx.getMetricGroup()).getIOMetricGroup();\n                ioMetricGroup.reuseInputMetricsForTask();\n                if (this.config.getNumberOfChainedStubs() == 0) {\n                    ioMetricGroup.reuseOutputMetricsForTask();\n                }\n                tmpNumRecordsOut = ioMetricGroup.getNumRecordsOutCounter();\n            } catch (Exception e) {\n                LOG.warn(\"An exception occurred during the metrics setup.\", e);\n                tmpNumRecordsOut = new SimpleCounter();\n            }\n            numRecordsOut = tmpNumRecordsOut;\n        }\n\n        Counter completedSplitsCounter = ctx.getMetricGroup().counter(\"numSplitsProcessed\");\n\n        if (RichInputFormat.class.isAssignableFrom(this.format.getClass())) {\n            ((RichInputFormat) this.format).setRuntimeContext(ctx);\n            LOG.debug(getLogString(\"Rich Source detected. Initializing runtime context.\"));\n            ((RichInputFormat) this.format).openInputFormat();\n            LOG.debug(getLogString(\"Rich Source detected. Opening the InputFormat.\"));\n        }\n\n        ExecutionConfig executionConfig = getExecutionConfig();\n\n        boolean objectReuseEnabled = executionConfig.isObjectReuseEnabled();\n\n        LOG.debug(\n                \"DataSourceTask object reuse: \"\n                        + (objectReuseEnabled ? \"ENABLED\" : \"DISABLED\")\n                        + \".\");\n\n        final TypeSerializer<OT> serializer = this.serializerFactory.getSerializer();\n\n        try {\n            // start all chained tasks\n            BatchTask.openChainedTasks(this.chainedTasks, this);\n\n            // get input splits to read\n            final Iterator<InputSplit> splitIterator = getInputSplits();\n\n            // for each assigned input split\n            while (!this.taskCanceled && splitIterator.hasNext()) {\n                // get start and end\n                final InputSplit split = splitIterator.next();\n\n                LOG.debug(getLogString(\"Opening input split \" + split.toString()));\n\n                final InputFormat<OT, InputSplit> format = this.format;\n\n                // open input format\n                format.open(split);\n\n                LOG.debug(getLogString(\"Starting to read input from split \" + split.toString()));\n\n                try {\n                    final Collector<OT> output =\n                            new CountingCollector<>(this.output, numRecordsOut);\n\n                    if (objectReuseEnabled) {\n                        OT reuse = serializer.createInstance();\n\n                        // as long as there is data to read\n                        while (!this.taskCanceled && !format.reachedEnd()) {\n\n                            OT returned;\n                            if ((returned = format.nextRecord(reuse)) != null) {\n                                output.collect(returned);\n                            }\n                        }\n                    } else {\n                        // as long as there is data to read\n                        while (!this.taskCanceled && !format.reachedEnd()) {\n                            OT returned;\n                            if ((returned = format.nextRecord(serializer.createInstance()))\n                                    != null) {\n                                output.collect(returned);\n                            }\n                        }\n                    }\n\n                    if (LOG.isDebugEnabled() && !this.taskCanceled) {\n                        LOG.debug(getLogString(\"Closing input split \" + split.toString()));\n                    }\n                } finally {\n                    // close. We close here such that a regular close throwing an exception marks a\n                    // task as failed.\n                    format.close();\n                }\n                completedSplitsCounter.inc();\n            } // end for all input splits\n\n            // close all chained tasks letting them report failure\n            BatchTask.closeChainedTasks(this.chainedTasks, this);\n\n            // close the output collector\n            this.output.close();\n        } catch (Exception ex) {\n            // close the input, but do not report any exceptions, since we already have another root\n            // cause\n            try {\n                this.format.close();\n            } catch (Throwable ignored) {\n            }\n\n            BatchTask.cancelChainedTasks(this.chainedTasks);\n\n            ex = ExceptionInChainedStubException.exceptionUnwrap(ex);\n\n            if (ex instanceof CancelTaskException) {\n                // forward canceling exception\n                throw ex;\n            } else if (!this.taskCanceled) {\n                // drop exception, if the task was canceled\n                BatchTask.logAndThrowException(ex, this);\n            }\n        } finally {\n            BatchTask.clearWriters(eventualOutputs);\n            // --------------------------------------------------------------------\n            // Closing\n            // --------------------------------------------------------------------\n            if (this.format != null\n                    && RichInputFormat.class.isAssignableFrom(this.format.getClass())) {\n                ((RichInputFormat) this.format).closeInputFormat();\n                LOG.debug(getLogString(\"Rich Source detected. Closing the InputFormat.\"));\n            }\n        }\n\n        if (!this.taskCanceled) {\n            LOG.debug(getLogString(\"Finished data source operator\"));\n        } else {\n            LOG.debug(getLogString(\"Data source operator cancelled\"));\n        }\n    }",
+    "is_async": false,
+    "is_static": false,
+    "type": "method",
+    "loc": 110,
+    "complexity": 24,
+    "outgoing_degree": 47,
+    "unique_callee_count": 47,
+    "start_line": 97,
+    "end_line": 261,
+    "class_name": "DataSourceTask",
+    "full_class_name": "org.apache.flink.runtime.operators.DataSourceTask",
+    "class_constructor": [
+      "public DataSourceTask(Environment environment) {\n        super(environment);\n    }"
+    ],
+    "class_fields": [],
+    "imports": [
+      "import org.apache.flink.api.common.ExecutionConfig;",
+      "import org.apache.flink.api.common.functions.RuntimeContext;",
+      "import org.apache.flink.api.common.io.InputFormat;",
+      "import org.apache.flink.api.common.io.RichInputFormat;",
+      "import org.apache.flink.api.common.typeutils.TypeSerializer;",
+      "import org.apache.flink.api.common.typeutils.TypeSerializerFactory;",
+      "import org.apache.flink.configuration.Configuration;",
+      "import org.apache.flink.core.io.InputSplit;",
+      "import org.apache.flink.metrics.Counter;",
+      "import org.apache.flink.metrics.SimpleCounter;",
+      "import org.apache.flink.runtime.execution.CancelTaskException;",
+      "import org.apache.flink.runtime.execution.Environment;",
+      "import org.apache.flink.runtime.io.network.api.writer.RecordWriter;",
+      "import org.apache.flink.runtime.jobgraph.InputOutputFormatContainer;",
+      "import org.apache.flink.runtime.jobgraph.OperatorID;",
+      "import org.apache.flink.runtime.jobgraph.tasks.AbstractInvokable;",
+      "import org.apache.flink.runtime.jobgraph.tasks.InputSplitProvider;",
+      "import org.apache.flink.runtime.jobgraph.tasks.InputSplitProviderException;",
+      "import org.apache.flink.runtime.metrics.groups.InternalOperatorIOMetricGroup;",
+      "import org.apache.flink.runtime.metrics.groups.InternalOperatorMetricGroup;",
+      "import org.apache.flink.runtime.operators.chaining.ChainedDriver;",
+      "import org.apache.flink.runtime.operators.chaining.ExceptionInChainedStubException;",
+      "import org.apache.flink.runtime.operators.util.DistributedRuntimeUDFContext;",
+      "import org.apache.flink.runtime.operators.util.TaskConfig;",
+      "import org.apache.flink.runtime.operators.util.metrics.CountingCollector;",
+      "import org.apache.flink.util.Collector;",
+      "import org.apache.flink.util.UserCodeClassLoader;",
+      "import org.apache.commons.lang3.tuple.Pair;",
+      "import org.slf4j.Logger;",
+      "import org.slf4j.LoggerFactory;",
+      "import java.util.ArrayList;",
+      "import java.util.Iterator;",
+      "import java.util.List;",
+      "import java.util.NoSuchElementException;"
+    ],
+    "related_tests": [],
+    "direct_callers": [],
+    "dependencies": [],
+    "related_types": [],
+    "specification": "Functional Description:\n`invoke()` initializes the input format and outputs, then creates a runtime context, configures record-count metrics (falling back to a `SimpleCounter` if metric setup throws), and prepares a rich input format when applicable. It opens chained tasks, obtains input splits, reads and collects non-null records from each split until exhausted or canceled, then closes split formats, chained tasks, and the output; its exception handling unwraps chained-stub exceptions, handles cancellation, and clears writers in a `finally` block.\n\nArgs:\nNone\n\nReturns:\nNone - The function does not return a value.\n\nPreconditions:\nNone\n\nPostconditions:\n- If output initialization throws an `Exception`, the method throws a `RuntimeException` whose message includes the original exception’s message and whose cause is that exception.\n- If metric setup throws an `Exception`, record counting uses a new `SimpleCounter`; otherwise it uses the counter returned by the I/O metric group.\n- When the format is a `RichInputFormat`, the method sets its runtime context and opens it before split processing; in the `finally` block, if `format` is non-null and is a `RichInputFormat`, it closes it.\n- For each split reached while the task is not canceled, the method opens the format, reads records while not canceled and the format has not reached its end, and collects each non-null record. It increments the completed-splits counter only after that split’s `format.close()` completes normally.\n- On normal completion of the processing `try` block, the method closes chained tasks and then the output collector. The `finally` block clears writers in `eventualOutputs` whether that block completes normally or exceptionally.\n\nInvariants:\nNone\n\nException:\n- If `initOutputs(...)` throws an `Exception`, `invoke()` throws a `RuntimeException` wrapping it, before entering the main processing `try`/`finally`.\n- Exceptions from the main processing `try` block are caught. The method attempts `format.close()` and ignores any `Throwable` from that attempt, cancels chained tasks, and unwraps the caught exception. If the unwrapped exception is a `CancelTaskException`, it is rethrown. Otherwise, if `taskCanceled` is false, it is passed to `BatchTask.logAndThrowException`; if `taskCanceled` is true, it is not rethrown by this catch block.\n- An exception thrown by `closeInputFormat()` escapes if execution reaches the `finally` block with a non-null rich input format and the call throws; this can supersede an exception or return from the preceding processing block.",
+    "specification_status": "ok",
+    "project_outgoing_degree": 18,
+    "loose_project_outgoing_degree": 48,
+    "unresolved_project_candidate_call_sites": 30,
+    "generated_tests": [
+      "/*\n * Licensed to the Apache Software Foundation (ASF) under one\n * or more contributor license agreements.  See the NOTICE file\n * distributed with this work for additional information\n * regarding copyright ownership.  The ASF licenses this file\n * to you under the Apache License, Version 2.0 (the\n * \"License\"); you may not use this file except in compliance\n * with the License.  You may obtain a copy of the License at\n *\n *     http://www.apache.org/licenses/LICENSE-2.0\n *\n * Unless required by applicable law or agreed to in writing, software\n * distributed under the License is distributed on an \"AS IS\" BASIS,\n * WITHOUT WARRANTIES OR CONDITIONS OF ANY KIND, either express or implied.\n * See the License for the specific language governing permissions and\n * limitations under the License.\n */\npackage org.apache.flink.runtime.operators;\n\nimport org.apache.flink.api.common.io.InputFormat;\nimport org.apache.flink.api.common.io.statistics.BaseStatistics;\nimport org.apache.flink.configuration.Configuration;\nimport org.apache.flink.core.io.InputSplit;\nimport org.apache.flink.core.io.InputSplitAssigner;\nimport org.apache.flink.runtime.execution.Environment;\nimport org.apache.flink.runtime.jobgraph.InputOutputFormatContainer;\nimport org.apache.flink.runtime.jobgraph.OperatorID;\nimport org.apache.flink.runtime.operators.util.TaskConfig;\nimport org.apache.flink.util.UserCodeClassLoader;\n\nimport org.junit.jupiter.api.Test;\n\nimport java.io.IOException;\n\nimport static org.junit.jupiter.api.Assertions.assertEquals;\nimport static org.junit.jupiter.api.Assertions.assertNotNull;\nimport static org.junit.jupiter.api.Assertions.assertSame;\nimport static org.junit.jupiter.api.Assertions.assertThrows;\nimport static org.mockito.Mockito.mock;\nimport static org.mockito.Mockito.when;\n\n/** Invocation-level tests for source task format initialization and configuration failures. */\nclass DataSourceTaskInvokeTests {\n\n    @Test\n    void invokeRejectsTaskConfigurationWithoutAnInputFormat() {\n        Configuration taskConfiguration = new Configuration();\n        Environment environment = environment(taskConfiguration);\n\n        RuntimeException failure =\n                assertThrows(\n                        RuntimeException.class, () -> new DataSourceTask<>(environment).invoke());\n\n        assertEquals(\n                \"No InputFormat or OutputFormat present in task configuration.\",\n                failure.getMessage());\n    }\n\n    @Test\n    void invokeReportsUserFormatConfigureFailureAndRestoresContextClassLoader() {\n        Configuration taskConfiguration = new Configuration();\n        TaskConfig config = new TaskConfig(taskConfiguration);\n        InputOutputFormatContainer formats =\n                new InputOutputFormatContainer(DataSourceTaskInvokeTests.class.getClassLoader());\n        formats.addInputFormat(new OperatorID(), new ConfigureFailingFormat());\n        formats.write(config);\n\n        ClassLoader previous = Thread.currentThread().getContextClassLoader();\n        Environment environment = environment(taskConfiguration);\n\n        RuntimeException failure =\n                assertThrows(\n                        RuntimeException.class, () -> new DataSourceTask<>(environment).invoke());\n\n        assertEquals(\n                \"The user defined 'configure()' method caused an error: expected configure failure\",\n                failure.getMessage());\n        assertNotNull(failure.getCause());\n        assertEquals(\"expected configure failure\", failure.getCause().getMessage());\n        assertSame(previous, Thread.currentThread().getContextClassLoader());\n    }\n\n    private static Environment environment(Configuration taskConfiguration) {\n        Environment environment = mock(Environment.class);\n        UserCodeClassLoader userCodeClassLoader = mock(UserCodeClassLoader.class);\n        when(userCodeClassLoader.asClassLoader())\n                .thenReturn(DataSourceTaskInvokeTests.class.getClassLoader());\n        when(environment.getUserCodeClassLoader()).thenReturn(userCodeClassLoader);\n        when(environment.getTaskConfiguration()).thenReturn(taskConfiguration);\n        return environment;\n    }\n\n    /** Format throws from configure so invoke must retain and contextualize the user-code error. */\n    public static final class ConfigureFailingFormat implements InputFormat<String, InputSplit> {\n        private static final long serialVersionUID = 1L;\n\n        @Override\n        public void configure(Configuration parameters) {\n            throw new IllegalStateException(\"expected configure failure\");\n        }\n\n        @Override\n        public BaseStatistics getStatistics(BaseStatistics cachedStatistics) {\n            return cachedStatistics;\n        }\n\n        @Override\n        public InputSplit[] createInputSplits(int minNumSplits) {\n            return new InputSplit[0];\n        }\n\n        @Override\n        public InputSplitAssigner getInputSplitAssigner(InputSplit[] inputSplits) {\n            return null;\n        }\n\n        @Override\n        public void open(InputSplit split) {}\n\n        @Override\n        public boolean reachedEnd() {\n            return true;\n        }\n\n        @Override\n        public String nextRecord(String reuse) {\n            return null;\n        }\n\n        @Override\n        public void close() throws IOException {}\n    }\n}\n"
+    ],
+    "generated_test_files": [
+      {
+        "path": "flink-runtime/src/test/java/org/apache/flink/runtime/operators/DataSourceTaskInvokeTests.java",
+        "code": "/*\n * Licensed to the Apache Software Foundation (ASF) under one\n * or more contributor license agreements.  See the NOTICE file\n * distributed with this work for additional information\n * regarding copyright ownership.  The ASF licenses this file\n * to you under the Apache License, Version 2.0 (the\n * \"License\"); you may not use this file except in compliance\n * with the License.  You may obtain a copy of the License at\n *\n *     http://www.apache.org/licenses/LICENSE-2.0\n *\n * Unless required by applicable law or agreed to in writing, software\n * distributed under the License is distributed on an \"AS IS\" BASIS,\n * WITHOUT WARRANTIES OR CONDITIONS OF ANY KIND, either express or implied.\n * See the License for the specific language governing permissions and\n * limitations under the License.\n */\npackage org.apache.flink.runtime.operators;\n\nimport org.apache.flink.api.common.io.InputFormat;\nimport org.apache.flink.api.common.io.statistics.BaseStatistics;\nimport org.apache.flink.configuration.Configuration;\nimport org.apache.flink.core.io.InputSplit;\nimport org.apache.flink.core.io.InputSplitAssigner;\nimport org.apache.flink.runtime.execution.Environment;\nimport org.apache.flink.runtime.jobgraph.InputOutputFormatContainer;\nimport org.apache.flink.runtime.jobgraph.OperatorID;\nimport org.apache.flink.runtime.operators.util.TaskConfig;\nimport org.apache.flink.util.UserCodeClassLoader;\n\nimport org.junit.jupiter.api.Test;\n\nimport java.io.IOException;\n\nimport static org.junit.jupiter.api.Assertions.assertEquals;\nimport static org.junit.jupiter.api.Assertions.assertNotNull;\nimport static org.junit.jupiter.api.Assertions.assertSame;\nimport static org.junit.jupiter.api.Assertions.assertThrows;\nimport static org.mockito.Mockito.mock;\nimport static org.mockito.Mockito.when;\n\n/** Invocation-level tests for source task format initialization and configuration failures. */\nclass DataSourceTaskInvokeTests {\n\n    @Test\n    void invokeRejectsTaskConfigurationWithoutAnInputFormat() {\n        Configuration taskConfiguration = new Configuration();\n        Environment environment = environment(taskConfiguration);\n\n        RuntimeException failure =\n                assertThrows(\n                        RuntimeException.class, () -> new DataSourceTask<>(environment).invoke());\n\n        assertEquals(\n                \"No InputFormat or OutputFormat present in task configuration.\",\n                failure.getMessage());\n    }\n\n    @Test\n    void invokeReportsUserFormatConfigureFailureAndRestoresContextClassLoader() {\n        Configuration taskConfiguration = new Configuration();\n        TaskConfig config = new TaskConfig(taskConfiguration);\n        InputOutputFormatContainer formats =\n                new InputOutputFormatContainer(DataSourceTaskInvokeTests.class.getClassLoader());\n        formats.addInputFormat(new OperatorID(), new ConfigureFailingFormat());\n        formats.write(config);\n\n        ClassLoader previous = Thread.currentThread().getContextClassLoader();\n        Environment environment = environment(taskConfiguration);\n\n        RuntimeException failure =\n                assertThrows(\n                        RuntimeException.class, () -> new DataSourceTask<>(environment).invoke());\n\n        assertEquals(\n                \"The user defined 'configure()' method caused an error: expected configure failure\",\n                failure.getMessage());\n        assertNotNull(failure.getCause());\n        assertEquals(\"expected configure failure\", failure.getCause().getMessage());\n        assertSame(previous, Thread.currentThread().getContextClassLoader());\n    }\n\n    private static Environment environment(Configuration taskConfiguration) {\n        Environment environment = mock(Environment.class);\n        UserCodeClassLoader userCodeClassLoader = mock(UserCodeClassLoader.class);\n        when(userCodeClassLoader.asClassLoader())\n                .thenReturn(DataSourceTaskInvokeTests.class.getClassLoader());\n        when(environment.getUserCodeClassLoader()).thenReturn(userCodeClassLoader);\n        when(environment.getTaskConfiguration()).thenReturn(taskConfiguration);\n        return environment;\n    }\n\n    /** Format throws from configure so invoke must retain and contextualize the user-code error. */\n    public static final class ConfigureFailingFormat implements InputFormat<String, InputSplit> {\n        private static final long serialVersionUID = 1L;\n\n        @Override\n        public void configure(Configuration parameters) {\n            throw new IllegalStateException(\"expected configure failure\");\n        }\n\n        @Override\n        public BaseStatistics getStatistics(BaseStatistics cachedStatistics) {\n            return cachedStatistics;\n        }\n\n        @Override\n        public InputSplit[] createInputSplits(int minNumSplits) {\n            return new InputSplit[0];\n        }\n\n        @Override\n        public InputSplitAssigner getInputSplitAssigner(InputSplit[] inputSplits) {\n            return null;\n        }\n\n        @Override\n        public void open(InputSplit split) {}\n\n        @Override\n        public boolean reachedEnd() {\n            return true;\n        }\n\n        @Override\n        public String nextRecord(String reuse) {\n            return null;\n        }\n\n        @Override\n        public void close() throws IOException {}\n    }\n}\n"
+      }
+    ],
+    "generated_config_files": [],
+    "mini_swe_agent": {
+      "instance_id": "flink__invoke__97__18",
+      "image": "adverbug-flink-check:latest",
+      "language": "java",
+      "target_type": "function",
+      "target_scope_prompt_version": "5",
+      "input_scenario": "source-code-only",
+      "buggy_code_index": null,
+      "repository_code_variant": "original",
+      "bug_injected": false,
+      "implementation_hidden": false,
+      "test_framework": "JUnit 5",
+      "resource_limits": {
+        "step_limit": 120,
+        "cost_limit": 0.25,
+        "wall_time_limit_seconds": 1200,
+        "command_timeout_seconds": 1800,
+        "container_timeout": "2h"
+      },
+      "test_isolation": {
+        "existing_tests_removed": true,
+        "removed_test_file_count": 5847,
+        "git_history_reinitialized": true,
+        "manifest": "/data/home/cjy/Adver_bug/results/agicto_luna_java_source_only/flink_run/removed_original_tests.json"
+      },
+      "exit_status": "Submitted",
+      "test_output": {
+        "path": "flink-runtime/src/test/java/org/apache/flink/runtime/operators/DataSourceTaskInvokeTests.java",
+        "kind": "file"
+      },
+      "test_file_created": true,
+      "modified_files": [
+        "flink-runtime/src/test/java/org/apache/flink/runtime/operators/DataSourceTaskInvokeTests.java"
+      ],
+      "policy_violations": [],
+      "time_seconds": 405.58203573990613,
+      "model_cost": 0.012034688268071608,
+      "api_calls": 24,
+      "trajectory": "/data/home/cjy/Adver_bug/results/agicto_luna_java_source_only/flink_run/trajectories.json"
+    },
+    "syntax_evaluation": {
+      "parser": "tree-sitter-java",
+      "has_code": true,
+      "correct": true,
+      "parser_available": true
+    }
+  },
+  "evaluation": {
+    "instance_id": "0018_invoke_d8e86b11cd",
+    "compile_pass": true,
+    "test_pass": true,
+    "failure_stage": null,
+    "container_exit_code": 0,
+    "code_variant": "original",
+    "bug_patch_exit_code": null,
+    "bug_applied": false,
+    "compile_exit_code": 0,
+    "test_exit_code": 0,
+    "test_summary": {
+      "total": 2,
+      "failures": 0,
+      "errors": 0,
+      "skipped": 0,
+      "passed": 2,
+      "pass_rate": 1.0,
+      "report_count": 1,
+      "parse_errors": []
+    },
+    "jacoco_exec": "exec/0018_invoke_d8e86b11cd.exec",
+    "coverage": {
+      "report_found": true,
+      "target_function": {
+        "line": {
+          "total": 78,
+          "covered": 0,
+          "rate": 0.0
+        },
+        "branch": {
+          "total": 38,
+          "covered": 0,
+          "rate": 0.0
+        },
+        "matched_methods": [
+          {
+            "class": "org.apache.flink.runtime.operators.DataSourceTask",
+            "method": "invoke",
+            "descriptor": "()V",
+            "first_line": 102,
+            "line": {
+              "total": 78,
+              "covered": 0,
+              "rate": 0.0
+            },
+            "branch": {
+              "total": 38,
+              "covered": 0,
+              "rate": 0.0
+            }
+          }
+        ],
+        "ambiguous_match": false
+      }
+    },
+    "jacoco_xml": "individual_xml/0018_invoke_d8e86b11cd.xml",
+    "log": "logs/0018_invoke_d8e86b11cd.log",
+    "duration_seconds": 144.93510527722538
+  }
+}

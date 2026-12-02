@@ -1,0 +1,237 @@
+{
+  "project": "flink",
+  "original_index": 50,
+  "child_jvm_instrumented": false,
+  "input": {
+    "project_root": "/data/home/cjy/Adver_bug/projects/flink",
+    "name": "onMatch",
+    "method_key": "onMatch(RelOptRuleCall call)",
+    "src_file": "flink-table/flink-table-planner/src/main/java/org/apache/flink/table/planner/plan/rules/logical/SplitAggregateRule.java",
+    "test_file": "flink-table/flink-table-planner/src/test/java/org/apache/flink/table/planner/plan/rules/logical/SplitAggregateRuleOnMatchTests.java",
+    "code": "@Override\n    public void onMatch(RelOptRuleCall call) {\n        TableConfig tableConfig = unwrapTableConfig(call);\n        FlinkLogicalAggregate originalAggregate = call.rel(0);\n        List<AggregateCall> aggCalls = originalAggregate.getAggCallList();\n        FlinkRelNode input = call.rel(1);\n        RelOptCluster cluster = originalAggregate.getCluster();\n        FlinkRelBuilder relBuilder = (FlinkRelBuilder) call.builder();\n        relBuilder.push(input);\n        int[] aggGroupSet = originalAggregate.getGroupSet().toArray();\n\n        // STEP 1: add hash fields if necessary\n        int[] hashFieldIndexes =\n                IntStream.range(0, aggCalls.size())\n                        .filter(i -> SplitAggregateRule.needAddHashFields(aggCalls.get(i)))\n                        .flatMap(\n                                i ->\n                                        Arrays.stream(\n                                                SplitAggregateRule.getArgIndexes(aggCalls.get(i))))\n                        .distinct()\n                        .filter(index -> !ArrayUtils.contains(aggGroupSet, index))\n                        .sorted()\n                        .toArray();\n\n        Map<Integer, Integer> hashFieldsMap = new HashMap<>();\n        int buckets =\n                tableConfig.get(\n                        OptimizerConfigOptions.TABLE_OPTIMIZER_DISTINCT_AGG_SPLIT_BUCKET_NUM);\n\n        if (hashFieldIndexes.length > 0) {\n            List<RexNode> projects = new ArrayList<>(relBuilder.fields());\n            int hashFieldsOffset = projects.size();\n\n            IntStream.range(0, hashFieldIndexes.length)\n                    .forEach(\n                            index -> {\n                                int hashFieldIdx = hashFieldIndexes[index];\n                                RexNode hashField = relBuilder.field(hashFieldIdx);\n                                // hash(f) % buckets\n                                RexNode node =\n                                        relBuilder.call(\n                                                SqlStdOperatorTable.MOD,\n                                                relBuilder.call(\n                                                        FlinkSqlOperatorTable.HASH_CODE, hashField),\n                                                relBuilder.literal(buckets));\n\n                                projects.add(node);\n                                hashFieldsMap.put(hashFieldIdx, hashFieldsOffset + index);\n                            });\n            relBuilder.project(projects);\n        }\n\n        // STEP 2: construct partial aggregates\n        Set<ImmutableBitSet> groupSetTreeSet = new TreeSet<>(ImmutableBitSet.ORDERING);\n        Map<AggregateCall, ImmutableBitSet> aggInfoToGroupSetMap = new HashMap<>();\n        int newGroupSetsNum = 0;\n        for (AggregateCall aggCall : aggCalls) {\n            ImmutableBitSet groupSet;\n            if (SplitAggregateRule.needAddHashFields(aggCall)) {\n                List<Integer> newIndexes =\n                        Arrays.stream(SplitAggregateRule.getArgIndexes(aggCall))\n                                .mapToObj(\n                                        argIndex -> hashFieldsMap.getOrDefault(argIndex, argIndex))\n                                .collect(Collectors.toList());\n                groupSet = ImmutableBitSet.of(newIndexes).union(ImmutableBitSet.of(aggGroupSet));\n                // Only increment groupSet number if aggregate call needs add new different hash\n                // fields\n                // e.g SQL1: SELECT COUNT(DISTINCT a), MAX(a) FROM T group by b\n                // newGroupSetsNum is 1 because two agg function add same hash field\n                // e.g SQL2: SELECT COUNT(DISTINCT a), COUNT(b) FROM T group by c\n                // newGroupSetsNum is 1 because only COUNT(DISTINCT a) adds a new hash field\n                // e.g SQL3: SELECT COUNT(DISTINCT a), COUNT(DISTINCT b) FROM T group by b\n                // newGroupSetsNum is 2 because COUNT(DISTINCT a), COUNT(DISTINCT b) both add hash\n                // field\n                if (!groupSetTreeSet.contains(groupSet)) {\n                    newGroupSetsNum += 1;\n                }\n            } else {\n                groupSet = ImmutableBitSet.of(aggGroupSet);\n            }\n            groupSetTreeSet.add(groupSet);\n            aggInfoToGroupSetMap.put(aggCall, groupSet);\n        }\n        ImmutableList<ImmutableBitSet> groupSets = ImmutableList.copyOf(groupSetTreeSet);\n        ImmutableBitSet fullGroupSet = ImmutableBitSet.union(groupSets);\n\n        // STEP 2.1: expand input fields\n        List<AggregateCall> partialAggCalls = new ArrayList<>();\n        Map<AggregateCall, ImmutableBitSet> partialAggCallToGroupSetMap = new HashMap<>();\n        for (AggregateCall aggCall : aggCalls) {\n            ImmutableBitSet groupSet = aggInfoToGroupSetMap.get(aggCall);\n            for (SqlAggFunction aggFunc : SplitAggregateRule.getPartialAggFunction(aggCall)) {\n                AggregateCall newAggCall =\n                        AggregateCall.create(\n                                aggFunc,\n                                aggCall.isDistinct(),\n                                aggCall.isApproximate(),\n                                false,\n                                aggCall.getArgList(),\n                                aggCall.filterArg,\n                                null,\n                                RelCollations.EMPTY,\n                                fullGroupSet.cardinality(),\n                                relBuilder.peek(),\n                                null,\n                                null);\n\n                partialAggCalls.add(newAggCall);\n                partialAggCallToGroupSetMap.put(newAggCall, groupSet);\n            }\n        }\n\n        boolean needExpand = newGroupSetsNum > 1;\n        Map<Integer, Integer> duplicateFieldMap =\n                needExpand\n                        ? JavaScalaConversionUtil.toJava(\n                                ExpandUtil.buildExpandNode(\n                                                relBuilder,\n                                                JavaScalaConversionUtil.toScala(partialAggCalls),\n                                                fullGroupSet,\n                                                groupSets)\n                                        ._1)\n                        : Collections.emptyMap();\n\n        // STEP 2.2: add filter columns for partial aggregates\n        Map<Tuple2<ImmutableBitSet, Integer>, Integer> filters = new LinkedHashMap<>();\n        List<AggregateCall> newPartialAggCalls = new ArrayList<>();\n        if (needExpand) {\n            // GROUPING returns an integer (0, 1, 2...).\n            // Add a project to convert those values to BOOLEAN.\n            List<RexNode> nodes = new ArrayList<>(relBuilder.fields());\n            RexNode expandIdNode = nodes.remove(nodes.size() - 1);\n            int filterColumnsOffset = nodes.size();\n            int x = 0;\n            for (AggregateCall aggCall : partialAggCalls) {\n                ImmutableBitSet groupSet = partialAggCallToGroupSetMap.get(aggCall);\n                int oldFilterArg = aggCall.filterArg;\n                List<Integer> newArgList =\n                        aggCall.getArgList().stream()\n                                .map(a -> duplicateFieldMap.getOrDefault(a, a))\n                                .collect(Collectors.toList());\n\n                if (!filters.containsKey(Tuple2.of(groupSet, oldFilterArg))) {\n                    long expandId = ExpandUtil.genExpandId(fullGroupSet, groupSet);\n                    if (oldFilterArg >= 0) {\n                        nodes.add(\n                                relBuilder.alias(\n                                        relBuilder.and(\n                                                relBuilder.equals(\n                                                        expandIdNode, relBuilder.literal(expandId)),\n                                                relBuilder.field(oldFilterArg)),\n                                        \"$g_\" + expandId));\n                    } else {\n                        nodes.add(\n                                relBuilder.alias(\n                                        relBuilder.equals(\n                                                expandIdNode, relBuilder.literal(expandId)),\n                                        \"$g_\" + expandId));\n                    }\n\n                    int newFilterArg = filterColumnsOffset + x;\n                    filters.put(Tuple2.of(groupSet, oldFilterArg), newFilterArg);\n                    x++;\n                }\n\n                int newFilterArg = filters.get(Tuple2.of(groupSet, oldFilterArg));\n                AggregateCall newAggCall =\n                        aggCall.adaptTo(\n                                relBuilder.peek(),\n                                newArgList,\n                                newFilterArg,\n                                fullGroupSet.cardinality(),\n                                fullGroupSet.cardinality());\n                newPartialAggCalls.add(newAggCall);\n            }\n            relBuilder.project(nodes);\n        } else {\n            newPartialAggCalls.addAll(partialAggCalls);\n        }\n\n        // STEP 2.3: construct partial aggregates\n        // Create aggregate node directly to avoid ClassCastException,\n        // Please see FLINK-21923 for more details.\n        // TODO reuse aggregate function, see FLINK-22412\n        FlinkLogicalAggregate partialAggregate =\n                FlinkLogicalAggregate.create(\n                        relBuilder.build(),\n                        fullGroupSet,\n                        ImmutableList.of(fullGroupSet),\n                        newPartialAggCalls,\n                        originalAggregate.getHints());\n        partialAggregate.setPartialFinalType(PartialFinalType.PARTIAL);\n        relBuilder.push(partialAggregate);\n\n        // STEP 3: construct final aggregates\n        int finalAggInputOffset = fullGroupSet.cardinality();\n        int x = 0;\n        List<AggregateCall> finalAggCalls = new ArrayList<>();\n        boolean needMergeFinalAggOutput = false;\n        for (AggregateCall aggCall : aggCalls) {\n            for (SqlAggFunction aggFunction : SplitAggregateRule.getFinalAggFunction(aggCall)) {\n                ImmutableIntList newArgList = ImmutableIntList.of(finalAggInputOffset + x);\n                x++;\n\n                AggregateCall newAggCall =\n                        AggregateCall.create(\n                                aggFunction,\n                                false,\n                                aggCall.isApproximate(),\n                                false,\n                                newArgList,\n                                -1,\n                                null,\n                                RelCollations.EMPTY,\n                                originalAggregate.getGroupCount(),\n                                relBuilder.peek(),\n                                null,\n                                null);\n                finalAggCalls.add(newAggCall);\n            }\n\n            if (SplitAggregateRule.getFinalAggFunction(aggCall).size() > 1) {\n                needMergeFinalAggOutput = true;\n            }\n        }\n        // Create aggregate node directly to avoid ClassCastException,\n        // Please see FLINK-21923 for more details.\n        // TODO reuse aggregate function, see FLINK-22412\n        FlinkLogicalAggregate finalAggregate =\n                FlinkLogicalAggregate.create(\n                        relBuilder.build(),\n                        SplitAggregateRule.remap(fullGroupSet, originalAggregate.getGroupSet()),\n                        SplitAggregateRule.remap(\n                                fullGroupSet, List.of(originalAggregate.getGroupSet())),\n                        finalAggCalls,\n                        originalAggregate.getHints());\n        finalAggregate.setPartialFinalType(PartialFinalType.FINAL);\n        relBuilder.push(finalAggregate);\n\n        // STEP 4: convert final aggregation output to the original aggregation output.\n        // For example, aggregate function AVG is transformed to SUM0 and COUNT, so the output of\n        // the final aggregation is (sum, count). We should converted it to (sum / count)\n        // for the final output.\n        int aggGroupCount = finalAggregate.getGroupCount();\n        if (needMergeFinalAggOutput) {\n            List<RexNode> nodes =\n                    IntStream.range(0, aggGroupCount)\n                            .mapToObj(index -> RexInputRef.of(index, finalAggregate.getRowType()))\n                            .collect(Collectors.toCollection(ArrayList::new));\n\n            int avgAggCount = 0;\n            for (int i = 0; i < aggCalls.size(); i++) {\n                AggregateCall aggCall = aggCalls.get(i);\n                RexNode newNode;\n                if (aggCall.getAggregation().getKind() == SqlKind.AVG) {\n                    RexNode sumInputRef =\n                            RexInputRef.of(\n                                    aggGroupCount + i + avgAggCount, finalAggregate.getRowType());\n                    RexNode countInputRef =\n                            RexInputRef.of(\n                                    aggGroupCount + i + avgAggCount + 1,\n                                    finalAggregate.getRowType());\n                    avgAggCount++;\n                    // Make a guarantee that the final aggregation returns NULL if underlying count\n                    // is ZERO.\n                    // We use SUM0 for underlying sum, which may run into ZERO / ZERO,\n                    // and division by zero exception occurs.\n                    // @see Glossary#SQL2011 SQL:2011 Part 2 Section 6.27\n                    RexNode equals =\n                            relBuilder.call(\n                                    FlinkSqlOperatorTable.EQUALS,\n                                    countInputRef,\n                                    relBuilder\n                                            .getRexBuilder()\n                                            .makeBigintLiteral(BigDecimal.valueOf(0)));\n                    RexNode ifTrue = relBuilder.getRexBuilder().makeNullLiteral(aggCall.getType());\n                    RexNode ifFalse =\n                            relBuilder.call(\n                                    FlinkSqlOperatorTable.DIVIDE, sumInputRef, countInputRef);\n                    newNode = relBuilder.call(FlinkSqlOperatorTable.IF, equals, ifTrue, ifFalse);\n                } else {\n                    newNode =\n                            RexInputRef.of(\n                                    aggGroupCount + i + avgAggCount, finalAggregate.getRowType());\n                }\n                nodes.add(newNode);\n            }\n            relBuilder.project(nodes);\n        }\n\n        relBuilder.convert(originalAggregate.getRowType(), false);\n\n        RelNode newRel = relBuilder.build();\n        call.transformTo(newRel);\n    }",
+    "is_async": false,
+    "is_static": false,
+    "type": "method",
+    "loc": 240,
+    "complexity": 18,
+    "outgoing_degree": 103,
+    "unique_callee_count": 103,
+    "start_line": 183,
+    "end_line": 477,
+    "class_name": "SplitAggregateRule",
+    "full_class_name": "org.apache.flink.table.planner.plan.rules.logical.SplitAggregateRule",
+    "class_constructor": [
+      "protected SplitAggregateRule(SplitAggregateRuleConfig config) {\n        super(config);\n    }"
+    ],
+    "class_fields": [
+      "public static final SplitAggregateRule INSTANCE =\n            SplitAggregateRule.SplitAggregateRuleConfig.DEFAULT.toRule();"
+    ],
+    "imports": [
+      "import org.apache.flink.api.java.tuple.Tuple2;",
+      "import org.apache.flink.table.api.TableConfig;",
+      "import org.apache.flink.table.api.TableException;",
+      "import org.apache.flink.table.api.config.OptimizerConfigOptions;",
+      "import org.apache.flink.table.planner.calcite.FlinkLogicalRelFactories;",
+      "import org.apache.flink.table.planner.calcite.FlinkRelBuilder;",
+      "import org.apache.flink.table.planner.functions.sql.FlinkSqlOperatorTable;",
+      "import org.apache.flink.table.planner.functions.sql.SqlFirstLastValueAggFunction;",
+      "import org.apache.flink.table.planner.plan.PartialFinalType;",
+      "import org.apache.flink.table.planner.plan.logical.SessionWindowSpec;",
+      "import org.apache.flink.table.planner.plan.metadata.FlinkRelMetadataQuery;",
+      "import org.apache.flink.table.planner.plan.nodes.FlinkRelNode;",
+      "import org.apache.flink.table.planner.plan.nodes.logical.FlinkLogicalAggregate;",
+      "import org.apache.flink.table.planner.plan.trait.RelWindowProperties;",
+      "import org.apache.flink.table.planner.plan.utils.AggregateUtil;",
+      "import org.apache.flink.table.planner.plan.utils.ExpandUtil;",
+      "import org.apache.flink.table.planner.plan.utils.WindowUtil;",
+      "import org.apache.flink.table.planner.utils.JavaScalaConversionUtil;",
+      "import com.google.common.collect.ImmutableList;",
+      "import org.apache.calcite.plan.RelOptCluster;",
+      "import org.apache.calcite.plan.RelOptRuleCall;",
+      "import org.apache.calcite.plan.RelRule;",
+      "import org.apache.calcite.rel.RelCollations;",
+      "import org.apache.calcite.rel.RelNode;",
+      "import org.apache.calcite.rel.core.AggregateCall;",
+      "import org.apache.calcite.rex.RexInputRef;",
+      "import org.apache.calcite.rex.RexNode;",
+      "import org.apache.calcite.sql.SqlAggFunction;",
+      "import org.apache.calcite.sql.SqlKind;",
+      "import org.apache.calcite.sql.fun.SqlMinMaxAggFunction;",
+      "import org.apache.calcite.sql.fun.SqlStdOperatorTable;",
+      "import org.apache.calcite.util.ImmutableBitSet;",
+      "import org.apache.calcite.util.ImmutableIntList;",
+      "import org.apache.commons.lang3.ArrayUtils;",
+      "import org.immutables.value.Value;",
+      "import java.math.BigDecimal;",
+      "import java.util.ArrayList;",
+      "import java.util.Arrays;",
+      "import java.util.Collections;",
+      "import java.util.HashMap;",
+      "import java.util.LinkedHashMap;",
+      "import java.util.List;",
+      "import java.util.Map;",
+      "import java.util.Set;",
+      "import java.util.TreeSet;",
+      "import java.util.stream.Collectors;",
+      "import java.util.stream.IntStream;",
+      "import static org.apache.calcite.sql.fun.SqlStdOperatorTable.AVG;",
+      "import static org.apache.calcite.sql.fun.SqlStdOperatorTable.COUNT;",
+      "import static org.apache.calcite.sql.fun.SqlStdOperatorTable.MAX;",
+      "import static org.apache.calcite.sql.fun.SqlStdOperatorTable.MIN;",
+      "import static org.apache.calcite.sql.fun.SqlStdOperatorTable.SINGLE_VALUE;",
+      "import static org.apache.calcite.sql.fun.SqlStdOperatorTable.SUM;",
+      "import static org.apache.calcite.sql.fun.SqlStdOperatorTable.SUM0;",
+      "import static org.apache.flink.table.planner.utils.ShortcutUtils.unwrapTableConfig;"
+    ],
+    "related_tests": [],
+    "direct_callers": [],
+    "dependencies": [
+      {
+        "file": "flink-core-api/src/main/java/org/apache/flink/api/java/tuple/Tuple2.java",
+        "code": "/**\n     * Creates a new tuple and assigns the given values to the tuple's fields. This is more\n     * convenient than using the constructor, because the compiler can infer the generic type\n     * arguments implicitly. For example: {@code Tuple3.of(n, x, s)} instead of {@code new\n     * Tuple3<Integer, Double, String>(n, x, s)}\n     */\npublic static <T0, T1> Tuple2<T0, T1> of(T0 f0, T1 f1) {\n        return new Tuple2<>(f0, f1);\n    }"
+      },
+      {
+        "file": "flink-table/flink-table-api-java/src/main/java/org/apache/flink/table/api/TableConfig.java",
+        "code": "/**\n     * {@inheritDoc}\n     *\n     * <p>This method gives read-only access to the full configuration. However,\n     * application-specific configuration has precedence. Configuration of outer layers is used for\n     * defaults and fallbacks. See the docs of {@link TableConfig} for more information.\n     *\n     * @param option metadata of the option to read\n     * @param <T> type of the value to read\n     * @return read value or {@link ConfigOption#defaultValue()} if not found\n     */\n@Override\n    public <T> T get(ConfigOption<T> option) {\n        return configuration.getOptional(option).orElseGet(() -> rootConfiguration.get(option));\n    }"
+      },
+      {
+        "file": "flink-table/flink-table-planner/src/main/java/org/apache/flink/table/planner/plan/rules/logical/SplitAggregateRule.java",
+        "code": "private static boolean needAddHashFields(AggregateCall aggCall) {\n        // When min/max/first_value/last_value is in retraction mode, records will aggregate into\n        // one single operator instance regardless of localAgg optimization, which leads to hotspot.\n        // So we split them into partial/final aggs either.\n        boolean needSplit =\n                aggCall.getAggregation() instanceof SqlMinMaxAggFunction\n                        || aggCall.getAggregation() instanceof SqlFirstLastValueAggFunction;\n        return needSplit || aggCall.isDistinct();\n    }"
+      },
+      {
+        "file": "flink-table/flink-table-planner/src/main/java/org/apache/flink/table/planner/plan/rules/logical/SplitAggregateRule.java",
+        "code": "private static int[] getArgIndexes(AggregateCall aggCall) {\n        return aggCall.getArgList().stream().mapToInt(Integer::intValue).toArray();\n    }"
+      },
+      {
+        "file": "flink-table/flink-table-planner/src/main/java/org/apache/flink/table/planner/plan/rules/logical/SplitAggregateRule.java",
+        "code": "private static List<SqlAggFunction> getPartialAggFunction(AggregateCall aggCall) {\n        Tuple2<List<SqlAggFunction>, List<SqlAggFunction>> partialFinalPair =\n                PARTIAL_FINAL_MAP.get(aggCall.getAggregation());\n        if (partialFinalPair != null) {\n            return partialFinalPair.f0;\n        } else {\n            throw new TableException(\n                    \"Aggregation \" + aggCall.getAggregation() + \" is not supported to split!\");\n        }\n    }"
+      },
+      {
+        "file": "flink-table/flink-table-planner/src/main/java/org/apache/flink/table/planner/plan/rules/logical/SplitAggregateRule.java",
+        "code": "private static List<SqlAggFunction> getFinalAggFunction(AggregateCall aggCall) {\n        Tuple2<List<SqlAggFunction>, List<SqlAggFunction>> partialFinalPair =\n                PARTIAL_FINAL_MAP.get(aggCall.getAggregation());\n        if (partialFinalPair != null) {\n            return partialFinalPair.f1;\n        } else {\n            throw new TableException(\n                    \"Aggregation \" + aggCall.getAggregation() + \" is not supported to split!\");\n        }\n    }"
+      }
+    ],
+    "related_types": [],
+    "specification": "Functional Description:\nThe `onMatch` method processes a logical aggregation rule by transforming it into a series of partial and final aggregates based on the input configuration and aggregation calls. It constructs a new relational node that reflects these transformations and handles the necessary adjustments for distinct aggregations and hash fields.\n\nArgs:\n- `call` (RelOptRuleCall): The rule call context that provides access to the original aggregate and its inputs. It is used to retrieve the logical aggregate and the input relational node.\n\nReturns:\nNone - The function does not return a value.\n\nPreconditions:\nNone\n\nPostconditions:\n- A new relational node is constructed and replaces the original aggregate in the rule call.\n- If necessary, hash fields are added to the aggregation based on the configuration.\n- Partial aggregates are created and pushed to the relational builder.\n- Final aggregates are constructed and pushed to the relational builder.\n- The output of the final aggregation is transformed to match the original aggregation output format.\n\nInvariants:\nNone\n\nException:\n- Throws `TableException` if an aggregation function is not supported for splitting during the retrieval of partial or final aggregation functions, specifically when calling `getPartialAggFunction` or `getFinalAggFunction`. This occurs if the aggregation is not found in the `PARTIAL_FINAL_MAP`.",
+    "specification_status": "ok",
+    "project_outgoing_degree": 6,
+    "loose_project_outgoing_degree": 126,
+    "unresolved_project_candidate_call_sites": 120,
+    "generated_tests": [
+      "/*\n * Licensed to the Apache Software Foundation (ASF) under one\n * or more contributor license agreements.  See the NOTICE file\n * distributed with this work for additional information\n * regarding copyright ownership.  The ASF licenses this file\n * to you under the Apache License, Version 2.0 (the\n * \"License\"); you may not use this file except in compliance\n * with the License.  You may obtain a copy of the License at\n *\n *     http://www.apache.org/licenses/LICENSE-2.0\n *\n * Unless required by applicable law or agreed to in writing, software\n * distributed under the License is distributed on an \"AS IS\" BASIS,\n * WITHOUT WARRANTIES OR CONDITIONS OF ANY KIND, either express or implied.\n * See the License for the specific language governing permissions and\n * limitations under the License.\n */\n\npackage org.apache.flink.table.planner.plan.rules.logical;\n\nimport org.apache.flink.table.api.EnvironmentSettings;\nimport org.apache.flink.table.api.TableEnvironment;\nimport org.apache.flink.table.api.config.OptimizerConfigOptions;\n\nimport org.junit.jupiter.api.Test;\n\nimport static org.junit.jupiter.api.Assertions.assertFalse;\nimport static org.junit.jupiter.api.Assertions.assertTrue;\n\n/** Integration tests for the relational rewrite performed by {@link SplitAggregateRule}. */\nclass SplitAggregateRuleOnMatchTests {\n\n    private static TableEnvironment streamingTableEnvironment(boolean splitEnabled, int buckets) {\n        TableEnvironment tableEnv =\n                TableEnvironment.create(\n                        EnvironmentSettings.newInstance().inStreamingMode().build());\n        tableEnv.getConfig()\n                .getConfiguration()\n                .set(\n                        OptimizerConfigOptions.TABLE_OPTIMIZER_DISTINCT_AGG_SPLIT_ENABLED,\n                        splitEnabled);\n        tableEnv.getConfig()\n                .getConfiguration()\n                .set(OptimizerConfigOptions.TABLE_OPTIMIZER_DISTINCT_AGG_SPLIT_BUCKET_NUM, buckets);\n        return tableEnv;\n    }\n\n    private static String explain(TableEnvironment tableEnv, String select) {\n        return tableEnv.explainSql(select).toLowerCase(java.util.Locale.ROOT);\n    }\n\n    @Test\n    void splitsDistinctAndAverageUsingConfiguredHashBuckets() {\n        TableEnvironment tableEnv = streamingTableEnvironment(true, 7);\n\n        String plan =\n                explain(\n                        tableEnv,\n                        \"SELECT g, COUNT(DISTINCT a), AVG(v) \"\n                                + \"FROM (VALUES (1, 10, 2), (1, 11, 4), (2, 12, 8)) \"\n                                + \"AS t(g, a, v) GROUP BY g\");\n\n        assertTrue(plan.contains(\"hash_code\"), plan);\n        assertTrue(plan.contains(\"mod\"), plan);\n        assertTrue(plan.contains(\"7\"), plan);\n        assertTrue(plan.contains(\"partial\"), plan);\n        assertTrue(plan.contains(\"final\"), plan);\n        // AVG's final SUM0/COUNT pair is converted back to one result with a zero-count guard.\n        assertTrue(plan.contains(\"if(\"), plan);\n        assertTrue(plan.contains(\"divide\") || plan.contains(\"/\"), plan);\n    }\n\n    @Test\n    void distinctAggregatesOnDifferentKeysUseExpansion() {\n        TableEnvironment tableEnv = streamingTableEnvironment(true, 13);\n\n        String plan =\n                explain(\n                        tableEnv,\n                        \"SELECT g, COUNT(DISTINCT a), SUM(DISTINCT b) \"\n                                + \"FROM (VALUES (1, 10, 100), (1, 11, 100), (2, 10, 200)) \"\n                                + \"AS t(g, a, b) GROUP BY g\");\n\n        assertTrue(plan.contains(\"hash_code\"), plan);\n        assertTrue(plan.contains(\"expand\"), plan);\n        assertTrue(plan.contains(\"filter\"), plan);\n        assertTrue(plan.contains(\"partial\"), plan);\n        assertTrue(plan.contains(\"final\"), plan);\n    }\n\n    @Test\n    void doesNotAddHashColumnWhenDistinctArgumentIsAlreadyGrouped() {\n        TableEnvironment tableEnv = streamingTableEnvironment(true, 5);\n\n        String plan =\n                explain(\n                        tableEnv,\n                        \"SELECT a, COUNT(DISTINCT a) \"\n                                + \"FROM (VALUES (10), (10), (11)) AS t(a) GROUP BY a\");\n\n        assertFalse(plan.contains(\"hash_code\"), plan);\n        assertTrue(plan.contains(\"partial\"), plan);\n        assertTrue(plan.contains(\"final\"), plan);\n    }\n\n    @Test\n    void disabledConfigurationLeavesDistinctAggregateUnsplit() {\n        TableEnvironment tableEnv = streamingTableEnvironment(false, 11);\n\n        String plan =\n                explain(\n                        tableEnv,\n                        \"SELECT g, COUNT(DISTINCT a) \"\n                                + \"FROM (VALUES (1, 10), (1, 11), (2, 10)) \"\n                                + \"AS t(g, a) GROUP BY g\");\n\n        assertFalse(plan.contains(\"hash_code\"), plan);\n        assertFalse(plan.contains(\"partial\"), plan);\n        assertFalse(plan.contains(\"final\"), plan);\n    }\n}\n"
+    ],
+    "generated_test_files": [
+      {
+        "path": "flink-table/flink-table-planner/src/test/java/org/apache/flink/table/planner/plan/rules/logical/SplitAggregateRuleOnMatchTests.java",
+        "code": "/*\n * Licensed to the Apache Software Foundation (ASF) under one\n * or more contributor license agreements.  See the NOTICE file\n * distributed with this work for additional information\n * regarding copyright ownership.  The ASF licenses this file\n * to you under the Apache License, Version 2.0 (the\n * \"License\"); you may not use this file except in compliance\n * with the License.  You may obtain a copy of the License at\n *\n *     http://www.apache.org/licenses/LICENSE-2.0\n *\n * Unless required by applicable law or agreed to in writing, software\n * distributed under the License is distributed on an \"AS IS\" BASIS,\n * WITHOUT WARRANTIES OR CONDITIONS OF ANY KIND, either express or implied.\n * See the License for the specific language governing permissions and\n * limitations under the License.\n */\n\npackage org.apache.flink.table.planner.plan.rules.logical;\n\nimport org.apache.flink.table.api.EnvironmentSettings;\nimport org.apache.flink.table.api.TableEnvironment;\nimport org.apache.flink.table.api.config.OptimizerConfigOptions;\n\nimport org.junit.jupiter.api.Test;\n\nimport static org.junit.jupiter.api.Assertions.assertFalse;\nimport static org.junit.jupiter.api.Assertions.assertTrue;\n\n/** Integration tests for the relational rewrite performed by {@link SplitAggregateRule}. */\nclass SplitAggregateRuleOnMatchTests {\n\n    private static TableEnvironment streamingTableEnvironment(boolean splitEnabled, int buckets) {\n        TableEnvironment tableEnv =\n                TableEnvironment.create(\n                        EnvironmentSettings.newInstance().inStreamingMode().build());\n        tableEnv.getConfig()\n                .getConfiguration()\n                .set(\n                        OptimizerConfigOptions.TABLE_OPTIMIZER_DISTINCT_AGG_SPLIT_ENABLED,\n                        splitEnabled);\n        tableEnv.getConfig()\n                .getConfiguration()\n                .set(OptimizerConfigOptions.TABLE_OPTIMIZER_DISTINCT_AGG_SPLIT_BUCKET_NUM, buckets);\n        return tableEnv;\n    }\n\n    private static String explain(TableEnvironment tableEnv, String select) {\n        return tableEnv.explainSql(select).toLowerCase(java.util.Locale.ROOT);\n    }\n\n    @Test\n    void splitsDistinctAndAverageUsingConfiguredHashBuckets() {\n        TableEnvironment tableEnv = streamingTableEnvironment(true, 7);\n\n        String plan =\n                explain(\n                        tableEnv,\n                        \"SELECT g, COUNT(DISTINCT a), AVG(v) \"\n                                + \"FROM (VALUES (1, 10, 2), (1, 11, 4), (2, 12, 8)) \"\n                                + \"AS t(g, a, v) GROUP BY g\");\n\n        assertTrue(plan.contains(\"hash_code\"), plan);\n        assertTrue(plan.contains(\"mod\"), plan);\n        assertTrue(plan.contains(\"7\"), plan);\n        assertTrue(plan.contains(\"partial\"), plan);\n        assertTrue(plan.contains(\"final\"), plan);\n        // AVG's final SUM0/COUNT pair is converted back to one result with a zero-count guard.\n        assertTrue(plan.contains(\"if(\"), plan);\n        assertTrue(plan.contains(\"divide\") || plan.contains(\"/\"), plan);\n    }\n\n    @Test\n    void distinctAggregatesOnDifferentKeysUseExpansion() {\n        TableEnvironment tableEnv = streamingTableEnvironment(true, 13);\n\n        String plan =\n                explain(\n                        tableEnv,\n                        \"SELECT g, COUNT(DISTINCT a), SUM(DISTINCT b) \"\n                                + \"FROM (VALUES (1, 10, 100), (1, 11, 100), (2, 10, 200)) \"\n                                + \"AS t(g, a, b) GROUP BY g\");\n\n        assertTrue(plan.contains(\"hash_code\"), plan);\n        assertTrue(plan.contains(\"expand\"), plan);\n        assertTrue(plan.contains(\"filter\"), plan);\n        assertTrue(plan.contains(\"partial\"), plan);\n        assertTrue(plan.contains(\"final\"), plan);\n    }\n\n    @Test\n    void doesNotAddHashColumnWhenDistinctArgumentIsAlreadyGrouped() {\n        TableEnvironment tableEnv = streamingTableEnvironment(true, 5);\n\n        String plan =\n                explain(\n                        tableEnv,\n                        \"SELECT a, COUNT(DISTINCT a) \"\n                                + \"FROM (VALUES (10), (10), (11)) AS t(a) GROUP BY a\");\n\n        assertFalse(plan.contains(\"hash_code\"), plan);\n        assertTrue(plan.contains(\"partial\"), plan);\n        assertTrue(plan.contains(\"final\"), plan);\n    }\n\n    @Test\n    void disabledConfigurationLeavesDistinctAggregateUnsplit() {\n        TableEnvironment tableEnv = streamingTableEnvironment(false, 11);\n\n        String plan =\n                explain(\n                        tableEnv,\n                        \"SELECT g, COUNT(DISTINCT a) \"\n                                + \"FROM (VALUES (1, 10), (1, 11), (2, 10)) \"\n                                + \"AS t(g, a) GROUP BY g\");\n\n        assertFalse(plan.contains(\"hash_code\"), plan);\n        assertFalse(plan.contains(\"partial\"), plan);\n        assertFalse(plan.contains(\"final\"), plan);\n    }\n}\n"
+      }
+    ],
+    "generated_config_files": [],
+    "mini_swe_agent": {
+      "instance_id": "flink__onMatch__183__50",
+      "image": "adverbug-flink-check:latest",
+      "language": "java",
+      "target_type": "function",
+      "target_scope_prompt_version": "5",
+      "input_scenario": "source-code-only",
+      "buggy_code_index": null,
+      "repository_code_variant": "original",
+      "bug_injected": false,
+      "implementation_hidden": false,
+      "test_framework": "JUnit 5",
+      "resource_limits": {
+        "step_limit": 120,
+        "cost_limit": 0.25,
+        "wall_time_limit_seconds": 1200,
+        "command_timeout_seconds": 600,
+        "container_timeout": "35m"
+      },
+      "test_isolation": {
+        "existing_tests_removed": true,
+        "removed_test_file_count": 5847,
+        "git_history_reinitialized": true,
+        "manifest": "/data/home/cjy/Adver_bug/results/agicto_luna_java_source_only/flink_run/removed_original_tests.json"
+      },
+      "exit_status": "Submitted",
+      "test_output": {
+        "path": "flink-table/flink-table-planner/src/test/java/org/apache/flink/table/planner/plan/rules/logical/SplitAggregateRuleOnMatchTests.java",
+        "kind": "file"
+      },
+      "test_file_created": true,
+      "modified_files": [
+        "flink-table/flink-table-planner/src/test/java/org/apache/flink/table/planner/plan/rules/logical/SplitAggregateRuleOnMatchTests.java"
+      ],
+      "policy_violations": [],
+      "time_seconds": 464.517045895569,
+      "model_cost": 0.016236066258286108,
+      "api_calls": 20,
+      "trajectory": "/data/home/cjy/Adver_bug/results/agicto_luna_java_source_only/flink_run/trajectories.json"
+    },
+    "syntax_evaluation": {
+      "parser": "tree-sitter-java",
+      "has_code": true,
+      "correct": true,
+      "parser_available": true
+    }
+  },
+  "evaluation": {
+    "instance_id": "0050_onMatch_465460b500",
+    "compile_pass": true,
+    "test_pass": false,
+    "failure_stage": "test",
+    "container_exit_code": 0,
+    "code_variant": "original",
+    "bug_patch_exit_code": null,
+    "bug_applied": false,
+    "compile_exit_code": 0,
+    "test_exit_code": 1,
+    "test_summary": {
+      "total": 4,
+      "failures": 0,
+      "errors": 4,
+      "skipped": 0,
+      "passed": 0,
+      "pass_rate": 0.0,
+      "report_count": 1,
+      "parse_errors": []
+    },
+    "jacoco_exec": "exec/0050_onMatch_465460b500.exec",
+    "coverage": {
+      "report_found": true,
+      "target_function": {
+        "line": {
+          "total": 176,
+          "covered": 0,
+          "rate": 0.0
+        },
+        "branch": {
+          "total": 36,
+          "covered": 0,
+          "rate": 0.0
+        },
+        "matched_methods": [
+          {
+            "class": "org.apache.flink.table.planner.plan.rules.logical.SplitAggregateRule",
+            "method": "onMatch",
+            "descriptor": "(Lorg/apache/calcite/plan/RelOptRuleCall;)V",
+            "first_line": 185,
+            "line": {
+              "total": 176,
+              "covered": 0,
+              "rate": 0.0
+            },
+            "branch": {
+              "total": 36,
+              "covered": 0,
+              "rate": 0.0
+            }
+          }
+        ],
+        "ambiguous_match": false
+      }
+    },
+    "jacoco_xml": "individual_xml/0050_onMatch_465460b500.xml",
+    "log": "logs/0050_onMatch_465460b500.log",
+    "duration_seconds": 158.16812389250845
+  }
+}

@@ -1,0 +1,251 @@
+{
+  "project": "flink",
+  "original_index": 51,
+  "child_jvm_instrumented": false,
+  "input": {
+    "project_root": "/data/home/cjy/Adver_bug/projects/flink",
+    "name": "decorrelateRel",
+    "method_key": "decorrelateRel(LogicalAggregate rel)",
+    "src_file": "flink-table/flink-table-planner/src/main/java/org/apache/flink/table/planner/plan/rules/logical/SubQueryDecorrelator.java",
+    "test_file": "flink-table/flink-table-planner/src/test/java/org/apache/flink/table/planner/plan/rules/logical/SubQueryDecorrelatorDecorrelateRelTests.java",
+    "code": "public Frame decorrelateRel(LogicalAggregate rel) {\n            // Aggregate itself should not reference corVars.\n            assert !cm.mapRefRelToCorRef.containsKey(rel);\n\n            final RelNode oldInput = rel.getInput();\n            final Frame frame = getInvoke(oldInput);\n            if (frame == null) {\n                // If input has not been rewritten, do not rewrite this rel.\n                return null;\n            }\n\n            final RelNode newInput = frame.r;\n            // map from newInput\n            final Map<Integer, Integer> mapNewInputToProjOutputs = new HashMap<>();\n            final int oldGroupKeyCount = rel.getGroupSet().cardinality();\n\n            // Project projects the original expressions,\n            // plus any correlated variables the input wants to pass along.\n            final List<Pair<RexNode, ? extends @Nullable String>> projects = new ArrayList<>();\n            final List<RelDataTypeField> newInputOutput = newInput.getRowType().getFieldList();\n\n            // oldInput has the original group by keys in the front.\n            final NavigableMap<Integer, RexLiteral> omittedConstants = new TreeMap<>();\n            int newPos = 0;\n            for (int i = 0; i < oldGroupKeyCount; i++) {\n                final RexLiteral constant = projectedLiteral(newInput, i);\n                if (constant != null) {\n                    // Exclude constants. Aggregate({true}) occurs because Aggregate({})\n                    // would generate 1 row even when applied to an empty table.\n                    omittedConstants.put(i, constant);\n                    continue;\n                }\n\n                int newInputPos = frame.oldToNewOutputs.get(i);\n                projects.add(newPos, RexInputRef.of2(newInputPos, newInputOutput));\n                mapNewInputToProjOutputs.put(newInputPos, newPos);\n                newPos++;\n            }\n\n            if (frame.c != null) {\n                // If input produces correlated variables, move them to the front,\n                // right after any existing GROUP BY fields.\n\n                // Now add the corVars from the input, starting from position oldGroupKeyCount.\n                for (Integer index : frame.getCorInputRefIndices()) {\n                    if (!mapNewInputToProjOutputs.containsKey(index)) {\n                        projects.add(newPos, RexInputRef.of2(index, newInputOutput));\n                        mapNewInputToProjOutputs.put(index, newPos);\n                        newPos++;\n                    }\n                }\n            }\n\n            // add the remaining fields\n            final int newGroupKeyCount = newPos;\n            for (int i = 0; i < newInputOutput.size(); i++) {\n                if (!mapNewInputToProjOutputs.containsKey(i)) {\n                    projects.add(newPos, RexInputRef.of2(i, newInputOutput));\n                    mapNewInputToProjOutputs.put(i, newPos);\n                    newPos++;\n                }\n            }\n\n            assert newPos == newInputOutput.size();\n\n            // This Project will be what the old input maps to,\n            // replacing any previous mapping from old input).\n            final RelNode newProject = RelOptUtil.createProject(newInput, projects, false);\n\n            final RexNode newCondition;\n            if (frame.c != null) {\n                newCondition =\n                        adjustInputRefs(frame.c, mapNewInputToProjOutputs, newProject.getRowType());\n            } else {\n                newCondition = null;\n            }\n\n            // update mappings:\n            // oldInput ----> newInput\n            //\n            //                newProject\n            //                   |\n            // oldInput ----> newInput\n            //\n            // is transformed to\n            //\n            // oldInput ----> newProject\n            //                   |\n            //                newInput\n\n            final Map<Integer, Integer> combinedMap = new HashMap<>();\n            final Map<Integer, Integer> oldToNewOutputs = new HashMap<>();\n            final List<Integer> originalGrouping = rel.getGroupSet().toList();\n            for (Integer oldInputPos : frame.oldToNewOutputs.keySet()) {\n                final Integer newIndex =\n                        mapNewInputToProjOutputs.get(frame.oldToNewOutputs.get(oldInputPos));\n                combinedMap.put(oldInputPos, newIndex);\n                // mapping grouping fields\n                if (originalGrouping.contains(oldInputPos)) {\n                    oldToNewOutputs.put(oldInputPos, newIndex);\n                }\n            }\n\n            // now it's time to rewrite the Aggregate\n            final ImmutableBitSet newGroupSet = ImmutableBitSet.range(newGroupKeyCount);\n            final List<AggregateCall> newAggCalls = new ArrayList<>();\n            final List<AggregateCall> oldAggCalls = rel.getAggCallList();\n\n            for (AggregateCall oldAggCall : oldAggCalls) {\n                final List<Integer> oldAggArgs = oldAggCall.getArgList();\n                final List<Integer> aggArgs = new ArrayList<>();\n\n                // Adjust the Aggregate argument positions.\n                // Note Aggregate does not change input ordering, so the input\n                // output position mapping can be used to derive the new positions\n                // for the argument.\n                for (int oldPos : oldAggArgs) {\n                    aggArgs.add(combinedMap.get(oldPos));\n                }\n                final int filterArg =\n                        oldAggCall.filterArg < 0\n                                ? oldAggCall.filterArg\n                                : combinedMap.get(oldAggCall.filterArg);\n\n                newAggCalls.add(\n                        oldAggCall.adaptTo(\n                                newProject,\n                                aggArgs,\n                                filterArg,\n                                oldGroupKeyCount,\n                                newGroupKeyCount));\n            }\n\n            relBuilder.push(\n                    LogicalAggregate.create(\n                            newProject, rel.getHints(), newGroupSet, null, newAggCalls));\n\n            if (!omittedConstants.isEmpty()) {\n                final List<RexNode> postProjects = new ArrayList<>(relBuilder.fields());\n                for (Map.Entry<Integer, RexLiteral> entry : omittedConstants.entrySet()) {\n                    postProjects.add(\n                            mapNewInputToProjOutputs.get(entry.getKey()), entry.getValue());\n                }\n                relBuilder.project(postProjects);\n            }\n\n            // mapping aggCall output fields\n            for (int i = 0; i < oldAggCalls.size(); ++i) {\n                oldToNewOutputs.put(\n                        oldGroupKeyCount + i, newGroupKeyCount + omittedConstants.size() + i);\n            }\n\n            // Aggregate does not change input ordering so corVars will be\n            // located at the same position as the input newProject.\n            return new Frame(rel, relBuilder.build(), newCondition, oldToNewOutputs);\n        }",
+    "is_async": false,
+    "is_static": false,
+    "type": "method",
+    "loc": 100,
+    "complexity": 19,
+    "outgoing_degree": 49,
+    "unique_callee_count": 49,
+    "start_line": 583,
+    "end_line": 738,
+    "class_name": "SubQueryRelDecorrelator",
+    "full_class_name": "org.apache.flink.table.planner.plan.rules.logical.SubQueryDecorrelator.SubQueryRelDecorrelator",
+    "class_constructor": [
+      "SubQueryRelDecorrelator(CorelMap cm, RelBuilder relBuilder, RexBuilder rexBuilder) {\n            this.cm = cm;\n            this.relBuilder = relBuilder;\n            this.rexBuilder = rexBuilder;\n        }"
+    ],
+    "class_fields": [],
+    "imports": [
+      "import org.apache.flink.table.planner.calcite.FlinkRelBuilder;",
+      "import org.apache.flink.table.planner.plan.utils.FlinkRexUtil;",
+      "import org.apache.flink.util.Preconditions;",
+      "import org.apache.calcite.plan.RelOptCluster;",
+      "import org.apache.calcite.plan.RelOptUtil;",
+      "import org.apache.calcite.plan.hep.HepRelVertex;",
+      "import org.apache.calcite.rel.RelCollation;",
+      "import org.apache.calcite.rel.RelNode;",
+      "import org.apache.calcite.rel.RelShuttleImpl;",
+      "import org.apache.calcite.rel.core.AggregateCall;",
+      "import org.apache.calcite.rel.core.CorrelationId;",
+      "import org.apache.calcite.rel.core.Project;",
+      "import org.apache.calcite.rel.core.SetOp;",
+      "import org.apache.calcite.rel.core.Sort;",
+      "import org.apache.calcite.rel.core.Values;",
+      "import org.apache.calcite.rel.hint.Hintable;",
+      "import org.apache.calcite.rel.logical.LogicalAggregate;",
+      "import org.apache.calcite.rel.logical.LogicalCorrelate;",
+      "import org.apache.calcite.rel.logical.LogicalFilter;",
+      "import org.apache.calcite.rel.logical.LogicalIntersect;",
+      "import org.apache.calcite.rel.logical.LogicalJoin;",
+      "import org.apache.calcite.rel.logical.LogicalMinus;",
+      "import org.apache.calcite.rel.logical.LogicalProject;",
+      "import org.apache.calcite.rel.logical.LogicalSort;",
+      "import org.apache.calcite.rel.logical.LogicalUnion;",
+      "import org.apache.calcite.rel.type.RelDataType;",
+      "import org.apache.calcite.rel.type.RelDataTypeField;",
+      "import org.apache.calcite.rex.RexBuilder;",
+      "import org.apache.calcite.rex.RexCall;",
+      "import org.apache.calcite.rex.RexCorrelVariable;",
+      "import org.apache.calcite.rex.RexFieldAccess;",
+      "import org.apache.calcite.rex.RexInputRef;",
+      "import org.apache.calcite.rex.RexLiteral;",
+      "import org.apache.calcite.rex.RexNode;",
+      "import org.apache.calcite.rex.RexOver;",
+      "import org.apache.calcite.rex.RexShuttle;",
+      "import org.apache.calcite.rex.RexSubQuery;",
+      "import org.apache.calcite.rex.RexUtil;",
+      "import org.apache.calcite.rex.RexVisitor;",
+      "import org.apache.calcite.rex.RexVisitorImpl;",
+      "import org.apache.calcite.sql.SqlKind;",
+      "import org.apache.calcite.sql.fun.SqlStdOperatorTable;",
+      "import org.apache.calcite.tools.RelBuilder;",
+      "import org.apache.calcite.util.Bug;",
+      "import org.apache.calcite.util.ImmutableBitSet;",
+      "import org.apache.calcite.util.Litmus;",
+      "import org.apache.calcite.util.Pair;",
+      "import org.apache.calcite.util.ReflectUtil;",
+      "import org.apache.calcite.util.ReflectiveVisitor;",
+      "import org.apache.calcite.util.Util;",
+      "import org.apache.calcite.util.mapping.Mappings;",
+      "import org.checkerframework.checker.nullness.qual.Nullable;",
+      "import javax.annotation.Nonnull;",
+      "import java.util.ArrayDeque;",
+      "import java.util.ArrayList;",
+      "import java.util.Collection;",
+      "import java.util.Collections;",
+      "import java.util.Deque;",
+      "import java.util.HashMap;",
+      "import java.util.List;",
+      "import java.util.Map;",
+      "import java.util.NavigableMap;",
+      "import java.util.Objects;",
+      "import java.util.Set;",
+      "import java.util.SortedMap;",
+      "import java.util.TreeMap;",
+      "import java.util.TreeSet;"
+    ],
+    "related_tests": [],
+    "direct_callers": [],
+    "dependencies": [
+      {
+        "file": "flink-table/flink-table-planner/src/main/java/org/apache/flink/table/planner/plan/rules/logical/SubQueryDecorrelator.java",
+        "code": "Frame getInvoke(RelNode r) {\n            return dispatcher.invoke(r);\n        }"
+      },
+      {
+        "file": "flink-table/flink-table-planner/src/main/java/org/apache/flink/table/planner/plan/rules/logical/SubQueryDecorrelator.java",
+        "code": "/** Returns a literal output field, or null if it is not literal. */\nprivate static RexLiteral projectedLiteral(RelNode rel, int i) {\n            if (rel instanceof Project) {\n                final Project project = (Project) rel;\n                final RexNode node = project.getProjects().get(i);\n                if (node instanceof RexLiteral) {\n                    return (RexLiteral) node;\n                }\n            }\n            return null;\n        }"
+      },
+      {
+        "file": "flink-table/flink-table-planner/src/main/java/org/apache/flink/table/planner/plan/rules/logical/SubQueryDecorrelator.java",
+        "code": "Frame(\n                RelNode oldRel,\n                RelNode newRel,\n                RexNode corCondition,\n                Map<Integer, Integer> oldToNewOutputs) {\n            this.r = Preconditions.checkNotNull(newRel);\n            this.c = corCondition;\n            this.oldToNewOutputs =\n                    com.google.common.collect.ImmutableSortedMap.copyOf(oldToNewOutputs);\n            assert allLessThan(\n                    this.oldToNewOutputs.keySet(),\n                    oldRel.getRowType().getFieldCount(),\n                    Litmus.THROW);\n            assert allLessThan(\n                    this.oldToNewOutputs.values(), r.getRowType().getFieldCount(), Litmus.THROW);\n        }"
+      },
+      {
+        "file": "flink-table/flink-table-planner/src/main/java/org/apache/flink/table/planner/plan/rules/logical/SubQueryDecorrelator.java",
+        "code": "List<Integer> getCorInputRefIndices() {\n            final List<Integer> inputRefIndices;\n            if (c != null) {\n                inputRefIndices = RelOptUtil.InputFinder.bits(c).toList();\n            } else {\n                inputRefIndices = new ArrayList<>();\n            }\n            return inputRefIndices;\n        }"
+      }
+    ],
+    "related_types": [
+      {
+        "name": "Frame",
+        "qualified_name": "SubQueryDecorrelator.Frame",
+        "language": "java",
+        "file": "flink-table/flink-table-planner/src/main/java/org/apache/flink/table/planner/plan/rules/logical/SubQueryDecorrelator.java",
+        "kind": "class_declaration",
+        "start_line": 1447,
+        "end_line": 1490,
+        "code": "private static class Frame {\n        // the new rel\n        final RelNode r;\n        // the condition contains correlation variables\n        final RexNode c;\n        // map the oldRel's field indices to newRel's field indices\n        final com.google.common.collect.ImmutableSortedMap<Integer, Integer> oldToNewOutputs;\n\n        Frame(\n                RelNode oldRel,\n                RelNode newRel,\n                RexNode corCondition,\n                Map<Integer, Integer> oldToNewOutputs) {\n            this.r = Preconditions.checkNotNull(newRel);\n            this.c = corCondition;\n            this.oldToNewOutputs =\n                    com.google.common.collect.ImmutableSortedMap.copyOf(oldToNewOutputs);\n            assert allLessThan(\n                    this.oldToNewOutputs.keySet(),\n                    oldRel.getRowType().getFieldCount(),\n                    Litmus.THROW);\n            assert allLessThan(\n                    this.oldToNewOutputs.values(), r.getRowType().getFieldCount(), Litmus.THROW);\n        }\n\n        List<Integer> getCorInputRefIndices() {\n            final List<Integer> inputRefIndices;\n            if (c != null) {\n                inputRefIndices = RelOptUtil.InputFinder.bits(c).toList();\n            } else {\n                inputRefIndices = new ArrayList<>();\n            }\n            return inputRefIndices;\n        }\n\n        private static boolean allLessThan(Collection<Integer> integers, int limit, Litmus ret) {\n            for (int value : integers) {\n                if (value >= limit) {\n                    return ret.fail(\"out of range; value: {}, limit: {}\", value, limit);\n                }\n            }\n            return ret.succeed();\n        }\n    }",
+        "relation_evidence": "type appears explicitly in target parameter/return annotations"
+      }
+    ],
+    "specification": "Functional Description:\nThe method `decorrelateRel` transforms a `LogicalAggregate` relational expression by replacing its input with a new input derived from a previous transformation. It constructs a new projection based on the original input's group keys and any correlated variables, while also updating mappings for output fields.\n\nArgs:\n- `rel` (LogicalAggregate): The relational expression to be transformed. It is expected to be a valid instance of `LogicalAggregate` and must not reference correlated variables.\n\nReturns:\n- Frame - The method returns a `Frame` object containing the transformed relational expression, a condition for correlated variables (if any), and a mapping of old output indices to new output indices. If the input has not been rewritten, it returns null.\n\nPreconditions:\n- The method asserts that the `rel` does not reference correlated variables in the `cm.mapRefRelToCorRef`.\n\nPostconditions:\n- A new `Frame` is created containing:\n  - A new relational expression that replaces the old input with a new projection.\n  - A condition for correlated variables if they exist.\n  - A mapping of old output indices to new output indices.\n- If there are omitted constants, they are added to the projection.\n\nInvariants:\n- The method maintains the integrity of the mapping between old and new output indices, ensuring that all indices are within valid ranges as checked by assertions in the `Frame` constructor.\n\nException:\n- `AssertionError`: With Java assertions enabled, raised if a reached output-position assertion fails or `cm.mapRefRelToCorRef` already contains `rel`.",
+    "specification_status": "ok",
+    "project_outgoing_degree": 4,
+    "loose_project_outgoing_degree": 49,
+    "unresolved_project_candidate_call_sites": 45,
+    "generated_tests": [
+      "/*\n * Licensed to the Apache Software Foundation (ASF) under one\n * or more contributor license agreements.  See the NOTICE file\n * distributed with this work for additional information\n * regarding copyright ownership.  The ASF licenses this file\n * to you under the Apache License, Version 2.0 (the\n * \"License\"); you may not use this file except in compliance\n * with the License.  You may obtain a copy of the License at\n *\n *     http://www.apache.org/licenses/LICENSE-2.0\n *\n * Unless required by applicable law or agreed to in writing, software\n * distributed under the License is distributed on an \"AS IS\" BASIS,\n * WITHOUT WARRANTIES OR CONDITIONS OF ANY KIND, either express or implied.\n * See the License for the specific language governing permissions and\n * limitations under the License.\n */\n\npackage org.apache.flink.table.planner.plan.rules.logical;\n\nimport org.apache.calcite.plan.RelOptCluster;\nimport org.apache.calcite.plan.volcano.VolcanoPlanner;\nimport org.apache.calcite.rel.RelCollations;\nimport org.apache.calcite.rel.RelNode;\nimport org.apache.calcite.rel.core.AggregateCall;\nimport org.apache.calcite.rel.core.CorrelationId;\nimport org.apache.calcite.rel.logical.LogicalAggregate;\nimport org.apache.calcite.rel.logical.LogicalFilter;\nimport org.apache.calcite.rel.logical.LogicalValues;\nimport org.apache.calcite.rel.type.RelDataType;\nimport org.apache.calcite.rex.RexBuilder;\nimport org.apache.calcite.rex.RexNode;\nimport org.apache.calcite.rex.RexSubQuery;\nimport org.apache.calcite.sql.fun.SqlStdOperatorTable;\nimport org.apache.calcite.sql.type.SqlTypeName;\nimport org.apache.calcite.tools.RelBuilder;\nimport org.apache.calcite.util.ImmutableBitSet;\nimport org.junit.jupiter.api.Test;\n\nimport java.util.Collections;\n\nimport static org.junit.jupiter.api.Assertions.assertNotNull;\nimport static org.junit.jupiter.api.Assertions.assertNull;\n\n/** Tests observable aggregate-related outcomes of subquery decorrelation. */\nclass SubQueryDecorrelatorDecorrelateRelTests {\n\n    @Test\n    void nonEqualityCorrelationBelowAggregateIsRejected() {\n        RelBuilder builder = newBuilder();\n        RelOptCluster cluster = builder.getCluster();\n        RexBuilder rexBuilder = cluster.getRexBuilder();\n        RelDataType integerType = cluster.getTypeFactory().createSqlType(SqlTypeName.INTEGER);\n        RelDataType innerType =\n                cluster.getTypeFactory().builder().add(\"group_key\", integerType).build();\n        RelDataType outerType =\n                cluster.getTypeFactory().builder().add(\"outer_key\", integerType).build();\n        RelNode innerValues =\n                LogicalValues.create(\n                        cluster,\n                        innerType,\n                        com.google.common.collect.ImmutableList.of(\n                                com.google.common.collect.ImmutableList.of(\n                                        rexBuilder.makeExactLiteral(java.math.BigDecimal.ONE)),\n                                com.google.common.collect.ImmutableList.of(\n                                        rexBuilder.makeExactLiteral(\n                                                java.math.BigDecimal.valueOf(2)))));\n        RelNode outerValues =\n                LogicalValues.create(\n                        cluster,\n                        outerType,\n                        com.google.common.collect.ImmutableList.of(\n                                com.google.common.collect.ImmutableList.of(\n                                        rexBuilder.makeExactLiteral(java.math.BigDecimal.ONE))));\n\n        CorrelationId correlationId = cluster.createCorrel();\n        RexNode correlatedOuter = rexBuilder.makeCorrel(outerType, correlationId);\n        RexNode outerField = rexBuilder.makeFieldAccess(correlatedOuter, 0);\n        RexNode correlatedPredicate =\n                rexBuilder.makeCall(\n                        SqlStdOperatorTable.GREATER_THAN,\n                        rexBuilder.makeInputRef(integerType, 0),\n                        outerField);\n        RelNode correlatedInput =\n                LogicalFilter.create(\n                        innerValues,\n                        correlatedPredicate,\n                        com.google.common.collect.ImmutableSet.of(correlationId));\n        AggregateCall count =\n                AggregateCall.create(\n                        SqlStdOperatorTable.COUNT,\n                        false,\n                        false,\n                        Collections.emptyList(),\n                        -1,\n                        RelCollations.EMPTY,\n                        0,\n                        correlatedInput,\n                        null,\n                        \"row_count\");\n        LogicalAggregate subqueryAggregate =\n                LogicalAggregate.create(\n                        correlatedInput,\n                        Collections.emptyList(),\n                        ImmutableBitSet.of(0),\n                        null,\n                        Collections.singletonList(count));\n        RexSubQuery subQuery = RexSubQuery.exists(subqueryAggregate);\n        RelNode root =\n                LogicalFilter.create(\n                        outerValues,\n                        subQuery,\n                        com.google.common.collect.ImmutableSet.of(correlationId));\n\n        assertNull(\n                SubQueryDecorrelator.decorrelateQuery(root),\n                \"non-equality correlation predicates below an aggregate are unsupported\");\n    }\n\n    @Test\n    void uncorrelatedSubqueryDoesNotProduceAnEquivalentRewrite() {\n        RelBuilder builder = newBuilder();\n        RelOptCluster cluster = builder.getCluster();\n        RexBuilder rexBuilder = cluster.getRexBuilder();\n        RelDataType integerType = cluster.getTypeFactory().createSqlType(SqlTypeName.INTEGER);\n        RelDataType rowType = cluster.getTypeFactory().builder().add(\"value\", integerType).build();\n        RelNode values =\n                LogicalValues.create(\n                        cluster,\n                        rowType,\n                        com.google.common.collect.ImmutableList.of(\n                                com.google.common.collect.ImmutableList.of(\n                                        rexBuilder.makeExactLiteral(java.math.BigDecimal.ONE))));\n        RexSubQuery subQuery = RexSubQuery.exists(values);\n        RelNode root =\n                LogicalFilter.create(values, subQuery, com.google.common.collect.ImmutableSet.of());\n\n        SubQueryDecorrelator.Result result = SubQueryDecorrelator.decorrelateQuery(root);\n\n        assertNotNull(result);\n        assertNull(result.getSubQueryEquivalent(subQuery));\n    }\n\n    private static RelBuilder newBuilder() {\n        VolcanoPlanner planner = new VolcanoPlanner();\n        RelOptCluster cluster =\n                RelOptCluster.create(\n                        planner, new RexBuilder(new org.apache.calcite.jdbc.JavaTypeFactoryImpl()));\n        return RelBuilder.proto().create(cluster, null);\n    }\n}\n"
+    ],
+    "generated_test_files": [
+      {
+        "path": "flink-table/flink-table-planner/src/test/java/org/apache/flink/table/planner/plan/rules/logical/SubQueryDecorrelatorDecorrelateRelTests.java",
+        "code": "/*\n * Licensed to the Apache Software Foundation (ASF) under one\n * or more contributor license agreements.  See the NOTICE file\n * distributed with this work for additional information\n * regarding copyright ownership.  The ASF licenses this file\n * to you under the Apache License, Version 2.0 (the\n * \"License\"); you may not use this file except in compliance\n * with the License.  You may obtain a copy of the License at\n *\n *     http://www.apache.org/licenses/LICENSE-2.0\n *\n * Unless required by applicable law or agreed to in writing, software\n * distributed under the License is distributed on an \"AS IS\" BASIS,\n * WITHOUT WARRANTIES OR CONDITIONS OF ANY KIND, either express or implied.\n * See the License for the specific language governing permissions and\n * limitations under the License.\n */\n\npackage org.apache.flink.table.planner.plan.rules.logical;\n\nimport org.apache.calcite.plan.RelOptCluster;\nimport org.apache.calcite.plan.volcano.VolcanoPlanner;\nimport org.apache.calcite.rel.RelCollations;\nimport org.apache.calcite.rel.RelNode;\nimport org.apache.calcite.rel.core.AggregateCall;\nimport org.apache.calcite.rel.core.CorrelationId;\nimport org.apache.calcite.rel.logical.LogicalAggregate;\nimport org.apache.calcite.rel.logical.LogicalFilter;\nimport org.apache.calcite.rel.logical.LogicalValues;\nimport org.apache.calcite.rel.type.RelDataType;\nimport org.apache.calcite.rex.RexBuilder;\nimport org.apache.calcite.rex.RexNode;\nimport org.apache.calcite.rex.RexSubQuery;\nimport org.apache.calcite.sql.fun.SqlStdOperatorTable;\nimport org.apache.calcite.sql.type.SqlTypeName;\nimport org.apache.calcite.tools.RelBuilder;\nimport org.apache.calcite.util.ImmutableBitSet;\nimport org.junit.jupiter.api.Test;\n\nimport java.util.Collections;\n\nimport static org.junit.jupiter.api.Assertions.assertNotNull;\nimport static org.junit.jupiter.api.Assertions.assertNull;\n\n/** Tests observable aggregate-related outcomes of subquery decorrelation. */\nclass SubQueryDecorrelatorDecorrelateRelTests {\n\n    @Test\n    void nonEqualityCorrelationBelowAggregateIsRejected() {\n        RelBuilder builder = newBuilder();\n        RelOptCluster cluster = builder.getCluster();\n        RexBuilder rexBuilder = cluster.getRexBuilder();\n        RelDataType integerType = cluster.getTypeFactory().createSqlType(SqlTypeName.INTEGER);\n        RelDataType innerType =\n                cluster.getTypeFactory().builder().add(\"group_key\", integerType).build();\n        RelDataType outerType =\n                cluster.getTypeFactory().builder().add(\"outer_key\", integerType).build();\n        RelNode innerValues =\n                LogicalValues.create(\n                        cluster,\n                        innerType,\n                        com.google.common.collect.ImmutableList.of(\n                                com.google.common.collect.ImmutableList.of(\n                                        rexBuilder.makeExactLiteral(java.math.BigDecimal.ONE)),\n                                com.google.common.collect.ImmutableList.of(\n                                        rexBuilder.makeExactLiteral(\n                                                java.math.BigDecimal.valueOf(2)))));\n        RelNode outerValues =\n                LogicalValues.create(\n                        cluster,\n                        outerType,\n                        com.google.common.collect.ImmutableList.of(\n                                com.google.common.collect.ImmutableList.of(\n                                        rexBuilder.makeExactLiteral(java.math.BigDecimal.ONE))));\n\n        CorrelationId correlationId = cluster.createCorrel();\n        RexNode correlatedOuter = rexBuilder.makeCorrel(outerType, correlationId);\n        RexNode outerField = rexBuilder.makeFieldAccess(correlatedOuter, 0);\n        RexNode correlatedPredicate =\n                rexBuilder.makeCall(\n                        SqlStdOperatorTable.GREATER_THAN,\n                        rexBuilder.makeInputRef(integerType, 0),\n                        outerField);\n        RelNode correlatedInput =\n                LogicalFilter.create(\n                        innerValues,\n                        correlatedPredicate,\n                        com.google.common.collect.ImmutableSet.of(correlationId));\n        AggregateCall count =\n                AggregateCall.create(\n                        SqlStdOperatorTable.COUNT,\n                        false,\n                        false,\n                        Collections.emptyList(),\n                        -1,\n                        RelCollations.EMPTY,\n                        0,\n                        correlatedInput,\n                        null,\n                        \"row_count\");\n        LogicalAggregate subqueryAggregate =\n                LogicalAggregate.create(\n                        correlatedInput,\n                        Collections.emptyList(),\n                        ImmutableBitSet.of(0),\n                        null,\n                        Collections.singletonList(count));\n        RexSubQuery subQuery = RexSubQuery.exists(subqueryAggregate);\n        RelNode root =\n                LogicalFilter.create(\n                        outerValues,\n                        subQuery,\n                        com.google.common.collect.ImmutableSet.of(correlationId));\n\n        assertNull(\n                SubQueryDecorrelator.decorrelateQuery(root),\n                \"non-equality correlation predicates below an aggregate are unsupported\");\n    }\n\n    @Test\n    void uncorrelatedSubqueryDoesNotProduceAnEquivalentRewrite() {\n        RelBuilder builder = newBuilder();\n        RelOptCluster cluster = builder.getCluster();\n        RexBuilder rexBuilder = cluster.getRexBuilder();\n        RelDataType integerType = cluster.getTypeFactory().createSqlType(SqlTypeName.INTEGER);\n        RelDataType rowType = cluster.getTypeFactory().builder().add(\"value\", integerType).build();\n        RelNode values =\n                LogicalValues.create(\n                        cluster,\n                        rowType,\n                        com.google.common.collect.ImmutableList.of(\n                                com.google.common.collect.ImmutableList.of(\n                                        rexBuilder.makeExactLiteral(java.math.BigDecimal.ONE))));\n        RexSubQuery subQuery = RexSubQuery.exists(values);\n        RelNode root =\n                LogicalFilter.create(values, subQuery, com.google.common.collect.ImmutableSet.of());\n\n        SubQueryDecorrelator.Result result = SubQueryDecorrelator.decorrelateQuery(root);\n\n        assertNotNull(result);\n        assertNull(result.getSubQueryEquivalent(subQuery));\n    }\n\n    private static RelBuilder newBuilder() {\n        VolcanoPlanner planner = new VolcanoPlanner();\n        RelOptCluster cluster =\n                RelOptCluster.create(\n                        planner, new RexBuilder(new org.apache.calcite.jdbc.JavaTypeFactoryImpl()));\n        return RelBuilder.proto().create(cluster, null);\n    }\n}\n"
+      }
+    ],
+    "generated_config_files": [],
+    "mini_swe_agent": {
+      "instance_id": "flink__decorrelateRel__583__51",
+      "image": "adverbug-flink-check:latest",
+      "language": "java",
+      "target_type": "function",
+      "target_scope_prompt_version": "5",
+      "input_scenario": "source-code-only",
+      "buggy_code_index": null,
+      "repository_code_variant": "original",
+      "bug_injected": false,
+      "implementation_hidden": false,
+      "test_framework": "JUnit 5",
+      "resource_limits": {
+        "step_limit": 120,
+        "cost_limit": 0.25,
+        "wall_time_limit_seconds": 1200,
+        "command_timeout_seconds": 600,
+        "container_timeout": "35m"
+      },
+      "test_isolation": {
+        "existing_tests_removed": true,
+        "removed_test_file_count": 5847,
+        "git_history_reinitialized": true,
+        "manifest": "/data/home/cjy/Adver_bug/results/agicto_luna_java_source_only/flink_run/removed_original_tests.json"
+      },
+      "exit_status": "Submitted",
+      "test_output": {
+        "path": "flink-table/flink-table-planner/src/test/java/org/apache/flink/table/planner/plan/rules/logical/SubQueryDecorrelatorDecorrelateRelTests.java",
+        "kind": "file"
+      },
+      "test_file_created": true,
+      "modified_files": [
+        "flink-table/flink-table-planner/src/test/java/org/apache/flink/table/planner/plan/rules/logical/SubQueryDecorrelatorDecorrelateRelTests.java"
+      ],
+      "policy_violations": [],
+      "time_seconds": 956.6836962793022,
+      "model_cost": 0.038656401798292425,
+      "api_calls": 55,
+      "trajectory": "/data/home/cjy/Adver_bug/results/agicto_luna_java_source_only/flink_run/trajectories.json"
+    },
+    "syntax_evaluation": {
+      "parser": "tree-sitter-java",
+      "has_code": true,
+      "correct": true,
+      "parser_available": true
+    }
+  },
+  "evaluation": {
+    "instance_id": "0051_decorrelateRel_b3b41e97ec",
+    "compile_pass": true,
+    "test_pass": true,
+    "failure_stage": null,
+    "container_exit_code": 0,
+    "code_variant": "original",
+    "bug_patch_exit_code": null,
+    "bug_applied": false,
+    "compile_exit_code": 0,
+    "test_exit_code": 0,
+    "test_summary": {
+      "total": 2,
+      "failures": 0,
+      "errors": 0,
+      "skipped": 0,
+      "passed": 2,
+      "pass_rate": 1.0,
+      "report_count": 1,
+      "parse_errors": []
+    },
+    "jacoco_exec": "exec/0051_decorrelateRel_b3b41e97ec.exec",
+    "coverage": {
+      "report_found": true,
+      "target_function": {
+        "line": {
+          "total": 79,
+          "covered": 0,
+          "rate": 0.0
+        },
+        "branch": {
+          "total": 38,
+          "covered": 0,
+          "rate": 0.0
+        },
+        "matched_methods": [
+          {
+            "class": "org.apache.flink.table.planner.plan.rules.logical.SubQueryDecorrelator$SubQueryRelDecorrelator",
+            "method": "decorrelateRel",
+            "descriptor": "(Lorg/apache/calcite/rel/logical/LogicalAggregate;)Lorg/apache/flink/table/planner/plan/rules/logical/SubQueryDecorrelator$Frame;",
+            "first_line": 585,
+            "line": {
+              "total": 79,
+              "covered": 0,
+              "rate": 0.0
+            },
+            "branch": {
+              "total": 38,
+              "covered": 0,
+              "rate": 0.0
+            }
+          }
+        ],
+        "ambiguous_match": false
+      }
+    },
+    "jacoco_xml": "individual_xml/0051_decorrelateRel_b3b41e97ec.xml",
+    "log": "logs/0051_decorrelateRel_b3b41e97ec.log",
+    "duration_seconds": 159.74175738636404
+  }
+}
