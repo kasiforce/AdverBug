@@ -47,7 +47,11 @@ TEST_FRAMEWORKS = {
     "javascript": "Jest",
 }
 
-LANGUAGE_AGNOSTIC_TASK_TEMPLATE = """Testing framework:
+LANGUAGE_AGNOSTIC_TASK_TEMPLATE = """You MUST generate and validate tests according to all requirements below.
+Use the specified testing framework for both the test code and validation.
+Do not substitute another framework, even if its API is compatible.
+
+Testing framework:
 {test_framework}
 
 Test target:

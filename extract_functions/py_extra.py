@@ -22,7 +22,7 @@ IGNORED_DIRS = {
     'test', 'tests', '__tests__', '__pycache__', '.git', '.svn', '.hg',
     'venv', 'env', '.env', 'virtualenv', 'envs',
     '.vscode', '.idea', '.pytest_cache', '.mypy_cache',
-    'build', 'dist', '*.egg-info', 'node_modules',
+    'build', 'dist', '*.egg-info', 'node_modules', 'vendor',
     'target', 'doc', 'docs', 'example', 'examples', 'coverage',
     'script', 'scripts', 'benchmarks', 'benchmark', '.cargo',
     '.direnv', 'demos',
@@ -114,7 +114,7 @@ class EnhancedPythonFocalExtractor:
             self.project_root, allowed_files=relative_files
         )
 
-        for file_path in self.files:
+        for file_path, relative_file in zip(self.files, relative_files):
             try:
                 print(f"\n处理文件: {os.path.basename(file_path)}")
 
@@ -132,14 +132,14 @@ class EnhancedPythonFocalExtractor:
                 for method in public_methods:
                     should_filter, _ = self._should_filter_method(method)
                     if should_filter:
-                        self.stats[os.path.basename(file_path)]['filtered'] += 1
+                        self.stats[relative_file]['filtered'] += 1
                     else:
                         all_selected_methods.append(self._output_method(method))
-                        self.stats[os.path.basename(file_path)]['candidates'] += 1
-                print(f"   保留函数: {self.stats[os.path.basename(file_path)]['candidates']} 个")
+                        self.stats[relative_file]['candidates'] += 1
+                print(f"   保留函数: {self.stats[relative_file]['candidates']} 个")
 
-                self.stats[os.path.basename(file_path)]['total'] = len(all_methods)
-                self.stats[os.path.basename(file_path)]['public'] = len(public_methods)
+                self.stats[relative_file]['total'] = len(all_methods)
+                self.stats[relative_file]['public'] = len(public_methods)
 
             except SyntaxError as e:
                 print(f"语法错误，跳过文件 {file_path}: {e}")
@@ -248,7 +248,8 @@ class EnhancedPythonFocalExtractor:
                             break
 
                     if inner_def and inner_def.type == 'function_definition':
-                        if self._decorated_definition_has_deprecated(node, code):
+                        if (self._decorated_definition_has_deprecated(node, code)
+                                or self._decorated_definition_is_accessor(node)):
                             continue
                         code_node = node       # 外层：含 @decorator
                         node = inner_def       # 内层：function_definition
@@ -530,6 +531,24 @@ class EnhancedPythonFocalExtractor:
                 return True
         return False
 
+    @staticmethod
+    def _decorated_definition_is_accessor(decorated_node):
+        """Recognize standard property decorators without inspecting the body."""
+        for child in decorated_node.children:
+            if child.type != 'decorator':
+                continue
+            expression = next(iter(child.named_children), None)
+            if expression is None:
+                continue
+            name = expression.text.decode('utf-8').strip()
+            if name in {'property', 'builtins.property', 'cached_property',
+                        'functools.cached_property'}:
+                return True
+            if (expression.type == 'attribute'
+                    and name.rsplit('.', 1)[-1] in {'getter', 'setter', 'deleter'}):
+                return True
+        return False
+
     def _decorated_definition_has_deprecated(self, decorated_node, code):
         try:
             for child in decorated_node.children:
@@ -627,9 +646,9 @@ class EnhancedPythonFocalExtractor:
         print(f"  过滤方法数: {total_filtered}")
         print(f"  最终输出方法数: {total_selected}")
 
-        if total_candidates > 0:
-            filter_rate = total_filtered / total_public * 100 if total_public > 0 else 0
-            selection_rate = total_selected / total_files * 100 if total_files > 0 else 0
+        if total_public > 0:
+            filter_rate = total_filtered / total_public * 100
+            selection_rate = total_selected / total_public * 100
             print(f"  过滤率: {filter_rate:.1f}%")
             print(f"  选择率: {selection_rate:.1f}%")
 

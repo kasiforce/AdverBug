@@ -172,6 +172,64 @@ def is_deprecated(node) -> bool:
     return False
 
 
+def is_simple_field_accessor(method_node, source: bytes, field_names: Set[str], class_name: str) -> bool:
+    """Exclude bean accessors consisting solely of a field read or assignment."""
+    name = get_method_name(method_node, source)
+    body = method_node.child_by_field_name('body')
+    parameters = method_node.child_by_field_name('parameters')
+    if body is None or parameters is None:
+        return False
+    statements = [child for child in body.named_children
+                  if child.type not in {'line_comment', 'block_comment'}]
+    params = [child for child in parameters.named_children
+              if child.type not in {'line_comment', 'block_comment'}]
+    if len(statements) != 1:
+        return False
+
+    def is_field(expression):
+        if expression.type == 'identifier':
+            return get_node_text(expression, source) in field_names
+        if expression.type == 'field_access':
+            owner = expression.child_by_field_name('object')
+            field = expression.child_by_field_name('field')
+            return (owner is not None and field is not None
+                    and get_node_text(owner, source) in {'this', class_name}
+                    and (get_node_text(owner, source) == 'this'
+                         or get_node_text(field, source) in field_names))
+        return False
+
+    statement = statements[0]
+    expressions = [child for child in statement.named_children
+                   if child.type not in {'line_comment', 'block_comment'}]
+    if len(expressions) != 1:
+        return False
+    expression = expressions[0]
+    if not params and statement.type == 'return_statement':
+        bean_name = bool(re.fullmatch(r'get[A-Z].*', name))
+        return_type = method_node.child_by_field_name('type')
+        boolean_name = (bool(re.fullmatch(r'is[A-Z].*', name)) and return_type is not None
+                        and get_node_text(return_type, source) in {'boolean', 'Boolean'})
+        return (bean_name or boolean_name) and is_field(expression)
+    if (len(params) != 1 or params[0].type != 'formal_parameter'
+            or not re.fullmatch(r'set[A-Z].*', name)
+            or statement.type != 'expression_statement'
+            or expression.type != 'assignment_expression'):
+        return False
+    return_type = method_node.child_by_field_name('type')
+    left = expression.child_by_field_name('left')
+    right = expression.child_by_field_name('right')
+    operator = expression.child_by_field_name('operator')
+    parameter_name = params[0].child_by_field_name('name')
+    return (return_type is not None and get_node_text(return_type, source) == 'void'
+            and left is not None and is_field(left)
+            and right is not None and right.type == 'identifier'
+            and parameter_name is not None
+            and get_node_text(right, source) == get_node_text(parameter_name, source)
+            and operator is not None and get_node_text(operator, source) == '='
+            and not (left.type == 'identifier'
+                     and get_node_text(left, source) == get_node_text(parameter_name, source)))
+
+
 def extract_imports(source: bytes) -> List[str]:
     text = source.decode("utf-8", errors="ignore")
     return [m.strip() for m in re.findall(
@@ -396,6 +454,15 @@ class JavaProjectTestScopeExtractor:
         methods: Dict[str, Dict[str, Any]] = {}
         constructor_codes: List[str] = []
         field_codes: List[str] = []
+        field_names = set()
+        if body_node is not None:
+            for declaration in body_node.named_children:
+                if declaration.type == 'field_declaration':
+                    for declarator in declaration.named_children:
+                        if declarator.type == 'variable_declarator':
+                            field_name = declarator.child_by_field_name('name')
+                            if field_name is not None:
+                                field_names.add(get_node_text(field_name, source))
 
         if body_node is not None:
             for child in body_node.children:
@@ -433,6 +500,9 @@ class JavaProjectTestScopeExtractor:
                         "code": method_code,
                         "is_static": "static" in method_modifiers,
                         "is_abstract": "abstract" in method_modifiers,
+                        "is_simple_accessor": is_simple_field_accessor(
+                            child, source, field_names, class_name
+                        ),
                         "is_private": "private" in method_modifiers,
                         "is_protected": "protected" in method_modifiers,
                         "is_public": "public" in method_modifiers,
@@ -532,7 +602,7 @@ class JavaProjectTestScopeExtractor:
 
         methods = [
             m for m in cls["methods"].values()
-            if not m.get("is_private", False)
+            if not m.get("is_private", False) and not m.get("is_simple_accessor", False)
         ]
 
         if cls["abstract"]:
