@@ -1,0 +1,791 @@
+[
+  {
+    "project_root": "/data/home/cjy/Adver_bug/projects/sktime",
+    "name": "write_files",
+    "src_file": "_contrib/distance_based/elastic_ensemble_from_file.py",
+    "test_file": "tests/_contrib/distance_based/Testelastic_ensemble_from_file/test_write_files.py",
+    "code": "def write_files(\n        self,\n        output_results_path,\n        output_classifier_name=\"EE\",\n        write_train=True,\n        write_test=True,\n        overwrite=False,\n    ):\n        \"\"\"Write the results to file.\n\n        Probably could be replaced with data_io.write_results_UEA\n\n        Parameters\n        ----------\n        output_results_path : str\n            path to where output results will be written\n        output_classifier_name : str\n            the name of the composite ensemble classifier in the output files\n        write_train : boolean\n            true will write train files for the ensemble, false will skip training files\n        write_test : boolean\n            true will write test files for the ensemble, false will skip test files\n        overwrite: boolean\n            if true, any existing train/test files will be over-written. False\n            prevents file overwriting\n        \"\"\"\n        if write_train is False and write_test is False:\n            return\n\n        if not overwrite:\n            if write_train:\n                full_path = (\n                    str(output_results_path)\n                    + \"/\"\n                    + str(output_classifier_name)\n                    + \"/Predictions/\"\n                    + str(self.dataset_name)\n                    + \"/trainFold\"\n                    + str(self.resample_id)\n                    + \".csv\"\n                )\n                if os.path.exists(full_path):\n                    write_train = False\n\n            if write_test is True:\n                full_path = (\n                    str(output_results_path)\n                    + \"/\"\n                    + str(output_classifier_name)\n                    + \"/Predictions/\"\n                    + str(self.dataset_name)\n                    + \"/testFold\"\n                    + str(self.resample_id)\n                    + \".csv\"\n                )\n                if os.path.exists(full_path):\n                    # noqa: T201\n                    print(\n                        full_path\n                        + \" already exists and overwrite set to false, not writing Test\"\n                    )\n                    write_test = False\n\n        if write_train is False and write_test is False:\n            return\n        if write_train:\n            train_probs = self.ee_train_dists\n            train_preds = self.classes_[np.argmax(train_probs, axis=1)]\n            acc = accuracy_score(self.actual_train_class_vals, train_preds)\n            second = str(self.distance_measures)\n            third = (\n                str(acc)\n                + \",NA,NA,-1,-1,\"\n                + str(len(self.classes_))\n                + \",\"\n                + str(self.classes_)\n            )\n            write_results_to_uea_format(\n                second_line=second,\n                third_line=third,\n                output_path=output_results_path,\n                classifier_name=output_classifier_name,\n                resample_seed=self.resample_id,\n                predicted_class_vals=train_preds,\n                predicted_probs=train_probs,\n                dataset_name=self.dataset_name,\n                actual_class_vals=self.actual_train_class_vals,\n                split=\"TRAIN\",\n            )\n\n        if write_test:\n            test_probs = self.ee_test_dists\n            test_preds = self.classes_[np.argmax(test_probs, axis=1)]\n            acc = accuracy_score(self.actual_test_class_vals, test_preds)\n            second = str(self.distance_measures)\n            third = (\n                str(acc)\n                + \",NA,NA,-1,-1,\"\n                + str(len(self.classes_))\n                + \",\"\n                + str(self.classes_)\n            )\n            write_results_to_uea_format(\n                second_line=second,\n                third_line=third,\n                output_path=output_results_path,\n                classifier_name=output_classifier_name,\n                resample_seed=self.resample_id,\n                predicted_class_vals=test_preds,\n                predicted_probs=test_probs,\n                dataset_name=self.dataset_name,\n                actual_class_vals=self.actual_test_class_vals,\n                split=\"TEST\",\n            )",
+    "is_async": false,
+    "type": "method",
+    "loc": 91,
+    "complexity": 12,
+    "outgoing_degree": 7,
+    "project_outgoing_degree": 0,
+    "loose_project_outgoing_degree": 2,
+    "unresolved_project_candidate_call_sites": 2,
+    "param_count": 7,
+    "start_line": 208,
+    "end_line": 321,
+    "imports": [
+      "import os",
+      "import numpy as np",
+      "from sklearn.metrics import accuracy_score",
+      "from sktime.datasets import write_results_to_uea_format"
+    ],
+    "class_name": "ElasticEnsemblePostProcess",
+    "full_class_name": "ElasticEnsemblePostProcess",
+    "class_constructor": [
+      "def __init__(\n        self,\n        results_path,\n        dataset_name,\n        distance_measures=\"all\",\n        resample_id=0,\n        alpha=1,\n    ):\n        self.results_path = results_path\n        self.dataset_name = dataset_name\n        self.resample_id = resample_id\n        if distance_measures == \"all\":\n            self.distance_measures = [\n                \"dtw\",\n                \"ddtw\",\n                \"wdtw\",\n                \"wddtw\",\n                \"lcss\",\n                \"erp\",\n                \"msm\",\n            ]\n        else:\n            self.distance_measures = distance_measures\n        self.alpha = alpha\n\n        # load in train information\n        self.train_accs_by_classifier = np.zeros(len(self.distance_measures))\n        self.train_dists_by_classifier = []\n        self.test_dists_by_classifier = []\n        self.ee_train_dists = None\n        self.ee_test_dists = None\n\n        self.actual_train_class_vals = None\n        self.actual_test_class_vals = None\n        self.classes_ = None\n\n        num_classes = None\n        num_ins = None\n        class_vals = None\n        # load train\n\n        for c_id in range(len(self.distance_measures)):\n            file_path = (\n                self.results_path\n                + self.distance_measures[c_id]\n                + \"/Predictions/\"\n                + self.dataset_name\n                + \"/trainFold\"\n                + str(self.resample_id)\n                + \".csv\"\n            )\n            with open(file_path) as f:\n                lines = f.readlines()\n                third_line = lines[2].split(\",\")\n                self.train_accs_by_classifier[c_id] = float(third_line[0].strip())\n                this_class_vals = (\n                    third_line[-1].strip().replace(\"[\", \"\").replace(\"]\", \"\").split(\" \")\n                )\n                this_num_classes = len(this_class_vals)\n                this_num_ins = len(lines) - 3\n                if class_vals is None:\n                    class_vals = this_class_vals\n                    self.classes_ = np.array(this_class_vals)\n                    num_classes = this_num_classes\n                    num_ins = this_num_ins\n\n                elif this_class_vals != class_vals:\n                    raise ValueError(\n                        \"Class value mismatch when loading train file for \"\n                        + str(self.distance_measures[c_id])\n                        + \" and \"\n                        + self.dataset_name\n                    )\n                elif this_num_ins != num_ins:\n                    raise ValueError(\n                        \"Inconsistent number of predictions in constituent training files: first spotted \"\n                        \"in train file for \"\n                        + str(self.distance_measures[c_id])\n                        + \" and \"\n                        + self.dataset_name\n                    )\n\n                this_dists = np.empty((num_ins, num_classes))\n                this_actual_train_class_vals = []\n                for i in range(num_ins):\n                    split_line = lines[i + 3].strip().split(\",\")\n                    this_actual_train_class_vals.append(split_line[0].strip())\n                    for c in range(num_classes):\n                        this_dists[i][c] = (\n                            np.power(float(split_line[c + 3]), self.alpha)\n                            * self.train_accs_by_classifier[c_id]\n                        )\n                if self.actual_train_class_vals is None:\n                    self.actual_train_class_vals = this_actual_train_class_vals\n                elif self.actual_train_class_vals != this_actual_train_class_vals:\n                    raise ValueError(\n                        \"Class values in files no not match for train - first spotted for \"\n                        + str(self.distance_measures[c_id])\n                    )\n\n            if self.ee_train_dists is None:\n                self.ee_train_dists = this_dists\n            else:\n                self.ee_train_dists = np.add(self.ee_train_dists, this_dists)\n            self.train_dists_by_classifier.append(this_dists)\n        self.ee_train_dists = np.divide(\n            self.ee_train_dists, sum(self.train_accs_by_classifier)\n        )\n\n        # load test\n        num_test_ins = None\n        for c_id in range(len(self.distance_measures)):\n            file_path = (\n                self.results_path\n                + self.distance_measures[c_id]\n                + \"/Predictions/\"\n                + self.dataset_name\n                + \"/testFold\"\n                + str(self.resample_id)\n                + \".csv\"\n            )\n            with open(file_path) as f:\n                lines = f.readlines()\n                third_line = lines[2].split(\",\")\n                this_class_vals = (\n                    third_line[-1].strip().replace(\"[\", \"\").replace(\"]\", \"\").split(\" \")\n                )\n                this_num_ins = len(lines) - 3\n                if this_class_vals != class_vals:\n                    raise ValueError(\n                        \"Class value mismatch when loading test file for \"\n                        + str(self.distance_measures[c_id])\n                        + \" and \"\n                        + self.dataset_name\n                    )\n                if num_test_ins is None:\n                    num_test_ins = this_num_ins\n                elif num_test_ins != this_num_ins:\n                    raise ValueError(\n                        \"Inconsistent number of predictions in constituent test files: first spotted \"\n                        \"in train file for \"\n                        + str(self.distance_measures[c_id])\n                        + \" and \"\n                        + self.dataset_name\n                    )\n                this_dists = np.empty((num_ins, num_classes))\n                this_actual_test_class_vals = []\n                for i in range(num_ins):\n                    split_line = lines[i + 3].strip().split(\",\")\n                    this_actual_test_class_vals.append(split_line[0].strip())\n                    for c in range(num_classes):\n                        this_dists[i][c] = (\n                            np.power(float(split_line[c + 3]), self.alpha)\n                            * self.train_accs_by_classifier[c_id]\n                        )\n                if self.actual_test_class_vals is None:\n                    self.actual_test_class_vals = this_actual_test_class_vals\n                elif self.actual_test_class_vals != this_actual_test_class_vals:\n                    raise ValueError(\n                        \"Class values in files no not match for test - first spotted for \"\n                        + str(self.distance_measures[c_id])\n                    )\n\n            if self.ee_test_dists is None:\n                self.ee_test_dists = this_dists\n            else:\n                self.ee_test_dists = np.add(self.ee_test_dists, this_dists)\n            self.test_dists_by_classifier.append(this_dists)\n\n        self.ee_test_dists = np.divide(\n            self.ee_test_dists, sum(self.train_accs_by_classifier)\n        )"
+    ],
+    "class_fields": [],
+    "class_variables": [],
+    "class_hierarchy": [
+      "ElasticEnsemblePostProcess"
+    ]
+  },
+  {
+    "project_root": "/data/home/cjy/Adver_bug/projects/sktime",
+    "name": "nemenyi",
+    "src_file": "sktime/benchmarking/evaluation.py",
+    "test_file": "tests/sktime/benchmarking/Testevaluation/test_nemenyi.py",
+    "code": "def nemenyi(self, metric_name=None):\n        \"\"\"Nemenyi test.\n\n        Post-hoc test run if the `friedman_test` reveals statistical significance. For\n        more information see\n        `Nemenyi test <https://en.wikipedia.org/wiki/Nemenyi_test>`_.\n         Implementation used `scikit-posthocs\n        <https://github.com/maximtrp/scikit-posthocs>`_.\n        \"\"\"\n        _check_soft_dependencies(\"scikit_posthocs\")\n\n        # lazy import to avoid hard dependency\n        from scikit_posthocs import posthoc_nemenyi\n\n        self._check_is_evaluated()\n        metric_name = self._validate_metric_name(metric_name)\n        metrics_per_estimator_dataset = self._get_metrics_per_estimator_dataset(\n            metric_name\n        )\n\n        strategy_dict = pd.DataFrame(metrics_per_estimator_dataset)\n        strategy_dict = strategy_dict.melt(var_name=\"groups\", value_name=\"values\")\n        nemenyi = posthoc_nemenyi(strategy_dict, val_col=\"values\", group_col=\"groups\")\n        return nemenyi",
+    "is_async": false,
+    "type": "method",
+    "loc": 12,
+    "complexity": 1,
+    "outgoing_degree": 7,
+    "project_outgoing_degree": 3,
+    "loose_project_outgoing_degree": 3,
+    "unresolved_project_candidate_call_sites": 0,
+    "param_count": 2,
+    "start_line": 410,
+    "end_line": 433,
+    "imports": [
+      "import itertools",
+      "from warnings import warn",
+      "import numpy as np",
+      "import pandas as pd",
+      "from scipy import stats",
+      "from scipy.stats import ranksums, ttest_ind",
+      "from skbase.utils.dependencies import _check_soft_dependencies",
+      "from sktime.benchmarking.base import _V1_DEPRECATION_MSG, BaseResults",
+      "from sktime.exceptions import NotEvaluatedError",
+      "import matplotlib.pyplot as plt",
+      "from scikit_posthocs import posthoc_nemenyi"
+    ],
+    "class_name": "Evaluator",
+    "full_class_name": "Evaluator",
+    "class_constructor": [
+      "def __init__(self, results):\n        warn(_V1_DEPRECATION_MSG, FutureWarning, stacklevel=2)\n        if not isinstance(results, BaseResults):\n            raise ValueError(\"`results` must inherit from BaseResults\")\n        self.results = results\n        self._metric_dicts = []\n\n        # preallocate dataframe for metrics\n        self._metrics = pd.DataFrame(columns=[\"dataset\", \"strategy\", \"cv_fold\"])\n        self._metrics_by_strategy_dataset = pd.DataFrame(\n            columns=[\"dataset\", \"strategy\"]\n        )\n        self._metrics_by_strategy = pd.DataFrame(columns=[\"strategy\"])\n\n        # keep track of metric names\n        self._metric_names = []"
+    ],
+    "class_fields": [],
+    "class_variables": [],
+    "class_hierarchy": [
+      "Evaluator"
+    ]
+  },
+  {
+    "project_root": "/data/home/cjy/Adver_bug/projects/sktime",
+    "name": "fit_runtime",
+    "src_file": "sktime/benchmarking/evaluation.py",
+    "test_file": "tests/sktime/benchmarking/Testevaluation/test_fit_runtime.py",
+    "code": "def fit_runtime(self, unit=\"s\", train_or_test=\"test\", cv_fold=\"all\"):\n        \"\"\"Calculate the average time for fitting the strategy.\n\n        Parameters\n        ----------\n        unit : string (must be either 's' for seconds, 'm' for minutes or 'h' for hours)\n            the unit in which the run time will be calculated\n\n        Returns\n        -------\n        run_times: Pandas DataFrame\n            average run times per estimator and strategy\n        \"\"\"\n        # check input\n        if isinstance(cv_fold, int) and cv_fold >= 0:\n            cv_folds = [cv_fold]  # if single fold, make iterable\n        elif cv_fold == \"all\":\n            cv_folds = np.arange(self.results.cv.get_n_splits())\n            if len(cv_folds) == 0:\n                raise ValueError()\n        else:\n            raise ValueError(\n                f\"`cv_fold` must be either positive integer (>=0) or 'all', \"\n                f\"but found: {type(cv_fold)}\"\n            )\n\n        # load all predictions\n        run_times_frames = []\n        for cv_fold in cv_folds:\n            for result in self.results.load_predictions(\n                cv_fold=cv_fold, train_or_test=train_or_test\n            ):\n                # unwrap result object\n                strategy_name = result.strategy_name\n                dataset_name = result.dataset_name\n                fit_estimator_start_time = result.fit_estimator_start_time\n                fit_estimator_end_time = result.fit_estimator_end_time\n                predict_estimator_start_time = result.predict_estimator_start_time\n                predict_estimator_end_time = result.predict_estimator_end_time\n                unwrapped = pd.DataFrame(\n                    {\n                        \"strategy_name\": [strategy_name],\n                        \"dataset_name\": [dataset_name],\n                        \"fit_estimator_start_time\": [fit_estimator_start_time],\n                        \"fit_estimator_end_time\": [fit_estimator_end_time],\n                        \"predict_estimator_start_time\": [predict_estimator_start_time],\n                        \"predict_estimator_end_time\": [predict_estimator_end_time],\n                        \"cv_fold\": [cv_fold],\n                    }\n                )\n                run_times_frames.append(unwrapped)\n        run_times = pd.concat(run_times_frames, ignore_index=True)\n\n        # calculate run time difference\n        run_times[\"fit_runtime\"] = (\n            run_times[\"fit_estimator_end_time\"] - run_times[\"fit_estimator_start_time\"]\n        ) / np.timedelta64(1, unit)\n        run_times[\"predict_runtime\"] = (\n            run_times[\"predict_estimator_end_time\"]\n            - run_times[\"predict_estimator_start_time\"]\n        ) / np.timedelta64(1, unit)\n\n        return pd.pivot_table(\n            run_times,\n            index=[\"strategy_name\", \"dataset_name\"],\n            values=[\"fit_runtime\", \"predict_runtime\"],\n            aggfunc={\"fit_runtime\": np.average, \"predict_runtime\": np.average},\n        )\n        #         # compute metric\n        #         mean, stderr = metric.compute(y_true, y_pred)\n\n        #         # store results\n        #         metric_dict = {\n        #             \"dataset\": dataset_name,\n        #             \"strategy\": strategy_name,\n        #             \"cv_fold\": cv_fold,\n        #             self._get_column_name(metric.name, suffix=\"mean\"): mean,\n        #             self._get_column_name(metric.name, suffix=\"stderr\"): stderr,\n        #         }\n        #         self._metric_dicts.append(metric_dict)\n\n        # # update metrics dataframe with computed metrics\n        # metrics = pd.DataFrame(self._metric_dicts)\n        # self._metrics = self._metrics.merge(metrics, how=\"outer\")\n\n        # # aggregate results\n        # # aggregate over cv folds\n        # metrics_by_strategy_dataset = (\n        #     self._metrics.groupby([\"dataset\", \"strategy\"], as_index=False)\n        #     .agg(\"mean\")\n        #     .drop(columns=\"cv_fold\")\n        # )\n        # self._metrics_by_strategy_dataset = self._metrics_by_strategy_dataset.merge(\n        #     metrics_by_strategy_dataset, how=\"outer\"\n        # )\n        # # aggregate over cv folds and datasets\n        # metrics_by_strategy = metrics_by_strategy_dataset.groupby(\n        #     [\"strategy\"], as_index=False\n        # ).agg(\"mean\")\n        # self._metrics_by_strategy = self._metrics_by_strategy.merge(\n        #     metrics_by_strategy, how=\"outer\"\n        # )\n\n        # # append metric names\n        # self._metric_names.append(metric.name)\n\n        # # return aggregated results\n        # return self._metrics_by_strategy",
+    "is_async": false,
+    "type": "method",
+    "loc": 49,
+    "complexity": 7,
+    "outgoing_degree": 12,
+    "project_outgoing_degree": 0,
+    "loose_project_outgoing_degree": 3,
+    "unresolved_project_candidate_call_sites": 3,
+    "param_count": 4,
+    "start_line": 435,
+    "end_line": 542,
+    "imports": [
+      "import itertools",
+      "from warnings import warn",
+      "import numpy as np",
+      "import pandas as pd",
+      "from scipy import stats",
+      "from scipy.stats import ranksums, ttest_ind",
+      "from skbase.utils.dependencies import _check_soft_dependencies",
+      "from sktime.benchmarking.base import _V1_DEPRECATION_MSG, BaseResults",
+      "from sktime.exceptions import NotEvaluatedError",
+      "import matplotlib.pyplot as plt",
+      "from scikit_posthocs import posthoc_nemenyi"
+    ],
+    "class_name": "Evaluator",
+    "full_class_name": "Evaluator",
+    "class_constructor": [
+      "def __init__(self, results):\n        warn(_V1_DEPRECATION_MSG, FutureWarning, stacklevel=2)\n        if not isinstance(results, BaseResults):\n            raise ValueError(\"`results` must inherit from BaseResults\")\n        self.results = results\n        self._metric_dicts = []\n\n        # preallocate dataframe for metrics\n        self._metrics = pd.DataFrame(columns=[\"dataset\", \"strategy\", \"cv_fold\"])\n        self._metrics_by_strategy_dataset = pd.DataFrame(\n            columns=[\"dataset\", \"strategy\"]\n        )\n        self._metrics_by_strategy = pd.DataFrame(columns=[\"strategy\"])\n\n        # keep track of metric names\n        self._metric_names = []"
+    ],
+    "class_fields": [],
+    "class_variables": [],
+    "class_hierarchy": [
+      "Evaluator"
+    ]
+  },
+  {
+    "project_root": "/data/home/cjy/Adver_bug/projects/sktime",
+    "name": "fit",
+    "src_file": "sktime/classification/base.py",
+    "test_file": "tests/sktime/classification/Testbase/test_fit.py",
+    "code": "def fit(self, X, y):\n        \"\"\"\n        Fit time series classifier to training data.\n\n        State change:\n            Changes state to \"fitted\".\n\n        Writes to self:\n            Sets self.is_fitted to True.\n            Sets fitted model attributes ending in \"_\".\n\n        Parameters\n        ----------\n        X : sktime compatible time series panel data container of Panel scitype\n            time series to fit the estimator to.\n\n            Can be in any :term:`mtype` of ``Panel`` :term:`scitype`, for instance:\n\n            * pd-multiindex: pd.DataFrame with columns = variables,\n              index = pd.MultiIndex with first level = instance indices,\n              second level = time indices\n            * numpy3D: 3D np.array (any number of dimensions, equal length series)\n              of shape [n_instances, n_dimensions, series_length]\n            * or of any other supported ``Panel`` :term:`mtype`\n\n            for list of mtypes, see ``datatypes.SCITYPE_REGISTER``\n\n            for specifications, see ``examples/AA_datatypes_and_datasets.ipynb``\n\n            Not all estimators support panels with multivariate or unequal length\n            series, see the :ref:`tag reference <panel_tags>` for details.\n\n        y : sktime compatible tabular data container, Table scitype\n            1D iterable, of shape [n_instances]\n            or 2D iterable, of shape [n_instances, n_dimensions]\n            class labels for fitting\n            0-th indices correspond to instance indices in X\n            1-st indices (if applicable) correspond to multioutput vector indices in X\n            supported sktime types: np.ndarray (1D, 2D), pd.Series, pd.DataFrame\n\n        Returns\n        -------\n        self : Reference to self.\n        \"\"\"\n        _check_estimator_deps(self)\n\n        # reset estimator at the start of fit\n        self.reset()\n\n        # fit timer start\n        start = int(round(time.time() * 1000))\n\n        # check and convert y for multioutput vectorization\n        y, y_metadata, y_inner_mtype = self._check_y(y, return_to_mtype=True)\n        self._y_metadata = y_metadata\n        self._y_inner_mtype = y_inner_mtype\n        self._is_vectorized = isinstance(y, VectorizedDF)\n\n        if self._is_vectorized:\n            self._vectorize(\"fit\", X=X, y=y)\n            # fit timer end\n            self.fit_time_ = int(round(time.time() * 1000)) - start\n            # this should happen last: fitted state is set to True\n            self._is_fitted = True\n            return self\n\n        # no vectorization needed, proceed with normal fit\n\n        # convenience conversions to allow user flexibility:\n        # if X is 2D array, convert to 3D, if y is Series, convert to numpy\n        X, y = self._internal_convert(X, y)\n        X_metadata = self._check_input(\n            X, y, return_metadata=self.METADATA_REQ_IN_CHECKS\n        )\n        X_mtype = X_metadata[\"mtype\"]\n        self._X_metadata = X_metadata\n\n        # Check this classifier can handle characteristics\n        self._check_capabilities(X_metadata)\n\n        # remember class labels\n        self.classes_ = np.unique(y)\n        self.n_classes_ = self.classes_.shape[0]\n        self._class_dictionary = {}\n        for index, class_val in enumerate(self.classes_):\n            self._class_dictionary[class_val] = index\n\n        # escape early and do not fit if only one class label has been seen\n        #   in this case, we later predict the single class label seen\n        if len(self.classes_) == 1:\n            self.fit_time_ = int(round(time.time() * 1000)) - start\n            self._is_fitted = True\n            return self\n\n        # Convert data as dictated by the classifier tags\n        X = self._convert_X(X, X_mtype)\n\n        # pass coerced and checked data to inner _fit\n        self._fit(X, y)\n        self.fit_time_ = int(round(time.time() * 1000)) - start\n\n        # this should happen last: fitted state is set to True\n        self._is_fitted = True\n        return self",
+    "is_async": false,
+    "type": "method",
+    "loc": 34,
+    "complexity": 4,
+    "outgoing_degree": 16,
+    "project_outgoing_degree": 1,
+    "loose_project_outgoing_degree": 8,
+    "unresolved_project_candidate_call_sites": 7,
+    "param_count": 3,
+    "start_line": 184,
+    "end_line": 287,
+    "imports": [
+      "import time",
+      "import numpy as np",
+      "from skbase.utils.dependencies import _check_estimator_deps",
+      "from sktime.base import BasePanelMixin",
+      "from sktime.datatypes import VectorizedDF, check_is_scitype",
+      "from sktime.utils.sklearn import is_sklearn_transformer",
+      "from sktime.classification.compose import ClassifierPipeline",
+      "from sktime.transformations.adapt import TabularToSeriesAdaptor",
+      "from sktime.transformations.base import BaseTransformer",
+      "from sktime.transformations.compose import TransformerPipeline",
+      "from sktime.classification.compose import MultiplexClassifier",
+      "from sklearn.metrics import accuracy_score"
+    ],
+    "class_name": "BaseClassifier",
+    "full_class_name": "BaseClassifier",
+    "class_constructor": [
+      "def __init__(self):\n        # reserved attributes written to in fit\n        self.classes_ = []  # classes seen in y, unique labels\n        self.n_classes_ = 0  # number of unique classes in y\n        self.fit_time_ = 0  # time elapsed in last fit call\n        self._class_dictionary = {}\n        self._X_metadata = []  # metadata/properties of X seen in fit\n\n        # required for compatibility with some sklearn interfaces\n        # i.e. CalibratedClassifierCV\n        self._estimator_type = \"classifier\"\n        self._is_vectorized = False\n        self._converter_store_y = {}\n\n        super().__init__()\n\n        # this block has a double purpose:\n        # - emit a warning if dependencies are not met, but allow instantiation\n        # - if dependencies are met, call __post_init__ used by inheriting classes\n        if _check_estimator_deps(self, severity=\"warning\"):\n            self.__post_init__()"
+    ],
+    "class_fields": [],
+    "class_variables": [
+      "METADATA_REQ_IN_CHECKS = [\n        \"n_instances\",\n        \"has_nans\",\n        \"is_univariate\",\n        \"is_equal_length\",\n        \"feature_kind\",\n    ]",
+      "VECTORIZATION_ATTR = \"classifiers_\"",
+      "TASK = \"classification\"",
+      "EST_TYPE = \"classifier\"",
+      "EST_TYPE_PLURAL = \"classifiers\""
+    ],
+    "class_hierarchy": [
+      "BaseClassifier"
+    ]
+  },
+  {
+    "project_root": "/data/home/cjy/Adver_bug/projects/sktime",
+    "name": "prepare_input",
+    "src_file": "sktime/classification/deep_learning/cntc/_cntc_tf.py",
+    "test_file": "tests/sktime/classification/deep_learning/cntc/Test_cntc_tf/test_prepare_input.py",
+    "code": "def prepare_input(self, X):\n        \"\"\"\n        Prepare input for the CLSTM arm of the model.\n\n        According to the paper:\n            \"\n                Time series data is fed into a CLSTM and CCNN networks simultaneously\n                and is perceived differently. In the CLSTM block, the input data is\n                viewed as a multivariate time series with a single time stamp. In\n                contrast, the CCNN block receives univariate data with numerous time\n                stamps\n            \"\n\n        Arguments\n        ---------\n        X: tuple of shape = (series_length (m), n_dimensions (d))\n            The shape of the data fed into the model.\n\n        Returns\n        -------\n        trainX: tuple,\n            The input to be fed to the two arms of CNTC.\n        \"\"\"\n        import numpy as np\n        import pandas as pd\n\n        if not hasattr(self, \"_projections_\"):\n            self._init_projections(X)\n\n        if X.shape[2] == 1:\n            # Converting data to pandas\n            trainX1 = X.reshape([X.shape[0], X.shape[1]])\n            pd_trainX = pd.DataFrame(trainX1)\n\n            # Taking rolling window\n            window = pd_trainX.rolling(window=3).mean()\n            window = window.fillna(0)\n\n            trainX2 = np.concatenate((trainX1, window), axis=1)\n            trainX2 = np.matmul(trainX2, self._projections_[0])\n            trainX = trainX2.reshape((trainX2.shape[0], trainX2.shape[1], 1))\n        else:\n            trainXs = []\n            for i in range(X.shape[2]):\n                trainX1 = X[:, :, i]\n                pd_trainX = pd.DataFrame(trainX1)\n\n                window = pd_trainX.rolling(window=3).mean()\n                window = window.fillna(0)\n\n                trainX2 = np.concatenate((trainX1, window), axis=1)\n                trainX2 = np.matmul(trainX2, self._projections_[i])\n\n                trainX = trainX2.reshape((trainX2.shape[0], trainX2.shape[1], 1))\n                trainXs.append(trainX)\n\n            trainX = np.concatenate(trainXs, axis=2)\n        return trainX",
+    "is_async": false,
+    "type": "method",
+    "loc": 26,
+    "complexity": 4,
+    "outgoing_degree": 12,
+    "project_outgoing_degree": 1,
+    "loose_project_outgoing_degree": 3,
+    "unresolved_project_candidate_call_sites": 2,
+    "param_count": 2,
+    "start_line": 238,
+    "end_line": 295,
+    "imports": [
+      "from copy import deepcopy",
+      "from sklearn.utils import check_random_state",
+      "from sktime.classification.deep_learning.base import BaseDeepClassifier",
+      "from sktime.networks.cntc import CNTCNetwork",
+      "from tensorflow import keras",
+      "import numpy as np",
+      "import pandas as pd",
+      "from skbase.utils.dependencies import _check_soft_dependencies",
+      "from sktime.libs._keras_self_attention import SeqSelfAttention"
+    ],
+    "class_name": "CNTCClassifier",
+    "full_class_name": "CNTCClassifier",
+    "class_constructor": [
+      "def __init__(\n        self,\n        n_epochs=2000,\n        batch_size=16,\n        filter_sizes=(16, 8),\n        kernel_sizes=(1, 1),\n        rnn_size=64,\n        lstm_size=8,\n        dense_size=64,\n        dropout=(0.2, 0.2, 0.1, 0.1, 0.1, 0.1, 0.1),\n        callbacks=None,\n        verbose=False,\n        loss=\"categorical_crossentropy\",\n        metrics=None,\n        random_state=0,\n        activation=\"softmax\",\n        activation_attention=\"sigmoid\",\n        activation_hidden=\"relu\",\n    ):\n        self.activation = activation\n        self.activation_attention = activation_attention\n        self.activation_hidden = activation_hidden\n        self.kernel_sizes = kernel_sizes  # used plural\n        self.filter_sizes = filter_sizes  # used plural\n        self.rnn_size = rnn_size\n        self.lstm_size = lstm_size\n        self.dense_size = dense_size\n        self.dropout = dropout\n        self.callbacks = callbacks\n        self.n_epochs = n_epochs\n        self.batch_size = batch_size\n        self.verbose = verbose\n        self.loss = loss\n        self.metrics = metrics\n        self.random_state = random_state\n\n        super().__init__()"
+    ],
+    "class_fields": [],
+    "class_variables": [],
+    "class_hierarchy": [
+      "CNTCClassifier"
+    ]
+  },
+  {
+    "project_root": "/data/home/cjy/Adver_bug/projects/sktime",
+    "name": "check_dask_frame",
+    "src_file": "sktime/datatypes/_adapter/dask_to_pd.py",
+    "test_file": "tests/sktime/datatypes/_adapter/Testdask_to_pd/test_check_dask_frame.py",
+    "code": "def check_dask_frame(\n    obj, return_metadata=False, var_name=\"obj\", freq_set_check=False, scitype=\"Series\"\n):\n    \"\"\"Check dask frame, generic for sktime check format.\"\"\"\n    import dask.dataframe as dd\n\n    metadata = {}\n\n    if not isinstance(obj, dd.DataFrame):\n        msg = f\"{var_name} must be a dask DataFrame, found {type(obj)}\"\n        return ret(False, msg, None, return_metadata)\n\n    # we now know obj is a dask DataFrame\n\n    index_cols = get_mi_cols(obj)\n\n    # check right number of cols depending on scitype\n    if scitype == \"Series\":\n        cols_msg = (\n            f\"{var_name} must have exactly one index column, \"\n            f\"found {len(index_cols)}, namely: {index_cols}\"\n        )\n        right_no_index_cols = len(index_cols) <= 1\n    elif scitype == \"Panel\":\n        cols_msg = (\n            f\"{var_name} must have exactly two index columns, \"\n            f\"found {len(index_cols)}, namely: {index_cols}\"\n        )\n        right_no_index_cols = len(index_cols) == 2\n    elif scitype == \"Hierarchical\":\n        cols_msg = (\n            f\"{var_name} must have three or more index columns, \"\n            f\"found {len(index_cols)}, namely: {index_cols}\"\n        )\n        right_no_index_cols = len(index_cols) >= 3\n    else:\n        return RuntimeError(\n            'scitype arg of check_dask_frame must be one of strings \"Series\", '\n            f'\"Panel\", or \"Hierarchical\", but found {scitype}'\n        )\n\n    if not right_no_index_cols:\n        # dask series should have at most one __index__ col\n        return ret(False, cols_msg, None, return_metadata)\n\n    if _req(\"is_empty\", return_metadata):\n        metadata[\"is_empty\"] = len(obj.index) < 1 or len(obj.columns) < 1\n    if _req(\"is_univariate\", return_metadata):\n        metadata[\"is_univariate\"] = len(obj.columns) == 1\n    if _req(\"n_features\", return_metadata):\n        metadata[\"n_features\"] = len(obj.columns)\n    if _req(\"feature_names\", return_metadata):\n        metadata[\"feature_names\"] = obj.columns.to_list()\n    if _req(\"dtypekind_dfip\", return_metadata):\n        index_cols_count = len(index_cols)\n        # slicing off additional index columns\n        dtype_list = obj.dtypes.to_list()[index_cols_count:]\n        metadata[\"dtypekind_dfip\"] = _pandas_dtype_to_kind(dtype_list)\n    if _req(\"feature_kind\", return_metadata):\n        index_cols_count = len(index_cols)\n        dtype_list = obj.dtypes.to_list()[index_cols_count:]\n        dtype_kind = _pandas_dtype_to_kind(dtype_list)\n        metadata[\"feature_kind\"] = _get_feature_kind(dtype_kind)\n\n    # check that columns are unique\n    if not obj.columns.is_unique:\n        msg = f\"{var_name} must have unique column indices, but found {obj.columns}\"\n        return ret(False, msg, None, return_metadata)\n\n    # check whether the time index is of valid type\n    # if not is_in_valid_index_types(index):\n    #     msg = (\n    #         f\"{type(index)} is not supported for {var_name}, use \"\n    #         f\"one of {VALID_INDEX_TYPES} or integer index instead.\"\n    #     )\n    #     return ret(False, msg, None, return_metadata)\n\n    # Check time index is ordered in time\n    if not obj.index.is_monotonic_increasing.compute():\n        msg = (\n            f\"The (time) index of {var_name} must be sorted \"\n            f\"monotonically increasing, but found: {obj.index}\"\n        )\n        return ret(False, msg, None, return_metadata)\n\n    if freq_set_check and isinstance(obj.index, pd.DatetimeIndex):\n        if obj.index.freq is None:\n            msg = f\"{var_name} has DatetimeIndex, but no freq attribute set.\"\n            return ret(False, msg, None, return_metadata)\n\n    # check whether index is equally spaced or if there are any nans\n    #   compute only if needed\n    if _req(\"is_equally_spaced\", return_metadata):\n        # todo: logic for equal spacing\n        metadata[\"is_equally_spaced\"] = True\n    if _req(\"has_nans\", return_metadata):\n        metadata[\"has_nans\"] = obj.isnull().values.any().compute()\n\n    if scitype in [\"Panel\", \"Hierarchical\"]:\n        if _req(\"n_instances\", return_metadata):\n            instance_cols = index_cols[:-1]\n            metadata[\"n_instances\"] = len(obj[instance_cols].drop_duplicates())\n\n    if scitype in [\"Hierarchical\"]:\n        if _req(\"n_panels\", return_metadata):\n            panel_cols = index_cols[:-2]\n            metadata[\"n_panels\"] = len(obj[panel_cols].drop_duplicates())\n\n    return ret(True, None, metadata, return_metadata)",
+    "is_async": false,
+    "type": "function",
+    "loc": 77,
+    "complexity": 24,
+    "outgoing_degree": 17,
+    "project_outgoing_degree": 5,
+    "loose_project_outgoing_degree": 7,
+    "unresolved_project_candidate_call_sites": 2,
+    "param_count": 5,
+    "start_line": 131,
+    "end_line": 239,
+    "imports": [
+      "import pandas as pd",
+      "from sktime.datatypes._base._common import _req",
+      "from sktime.datatypes._base._common import _ret as ret",
+      "from sktime.datatypes._dtypekind import _get_feature_kind, _pandas_dtype_to_kind",
+      "from dask.dataframe import from_pandas",
+      "import dask.dataframe as dd"
+    ]
+  },
+  {
+    "project_root": "/data/home/cjy/Adver_bug/projects/sktime",
+    "name": "check_is_mtype",
+    "src_file": "sktime/datatypes/_check.py",
+    "test_file": "tests/sktime/datatypes/Test_check/test_check_is_mtype.py",
+    "code": "def check_is_mtype(\n    obj,\n    mtype,\n    scitype: str = None,\n    return_metadata=False,\n    var_name=\"obj\",\n    msg_return_dict=\"dict\",\n):\n    \"\"\"Check object for compliance with mtype specification, return metadata.\n\n    See glossary for explanations of :glossary:`mtype` and :glossary:`scitype`.\n\n    Parameters\n    ----------\n    obj - object to check\n\n    mtype: str or list of str, mtype to check obj as\n        valid mtype strings are in datatypes.MTYPE_REGISTER (1st column)\n\n    scitype: str, optional, scitype to check obj as; default = inferred from mtype\n        if inferred from mtype, list elements of mtype need not have same scitype\n        valid mtype strings are in datatypes.SCITYPE_REGISTER (1st column)\n\n    return_metadata - bool, str, or list of str, optional, default=False\n\n        * if False, returns only ``valid`` return. No metadata is returned.\n        * if True, returns all three return objects. All metadata fields are returned.\n        * if str, list of str, metadata return dict is subset to keys in\n        ``return_metadata``. This allows selective return of metadata fields,\n        to avoid unnecessary computation.\n\n    var_name: str, optional, default=\"obj\"\n        name of input in error messages\n\n    msg_return_dict: str, one of ``\"list\"`` or ``\"dict\"``, optional, default=\"dict\"\n        whether returned msg, if returned, is a str, dict or list\n\n        * if ``msg_return_dict=\"list\"``,\n        returned ``msg`` is ``str`` if ``mtype`` is ``str``,\n        returned ``msg`` is ``list`` of ``str`` if ``mtype`` is ``list``\n\n        * if ``msg_return_dict=\"dict\"``,\n        returned ``msg`` is ``str`` if ``mtype`` is ``str``,\n        returned ``msg`` is ``dict`` of ``str`` if ``mtype`` is ``list``.\n        If ``dict``, has str in ``mtype`` as key,\n        and error message for mtype as value.\n\n    Returns\n    -------\n    valid: bool\n        whether obj is a valid object of mtype/scitype\n\n    msg: str or list/dict of str\n        error messages if object is not valid, otherwise None\n\n        list or dict type is controlled via ``msg_return_dict`` argument\n\n        * if str: error message for tested mtype\n        * it list: list of len(mtype) with message per mtype if list,\n        same order as in ``mtype`` parameter\n        * if dict: dict with mtype as key and error message for mtype as value\n        * returned only if return_metadata is True or str, list of str\n\n    metadata: dict - metadata about obj if valid, otherwise None\n        returned only if ``return_metadata`` is True or str, list of str\n\n        Keys populated depend on (assumed, otherwise identified) scitype of obj.\n\n        Always returned:\n\n            * \"mtype\": str, mtype of obj (assumed or inferred)\n            * \"scitype\": str, scitype of obj (assumed or inferred)\n\n        For scitype \"Series\":\n\n            * \"is_univariate\": bool, True iff series has one variable\n            * \"is_equally_spaced\": bool, True iff series index is equally spaced\n            * \"is_empty\": bool, True iff series has no variables or no instances\n            * \"has_nans\": bool, True iff the series contains NaN values\n\n        For scitype \"Panel\":\n\n            * \"is_univariate\": bool, True iff all series in panel have one variable\n            * \"is_equally_spaced\": bool, True iff all series indices are equally spaced\n            * \"is_equal_length\": bool, True iff all series in panel are of equal length\n            * \"is_empty\": bool, True iff one or more series in the panel are empty\n            * \"is_one_series\": bool, True iff there is only one series in the panel\n            * \"has_nans\": bool, True iff the panel contains NaN values\n            * \"n_instances\": int, number of instances in the panel\n\n        For scitype \"Table\":\n\n            * \"is_univariate\": bool, True iff table has one variable\n            * \"is_empty\": bool, True iff table has no variables or no instances\n            * \"has_nans\": bool, True iff the panel contains NaN values\n            * \"n_instances\": int, number of instances/rows in the table\n\n        For scitype \"Alignment\":\n\n            * \"is_multiple\" : bool, True iff multiple alignment of (3 or more) series\n\n    Raises\n    ------\n    TypeError if no checks defined for mtype/scitype combination\n    TypeError if mtype input argument is not of expected type\n    \"\"\"\n    mtype = _coerce_list_of_str(mtype, var_name=\"mtype\")\n\n    check_dict = get_check_dict()\n    valid_keys = check_dict.keys()\n\n    # we loop through individual mtypes in mtype and see whether they pass the check\n    #  for each check we remember whether it passed and what it returned\n\n    # initialize loop variables\n    if msg_return_dict is None:\n        msg_return_dict = \"dict\"\n        msg = dict()\n    elif msg_return_dict == \"list\":\n        msg = []\n    elif msg_return_dict == \"dict\":\n        msg = dict()\n\n    found_mtype = []\n    found_scitype = []\n\n    for m in mtype:\n        if scitype is None:\n            scitype_of_m = mtype_to_scitype(m)\n        else:\n            _check_scitype_valid(scitype)\n            scitype_of_m = scitype\n        key = (m, scitype_of_m)\n        if (m, scitype_of_m) not in valid_keys:\n            raise TypeError(f\"no check defined for mtype {m}, scitype {scitype_of_m}\")\n\n        res = check_dict[key](obj, return_metadata=return_metadata, var_name=var_name)\n\n        if _metadata_requested(return_metadata):\n            check_passed = res[0]\n        else:\n            check_passed = res\n\n        if check_passed:\n            found_mtype.append(m)\n            found_scitype.append(scitype_of_m)\n            final_result = res\n        elif _metadata_requested(return_metadata):\n            if msg_return_dict == \"list\":\n                msg.append(res[1])\n            else:\n                msg[m] = res[1]\n\n    # there are three options on the result of check_is_mtype:\n    # a. two or more mtypes are found - this is unexpected and an error with checks\n    if len(found_mtype) > 1:\n        raise TypeError(\n            f\"Error in check_is_mtype, more than one mtype identified: {found_mtype}\"\n        )\n    # b. one mtype is found - then return that mtype\n    elif len(found_mtype) == 1:\n        if _metadata_requested(return_metadata):\n            # add the mtype return to the metadata\n            final_result[2][\"mtype\"] = found_mtype[0]\n            final_result[2][\"scitype\"] = found_scitype[0]\n            # final_result already has right shape and dependency on return_metadata\n            return final_result\n        else:\n            return True\n    # c. no mtype is found - then return False and all error messages if requested\n    else:\n        if len(msg) == 1:\n            if msg_return_dict == \"list\":\n                msg = msg[0]\n            else:\n                msg = list(msg.values())[0]\n\n        return _ret(False, msg, None, return_metadata)",
+    "is_async": false,
+    "type": "function",
+    "loc": 61,
+    "complexity": 16,
+    "outgoing_degree": 16,
+    "project_outgoing_degree": 6,
+    "loose_project_outgoing_degree": 7,
+    "unresolved_project_candidate_call_sites": 1,
+    "param_count": 7,
+    "start_line": 122,
+    "end_line": 299,
+    "imports": [
+      "from functools import lru_cache",
+      "import numpy as np",
+      "from sktime.datatypes._base._common import _metadata_requested, _ret",
+      "from sktime.datatypes._registry import (\n    AMBIGUOUS_MTYPES,\n    generate_mtype_cls_list,\n    generate_scitype_list,\n    mtype_to_scitype,\n)"
+    ]
+  },
+  {
+    "project_root": "/data/home/cjy/Adver_bug/projects/sktime",
+    "name": "pretrain",
+    "src_file": "sktime/detection/base/_base.py",
+    "test_file": "tests/sktime/detection/base/Test_base/test_pretrain.py",
+    "code": "def pretrain(self, X, y=None):\n        \"\"\"Pretrain detector on a collection of time series.\n\n        Pretrains the detector on Panel or Hierarchical data, i.e., multiple\n        time series, before it is fitted to a single series via ``fit``.\n\n        Only detectors with the ``capability:pretrain`` tag set to ``True``\n        learn from the data. For all other detectors, ``pretrain`` is a no-op:\n        the data is checked, nothing is stored, and only the state changes.\n\n        For detectors with the ``capability:pretrain`` tag, if ``pretrain`` is\n        called when the detector is already in the ``\"pretrained\"`` or\n        ``\"fitted\"`` state, the internal ``_pretrain_update`` method is called\n        instead of ``_pretrain``. By default, this pretrains again on the new\n        data only, replacing the previous pretrained state.\n\n        State change:\n            Changes state to ``\"pretrained\"``.\n\n        Writes to self:\n\n            * Sets ``self.state`` to ``\"pretrained\"``.\n            * If the ``capability:pretrain`` tag is ``True``, sets pretrained\n              model attributes ending in ``\"_\"``, inspectable via\n              ``get_pretrained_params``.\n\n        Parameters\n        ----------\n        X : Panel or Hierarchical data in ``sktime`` compatible format\n            Data to pretrain the detector on, must contain multiple time series.\n            For instance, a ``pd.DataFrame`` with 2-level row ``MultiIndex``\n            ``(instance, time)``, or a 3D ``np.ndarray``\n            ``(instance, variable, time)``.\n            Hierarchical data is flattened to Panel data, by joining all\n            instance levels into one level, for instance, the instance\n            ``(\"h0_0\", \"h1_0\")`` becomes ``\"h0_0__h1_0\"``.\n\n        y : optional, default=None\n            Known events in ``X``, for detectors that learn from labels.\n            Not checked or converted, passed on to ``_pretrain`` as is.\n            Ignored by detectors without the ``capability:pretrain`` tag.\n\n        Returns\n        -------\n        self : reference to self\n\n        Raises\n        ------\n        TypeError\n            If ``X`` is a single time series, or not valid Panel\n            or Hierarchical data.\n\n        See Also\n        --------\n        fit : Fit detector to a single series.\n        get_pretrained_params : Retrieve parameters set during pretraining.\n        state : Current state of the detector.\n        \"\"\"\n        _check_estimator_deps(self)\n\n        X, X_metadata = self._check_X_pretrain(X)\n\n        # detectors without pretrain capability: no-op, only the state changes\n        can_pretrain = self.get_tag(\n            \"capability:pretrain\", tag_value_default=False, raise_error=False\n        )\n        if not can_pretrain:\n            self._state = \"pretrained\"\n            return self\n\n        # pretrain accepts panel data independent of what fit and predict\n        # support via X_inner_mtype, so panel mtypes are added here\n        X_inner_mtype = self.get_tag(\"X_inner_mtype\")\n        if isinstance(X_inner_mtype, str):\n            X_inner_mtype = [X_inner_mtype]\n        X_inner = convert(\n            X,\n            from_type=X_metadata[\"mtype\"],\n            to_type=list(X_inner_mtype) + [\"pd-multiindex\"],\n        )\n\n        prior_attrs = {\n            a for a in dir(self) if a.endswith(\"_\") and not a.startswith(\"_\")\n        }\n\n        if self._state == \"new\":\n            self._pretrain(X=X_inner, y=y)\n        else:\n            self._pretrain_update(X=X_inner, y=y)\n\n        if not hasattr(self, \"_pretrained_attrs\"):\n            self._pretrained_attrs = []\n\n        # track attributes set by this pretrain call\n        new_attrs = [\n            a\n            for a in dir(self)\n            if a.endswith(\"_\")\n            and not a.startswith(\"_\")\n            and a not in self._pretrained_attrs\n            and a not in prior_attrs\n        ]\n        self._pretrained_attrs.extend(new_attrs)\n\n        self._state = \"pretrained\"\n        return self",
+    "is_async": false,
+    "type": "method",
+    "loc": 37,
+    "complexity": 13,
+    "outgoing_degree": 13,
+    "project_outgoing_degree": 4,
+    "loose_project_outgoing_degree": 6,
+    "unresolved_project_candidate_call_sites": 2,
+    "param_count": 3,
+    "start_line": 216,
+    "end_line": 321,
+    "imports": [
+      "import numpy as np",
+      "import pandas as pd",
+      "from skbase.utils.dependencies import _check_estimator_deps",
+      "from sktime.base import BaseEstimator",
+      "from sktime.datatypes import check_is_error_msg, check_is_scitype, convert",
+      "from sktime.utils.adapters._safe_call import _method_has_arg",
+      "from sktime.utils.multiindex import flatten_multiindex",
+      "from sktime.utils.validation.series import check_series",
+      "from sktime.forecasting.base._clone_plugin import _PretrainedCloner",
+      "from sktime.detection.compose import DetectorPipeline",
+      "from sktime.transformations.adapt import TabularToSeriesAdaptor",
+      "from sktime.transformations.base import BaseTransformer",
+      "from sktime.utils.sklearn import is_sklearn_transformer"
+    ],
+    "class_name": "BaseDetector",
+    "full_class_name": "BaseDetector",
+    "class_constructor": [
+      "def __init__(self):\n        self._state = \"new\"\n\n        super().__init__()\n\n        # this block has a double purpose:\n        # - emit a warning if dependencies are not met, but allow instantiation\n        # - if dependencies are met, call __post_init__ used by inheriting classes\n        if _check_estimator_deps(self, severity=\"warning\"):\n            self.__post_init__()"
+    ],
+    "class_fields": [],
+    "class_variables": [],
+    "class_hierarchy": [
+      "BaseDetector"
+    ]
+  },
+  {
+    "project_root": "/data/home/cjy/Adver_bug/projects/sktime",
+    "name": "get_test_params",
+    "src_file": "sktime/detection/capa.py",
+    "test_file": "tests/sktime/detection/Testcapa/test_get_test_params.py",
+    "code": "@classmethod\n    def get_test_params(cls, parameter_set=\"default\"):\n        \"\"\"Return testing parameter settings for the estimator.\"\"\"\n        from sktime.detection._anomaly_scores._l2_saving import L2Saving\n        from sktime.detection._compose import PenalisedScore\n\n        params = [\n            {\n                \"segment_saving\": PenalisedScore(\n                    L2Saving(),\n                    make_default_penalty=_make_nonlinear_chi2_penalty,\n                ),\n                \"min_segment_length\": 5,\n                \"max_segment_length\": 100,\n                \"find_affected_components\": True,\n            },\n            {\n                \"segment_saving\": L2Saving(),\n                \"segment_penalty\": 30.0,\n                \"min_segment_length\": 5,\n                \"max_segment_length\": 100,\n            },\n        ]\n        return params",
+    "is_async": false,
+    "type": "method",
+    "loc": 21,
+    "complexity": 1,
+    "outgoing_degree": 2,
+    "project_outgoing_degree": 2,
+    "loose_project_outgoing_degree": 2,
+    "unresolved_project_candidate_call_sites": 0,
+    "param_count": 2,
+    "start_line": 466,
+    "end_line": 489,
+    "imports": [
+      "import numpy as np",
+      "from sktime.detection._anomaly_scores._from_cost import to_saving",
+      "from sktime.detection._anomaly_scores._l2_saving import L2Saving",
+      "from sktime.detection._compose import PenalisedScore",
+      "from sktime.detection._formatters import format_segments",
+      "from sktime.detection._penalties import (\n    make_bic_penalty,\n    make_chi2_penalty,\n    make_linear_chi2_penalty,\n)",
+      "from sktime.detection._utils import (\n    as_2d_array,\n    check_data,\n    check_interval_scorer,\n    check_larger_than,\n    check_penalty,\n    check_smaller_than,\n)",
+      "from sktime.detection.base import BaseDetector",
+      "from sktime.detection._penalties import make_nonlinear_chi2_penalty"
+    ],
+    "class_name": "CAPA",
+    "full_class_name": "CAPA",
+    "class_constructor": [
+      "def __init__(\n        self,\n        segment_saving=None,\n        segment_penalty=None,\n        point_saving=None,\n        point_penalty=None,\n        min_segment_length=2,\n        max_segment_length=1000,\n        ignore_point_anomalies=False,\n        find_affected_components=False,\n    ):\n        self.segment_saving = segment_saving\n        self.segment_penalty = segment_penalty\n        self.point_saving = point_saving\n        self.point_penalty = point_penalty\n        self.min_segment_length = min_segment_length\n        self.max_segment_length = max_segment_length\n        self.ignore_point_anomalies = ignore_point_anomalies\n        self.find_affected_components = find_affected_components\n        super().__init__()\n\n        # ---- segment saving setup ----\n        _segment_score = L2Saving() if segment_saving is None else segment_saving\n        check_interval_scorer(\n            _segment_score,\n            \"segment_saving\",\n            \"CAPA\",\n            required_tasks=[\"cost\", \"saving\"],\n            allow_penalised=True,\n        )\n        _segment_saving = to_saving(_segment_score)\n        _check_capa_penalised_score(_segment_saving, \"segment_saving\", \"CAPA\")\n\n        check_penalty(segment_penalty, \"segment_penalty\", \"CAPA\")\n        self._segment_penalised_saving = (\n            _segment_saving.clone()\n            if _segment_saving.get_tag(\"is_penalised\")\n            else PenalisedScore(\n                _segment_saving,\n                segment_penalty,\n                make_default_penalty=_make_chi2_penalty,\n            )\n        )\n\n        # ---- point saving setup ----\n        _point_score = L2Saving() if point_saving is None else point_saving\n        check_interval_scorer(\n            _point_score,\n            \"point_saving\",\n            \"CAPA\",\n            required_tasks=[\"cost\", \"saving\"],\n            allow_penalised=True,\n        )\n        if _point_score.min_size != 1:\n            raise ValueError(\"`point_saving` must have `min_size == 1`.\")\n        _point_saving = to_saving(_point_score)\n        _check_capa_penalised_score(_point_saving, \"point_saving\", \"CAPA\")\n\n        check_penalty(point_penalty, \"point_penalty\", \"CAPA\")\n        self._point_penalised_saving = (\n            _point_saving.clone()\n            if _point_saving.get_tag(\"is_penalised\")\n            else PenalisedScore(\n                _point_saving,\n                point_penalty,\n                make_default_penalty=_make_linear_chi2_penalty,\n            )\n        )\n\n        # ---- validate lengths ----\n        check_larger_than(2, min_segment_length, \"min_segment_length\")\n        check_larger_than(min_segment_length, max_segment_length, \"max_segment_length\")"
+    ],
+    "class_fields": [],
+    "class_variables": [],
+    "class_hierarchy": [
+      "CAPA"
+    ]
+  },
+  {
+    "project_root": "/data/home/cjy/Adver_bug/projects/sktime",
+    "name": "on_train_epoch_end",
+    "src_file": "sktime/libs/lag_llama/gluon/lightning_module.py",
+    "test_file": "tests/sktime/libs/lag_llama/gluon/Testlightning_module/test_on_train_epoch_end.py",
+    "code": "def on_train_epoch_end(self):\n        # Log all losses\n        for key, value in self.train_loss_dict.items():\n            loss_avg = np.mean(value)\n            self.log(\n                f\"train_loss_avg_per_train_dataset/{self.data_id_to_name_map[key]}\",\n                loss_avg,\n                on_epoch=True,\n                on_step=False,\n                prog_bar=False,\n            )\n\n        if self.track_loss_per_series:\n            # Log all losses\n            for key, value in self.train_loss_dict_per_series.items():\n                loss_avg = np.mean(value)\n                self.log(\n                    f\"train_loss_avg_per_train_series/{key}\",\n                    loss_avg,\n                    on_epoch=True,\n                    on_step=False,\n                    prog_bar=False,\n                )\n\n        # Reset loss_dict\n        self.train_loss_dict = {}\n        self.train_loss_dict_per_series = {}",
+    "is_async": false,
+    "type": "method",
+    "loc": 22,
+    "complexity": 4,
+    "outgoing_degree": 4,
+    "project_outgoing_degree": 0,
+    "loose_project_outgoing_degree": 6,
+    "unresolved_project_candidate_call_sites": 6,
+    "param_count": 1,
+    "start_line": 486,
+    "end_line": 512,
+    "imports": [
+      "import random",
+      "import numpy as np",
+      "from sktime.utils.dependencies import _safe_import",
+      "from .gluonts_torch_modules_loss_shim import DistributionLoss, NegativeLogLikelihood",
+      "from ..data.augmentations.augmentations import (\n    ApplyAugmentations,\n    Jitter,\n    MagnitudeWarp,\n    Permutation,\n    Rotation,\n    Scaling,\n    TimeWarp,\n    WindowSlice,\n    WindowWarp,\n)",
+      "from ..data.augmentations.freq_mask import freq_mask",
+      "from ..data.augmentations.freq_mix import freq_mix",
+      "from ..gluon_utils.gluon_ts_distributions.implicit_quantile_network import (\n    ImplicitQuantileNetworkOutput,\n)",
+      "from ..model.module import LagLlamaModel"
+    ],
+    "class_name": "LagLlamaLightningModule",
+    "full_class_name": "LagLlamaLightningModule",
+    "class_constructor": [
+      "def __init__(\n        self,\n        model_kwargs: dict,\n        context_length: int,\n        prediction_length: int,\n        loss: DistributionLoss = NegativeLogLikelihood(),\n        lr: float = 1e-3,\n        weight_decay: float = 1e-8,\n        aug_prob: float = 0.1,\n        freq_mask_rate: float = 0.1,\n        freq_mixing_rate: float = 0.1,\n        jitter_prob: float = 0.0,\n        jitter_sigma: float = 0.03,\n        scaling_prob: float = 0.0,\n        scaling_sigma: float = 0.1,\n        rotation_prob: float = 0.0,\n        permutation_prob: float = 0.0,\n        permutation_max_segments: int = 5,\n        permutation_seg_mode: str = \"equal\",\n        magnitude_warp_prob: float = 0.0,\n        magnitude_warp_sigma: float = 0.2,\n        magnitude_warp_knot: int = 4,\n        time_warp_prob: float = 0.0,\n        time_warp_sigma: float = 0.2,\n        time_warp_knot: int = 4,\n        window_slice_prob: float = 0.0,\n        window_slice_reduce_ratio: float = 0.9,\n        window_warp_prob: float = 0.0,\n        window_warp_window_ratio: float = 0.1,\n        window_warp_scales: list | None = None,\n        data_id_to_name_map: dict | None = None,\n        use_cosine_annealing_lr: bool = False,\n        cosine_annealing_lr_args: dict | None = None,\n        track_loss_per_series: bool = False,\n        nonnegative_pred_samples: bool = False,\n        use_kv_cache: bool = True,\n        use_single_pass_sampling: bool = False,\n    ):\n        if window_warp_scales is None:\n            window_warp_scales = [0.5, 2.0]\n        if data_id_to_name_map is None:\n            data_id_to_name_map = {}\n        if cosine_annealing_lr_args is None:\n            cosine_annealing_lr_args = {}\n        super().__init__()\n        self.save_hyperparameters()\n        self.context_length = self.hparams.context_length\n        self.prediction_length = self.hparams.prediction_length\n        self.model = LagLlamaModel(**self.hparams.model_kwargs)\n        self.loss = self.hparams.loss\n        self.lr = self.hparams.lr\n        self.weight_decay = self.hparams.weight_decay\n        self.aug_prob = self.hparams.aug_prob\n        self.freq_mask_rate = self.hparams.freq_mask_rate\n        self.freq_mixing_rate = self.hparams.freq_mixing_rate\n        self.jitter_prob = self.hparams.jitter_prob\n        self.jitter_sigma = self.hparams.jitter_sigma\n        self.scaling_prob = self.hparams.scaling_prob\n        self.scaling_sigma = self.hparams.scaling_sigma\n        self.rotation_prob = self.hparams.rotation_prob\n        self.permutation_prob = self.hparams.permutation_prob\n        self.permutation_max_segments = self.hparams.permutation_max_segments\n        self.permutation_seg_mode = self.hparams.permutation_seg_mode\n        self.magnitude_warp_prob = self.hparams.magnitude_warp_prob\n        self.magnitude_warp_sigma = self.hparams.magnitude_warp_sigma\n        self.magnitude_warp_knot = self.hparams.magnitude_warp_knot\n        self.time_warp_prob = self.hparams.time_warp_prob\n        self.time_warp_sigma = self.hparams.time_warp_sigma\n        self.time_warp_knot = self.hparams.time_warp_knot\n        self.window_slice_prob = self.hparams.window_slice_prob\n        self.window_slice_reduce_ratio = self.hparams.window_slice_reduce_ratio\n        self.window_warp_prob = self.hparams.window_warp_prob\n        self.window_warp_window_ratio = self.hparams.window_warp_window_ratio\n        self.window_warp_scales = self.hparams.window_warp_scales\n        self.data_id_to_name_map = self.hparams.data_id_to_name_map\n        self.use_cosine_annealing_lr = self.hparams.use_cosine_annealing_lr\n        self.cosine_annealing_lr_args = self.hparams.cosine_annealing_lr_args\n        self.track_loss_per_series = self.hparams.track_loss_per_series\n        self.nonnegative_pred_samples = self.hparams.nonnegative_pred_samples\n\n        self.time_feat = self.hparams.model_kwargs[\"time_feat\"]\n        # data_id based\n        self.train_loss_dict = {}\n        self.val_loss_dict = {}\n        # item_id based - to be used only in single-dataset mode\n        self.train_loss_dict_per_series = {}\n        self.val_loss_dict_per_series = {}\n        self.use_kv_cache = use_kv_cache\n        self.use_single_pass_sampling = use_single_pass_sampling\n        self.transforms = []\n        aug_probs = dict(\n            Jitter=dict(prob=self.jitter_prob, sigma=self.jitter_sigma),\n            Scaling=dict(prob=self.scaling_prob, sigma=self.scaling_sigma),\n            Rotation=dict(prob=self.rotation_prob),\n            Permutation=dict(\n                prob=self.permutation_prob,\n                max_segments=self.permutation_max_segments,\n                seg_mode=self.permutation_seg_mode,\n            ),\n            MagnitudeWarp=dict(\n                prob=self.magnitude_warp_prob,\n                sigma=self.magnitude_warp_sigma,\n                knot=self.magnitude_warp_knot,\n            ),\n            TimeWarp=dict(\n                prob=self.time_warp_prob,\n                sigma=self.time_warp_sigma,\n                knot=self.time_warp_knot,\n            ),\n            WindowSlice=dict(\n                prob=self.window_slice_prob, reduce_ratio=self.window_slice_reduce_ratio\n            ),\n            WindowWarp=dict(\n                prob=self.window_warp_prob,\n                window_ratio=self.window_warp_window_ratio,\n                warp_slices=self.window_warp_scales,\n            ),\n        )\n        for aug, params in aug_probs.items():\n            if params[\"prob\"] > 0:\n                if aug == \"Jitter\":\n                    self.transforms.append(Jitter(params[\"prob\"], params[\"sigma\"]))\n                elif aug == \"Scaling\":\n                    self.transforms.append(Scaling(params[\"prob\"], params[\"sigma\"]))\n                elif aug == \"Rotation\":\n                    self.transforms.append(Rotation(params[\"prob\"]))\n                elif aug == \"Permutation\":\n                    self.transforms.append(\n                        Permutation(\n                            params[\"prob\"], params[\"max_segments\"], params[\"seg_mode\"]\n                        )\n                    )\n                elif aug == \"MagnitudeWarp\":\n                    self.transforms.append(\n                        MagnitudeWarp(params[\"prob\"], params[\"sigma\"], params[\"knot\"])\n                    )\n                elif aug == \"TimeWarp\":\n                    self.transforms.append(\n                        TimeWarp(params[\"prob\"], params[\"sigma\"], params[\"knot\"])\n                    )\n                elif aug == \"WindowSlice\":\n                    self.transforms.append(\n                        WindowSlice(params[\"prob\"], params[\"reduce_ratio\"])\n                    )\n                elif aug == \"WindowWarp\":\n                    self.transforms.append(\n                        WindowWarp(\n                            params[\"prob\"],\n                            params[\"window_ratio\"],\n                            params[\"warp_slices\"],\n                        )\n                    )\n\n        self.augmentations = ApplyAugmentations(self.transforms)"
+    ],
+    "class_fields": [],
+    "class_variables": [],
+    "class_hierarchy": [
+      "LagLlamaLightningModule"
+    ]
+  },
+  {
+    "project_root": "/data/home/cjy/Adver_bug/projects/sktime",
+    "name": "forward",
+    "src_file": "sktime/libs/mira/modeling_mira.py",
+    "test_file": "tests/sktime/libs/mira/Testmodeling_mira/test_forward.py",
+    "code": "def forward(self, h_N: torch.Tensor, t_N: torch.Tensor, t_Nplus1: torch.Tensor):\n        if self.ode_func is None:\n            raise RuntimeError(\n                \"torchdiffeq is not installed, cannot use TerminalODEBlock.\"\n            )\n\n        if h_N.dim() != 2:\n            raise ValueError(f\"Expected h_N [B, D], got {h_N.shape}\")\n        if t_N.dim() > 1 or t_Nplus1.dim() > 1:\n            warnings.warn(\"ODE time inputs have >1 dim, ensure compatibility.\")\n\n        # ODE solver expects time points as a 1D tensor.\n        delta_t = t_Nplus1 - t_N\n\n        # Handle cases where delta_t might be zero or negative per batch item\n        # We consider delat_t smaller than 1 as regular time interval as pos_ids: 0,1,2...\n        if torch.any(delta_t <= 1):\n            warnings.warn(\n                \"ODE integration interval delta_t <= 0 detected for some batch items. Returning initial state h_N for those items.\"\n            )\n            # Identify indices where delta_t > 0\n            valid_indices = delta_t > 0\n            if not torch.any(valid_indices):\n                return h_N  # All invalid, return original\n\n            # Prepare inputs only for valid indices\n            h_N_valid = h_N[valid_indices]\n            delta_t_valid = delta_t[valid_indices]\n            max_delta_t = torch.max(delta_t_valid)\n            t_eval = torch.tensor([0.0, max_delta_t.item()], device=h_N.device)\n\n            # Solve ODE only for valid batch items\n            solution_valid = odeint(\n                self.ode_func,\n                h_N_valid,\n                t_eval,\n                method=self.ode_method,\n                atol=self.atol,\n                rtol=self.rtol,\n                adjoint_params=tuple(\n                    self.parameters()\n                ),  # Pass ODEFunc params for adjoint\n            )\n            h_extrapolated_valid = solution_valid[\n                -1\n            ]  # State at max_delta_t [N_valid, D]\n\n            if torch.any(delta_t <= 1):\n                warnings.warn(\n                    \"delta_t negative detected, returning input state for those items.\"\n                )\n                # For now, just solve for the whole batch using first item's delta_t for t_eval shape\n                # This requires user to ensure valid delta_t or handle results carefully.\n                t_eval = torch.tensor([0.0, delta_t[0].item()], device=h_N.device)\n\n        else:\n            # All delta_t are positive, use the first one to define t_eval interval points\n            t_eval = torch.tensor([0.0, delta_t[0].item()], device=h_N.device)\n\n        # --- Solve ODE (relative time integral) ---\n        solution = odeint(\n            self.ode_func,\n            h_N,  # Initial condition y0 [B, D]\n            t_eval,  # Evaluate at relative time 0 and delta_t [2]\n            method=self.ode_method,\n            atol=self.atol,\n            rtol=self.rtol,\n            adjoint_params=tuple(\n                p for p in self.ode_func.parameters() if p.requires_grad\n            ),  # Adjoint needs params\n        )\n\n        # Extract the solution at the end of the interval (relative time delta_t)\n        h_extrapolated = solution[-1]  # Shape [B, D]\n\n        # If some intervals were invalid, restore original h_N for those\n        if torch.any(delta_t <= 0):\n            h_extrapolated[delta_t <= 0] = h_N[delta_t <= 0]\n\n        return h_extrapolated",
+    "is_async": false,
+    "type": "method",
+    "loc": 57,
+    "complexity": 11,
+    "outgoing_degree": 15,
+    "project_outgoing_degree": 0,
+    "loose_project_outgoing_degree": 5,
+    "unresolved_project_candidate_call_sites": 5,
+    "param_count": 4,
+    "start_line": 1306,
+    "end_line": 1385,
+    "imports": [
+      "import math",
+      "from typing import Optional, Tuple, List, Union",
+      "import warnings",
+      "from sktime.utils.dependencies import _safe_import",
+      "from .configuration_mira import MIRAConfig",
+      "from .ts_generation_mixin import MIRAGenerationMixin",
+      "from .utils_time_normalization import normalize_time_for_ctrope",
+      "from typing import Dict, Any, Optional, List, Union",
+      "from flash_attn import flash_attn_func, flash_attn_varlen_func",
+      "from flash_attn.bert_padding import index_first_axis, pad_input, unpad_input",
+      "from torchdiffeq import odeint_adjoint as odeint"
+    ],
+    "class_name": "TerminalODEBlock",
+    "full_class_name": "TerminalODEBlock",
+    "class_constructor": [
+      "def __init__(self, config: MIRAConfig):\n        super().__init__()\n        self.config = config\n        if not is_torchdiffeq_available:\n            self.ode_func = None\n            logger.error(\"TerminalODEBlock created, but torchdiffeq is not available.\")\n        else:\n            self.ode_func = ODEFunc(config)\n        self.ode_method = config.ode_solver_method\n        self.atol = config.ode_solver_atol\n        self.rtol = config.ode_solver_rtol"
+    ],
+    "class_fields": [],
+    "class_variables": [],
+    "class_hierarchy": [
+      "TerminalODEBlock"
+    ]
+  },
+  {
+    "project_root": "/data/home/cjy/Adver_bug/projects/sktime",
+    "name": "forward",
+    "src_file": "sktime/libs/sundial/modeling_sundial.py",
+    "test_file": "tests/sktime/libs/sundial/Testmodeling_sundial/test_forward.py",
+    "code": "def forward(\n        self,\n        input_ids: torch.FloatTensor = None,\n        attention_mask: torch.Tensor | None = None,\n        position_ids: torch.LongTensor | None = None,\n        past_key_values: list[torch.FloatTensor] | None = None,\n        inputs_embeds: torch.FloatTensor | None = None,\n        use_cache: bool | None = None,\n        output_attentions: bool | None = None,\n        output_hidden_states: bool | None = None,\n        return_dict: bool | None = None,\n    ) -> tuple | MoeModelOutputWithPast:\n        # input_ids is the input of time series, its shape is [batch_size, seq_len]\n        output_attentions = (\n            output_attentions\n            if output_attentions is not None\n            else self.config.output_attentions\n        )\n        output_hidden_states = (\n            output_hidden_states\n            if output_hidden_states is not None\n            else self.config.output_hidden_states\n        )\n        use_cache = use_cache if use_cache is not None else self.config.use_cache\n\n        return_dict = (\n            return_dict if return_dict is not None else self.config.use_return_dict\n        )\n\n        # retrieve input_ids and inputs_embeds\n        if input_ids is not None and inputs_embeds is not None:\n            raise ValueError(\n                \"You cannot specify both decoder_input_ids and decoder_inputs_embeds at the same time\"\n            )\n        elif input_ids is not None:\n            batch_size, seq_length = input_ids.shape\n        elif inputs_embeds is not None:\n            batch_size, seq_length, _ = inputs_embeds.shape\n        else:\n            raise ValueError(\n                \"You have to specify either decoder_input_ids or decoder_inputs_embeds\"\n            )\n\n        if inputs_embeds is None:\n            inputs_embeds = self.embed_layer(input_ids)\n            seq_length = inputs_embeds.shape[1]\n\n        if self.gradient_checkpointing and self.training:\n            if use_cache:\n                use_cache = False\n\n        past_key_values_length = 0\n\n        if use_cache:\n            use_legacy_cache = not isinstance(past_key_values, Cache)\n            if use_legacy_cache:\n                past_key_values = DynamicCache.from_legacy_cache(past_key_values)\n            past_key_values_length = past_key_values.get_usable_length(seq_length)\n\n        if position_ids is None:\n            device = input_ids.device if input_ids is not None else inputs_embeds.device\n            position_ids = torch.arange(\n                past_key_values_length,\n                seq_length + past_key_values_length,\n                dtype=torch.long,\n                device=device,\n            )\n            # position_ids = position_ids.unsqueeze(0).view(-1, seq_length)\n            position_ids = position_ids.view(-1, seq_length)\n        else:\n            position_ids = position_ids.view(-1, seq_length).long()\n\n        # 4d mask is passed through the layers\n        attention_mask = _prepare_4d_causal_attention_mask(\n            attention_mask,\n            (batch_size, seq_length),\n            inputs_embeds,\n            past_key_values_length,\n            sliding_window=None,\n        )\n\n        hidden_states = inputs_embeds\n\n        # decoder layers\n        all_hidden_states = () if output_hidden_states else None\n        all_self_attns = () if output_attentions else None\n        next_decoder_cache = None\n\n        for decoder_layer in self.layers:\n            if output_hidden_states:\n                all_hidden_states += (hidden_states,)\n\n            if self.gradient_checkpointing and self.training:\n                layer_outputs = self._gradient_checkpointing_func(\n                    decoder_layer.__call__,\n                    hidden_states,\n                    attention_mask,\n                    position_ids,\n                    past_key_values,\n                    output_attentions,\n                    use_cache,\n                )\n            else:\n                layer_outputs = decoder_layer(\n                    hidden_states,\n                    attention_mask=attention_mask,\n                    position_ids=position_ids,\n                    past_key_value=past_key_values,\n                    output_attentions=output_attentions,\n                    use_cache=use_cache,\n                )\n\n            hidden_states = layer_outputs[0]\n\n            if output_attentions:\n                all_self_attns += (layer_outputs[1],)\n\n            if use_cache:\n                next_decoder_cache = layer_outputs[2]\n\n        hidden_states = self.norm(hidden_states)\n        # add hidden states from the last decoder layer\n        if output_hidden_states:\n            all_hidden_states += (hidden_states,)\n\n        next_cache = None\n        if use_cache:\n            next_cache = (\n                next_decoder_cache.to_legacy_cache()\n                if use_legacy_cache\n                else next_decoder_cache\n            )\n\n        if not return_dict:\n            return tuple(\n                v\n                for v in [hidden_states, next_cache, all_hidden_states, all_self_attns]\n                if v is not None\n            )\n        return MoeModelOutputWithPast(\n            last_hidden_state=hidden_states,\n            past_key_values=next_cache,\n            hidden_states=all_hidden_states,\n            attentions=all_self_attns,\n        )",
+    "is_async": false,
+    "type": "method",
+    "loc": 121,
+    "complexity": 31,
+    "outgoing_degree": 15,
+    "project_outgoing_degree": 0,
+    "loose_project_outgoing_degree": 0,
+    "unresolved_project_candidate_call_sites": 0,
+    "param_count": 11,
+    "start_line": 299,
+    "end_line": 443,
+    "imports": [
+      "from sktime.utils.dependencies import _safe_import",
+      "from .configuration_sundial import SundialConfig",
+      "from .flow_loss import FlowLoss",
+      "from .ts_generation_mixin import TSGenerationMixin"
+    ],
+    "class_name": "SundialModel",
+    "full_class_name": "SundialModel",
+    "class_constructor": [
+      "def __init__(self, config: SundialConfig):\n        super().__init__(config)\n        self.embed_layer = SundialPatchEmbedding(config)\n        self.layers = nn.ModuleList(\n            [\n                SundialDecoderLayer(config, layer_idx)\n                for layer_idx in range(config.num_hidden_layers)\n            ]\n        )\n        self.norm = torch.nn.LayerNorm(config.hidden_size)\n        self.gradient_checkpointing = False"
+    ],
+    "class_fields": [],
+    "class_variables": [],
+    "class_hierarchy": [
+      "SundialModel"
+    ]
+  },
+  {
+    "project_root": "/data/home/cjy/Adver_bug/projects/sktime",
+    "name": "make_F_matrix",
+    "src_file": "sktime/libs/tbats/abstract/MatrixBuilder.py",
+    "test_file": "tests/sktime/libs/tbats/abstract/TestMatrixBuilder/test_make_F_matrix.py",
+    "code": "def make_F_matrix(self):\n        ar_coefs = self.params.ar_coefs\n        ma_coefs = self.params.ma_coefs\n        phi = ArrayHelper.to_array(self.params.phi)\n        seasonal_periods = self.params.components.seasonal_periods\n\n        tao = self.seasonal_components_amount()\n        p = len(ar_coefs)\n        q = len(ma_coefs)\n\n        has_beta = self.params.components.use_trend\n        has_phi = self.params.components.use_trend  # Even if use_damped_trend=False phi is used and fixed to 1.0\n        has_seasonal = (tao > 0)\n\n        F = []\n\n        row = [np.ones((1, 1))]\n        if has_phi:\n            row.append(phi)\n        if has_seasonal:\n            row.append(np.zeros((1, tao)))\n        if p > 0:\n            row.append(self.params.alpha * ar_coefs)\n        if q > 0:\n            row.append(self.params.alpha * ma_coefs)\n        F.append(row)\n\n        if has_beta:\n            row = [np.zeros((1, 1))]\n            if has_phi:\n                row.append(phi)\n            if has_seasonal:\n                row.append(np.zeros((1, tao)))\n            if p > 0:\n                row.append(self.params.beta * ar_coefs)\n            if q > 0:\n                row.append(self.params.beta * ma_coefs)\n            F.append(row)\n\n        if has_seasonal:\n            row = [np.zeros((tao, 1))]\n            if has_phi:\n                row.append(np.zeros((tao, 1)))\n            row.append(self.make_A_matrix())  # A matrix\n            gamma_vectors = self.make_gamma_vector()\n            if p > 0:\n                row.append(np.outer(gamma_vectors, ar_coefs))  # B matrix\n            if q > 0:\n                row.append(np.outer(gamma_vectors, ma_coefs))  # C matrix\n            F.append(row)\n\n        if p > 0:\n            row = [np.zeros((p, 1))]\n            if has_phi:\n                row.append(np.zeros((p, 1)))\n            if has_seasonal:\n                row.append(np.zeros((p, tao)))\n            ar_matrix = np.block([[ar_coefs], [np.eye(p - 1 if p > 0 else 0, p)]])\n            row.append(ar_matrix)\n            if q > 0:\n                ar_matrix_ma_part = np.block([[ma_coefs], [np.zeros((p - 1 if p > 0 else 0, q))]])\n                row.append(ar_matrix_ma_part)\n            F.append(row)\n\n        if q > 0:\n            row = [np.zeros((q, 1))]\n            if has_phi:\n                row.append(np.zeros((q, 1)))\n            if has_seasonal:\n                row.append(np.zeros((q, tao)))\n            if p > 0:\n                ma_matrix_ar_part = np.zeros((q, p))\n                row.append(ma_matrix_ar_part)\n            ma_matrix = np.eye(q, q, -1)\n            row.append(ma_matrix)\n            F.append(row)\n\n        return np.block(F)",
+    "is_async": false,
+    "type": "method",
+    "loc": 69,
+    "complexity": 24,
+    "outgoing_degree": 12,
+    "project_outgoing_degree": 3,
+    "loose_project_outgoing_degree": 4,
+    "unresolved_project_candidate_call_sites": 1,
+    "param_count": 1,
+    "start_line": 56,
+    "end_line": 133,
+    "imports": [
+      "import numpy as np",
+      "from . import MatrixBuilderInterface",
+      "from . import ArrayHelper"
+    ],
+    "class_name": "MatrixBuilder",
+    "full_class_name": "MatrixBuilder",
+    "class_constructor": [
+      "def __init__(self, model_params):\n        self.params = model_params"
+    ],
+    "class_fields": [],
+    "class_variables": [],
+    "class_hierarchy": [
+      "MatrixBuilder"
+    ]
+  },
+  {
+    "project_root": "/data/home/cjy/Adver_bug/projects/sktime",
+    "name": "forward",
+    "src_file": "sktime/libs/timer/modeling_timer.py",
+    "test_file": "tests/sktime/libs/timer/Testmodeling_timer/test_forward.py",
+    "code": "def forward(\n        self,\n        input_ids: torch.FloatTensor = None,\n        attention_mask: torch.Tensor | None = None,\n        position_ids: torch.LongTensor | None = None,\n        past_key_values: list[torch.FloatTensor] | None = None,\n        inputs_embeds: torch.FloatTensor | None = None,\n        use_cache: bool | None = None,\n        output_attentions: bool | None = None,\n        output_hidden_states: bool | None = None,\n        return_dict: bool | None = None,\n    ) -> tuple | MoeModelOutputWithPast:\n        \"\"\"Run the Timer decoder model.\"\"\"\n        # input_ids is the input of time series, its shape is [batch_size, seq_len]\n        output_attentions = (\n            output_attentions\n            if output_attentions is not None\n            else self.config.output_attentions\n        )\n        output_hidden_states = (\n            output_hidden_states\n            if output_hidden_states is not None\n            else self.config.output_hidden_states\n        )\n        use_cache = use_cache if use_cache is not None else self.config.use_cache\n\n        return_dict = (\n            return_dict if return_dict is not None else self.config.use_return_dict\n        )\n\n        # retrieve input_ids and inputs_embeds\n        if input_ids is not None and inputs_embeds is not None:\n            raise ValueError(\n                \"You cannot specify both decoder_input_ids and \"\n                \"decoder_inputs_embeds at the same time\"\n            )\n        elif input_ids is not None:\n            batch_size, seq_length = input_ids.shape\n        elif inputs_embeds is not None:\n            batch_size, seq_length, _ = inputs_embeds.shape\n        else:\n            raise ValueError(\n                \"You have to specify either decoder_input_ids or decoder_inputs_embeds\"\n            )\n\n        if inputs_embeds is None:\n            inputs_embeds = self.embed_layer(input_ids)\n            seq_length = inputs_embeds.shape[1]\n\n        if self.gradient_checkpointing and self.training:\n            if use_cache:\n                use_cache = False\n\n        past_key_values_length = 0\n\n        if use_cache:\n            use_legacy_cache = not isinstance(past_key_values, Cache)\n            if use_legacy_cache:\n                past_key_values = DynamicCache.from_legacy_cache(past_key_values)\n            past_key_values_length = past_key_values.get_usable_length(seq_length)\n\n        if position_ids is None:\n            device = input_ids.device if input_ids is not None else inputs_embeds.device\n            position_ids = torch.arange(\n                past_key_values_length,\n                seq_length + past_key_values_length,\n                dtype=torch.long,\n                device=device,\n            )\n            # position_ids = position_ids.unsqueeze(0).view(-1, seq_length)\n            position_ids = position_ids.view(-1, seq_length)\n        else:\n            position_ids = position_ids.view(-1, seq_length).long()\n\n        # 4d mask is passed through the layers\n        attention_mask = _prepare_4d_causal_attention_mask(\n            attention_mask,\n            (batch_size, seq_length),\n            inputs_embeds,\n            past_key_values_length,\n            sliding_window=None,\n        )\n\n        hidden_states = inputs_embeds\n\n        # decoder layers\n        all_hidden_states = () if output_hidden_states else None\n        all_self_attns = () if output_attentions else None\n        next_decoder_cache = None\n\n        for decoder_layer in self.layers:\n            if output_hidden_states:\n                all_hidden_states += (hidden_states,)\n\n            if self.gradient_checkpointing and self.training:\n                layer_outputs = self._gradient_checkpointing_func(\n                    decoder_layer.__call__,\n                    hidden_states,\n                    attention_mask,\n                    position_ids,\n                    past_key_values,\n                    output_attentions,\n                    use_cache,\n                )\n            else:\n                layer_outputs = decoder_layer(\n                    hidden_states,\n                    attention_mask=attention_mask,\n                    position_ids=position_ids,\n                    past_key_value=past_key_values,\n                    output_attentions=output_attentions,\n                    use_cache=use_cache,\n                )\n\n            hidden_states = layer_outputs[0]\n\n            if output_attentions:\n                all_self_attns += (layer_outputs[1],)\n\n            if use_cache:\n                next_decoder_cache = layer_outputs[2]\n\n        hidden_states = self.norm(hidden_states)\n        # add hidden states from the last decoder layer\n        if output_hidden_states:\n            all_hidden_states += (hidden_states,)\n\n        next_cache = None\n        if use_cache:\n            next_cache = (\n                next_decoder_cache.to_legacy_cache()\n                if use_legacy_cache\n                else next_decoder_cache\n            )\n\n        if not return_dict:\n            return tuple(\n                v\n                for v in [hidden_states, next_cache, all_hidden_states, all_self_attns]\n                if v is not None\n            )\n        return MoeModelOutputWithPast(\n            last_hidden_state=hidden_states,\n            past_key_values=next_cache,\n            hidden_states=all_hidden_states,\n            attentions=all_self_attns,\n        )",
+    "is_async": false,
+    "type": "method",
+    "loc": 122,
+    "complexity": 31,
+    "outgoing_degree": 15,
+    "project_outgoing_degree": 0,
+    "loose_project_outgoing_degree": 0,
+    "unresolved_project_candidate_call_sites": 0,
+    "param_count": 11,
+    "start_line": 317,
+    "end_line": 463,
+    "imports": [
+      "from sktime.utils.dependencies import _safe_import",
+      "from .configuration_timer import TimerConfig",
+      "from .ts_generation_mixin import TSGenerationMixin"
+    ],
+    "class_name": "TimerModel",
+    "full_class_name": "TimerModel",
+    "class_constructor": [
+      "def __init__(self, config: TimerConfig):\n        super().__init__(config)\n        self.embed_layer = TimerPatchEmbedding(config)\n        self.layers = nn.ModuleList(\n            [\n                TimerDecoderLayer(config, layer_idx)\n                for layer_idx in range(config.num_hidden_layers)\n            ]\n        )\n        self.norm = torch.nn.LayerNorm(config.hidden_size)\n        self.gradient_checkpointing = False"
+    ],
+    "class_fields": [],
+    "class_variables": [],
+    "class_hierarchy": [
+      "TimerModel"
+    ]
+  },
+  {
+    "project_root": "/data/home/cjy/Adver_bug/projects/sktime",
+    "name": "forward",
+    "src_file": "sktime/libs/timer_s1/modeling_TimerS1.py",
+    "test_file": "tests/sktime/libs/timer_s1/Testmodeling_TimerS1/test_forward.py",
+    "code": "def forward(\n        self,\n        input_ids: torch.FloatTensor = None,\n        attention_mask: torch.Tensor | None = None,\n        position_ids: torch.LongTensor | None = None,\n        past_key_values: Cache | tuple[tuple[torch.Tensor, torch.Tensor]] | None = None,\n        inputs_embeds: torch.FloatTensor | None = None,\n        use_cache: bool | None = None,\n        output_attentions: bool | None = None,\n        output_hidden_states: bool | None = None,\n        return_dict: bool | None = None,\n    ) -> tuple | MoeModelOutputWithPast:\n        \"\"\"Run the TimerS1 decoder backbone.\"\"\"\n        output_attentions = (\n            output_attentions\n            if output_attentions is not None\n            else self.config.output_attentions\n        )\n        output_hidden_states = (\n            output_hidden_states\n            if output_hidden_states is not None\n            else self.config.output_hidden_states\n        )\n        use_cache = use_cache if use_cache is not None else self.config.use_cache\n        return_dict = (\n            return_dict if return_dict is not None else self.config.use_return_dict\n        )\n\n        if input_ids is not None and inputs_embeds is not None:\n            raise ValueError(\n                \"You cannot specify both input_ids and inputs_embeds at the same time\"\n            )\n        elif input_ids is not None:\n            batch_size, seq_length = input_ids.shape\n        elif inputs_embeds is not None:\n            batch_size, seq_length, _ = inputs_embeds.shape\n        else:\n            raise ValueError(\"You must specify either input_ids or inputs_embeds\")\n\n        if inputs_embeds is None:\n            inputs_embeds = self.embed_layer(input_ids)\n            seq_length = inputs_embeds.shape[1]\n\n        if self.gradient_checkpointing and self.training and use_cache:\n            use_cache = False\n\n        past_key_values_length = 0\n        use_legacy_cache = None\n        if use_cache:\n            use_legacy_cache = not isinstance(past_key_values, Cache)\n            if use_legacy_cache:\n                past_key_values = DynamicCache.from_legacy_cache(past_key_values)\n            past_key_values_length = _get_usable_past_kv_length(\n                past_key_values, seq_length\n            )\n\n        if position_ids is None:\n            device = input_ids.device if input_ids is not None else inputs_embeds.device\n            position_ids = torch.arange(\n                past_key_values_length,\n                seq_length + past_key_values_length,\n                dtype=torch.long,\n                device=device,\n            ).view(-1, seq_length)\n        else:\n            position_ids = position_ids.view(-1, seq_length).long()\n\n        attention_mask = _prepare_4d_causal_attention_mask(\n            attention_mask,\n            (batch_size, seq_length),\n            inputs_embeds,\n            past_key_values_length,\n            sliding_window=None,\n        )\n\n        hidden_states = inputs_embeds\n\n        all_hidden_states = () if output_hidden_states else None\n        all_self_attns = () if output_attentions else None\n        all_moe_losses = []\n\n        for decoder_layer in self.layers:\n            if output_hidden_states:\n                all_hidden_states += (hidden_states,)\n\n            layer_outputs = decoder_layer(\n                hidden_states,\n                attention_mask=attention_mask,\n                position_ids=position_ids,\n                past_key_value=past_key_values,\n                output_attentions=output_attentions,\n                use_cache=use_cache,\n            )\n\n            hidden_states = layer_outputs[0]\n\n            if output_attentions:\n                all_self_attns += (layer_outputs[1],)\n\n        hidden_states = self.norm(hidden_states)\n        if output_hidden_states:\n            all_hidden_states += (hidden_states,)\n\n        if not return_dict:\n            return tuple(\n                v\n                for v in [\n                    hidden_states,\n                    past_key_values,\n                    all_hidden_states,\n                    all_self_attns,\n                    all_moe_losses,\n                ]\n                if v is not None\n            )\n\n        return TempMoeModelOutputWithPast(\n            last_hidden_state=hidden_states,\n            past_key_values=past_key_values,\n            hidden_states=all_hidden_states,\n            attentions=all_self_attns,\n            use_legacy_cache=use_legacy_cache,\n            past_key_values_length=past_key_values_length,\n            router_logits=all_moe_losses,\n        )",
+    "is_async": false,
+    "type": "method",
+    "loc": 109,
+    "complexity": 26,
+    "outgoing_degree": 14,
+    "project_outgoing_degree": 1,
+    "loose_project_outgoing_degree": 1,
+    "unresolved_project_candidate_call_sites": 0,
+    "param_count": 11,
+    "start_line": 514,
+    "end_line": 638,
+    "imports": [
+      "import math",
+      "from dataclasses import dataclass",
+      "from skbase.utils.dependencies import _safe_import",
+      "from .configuration_TimerS1 import TimerS1Config",
+      "from .ts_generation_mixin import TSGenerationMixin"
+    ],
+    "class_name": "TimerS1Model",
+    "full_class_name": "TimerS1Model",
+    "class_constructor": [
+      "def __init__(self, config: TimerS1Config):\n        super().__init__(config)\n        self.embed_layer = TimerS1PatchEmbedding(config)\n        self.layers = nn.ModuleList(\n            [\n                TimerS1DecoderLayer(config, layer_idx)\n                for layer_idx in range(config.num_hidden_layers)\n            ]\n        )\n        self.norm = RMSNorm(config.hidden_size)\n        self.gradient_checkpointing = False"
+    ],
+    "class_fields": [],
+    "class_variables": [],
+    "class_hierarchy": [
+      "TimerS1Model"
+    ]
+  },
+  {
+    "project_root": "/data/home/cjy/Adver_bug/projects/sktime",
+    "name": "forecast",
+    "src_file": "sktime/libs/timesfm/timesfm.py",
+    "test_file": "tests/sktime/libs/timesfm/Testtimesfm/test_forecast.py",
+    "code": "def forecast(\n        self,\n        inputs,\n        freq=None,\n        window_size=None,\n        forecast_context_len=None,\n        return_forecast_on_context=False,\n    ):\n        \"\"\"Forecast.\"\"\"\n        if not self._train_state or not self._model:\n            raise ValueError(\n                \"Checkpoint not loaded. Call `load_from_checkpoint` before `forecast`.\"\n            )\n        if forecast_context_len is None:\n            forecast_context_len = self.context_len\n        inputs = [np.array(ts)[-forecast_context_len:] for ts in inputs]\n        inp_min = np.min([np.min(ts) for ts in inputs])\n\n        if window_size is not None:\n            new_inputs = []\n            for ts in inputs:\n                new_inputs.extend(moving_average(ts, window_size))\n            inputs = new_inputs\n\n        if freq is None:\n            logging.info(\"No frequency provided via `freq`. Default to high (0).\")\n            freq = [0] * len(inputs)\n\n        input_ts, input_padding, inp_freq, pmap_pad = self._preprocess(inputs, freq)\n        with JaxContext.new_context(hparams=self._eval_context):\n            mean_outputs = []\n            full_outputs = []\n            assert input_ts.shape[0] % self.global_batch_size == 0\n            for i in range(input_ts.shape[0] // self.global_batch_size):\n                input_ts_in = jnp.array(\n                    input_ts[\n                        i * self.global_batch_size : (i + 1) * self.global_batch_size\n                    ]\n                )\n                input_padding_in = jnp.array(\n                    input_padding[\n                        i * self.global_batch_size : (i + 1) * self.global_batch_size\n                    ],\n                )\n                inp_freq_in = jnp.array(\n                    inp_freq[\n                        i * self.global_batch_size : (i + 1) * self.global_batch_size, :\n                    ],\n                    dtype=jnp.int32,\n                )\n                pmapped_inputs = NestedMap(\n                    {\n                        \"input_ts\": es.jax_einshape(\n                            \"(db)...->db...\",\n                            input_ts_in,\n                            d=self.num_devices,\n                        ),\n                        \"input_padding\": es.jax_einshape(\n                            \"(db)...->db...\",\n                            input_padding_in,\n                            d=self.num_devices,\n                        ),\n                        \"date_features\": None,\n                        \"freq\": es.jax_einshape(\n                            \"(db)...->db...\",\n                            inp_freq_in,\n                            d=self.num_devices,\n                        ),\n                    }\n                )\n                mean_output, full_output = self._pmapped_decode(pmapped_inputs)\n                if not return_forecast_on_context:\n                    mean_output = mean_output[:, :, self._horizon_start :, ...]\n                    full_output = full_output[:, :, self._horizon_start :, ...]\n                mean_output = es.jax_einshape(\n                    \"db...->(db)...\", mean_output, d=self.num_devices\n                )\n                full_output = es.jax_einshape(\n                    \"db...->(db)...\", full_output, d=self.num_devices\n                )\n                mean_output = np.array(mean_output)\n                full_output = np.array(full_output)\n                mean_outputs.append(mean_output)\n                full_outputs.append(full_output)\n\n        mean_outputs = np.concatenate(mean_outputs, axis=0)\n        full_outputs = np.concatenate(full_outputs, axis=0)\n\n        if pmap_pad > 0:\n            mean_outputs = mean_outputs[:-pmap_pad, ...]\n            full_outputs = full_outputs[:-pmap_pad, ...]\n\n        if window_size is not None:\n            mean_outputs = mean_outputs[0::2, ...] + mean_outputs[1::2, ...]\n            full_outputs = full_outputs[0::2, ...] + full_outputs[1::2, ...]\n        if inp_min >= 0:\n            mean_outputs = np.maximum(mean_outputs, 0.0)\n            full_outputs = np.maximum(full_outputs, 0.0)\n        return mean_outputs, full_outputs",
+    "is_async": false,
+    "type": "method",
+    "loc": 92,
+    "complexity": 14,
+    "outgoing_degree": 18,
+    "project_outgoing_degree": 2,
+    "loose_project_outgoing_degree": 4,
+    "unresolved_project_candidate_call_sites": 2,
+    "param_count": 7,
+    "start_line": 381,
+    "end_line": 479,
+    "imports": [
+      "import collections",
+      "import logging",
+      "import multiprocessing",
+      "import time",
+      "from os import path",
+      "from sktime.utils.dependencies import _safe_import",
+      "import numpy as np",
+      "from sktime.libs.timesfm import patched_decoder, xreg_lib"
+    ],
+    "class_name": "TimesFm",
+    "full_class_name": "TimesFm",
+    "class_constructor": [
+      "def __init__(\n        self,\n        context_len,\n        horizon_len,\n        input_patch_len,\n        output_patch_len,\n        num_layers,\n        model_dims,\n        per_core_batch_size=32,\n        backend=\"cpu\",\n        quantiles=None,\n        verbose=True,\n    ):\n        self.per_core_batch_size = per_core_batch_size\n        self.backend = backend\n        if self.backend == \"cpu\":\n            jax.config.update(\"jax_platforms\", self.backend)\n        self.num_devices = jax.local_device_count(self.backend)\n        self.global_batch_size = self.per_core_batch_size * self.num_devices\n\n        self.context_len = context_len\n        self.horizon_len = horizon_len\n        self.input_patch_len = input_patch_len\n        self.output_patch_len = output_patch_len\n        self._horizon_start = self.context_len - self.input_patch_len\n\n        self.mesh_shape = [1, self.num_devices, 1]\n        self.mesh_name = [\"replica\", \"data\", \"mdl\"]\n        if quantiles is None:\n            quantiles = patched_decoder.DEFAULT_QUANTILES\n\n        self.model_p = Config(\n            patched_decoder.PatchedTimeSeriesDecoder,\n            name=\"patched_decoder\",\n            horizon_len=self.output_patch_len,\n            patch_len=input_patch_len,\n            model_dims=model_dims,\n            hidden_dims=model_dims,\n            residual_block_tpl=Config(patched_decoder.ResidualBlock),\n            quantiles=quantiles,\n            use_freq=True,\n            stacked_transformer_params_tpl=Config(\n                transformers.StackedTransformer,\n                num_heads=16,\n                num_layers=num_layers,\n                transformer_layer_params_tpl=Config(\n                    transformers.Transformer,\n                    ln_tpl=Config(\n                        normalizations.RmsNorm,\n                    ),\n                ),\n            ),\n        )\n\n        self._key1, self._key2 = jax.random.split(jax.random.PRNGKey(42))\n        self._model = None\n        self._train_state = None\n        self._pmapped_decode = None\n        self._verbose = verbose\n        self._eval_context = JaxContext.HParams(do_eval=True)\n        try:\n            multiprocessing.set_start_method(\"spawn\")\n        except RuntimeError:\n            print(\"Multiprocessing context has already been set.\")"
+    ],
+    "class_fields": [],
+    "class_variables": [],
+    "class_hierarchy": [
+      "TimesFm"
+    ]
+  },
+  {
+    "project_root": "/data/home/cjy/Adver_bug/projects/sktime",
+    "name": "forward",
+    "src_file": "sktime/libs/uni2ts/moirai2_module.py",
+    "test_file": "tests/sktime/libs/uni2ts/Testmoirai2_module/test_forward.py",
+    "code": "def forward(\n        self,\n        target,\n        observed_mask,\n        sample_id,\n        time_id,\n        variate_id,\n        prediction_mask,\n        training_mode=True,\n    ):\n        loc, scale = self.scaler(\n            target,\n            observed_mask * ~prediction_mask.unsqueeze(-1),\n            sample_id,\n            variate_id,\n        )\n        scaled_target = (target - loc) / scale\n        input_tokens = torch.cat(\n            [scaled_target, observed_mask.to(torch.float32)], dim=-1\n        )\n        reprs = self.in_proj(input_tokens)\n\n        reprs = self.encoder(\n            reprs,\n            packed_causal_attention_mask(sample_id, time_id),\n            time_id=time_id,\n            var_id=variate_id,\n        )\n        preds = self.out_proj(reprs)\n        if training_mode:\n            return preds, scaled_target\n        else:\n            return preds * scale + loc",
+    "is_async": false,
+    "type": "method",
+    "loc": 32,
+    "complexity": 2,
+    "outgoing_degree": 8,
+    "project_outgoing_degree": 1,
+    "loose_project_outgoing_degree": 1,
+    "unresolved_project_candidate_call_sites": 0,
+    "param_count": 9,
+    "start_line": 122,
+    "end_line": 154,
+    "imports": [
+      "from functools import partial",
+      "from skbase.utils.dependencies import _check_soft_dependencies",
+      "import torch",
+      "import torch.nn.functional as F",
+      "from torch import nn",
+      "from .module.norm import RMSNorm",
+      "from .module.position import (\n        BinaryAttentionBias,\n        QueryKeyProjection,\n        RotaryProjection,\n    )",
+      "from .module.transformer import TransformerEncoder",
+      "from .module.ts_embed import ResidualBlock",
+      "from huggingface_hub import PyTorchModelHubMixin",
+      "from .module.packed_scaler import PackedNOPScaler, PackedStdScaler",
+      "from .common.torch_util import packed_causal_attention_mask"
+    ],
+    "class_name": "Moirai2Module",
+    "full_class_name": "Moirai2Module",
+    "class_constructor": [
+      "def __init__(\n        self,\n        d_model: int,\n        d_ff: int,\n        num_layers: int,\n        patch_size: int,\n        max_seq_len: int,\n        attn_dropout_p: float,\n        dropout_p: float,\n        scaling: bool = True,\n        num_predict_token: int = 1,\n        quantile_levels: tuple = (0.1, 0.2, 0.3, 0.4, 0.5, 0.6, 0.7, 0.8, 0.9),\n    ):\n        super().__init__()\n        self.d_model = d_model\n        self.num_layers = num_layers\n        self.patch_size = patch_size\n        self.num_predict_token = num_predict_token\n        self.max_seq_len = max_seq_len\n        self.scaling = scaling\n        self.quantile_levels = quantile_levels\n        self.num_quantiles = len(quantile_levels)\n\n        self.scaler = PackedStdScaler() if scaling else PackedNOPScaler()\n        self.in_proj = ResidualBlock(\n            input_dims=patch_size * 2,\n            hidden_dims=d_model,\n            output_dims=d_model,\n        )\n        self.encoder = TransformerEncoder(\n            d_model,\n            num_layers,\n            num_heads=None,\n            pre_norm=True,\n            attn_dropout_p=attn_dropout_p,\n            dropout_p=dropout_p,\n            norm_layer=RMSNorm,\n            activation=F.silu,\n            use_glu=True,\n            use_qk_norm=True,\n            var_attn_bias_layer=partial(BinaryAttentionBias),\n            time_qk_proj_layer=partial(\n                QueryKeyProjection,\n                proj_layer=RotaryProjection,\n                kwargs=dict(max_len=max_seq_len),\n                partial_factor=(0.0, 0.5),\n            ),\n            shared_var_attn_bias=False,\n            shared_time_qk_proj=True,\n            d_ff=d_ff,\n        )\n        self.out_proj = ResidualBlock(\n            input_dims=d_model,\n            hidden_dims=d_model,\n            output_dims=num_predict_token * self.num_quantiles * patch_size,\n        )"
+    ],
+    "class_fields": [],
+    "class_variables": [],
+    "class_hierarchy": [
+      "Moirai2Module"
+    ]
+  },
+  {
+    "project_root": "/data/home/cjy/Adver_bug/projects/sktime",
+    "name": "forward",
+    "src_file": "sktime/networks/cntc/_cntc_torch.py",
+    "test_file": "tests/sktime/networks/cntc/Test_cntc_torch/test_forward.py",
+    "code": "def forward(self, X):\n        \"\"\"Forward pass through the network.\n\n        Parameters\n        ----------\n        X : torch.Tensor of shape (batch_size, series_length, n_dims)\n            Input tensor containing the time series data.\n\n        Returns\n        -------\n        torch.Tensor of shape (batch_size, num_classes), or of shape\n        (batch_size,) when ``num_classes=1``, that is for regression.\n        \"\"\"\n        if isinstance(X, np.ndarray):\n            torch_from_numpy = self._torch_op(\"torch.from_numpy\")\n            X = torch_from_numpy(X).float()\n\n        torch_cat = self._torch_op(\"torch.cat\")\n\n        # CCNN arm, channels first for the convolutions\n        x_ccnn = X.transpose(1, 2)\n        for conv, drop in zip(self.context_convs, self.context_drops):\n            x_ccnn = drop(conv(x_ccnn))\n        for conv, norm, drop in zip(self.convs, self.conv_norms, self.conv_drops):\n            x_ccnn = conv(x_ccnn)\n            if self.activation_hidden is not None:\n                x_ccnn = self.activation_hidden(x_ccnn)\n            if x_ccnn.shape[0] > 1 or not self.training:\n                x_ccnn = norm(x_ccnn)\n            x_ccnn = drop(x_ccnn)\n        x_ccnn = x_ccnn.transpose(1, 2)\n\n        # CLSTM arm, sharing the contextual features across stacked layers\n        context = self._build_context(X)\n        x_clstm = X\n        for cell, drop in zip(self.lstm_cells, self.lstm_drops):\n            x_clstm = drop(cell(x_clstm, context))\n\n        # concatenation stage, merging both arms per time step\n        merged = torch_cat([x_ccnn, x_clstm], dim=-1)\n\n        # attention stage, pooling first\n        if self.pool_type is not None:\n            pooled = merged.transpose(1, 2)\n            if self.pool_type == \"max\":\n                pooled = self.max_pool(pooled)\n            elif self.pool_type == \"avg\":\n                pooled = self.avg_pool(pooled)\n            else:\n                pooled = torch_cat(\n                    [self.max_pool(pooled), self.avg_pool(pooled)], dim=1\n                )\n            merged = pooled.transpose(1, 2)\n        merged = self.pool_drop(merged)\n\n        attended = self.attention_drop(self.attention(merged))\n\n        # multilayer perceptron stage\n        out = attended.reshape(attended.shape[0], -1)\n        for dense, drop in zip(self.denses, self.dense_drops):\n            out = dense(out)\n            if self.activation_hidden is not None:\n                out = self.activation_hidden(out)\n            out = drop(out)\n\n        out = self.out(out)\n        if self.activation is not None:\n            out = self.activation(out)\n\n        if self.num_classes == 1:  # regression, match the target's 1D shape\n            out = out.squeeze(1)\n        return out",
+    "is_async": false,
+    "type": "method",
+    "loc": 46,
+    "complexity": 15,
+    "outgoing_degree": 26,
+    "project_outgoing_degree": 2,
+    "loose_project_outgoing_degree": 2,
+    "unresolved_project_candidate_call_sites": 0,
+    "param_count": 2,
+    "start_line": 717,
+    "end_line": 788,
+    "imports": [
+      "from collections.abc import Callable",
+      "import numpy as np",
+      "from sktime.utils.dependencies import _safe_import",
+      "from sktime.libs._torch_self_attention import SeqSelfAttentionTorch"
+    ],
+    "class_name": "CNTCNetworkTorch",
+    "full_class_name": "CNTCNetworkTorch",
+    "class_constructor": [
+      "def __init__(\n        self,\n        input_size: tuple[int, ...],\n        num_classes: int,\n        activation: Callable | None = None,\n        activation_hidden: Callable | None = None,\n        context_filter_sizes: tuple[int, ...] = (16,),\n        context_kernel_sizes: tuple[int, ...] = (3,),\n        context_steps: int = 3,\n        context_dropout: float | tuple[float, ...] = 0.8,\n        conv_filter_sizes: tuple[int, ...] = (8,),\n        conv_kernel_sizes: tuple[int, ...] = (3,),\n        conv_dropout: float | tuple[float, ...] = 0.8,\n        lstm_units: tuple[int, ...] = (8,),\n        context_window: int = 3,\n        lstm_dropout: float | tuple[float, ...] = 0.8,\n        pool_size: int = 2,\n        pool_type: str | None = \"max\",\n        pool_dropout: float = 0.6,\n        attention_width: int | None = 10,\n        attention_units: int = 32,\n        attention_type: str = \"additive\",\n        attention_activation: str | Callable | None = None,\n        attention_dropout: float = 0.5,\n        dense_layers: tuple[int, ...] = (64, 64),\n        dense_dropout: float | tuple[float, ...] = (0.5, 0.8),\n        init_weights: str | None = \"xavier_uniform\",\n        random_state: int | None = None,\n    ):\n        super().__init__()\n\n        self._import_cache = {}\n        self.input_size = input_size\n        self.num_classes = num_classes\n        self.activation = activation\n        self.activation_hidden = activation_hidden\n        self.context_filter_sizes = context_filter_sizes\n        self.context_kernel_sizes = context_kernel_sizes\n        self.context_steps = context_steps\n        self.context_dropout = context_dropout\n        self.conv_filter_sizes = conv_filter_sizes\n        self.conv_kernel_sizes = conv_kernel_sizes\n        self.conv_dropout = conv_dropout\n        self.lstm_units = lstm_units\n        self.context_window = context_window\n        self.lstm_dropout = lstm_dropout\n        self.pool_size = pool_size\n        self.pool_type = pool_type\n        self.pool_dropout = pool_dropout\n        self.attention_width = attention_width\n        self.attention_units = attention_units\n        self.attention_type = attention_type\n        self.attention_activation = attention_activation\n        self.attention_dropout = attention_dropout\n        self.dense_layers = dense_layers\n        self.dense_dropout = dense_dropout\n        self.init_weights = init_weights\n        self.random_state = random_state\n\n        n_dims, series_length = self._validate_input_size(input_size)\n        self.n_dims = n_dims\n        self.series_length = series_length\n\n        if self.random_state is not None:\n            torch_manual_seed = _safe_import(\"torch.manual_seed\")\n            torch_manual_seed(self.random_state)\n\n        if self.context_window < 1:\n            raise ValueError(\n                \"`context_window` must be a positive integer. \"\n                f\"Found {self.context_window}.\"\n            )\n\n        if init_weights is not None and init_weights not in self._INIT_METHODS:\n            raise ValueError(\n                \"`init_weights` must be None or one of \"\n                f\"{', '.join(self._INIT_METHODS)}. Found {init_weights}.\"\n            )\n\n        Dropout = _safe_import(\"torch.nn.Dropout\")\n        ModuleList = _safe_import(\"torch.nn.ModuleList\")\n\n        # CCNN arm: contextual convolutional layers\n        self._validate_conv_spec(\n            context_filter_sizes,\n            context_kernel_sizes,\n            \"context_filter_sizes\",\n            \"context_kernel_sizes\",\n            allow_empty=False,\n        )\n        context_drops = _as_tuple(\n            context_dropout, len(context_filter_sizes), \"context_dropout\"\n        )\n        self.context_convs = ModuleList()\n        self.context_drops = ModuleList()\n        in_channels = n_dims\n        for filters, kernel, rate in zip(\n            context_filter_sizes, context_kernel_sizes, context_drops\n        ):\n            self.context_convs.append(\n                _ContextualConv1d(\n                    in_channels=in_channels,\n                    out_channels=filters,\n                    kernel_size=kernel,\n                    context_steps=context_steps,\n                    activation_hidden=activation_hidden,\n                )\n            )\n            self.context_drops.append(Dropout(p=rate))\n            in_channels = filters\n\n        # CCNN arm: standard convolutional layers\n        self._validate_conv_spec(\n            conv_filter_sizes,\n            conv_kernel_sizes,\n            \"conv_filter_sizes\",\n            \"conv_kernel_sizes\",\n            allow_empty=True,\n        )\n        conv_drops = _as_tuple(conv_dropout, len(conv_filter_sizes), \"conv_dropout\")\n        Conv1d = _safe_import(\"torch.nn.Conv1d\")\n        BatchNorm1d = _safe_import(\"torch.nn.BatchNorm1d\")\n        self.convs = ModuleList()\n        self.conv_norms = ModuleList()\n        self.conv_drops = ModuleList()\n        for filters, kernel, rate in zip(\n            conv_filter_sizes, conv_kernel_sizes, conv_drops\n        ):\n            self.convs.append(\n                Conv1d(in_channels, filters, kernel_size=kernel, padding=\"same\")\n            )\n            self.conv_norms.append(BatchNorm1d(filters))\n            self.conv_drops.append(Dropout(p=rate))\n            in_channels = filters\n        ccnn_features = in_channels\n\n        # CLSTM arm: contextual LSTM layers\n        if not isinstance(lstm_units, (list, tuple)) or len(lstm_units) < 1:\n            raise ValueError(\n                f\"`lstm_units` must be a non-empty tuple of ints. Found {lstm_units}.\"\n            )\n        lstm_drops = _as_tuple(lstm_dropout, len(lstm_units), \"lstm_dropout\")\n        self.context_size = context_window * n_dims\n        AvgPool1d = _safe_import(\"torch.nn.AvgPool1d\")\n        self.context_mean = AvgPool1d(context_window, stride=1)\n        self.lstm_cells = ModuleList()\n        self.lstm_drops = ModuleList()\n        lstm_in = n_dims\n        for units, rate in zip(lstm_units, lstm_drops):\n            self.lstm_cells.append(\n                _CLSTMCell(\n                    input_size=lstm_in,\n                    hidden_size=units,\n                    context_size=self.context_size,\n                )\n            )\n            self.lstm_drops.append(Dropout(p=rate))\n            lstm_in = units\n        clstm_features = lstm_in\n\n        # concatenation stage merges both arms along the feature axis\n        merged_features = ccnn_features + clstm_features\n\n        # attention stage, preceded by pooling\n        if pool_type not in (\"max\", \"avg\", \"both\", None):\n            raise ValueError(\n                \"`pool_type` must be one of 'max', 'avg', 'both' or None. \"\n                f\"Found {pool_type}.\"\n            )\n        self.max_pool = None\n        self.avg_pool = None\n        if pool_type is None:\n            pooled_length = series_length\n            attention_features = merged_features\n        else:\n            if pool_size < 1:\n                raise ValueError(\n                    f\"`pool_size` must be a positive integer. Found {pool_size}.\"\n                )\n            # a pooling window longer than the series would empty the time axis\n            effective_pool = min(pool_size, series_length)\n            pooled_length = series_length // effective_pool\n            attention_features = merged_features * (2 if pool_type == \"both\" else 1)\n            if pool_type in (\"max\", \"both\"):\n                MaxPool1d = _safe_import(\"torch.nn.MaxPool1d\")\n                self.max_pool = MaxPool1d(effective_pool, stride=effective_pool)\n            if pool_type in (\"avg\", \"both\"):\n                AvgPool1d = _safe_import(\"torch.nn.AvgPool1d\")\n                self.avg_pool = AvgPool1d(effective_pool, stride=effective_pool)\n        self.pool_drop = Dropout(p=pool_dropout)\n\n        from sktime.libs._torch_self_attention import SeqSelfAttentionTorch\n\n        self.attention = SeqSelfAttentionTorch(\n            input_dim=attention_features,\n            units=attention_units,\n            attention_width=attention_width,\n            attention_type=attention_type,\n            attention_activation=attention_activation,\n        )\n        self.attention_drop = Dropout(p=attention_dropout)\n\n        # multilayer perceptron stage\n        if not isinstance(dense_layers, (list, tuple)):\n            raise TypeError(\n                f\"`dense_layers` must be a tuple of ints. Found {type(dense_layers)}.\"\n            )\n        dense_drops = _as_tuple(dense_dropout, len(dense_layers), \"dense_dropout\")\n        Linear = _safe_import(\"torch.nn.Linear\")\n        self.denses = ModuleList()\n        self.dense_drops = ModuleList()\n        in_features = pooled_length * attention_features\n        for units, rate in zip(dense_layers, dense_drops):\n            self.denses.append(Linear(in_features, units))\n            self.dense_drops.append(Dropout(p=rate))\n            in_features = units\n\n        self.out = Linear(in_features, num_classes)\n\n        if self.init_weights:\n            self.apply(self._init_weights)"
+    ],
+    "class_fields": [],
+    "class_variables": [],
+    "class_hierarchy": [
+      "CNTCNetworkTorch"
+    ]
+  },
+  {
+    "project_root": "/data/home/cjy/Adver_bug/projects/sktime",
+    "name": "set_params",
+    "src_file": "sktime/param_est/compose/_pipeline.py",
+    "test_file": "tests/sktime/param_est/compose/Test_pipeline/test_set_params.py",
+    "code": "def set_params(self, **kwargs):\n        \"\"\"Set the parameters of estimator in ``transformers``.\n\n        Valid parameter keys can be listed with ``get_params()``.\n\n        Returns\n        -------\n        self : returns an instance of self.\n        \"\"\"\n        if \"param_est\" in kwargs.keys():\n            if not isinstance(kwargs[\"param_est\"], BaseParamFitter):\n                raise TypeError('\"param_est\" arg must be an sktime parameter fitter')\n        trafo_keys = self._get_params(\"_transformers\", deep=True).keys()\n        parest_keys = self.param_est.get_params(deep=True).keys()\n        trafo_args = self._subset_dict_keys(dict_to_subset=kwargs, keys=trafo_keys)\n        parest_args = self._subset_dict_keys(dict_to_subset=kwargs, keys=parest_keys)\n        if len(parest_args) > 0:\n            self.param_est.set_params(**parest_args)\n        if len(trafo_args) > 0:\n            self._set_params(\"_transformers\", **trafo_args)\n        return self",
+    "is_async": false,
+    "type": "method",
+    "loc": 13,
+    "complexity": 5,
+    "outgoing_degree": 11,
+    "project_outgoing_degree": 0,
+    "loose_project_outgoing_degree": 8,
+    "unresolved_project_candidate_call_sites": 8,
+    "param_count": 2,
+    "start_line": 264,
+    "end_line": 284,
+    "imports": [
+      "from sktime.base import _HeterogenousMetaEstimator",
+      "from sktime.param_est.base import BaseParamFitter",
+      "from sktime.transformations.base import BaseTransformer",
+      "from sktime.transformations.compose import TransformerPipeline",
+      "from skbase.utils.dependencies import _check_estimator_deps",
+      "from sktime.param_est.fixed import FixedParams",
+      "from sktime.param_est.seasonality import SeasonalityACF",
+      "from sktime.transformations.exponent import ExponentTransformer"
+    ],
+    "class_name": "ParamFitterPipeline",
+    "full_class_name": "ParamFitterPipeline",
+    "class_constructor": [
+      "def __init__(self, param_est, transformers):\n        self.param_est = param_est\n        self.param_est_ = param_est.clone()\n        self.transformers = transformers\n        self.transformers_ = TransformerPipeline(transformers)\n\n        super().__init__()\n\n        # can handle multivariate iff: both estimator and all transformers can\n        multivariate = param_est.get_tag(\"capability:multivariate\", False)\n        multivariate = multivariate and self.transformers_.get_tag(\n            \"capability:multivariate\", False\n        )\n        # can handle missing values iff: both estimator and all transformers can,\n        #   *or* transformer chain removes missing data\n        missing = param_est.get_tag(\"capability:missing_values\", False)\n        missing = missing and self.transformers_.get_tag(\n            \"capability:missing_values\", False\n        )\n        missing = missing or self.transformers_.get_tag(\n            \"capability:missing_values:removes\", False\n        )\n\n        # set the pipeline tags to the above\n        tags_to_set = {\n            \"capability:multivariate\": multivariate,\n            \"capability:missing_values\": missing,\n        }\n        self.set_tags(**tags_to_set)"
+    ],
+    "class_fields": [],
+    "class_variables": [],
+    "class_hierarchy": [
+      "ParamFitterPipeline"
+    ]
+  },
+  {
+    "project_root": "/data/home/cjy/Adver_bug/projects/sktime",
+    "name": "check_tag_is_valid",
+    "src_file": "sktime/registry/_tags.py",
+    "test_file": "tests/sktime/registry/Test_tags/test_check_tag_is_valid.py",
+    "code": "def check_tag_is_valid(tag_name, tag_value):\n    \"\"\"Check validity of a tag value.\n\n    Parameters\n    ----------\n    tag_name : string, name of the tag\n    tag_value : object, value of the tag\n\n    Raises\n    ------\n    KeyError - if tag_name is not a valid tag in ESTIMATOR_TAG_LIST\n    ValueError - if the tag_valid is not a valid for the tag with name tag_name\n    \"\"\"\n    if tag_name not in ESTIMATOR_TAG_LIST:\n        raise KeyError(tag_name + \" is not a valid tag\")\n\n    tag_type = ESTIMATOR_TAG_TABLE[2][ESTIMATOR_TAG_TABLE[0] == \"tag_name\"]\n\n    if tag_type == \"bool\" and not isinstance(tag_value, bool):\n        raise ValueError(tag_name + \" must be True/False, found \" + tag_value)\n\n    if tag_type == \"int\" and not isinstance(tag_value, int):\n        raise ValueError(tag_name + \" must be integer, found \" + tag_value)\n\n    if tag_type == \"str\" and not isinstance(tag_value, str):\n        raise ValueError(tag_name + \" must be string, found \" + tag_value)\n\n    if tag_type == \"list\" and not isinstance(tag_value, list):\n        raise ValueError(tag_name + \" must be list, found \" + tag_value)\n\n    if tag_type[0] == \"str\" and tag_value not in tag_type[1]:\n        raise ValueError(\n            tag_name + \" must be one of \" + tag_type[1] + \" found \" + tag_value\n        )\n\n    if tag_type[0] == \"list\" and not set(tag_value).issubset(tag_type[1]):\n        raise ValueError(\n            tag_name + \" must be subest of \" + tag_type[1] + \" found \" + tag_value\n        )\n\n    if tag_type[0] == \"list\" and tag_type[1] == \"str\":\n        msg = f\"{tag_name} must be str or list of str, found {tag_value}\"\n        if not isinstance(tag_value, (str, list)):\n            raise ValueError(msg)\n        if isinstance(tag_value, list):\n            if not all(isinstance(x, str) for x in tag_value):\n                raise ValueError(msg)",
+    "is_async": false,
+    "type": "function",
+    "loc": 27,
+    "complexity": 20,
+    "outgoing_degree": 6,
+    "project_outgoing_degree": 0,
+    "loose_project_outgoing_degree": 0,
+    "unresolved_project_candidate_call_sites": 0,
+    "param_count": 2,
+    "start_line": 4166,
+    "end_line": 4212,
+    "imports": [
+      "import inspect",
+      "import sys",
+      "import pandas as pd",
+      "from sktime.base import BaseObject",
+      "from sktime.registry._base_classes import get_obj_scitype_list"
+    ]
+  },
+  {
+    "project_root": "/data/home/cjy/Adver_bug/projects/sktime",
+    "name": "get_test_params",
+    "src_file": "sktime/transformations/rocket/_minirocket_multivariate_cython_est.py",
+    "test_file": "tests/sktime/transformations/rocket/Test_minirocket_multivariate_cython_est/test_get_test_params.py",
+    "code": "@classmethod\n    def get_test_params(cls, parameter_set=\"default\"):\n        \"\"\"Return testing parameter sets for the estimator.\n\n        Parameters\n        ----------\n        parameter_set : str, default=\"default\"\n            Name of the set of test parameters to return, for use in tests.\n\n        Returns\n        -------\n        params : dict or list of dict\n            Parameters to create testing instances of the class.\n        \"\"\"\n        params = [\n            {\n                \"num_kernels\": 84,\n                \"random_state\": 42,\n                \"max_dilations_per_kernel\": 32,\n            },\n            {\n                \"num_kernels\": 42,\n                \"random_state\": 84,\n                \"max_dilations_per_kernel\": 16,\n            },\n        ]\n        return params",
+    "is_async": false,
+    "type": "method",
+    "loc": 14,
+    "complexity": 1,
+    "outgoing_degree": 0,
+    "project_outgoing_degree": 0,
+    "loose_project_outgoing_degree": 0,
+    "unresolved_project_candidate_call_sites": 0,
+    "param_count": 2,
+    "start_line": 298,
+    "end_line": 324,
+    "imports": [
+      "import numpy as np",
+      "import pandas as pd",
+      "from sktime.transformations.base import BaseTransformer",
+      "from sktime_cython.transformations.rocket import (\n            _minirocket_multivariate_cython as _cy,\n        )",
+      "from sktime_cython.transformations.rocket._minirocket import (\n            _fit_dilations,\n            _quantiles,\n        )",
+      "import multiprocessing",
+      "from concurrent.futures import ThreadPoolExecutor"
+    ],
+    "class_name": "MiniRocketMultivariateCython",
+    "full_class_name": "MiniRocketMultivariateCython",
+    "class_constructor": [
+      "def __init__(\n        self,\n        num_kernels=10_000,\n        max_dilations_per_kernel=32,\n        n_jobs=1,\n        random_state=None,\n    ):\n        self.num_kernels = num_kernels\n        self.max_dilations_per_kernel = max_dilations_per_kernel\n        self.num_kernels_ = None\n        self.n_jobs = n_jobs\n        self.random_state = random_state\n\n        if random_state is not None and not isinstance(random_state, int):\n            raise ValueError(\n                f\"random_state in MiniRocketMultivariateCython must be int or None, \"\n                f\"but found {type(random_state)}\"\n            )\n        if isinstance(random_state, int):\n            self.random_state_ = np.int32(random_state)\n        else:\n            self.random_state_ = random_state\n\n        super().__init__()"
+    ],
+    "class_fields": [],
+    "class_variables": [],
+    "class_hierarchy": [
+      "MiniRocketMultivariateCython"
+    ]
+  },
+  {
+    "project_root": "/data/home/cjy/Adver_bug/projects/sktime",
+    "name": "check_X",
+    "src_file": "sktime/utils/validation/panel.py",
+    "test_file": "tests/sktime/utils/validation/Testpanel/test_check_X.py",
+    "code": "def check_X(\n    X,\n    enforce_univariate=False,\n    enforce_min_instances=1,\n    enforce_min_columns=1,\n    coerce_to_numpy=False,\n    coerce_to_pandas=False,\n):\n    \"\"\"Validate input data.\n\n    Parameters\n    ----------\n    X : pd.DataFrame or np.array\n        Input data\n    enforce_univariate : bool, optional (default=False)\n        Enforce that X is univariate.\n    enforce_min_instances : int, optional (default=1)\n        Enforce minimum number of instances.\n    enforce_min_columns : int, optional (default=1)\n        Enforce minimum number of columns (or time-series variables).\n    coerce_to_numpy : bool, optional (default=False)\n        If True, X will be coerced to a 3-dimensional numpy array.\n    coerce_to_pandas : bool, optional (default=False)\n        If True, X will be coerced to a nested pandas DataFrame.\n\n    Returns\n    -------\n    X : pd.DataFrame or np.array\n        Checked and possibly converted input data\n\n    Raises\n    ------\n    ValueError\n        If X is invalid input data\n    \"\"\"\n    # check input type\n    if coerce_to_pandas and coerce_to_numpy:\n        raise ValueError(\n            \"`coerce_to_pandas` and `coerce_to_numpy` cannot both be set to True\"\n        )\n\n    if not isinstance(X, VALID_X_TYPES):\n        raise ValueError(\n            f\"X must be a pd.DataFrame or a np.array, but found: {type(X)}\"\n        )\n\n    # check np.array\n    # check first if we have the right number of dimensions, otherwise we\n    # may not be able to get the shape of the second dimension below\n    if isinstance(X, np.ndarray):\n        if X.ndim == 2:\n            X = X.reshape(X.shape[0], 1, X.shape[1])\n        elif X.ndim == 1 or X.ndim > 3:\n            raise ValueError(\n                f\"If passed as a np.array, X must be a 2 or 3-dimensional \"\n                f\"array, but found shape: {X.shape}\"\n            )\n        if coerce_to_pandas:\n            X = from_3d_numpy_to_nested(X)\n\n    # enforce minimum number of columns\n    n_columns = X.shape[1]\n    if n_columns < enforce_min_columns:\n        raise ValueError(\n            f\"X must contain at least: {enforce_min_columns} columns, \"\n            f\"but found only: {n_columns}.\"\n        )\n\n    # enforce univariate data\n    if enforce_univariate and n_columns > 1:\n        raise ValueError(\n            f\"X must be univariate with X.shape[1] == 1, but found: \"\n            f\"X.shape[1] == {n_columns}.\"\n        )\n\n    # enforce minimum number of instances\n    if enforce_min_instances > 0:\n        _enforce_min_instances(X, min_instances=enforce_min_instances)\n\n    # check pd.DataFrame\n    if isinstance(X, pd.DataFrame):\n        if not _is_nested_dataframe(X):\n            raise ValueError(\n                \"If passed as a pd.DataFrame, X must be a nested \"\n                \"pd.DataFrame, with pd.Series or np.arrays inside cells.\"\n            )\n        # convert pd.DataFrame\n        if coerce_to_numpy:\n            X = from_nested_to_3d_numpy(X)\n\n    return X",
+    "is_async": false,
+    "type": "function",
+    "loc": 48,
+    "complexity": 16,
+    "outgoing_degree": 8,
+    "project_outgoing_degree": 4,
+    "loose_project_outgoing_degree": 4,
+    "unresolved_project_candidate_call_sites": 0,
+    "param_count": 7,
+    "start_line": 24,
+    "end_line": 114,
+    "imports": [
+      "import numpy as np",
+      "import pandas as pd",
+      "from sklearn.utils.validation import check_consistent_length",
+      "from sktime.datatypes._panel._check import _is_nested_dataframe",
+      "from sktime.datatypes._panel._convert import (\n    from_3d_numpy_to_nested,\n    from_nested_to_3d_numpy,\n)"
+    ]
+  }
+]

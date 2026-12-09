@@ -8,6 +8,6 @@
 |js|13|6031|313|
 |java|7|4104|151|
 
-当前为30项目快照，Flink仍在提取，尚未纳入。JS依照既定范围排除menace-classic。各格切点、实际长度范围和补额来源见manifest的loc_cells。导出原始函数记录位于selected/<语言>/。相对长层表示本格内较长，不保证超过100行。
+当前为30项目快照，Flink尚未生成候选，尚未纳入。JS依照既定范围排除menace-classic。各格切点、实际长度范围和补额来源见manifest的loc_cells。导出原始函数记录位于selected/<语言>/。相对长层表示本格内较长，不保证超过100行。
 
 复现命令见 scripts/sample_static_complexity_grid.md。
