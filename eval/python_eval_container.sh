@@ -39,6 +39,7 @@ fi
 
 ADVER_TRACE_DISABLED=1 python -m pytest "${TEST_FILES[@]}" \
     --collect-only \
+    -o addopts= \
     --import-mode=importlib \
     -q --disable-warnings --tb=no \
     > /results/compile.log 2>&1
@@ -52,6 +53,7 @@ coverage run \
     --rcfile=/eval/python_coveragerc \
     --data-file=/results/.coverage \
     -m pytest "${TEST_FILES[@]}" \
+    -o addopts= \
     --import-mode=importlib \
     --timeout="${PYTEST_TIMEOUT:-60}" \
     -q --disable-warnings --tb=no \
