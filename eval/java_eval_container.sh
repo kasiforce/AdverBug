@@ -93,6 +93,19 @@ COMMON=(
     -Dcheckstyle.skip=true
     -Dspotless.check.skip=true
 )
+# Undertow's default category expression uses JUnit 4's OR/NOT syntax.
+# Generated Jupiter tests select JUnit Platform, which cannot parse it.
+# Clear that default filter: the evaluator already selects the target test.
+scan_dir="/testbed/$MODULE_DIR"
+while [[ "$scan_dir" == /testbed* ]]; do
+    if [[ -f "$scan_dir/pom.xml" ]] && grep -q \
+        '<test.categories>.*UnitTest OR NOT .*UnitTest</test.categories>' "$scan_dir/pom.xml"; then
+        COMMON+=("-Dtest.categories=")
+        break
+    fi
+    [[ "$scan_dir" == "/testbed" ]] && break
+    scan_dir="$(dirname "$scan_dir")"
+done
 cd "/testbed/$MODULE_DIR"
 
 "${MVN[@]}" "${COMMON[@]}" clean test-compile > /results/compile.log 2>&1
