@@ -7,27 +7,22 @@ import json
 import os
 import re
 import time
-import random
 from collections import defaultdict
 from pathlib import Path
 from typing import Any, Dict, List, Optional, Set, Tuple
 
-# from tree_sitter import Language, Parser
-# import tree_sitter_java
-try:
-    from multi_parser import java_parser
-except ImportError:
-    from .multi_parser import java_parser
+from lloc import compute_lloc, LLOC_VERSION
 
-from extrac_function import build_repository_index, resolve_project_callee_metrics
+from benchmark_sampling import DEFAULT_MIN_LLOC, RANK_METRICS, rank_and_sample
+
+from extrac_function import (build_repository_index, resolve_project_callee_metrics,
+                              match_target, build_context_for_target, get_parser, walk)
+
+from inclusive_metrics import compute_cc, CC_VERSION, STRUCTURAL_VERSION, tree_children, walk_scope, JAVA_CALLABLES, JAVA_CLASSES, CLASS_CONTAINERS
 
 
-
-try:
-    import lizard
-except ImportError:  # pragma: no cover - fallback is used only without lizard
-    lizard = None
-
+JAVA_CC_VERSION = CC_VERSION + "-annotation-free"
+JAVA_STRUCTURAL_VERSION = STRUCTURAL_VERSION + "-annotation-free"
 
 FANOUT_FIELDS = (
     "resolved_project_callee_count", "loose_project_outgoing_degree",
@@ -36,7 +31,6 @@ FANOUT_FIELDS = (
     "legacy_like_project_outgoing_degree", "fanout_metric_version",
 )
 
-# JAVA_LANGUAGE = Language(tree_sitter_java.language())
 CLASS_NODE_TYPES = {
     "class_declaration",
     "interface_declaration",
@@ -53,7 +47,7 @@ MODIFIER_TYPES = {
 IGNORED_DIRS = {
     'test', 'tests', '__tests__', '__pycache__', '.git', '.svn', '.hg',
     'venv', 'env', '.env', 'virtualenv', 'envs',
-    'vendor',
+    'archetype-resources', 'vendor', 'vendored', '_vendor', 'third_party', 'thirdparty', 'tools', 'generated-sources', 'testfixtures',
     '.vscode', '.idea', '.pytest_cache', '.mypy_cache',
     'build', 'dist', '*.egg-info', 'node_modules',
     'target', 'doc', 'docs', 'example', 'examples', 'coverage', 'script', 'scripts', 'benchmarks',
@@ -113,7 +107,7 @@ def get_point_row(point):
 
 def create_java_parser():
     """Create a Tree-sitter Java parser using the modern API."""
-    return java_parser
+    return get_parser("java")
 
 
 def get_node_text(node, source: bytes) -> str:
@@ -157,84 +151,86 @@ def get_modifiers(node) -> List[str]:
     return list(dict.fromkeys(modifiers))
 
 
-def is_deprecated(node) -> bool:
-    """Return True when a declaration contains a Deprecated annotation."""
-    stack = [node]
-    while stack:
-        current = stack.pop()
-        if current.type in {"annotation", "marker_annotation"}:
-            text = current.text.decode("utf-8", errors="replace")
-            if "Deprecated" in text:
-                return True
-        # Only inspect modifier/declaration metadata, not arbitrary method bodies.
-        if current is node or current.type in {"modifiers", "modifier"}:
-            stack.extend(current.children)
+def annotation_names(declaration):
+    for modifiers in declaration.named_children:
+        if modifiers.type == "modifiers":
+            for annotation in modifiers.named_children:
+                if annotation.type in {"annotation", "marker_annotation"}:
+                    name = annotation.child_by_field_name("name")
+                    if name is not None:
+                        yield name.text.decode().rsplit(".", 1)[-1]
+
+
+def is_deprecated(node):
+    return "Deprecated" in annotation_names(node)
+
+
+def is_simple_field_accessor(method_node, source, field_names, class_name):
+    body = method_node.child_by_field_name("body")
+    if body is None:
+        return False
+    statements = [n for n in body.named_children if n.type not in {"line_comment", "block_comment"}]
+    if len(statements) != 1:
+        return False
+    params = {get_node_text(name, source) for p in method_node.child_by_field_name("parameters").named_children
+              if (name := p.child_by_field_name("name")) is not None}
+
+    def is_field(expr):
+        if expr.type == "identifier":
+            name = get_node_text(expr, source)
+            return name in field_names and name not in params
+        if expr.type == "field_access":
+            owner = expr.child_by_field_name("object")
+            return owner is not None and get_node_text(owner, source) in {"this", class_name}
+        return False
+
+    stmt = statements[0]
+    expr = next((n for n in stmt.named_children if n.type not in {"line_comment", "block_comment"}), None)
+    if expr is None:
+        return False
+    if stmt.type == "return_statement":
+        return is_field(expr)
+    if stmt.type == "expression_statement" and expr.type == "assignment_expression":
+        return (expr.child_by_field_name("operator").type == "="
+                and is_field(expr.child_by_field_name("left"))
+                and get_node_text(expr.child_by_field_name("right"), source) in params)
     return False
 
 
-def is_simple_field_accessor(method_node, source: bytes, field_names: Set[str], class_name: str) -> bool:
-    """Exclude bean accessors consisting solely of a field read or assignment."""
-    name = get_method_name(method_node, source)
-    body = method_node.child_by_field_name('body')
-    parameters = method_node.child_by_field_name('parameters')
-    if body is None or parameters is None:
-        return False
-    statements = [child for child in body.named_children
-                  if child.type not in {'line_comment', 'block_comment'}]
-    params = [child for child in parameters.named_children
-              if child.type not in {'line_comment', 'block_comment'}]
-    if len(statements) != 1:
-        return False
-
-    def is_field(expression):
-        if expression.type == 'identifier':
-            return get_node_text(expression, source) in field_names
-        if expression.type == 'field_access':
-            owner = expression.child_by_field_name('object')
-            field = expression.child_by_field_name('field')
-            return (owner is not None and field is not None
-                    and get_node_text(owner, source) in {'this', class_name}
-                    and (get_node_text(owner, source) == 'this'
-                         or get_node_text(field, source) in field_names))
-        return False
-
-    statement = statements[0]
-    expressions = [child for child in statement.named_children
-                   if child.type not in {'line_comment', 'block_comment'}]
-    if len(expressions) != 1:
-        return False
-    expression = expressions[0]
-    if not params and statement.type == 'return_statement':
-        bean_name = bool(re.fullmatch(r'get[A-Z].*', name))
-        return_type = method_node.child_by_field_name('type')
-        boolean_name = (bool(re.fullmatch(r'is[A-Z].*', name)) and return_type is not None
-                        and get_node_text(return_type, source) in {'boolean', 'Boolean'})
-        return (bean_name or boolean_name) and is_field(expression)
-    if (len(params) != 1 or params[0].type != 'formal_parameter'
-            or not re.fullmatch(r'set[A-Z].*', name)
-            or statement.type != 'expression_statement'
-            or expression.type != 'assignment_expression'):
-        return False
-    return_type = method_node.child_by_field_name('type')
-    left = expression.child_by_field_name('left')
-    right = expression.child_by_field_name('right')
-    operator = expression.child_by_field_name('operator')
-    parameter_name = params[0].child_by_field_name('name')
-    return (return_type is not None and get_node_text(return_type, source) == 'void'
-            and left is not None and is_field(left)
-            and right is not None and right.type == 'identifier'
-            and parameter_name is not None
-            and get_node_text(right, source) == get_node_text(parameter_name, source)
-            and operator is not None and get_node_text(operator, source) == '='
-            and not (left.type == 'identifier'
-                     and get_node_text(left, source) == get_node_text(parameter_name, source)))
+def has_implementation(body):
+    for stmt in body.named_children:
+        if stmt.type in {"line_comment", "block_comment", "empty_statement"}:
+            continue
+        if stmt.type == "throw_statement":
+            creation = next((n for n in stmt.named_children if n.type == "object_creation_expression"), None)
+            if creation is not None:
+                typ = creation.child_by_field_name("type")
+                if typ is not None and typ.text.decode() in {"UnsupportedOperationException", "java.lang.UnsupportedOperationException"}:
+                    continue
+        return True
+    return False
 
 
-def extract_imports(source: bytes) -> List[str]:
-    text = source.decode("utf-8", errors="ignore")
-    return [m.strip() for m in re.findall(
-        r"^\s*import\s+(?:static\s+)?[^;]+;", text, flags=re.MULTILINE
-    )]
+def is_test_helper(root, imports):
+    if not any(re.match(r"import\s+(?:static\s+)?(?:org\.(?:junit|testng)|junit\.framework)\.", item)
+               for item in imports):
+        return False
+    methods = checks = assertions = 0
+    for node in walk(root):
+        if node.type == "method_declaration":
+            methods += 1
+            checks += bool(re.match(r"(?:test|check|assert)(?:[A-Z_]|$)", node.child_by_field_name("name").text.decode()))
+        elif node.type == "assert_statement":
+            assertions += 1
+        elif node.type == "method_invocation":
+            assertions += bool(re.match(r"assert(?:[A-Z_]|$)", node.child_by_field_name("name").text.decode()))
+    return bool(methods and 2 * checks >= methods and assertions >= 3)
+
+
+def extract_imports(source, root=None):
+    if root is None:
+        root = create_java_parser().parse(source).root_node
+    return [get_node_text(node, source) for node in root.named_children if node.type == "import_declaration"]
 
 
 def get_class_superclasses(class_node, source: bytes) -> List[str]:
@@ -264,27 +260,54 @@ def get_method_key(method_node, method_name: str, source: bytes) -> str:
     return f"{method_name}{params_text}"
 
 
-def discover_java_files(project_root: str) -> List[str]:
-    """Recursively collect production Java files, excluding test/build directories."""
+EXCLUDED_MODULE_TOKENS = {"test", "tests", "testing", "testutils", "testkit", "testdata",
+                          "benchmark", "benchmarks", "example", "examples", "demo", "demos", "jmh", "e2e"}
+EXCLUDED_TOOL_DIRS = {"tools", "tooling", "build-tools", "buildtools", "build-logic", "dev", "qa"}
+
+
+def java_source_kind(relative_path, extra_roots=()):
+    """Conventional production/test source sets; custom production roots are opt-in."""
+    parts = Path(relative_path).parts
+    if "archetype-resources" in parts:
+        return None
+    if not parts or any(part.startswith(".") and part != "." for part in parts[:-1]) or not parts[-1].endswith(".java"):
+        return None
+    for i in range(len(parts)-3):
+        if parts[i:i+3] not in [("src", "main", "java"), ("src", "test", "java")]:
+            continue
+        modules = parts[:i]
+        if any(p.lower() in EXCLUDED_TOOL_DIRS or is_ignored_dir_name(p) or
+               set(re.split(r"[-_.]", p.lower())) & EXCLUDED_MODULE_TOKENS for p in modules):
+            return None
+        if any(p.lower() in {"generated-sources", "testfixtures", "testdata"} for p in parts[i+3:-1]):
+            return None
+        if parts[i+1] == "main" and any(is_ignored_dir_name(p) or p.lower() == "testing" for p in parts[i+3:-1]):
+            return None
+        return "production" if parts[i+1] == "main" else "test"
+    for root in extra_roots:
+        r = Path(root).parts
+        if parts[:len(r)] == r and not any(is_ignored_dir_name(p) for p in parts[:-1]):
+            return "production"
+    return None
+
+
+def discover_java_files(project_root: str, include_tests=False, extra_roots=()) -> List[str]:
     root_path = Path(project_root).resolve()
-    java_files: List[str] = []
+    java_files = []
     for current_root, dirs, files in os.walk(root_path):
-        # Mutate dirs in place so os.walk does not descend into ignored folders.
-        dirs[:] = [d for d in dirs if not is_ignored_dir_name(d) and not d.startswith(".")]
+        dirs[:] = sorted(d for d in dirs if not d.startswith(".") and
+                         not (is_ignored_dir_name(d) and not (include_tests and d == "test")))
         for filename in files:
-            if not filename.endswith(".java"):
-                continue
-            if any(pattern.match(filename) for pattern in TEST_FILE_PATTERNS):
-                continue
             full_path = Path(current_root) / filename
-            relative_parts = full_path.relative_to(root_path).parts[:-1]
-            if any(is_ignored_dir_name(part) for part in relative_parts):
+            kind = java_source_kind(full_path.relative_to(root_path), extra_roots)
+            if kind == "production" and any(pattern.match(filename) for pattern in TEST_FILE_PATTERNS):
                 continue
-            java_files.append(str(full_path))
+            if kind == "production" or (include_tests and kind == "test"):
+                java_files.append(str(full_path))
     return sorted(set(java_files))
 
 
-# Count syntactic control nesting, excluding nested callable/type bodies.
+# Count control nesting inside each callable independently.
 CONTROL_NODES = {"if_statement", "for_statement", "enhanced_for_statement", "while_statement", "do_statement", "switch_expression", "switch_statement", "try_statement", "try_with_resources_statement", "catch_clause", "synchronized_statement", "ternary_expression"}
 PREDICATE_NODES = {"if_statement", "for_statement", "while_statement", "do_statement", "ternary_expression"}
 SCOPE_NODES = CLASS_NODE_TYPES | {"method_declaration", "constructor_declaration", "lambda_expression", "class_body"}
@@ -335,7 +358,10 @@ def structural_metrics(body, source):
     stack = [(body, 0)]
     while stack:
         node, depth = stack.pop()
-        if node.type in SCOPE_NODES:
+        if node.type in JAVA_CALLABLES | JAVA_CLASSES | CLASS_CONTAINERS:
+            stack.extend((child, 0) for child in tree_children(node, "java"))
+            continue
+        if node.type in {"annotation", "marker_annotation"}:
             continue
         current = depth + int(node.type in CONTROL_NODES)
         mnd = max(mnd, current)
@@ -351,42 +377,6 @@ def structural_metrics(body, source):
             stack.append((child, next_depth))
     return mnd, max_bpc
 
-RANK_METRICS = {"cc": "complexity", "fanout": "loose_project_outgoing_degree", "mnd": "mnd", "max_bpc": "max_bpc"}
-
-def rank_and_sample(records, quota=10, seed=42):
-    n = len(records)
-    for label, key in RANK_METRICS.items():
-        ordered = sorted(records, key=lambda m: m[key])
-        i = 0
-        while i < n:
-            j = i + 1
-            while j < n and ordered[j][key] == ordered[i][key]:
-                j += 1
-            rank = (i + 1 + j) / 2
-            value = (rank - 1) / (n - 1) if n > 1 else 0.5
-            for m in ordered[i:j]:
-                m[label + "_percentile"] = value
-            i = j
-    for m in records:
-        m["complexity_score"] = sum(m[k + "_percentile"] for k in RANK_METRICS) / 4
-    rng = random.Random(seed)
-    ordered = sorted(records, key=lambda m: (m["src_file"], m["start_line"], m["name"]))
-    rng.shuffle(ordered)  # seeded tie-breaking, only affects equal scores
-    ordered.sort(key=lambda m: m["complexity_score"])
-    q, r = divmod(n, 3)
-    sizes = [q + int(i < r) for i in range(3)]
-    tiers = {}
-    selected = []
-    start = 0
-    for label, size in zip(("low", "medium", "high"), sizes):
-        members = ordered[start:start+size]
-        start += size
-        tiers[label] = members
-        for m in members:
-            m["complexity_tier"] = label
-        selected.extend(rng.sample(members, min(quota, size)))
-    return selected, tiers
-
 class JavaProjectTestScopeExtractor:
     """Parse Java production files and keep every method meeting all thresholds."""
 
@@ -395,130 +385,59 @@ class JavaProjectTestScopeExtractor:
         project_root: str,
         file_list: List[str],
         output_file: Optional[str] = None,
-        min_loc_threshold: int = 10,
         samples_per_tier: int = 10,
         seed: int = 42,
+        include_context: bool = True,
+        extra_roots=(),
+        min_lloc=DEFAULT_MIN_LLOC,
     ):
         self.project_root = str(Path(project_root).resolve())
-        self.files = file_list
+        self.files = [str(Path(p).resolve()) for p in file_list
+                      if java_source_kind(Path(p).resolve().relative_to(Path(self.project_root)), extra_roots) == "production"
+                      and not any(pattern.match(Path(p).name) for pattern in TEST_FILE_PATTERNS)]
         self.output_file = output_file
-        self.min_loc_threshold = min_loc_threshold
+        self.min_lloc = min_lloc
         self.samples_per_tier = samples_per_tier
         self.seed = seed
-        if min_loc_threshold < 1 or samples_per_tier < 0:
-            raise ValueError("Invalid LOC or sampling quota")
+        self.include_context = include_context
+        self.extra_roots = tuple(extra_roots)
+        self.context_errors = []
+        if min_lloc < 0 or samples_per_tier < 1:
+            raise ValueError("Invalid LLOC or sampling quota")
         self.parser = create_java_parser()
         self.repository_index = None
         self.metric_stats = defaultdict(int)
         self.call_metric_errors = []
         self.parse_errors = []
+        self.metric_errors = []
         # Keyed by simple class name to keep compatibility with the original inheritance code.
         self.classes: Dict[str, Dict[str, Any]] = {}
         self.stats: Dict[str, Dict[str, int]] = defaultdict(lambda: defaultdict(int))
 
-        if lizard is None:
-            raise RuntimeError("Lizard is required: pip install lizard")
-
-    def _compute_complexity_and_loc(self, method_code: str) -> Tuple[int, int, int]:
-        """Return cyclomatic complexity, non-blank LOC, and parameter count."""
-        if lizard is not None:
-            try:
-                report = lizard.analyze_file.analyze_source_code("Temp.java", method_code)
-                if report.function_list:
-                    fn = report.function_list[0]
-                    complexity = int(getattr(fn, "cyclomatic_complexity", 1))
-                    loc = int(getattr(fn, "nloc", 0))
-                    params = getattr(fn, "full_parameters", []) or []
-                    self.metric_stats["lizard_method"] += 1
-                    return complexity, loc, len(params)
-            except Exception as exc:
-                print(f"警告：Lizard 分析方法失败，将使用近似值：{exc}")
-
-        self.metric_stats["approximate"] += 1
-        nonblank_lines = [line for line in method_code.splitlines() if line.strip()]
-        loc = len(nonblank_lines)
-        # Lightweight fallback; unlike Lizard this is only an approximation.
-        branches = len(re.findall(
-            r"\b(if|for|while|case|catch)\b|&&|\|\||\?(?!\.)", method_code
-        ))
-        complexity = 1 + branches
-        signature = method_code.splitlines()[0] if method_code.splitlines() else ""
-        params_match = re.search(r"\((.*?)\)", signature)
-        param_text = params_match.group(1).strip() if params_match else ""
-        param_count = len([p for p in param_text.split(",") if p.strip()]) if param_text else 0
-        return complexity, loc, param_count
-
-    def _file_lizard_index(self, file_path: str, source: bytes) -> Dict[Tuple[str, int], List[Any]]:
-        """Index Lizard results by simple method name and inclusive end line."""
-        result = defaultdict(list)
-        if lizard is None:
-            return result
-        try:
-            report = lizard.analyze_file.analyze_source_code(
-                file_path, source.decode("utf-8", errors="replace")
-            )
-            for fn in report.function_list:
-                name = str(fn.name).replace("::", ".").rsplit(".", 1)[-1]
-                result[(name, int(fn.end_line))].append(fn)
-            self.metric_stats["lizard_files"] += 1
-        except Exception as exc:
-            print(f"警告：文件级 Lizard 分析失败，将回退到方法级：{file_path}: {exc}")
-        return result
-
-    def _method_metrics(self, node, source, name, file_metrics):
-        start = get_point_row(node.start_point) + 1
-        end = get_point_row(node.end_point) + 1
-        candidates = [fn for fn in file_metrics.get((name, end), [])
-                      if start <= int(fn.start_line) <= end]
-        if len(candidates) == 1:
-            fn = candidates[0]
-            self.metric_stats["lizard_file_match"] += 1
-            return (int(fn.cyclomatic_complexity), int(fn.nloc),
-                    len(fn.full_parameters or []), "lizard_file")
-        before = self.metric_stats["approximate"]
-        cc, loc, params = self._compute_complexity_and_loc(get_node_text(node, source))
-        origin = "approximate" if self.metric_stats["approximate"] > before else "lizard_method"
-        return cc, loc, params, origin
+    def _method_metrics(self, node):
+        cc = compute_cc(node, "java")
+        params = node.child_by_field_name("parameters")
+        count = sum(c.type in {"formal_parameter", "spread_parameter"} for c in params.named_children) if params is not None else 0
+        self.metric_stats["tree_sitter_inclusive"] += 1
+        return cc, count, "tree_sitter_inclusive"
 
     def _compute_outgoing_degree(self, method_node, source: bytes) -> int:
-        """Count unique Java call expressions within this method using Tree-sitter.
-
-        This is a syntax-level approximation, not a fully resolved call graph.
-        Repeated identical expressions count once. Calls inside nested classes or
-        lambdas are not attributed to the enclosing method. Object creation is
-        counted as a distinct constructor-like call expression (e.g. ``new Foo``).
-        """
-        callees: Set[str] = set()
-        nested_scopes = {
-            "method_declaration", "constructor_declaration", "class_declaration",
-            "interface_declaration", "enum_declaration", "record_declaration",
-            "annotation_type_declaration", "lambda_expression", "anonymous_class_body",
-        }
-
-        def visit(node, is_root: bool = False) -> None:
-            if not is_root and node.type in nested_scopes:
-                return
-
+        """Count distinct syntactic calls in the inclusive lexical body."""
+        callees = set()
+        for node in walk_scope(method_node, "java"):
             if node.type == "method_invocation":
-                name_node = node.child_by_field_name("name")
-                object_node = node.child_by_field_name("object")
-                if name_node is not None:
-                    name = get_node_text(name_node, source).strip()
-                    if object_node is not None:
-                        obj = get_node_text(object_node, source).strip()
-                        callees.add(f"{obj}.{name}")
-                    else:
-                        callees.add(name)
-
+                name = node.child_by_field_name("name")
+                obj = node.child_by_field_name("object")
+                if name is not None:
+                    callees.add((get_node_text(obj, source).strip() + "." if obj is not None else "") + get_node_text(name, source).strip())
             elif node.type == "object_creation_expression":
-                type_node = node.child_by_field_name("type")
-                if type_node is not None:
-                    callees.add("new " + get_node_text(type_node, source).strip())
-
-            for child in node.children:
-                visit(child)
-
-        visit(method_node, is_root=True)
+                typ = node.child_by_field_name("type")
+                if typ is not None:
+                    callees.add("new " + get_node_text(typ, source).strip())
+            elif node.type == "explicit_constructor_invocation":
+                callee = node.child_by_field_name("constructor")
+                if callee is not None:
+                    callees.add(get_node_text(callee, source).strip())
         return len(callees)
 
     def _parse_project(self) -> None:
@@ -534,22 +453,30 @@ class JavaProjectTestScopeExtractor:
         with open(file_path, "rb") as f:
             source = f.read()
         tree = self.parser.parse(source)
-        imports = extract_imports(source)
-        file_metrics = self._file_lizard_index(file_path, source)
-        package_match = re.search(rb"\bpackage\s+([\w.]+)\s*;", source)
-        package_name = package_match.group(1).decode("utf-8", errors="replace") if package_match else ""
+        root = tree.root_node
+        if root.has_error:
+            raise ValueError("Malformed Java Tree-sitter syntax tree")
+        imports = extract_imports(source, root)
+        if is_test_helper(root, imports):
+            return
+        package_name = next((get_node_text(name, source) for node in root.named_children
+                             if node.type == "package_declaration" for name in node.named_children
+                             if name.type in {"identifier", "scoped_identifier"}), "")
 
         stack = [tree.root_node]
         while stack:
             node = stack.pop()
             if node.type in CLASS_NODE_TYPES:
-                self._parse_class_node(node, source, file_path, imports, package_name, file_metrics)
-            # Continue traversal so nested/local classes are discoverable too.
-            stack.extend(reversed(node.children))
+                if is_deprecated(node):
+                    continue
+                self._parse_class_node(node, source, file_path, imports, package_name)
+            # Nested callable bodies belong to the enclosing target, not separate candidates.
+            if node.type not in JAVA_CALLABLES:
+                stack.extend(reversed(node.children))
 
     def _parse_class_node(
         self, class_node, source: bytes, file_path: str,
-        imports: List[str], package_name: str, file_metrics: Dict
+        imports: List[str], package_name: str
     ) -> None:
         if is_deprecated(class_node):
             return
@@ -625,20 +552,20 @@ class JavaProjectTestScopeExtractor:
                             or is_simple_field_accessor(child, source, field_names, class_name)):
                         continue
                     method_body = child.child_by_field_name("body")
-                    if method_body is None or method_body.has_error or not any(
-                        n.type not in {"line_comment", "block_comment", "comment", "empty_statement"}
-                        for n in method_body.named_children
-                    ) or re.search(r"@(?:[\w.]+\.)?(?:Test|ParameterizedTest|RepeatedTest|TestFactory|TestTemplate)\b", method_code.split("{", 1)[0]):
+                    if (method_body is None or not has_implementation(method_body)
+                            or set(annotation_names(child)) & {"Test", "ParameterizedTest", "RepeatedTest", "TestFactory", "TestTemplate"}):
                         continue
-                    complexity, loc, param_count, metrics_source = self._method_metrics(
-                        child, source, method_name, file_metrics)
-                    if loc < self.min_loc_threshold:
+                    try:
+                        lloc = compute_lloc(child, "java")
+                        if lloc < self.min_lloc:
+                            continue
+                        complexity, param_count, metrics_source = self._method_metrics(child)
+                        outgoing_degree = self._compute_outgoing_degree(child, source)
+                        mnd, max_bpc = structural_metrics(method_body, source)
+                    except Exception as exc:
+                        self.metric_errors.append({"file": file_path, "name": method_name,
+                                                   "start_line": child.start_point[0] + 1, "error": str(exc)})
                         continue
-                    if metrics_source == "approximate":
-                        self.parse_errors.append({"file": file_path, "name": method_name, "error": "Lizard metric unavailable"})
-                        continue
-                    outgoing_degree = self._compute_outgoing_degree(child, source)
-                    mnd, max_bpc = structural_metrics(method_body, source)
 
                     return_type_node = child.child_by_field_name("type")
                     return_type_text = get_node_text(return_type_node, source).lower() if return_type_node else ""
@@ -660,10 +587,13 @@ class JavaProjectTestScopeExtractor:
                         "is_private": "private" in method_modifiers,
                         "is_protected": "protected" in method_modifiers,
                         "is_public": "public" in method_modifiers,
-                        "loc": loc,
+                        "lloc": lloc,
+                        "lloc_metric_version": LLOC_VERSION,
                         "complexity": complexity,
                         "param_count": param_count,
                         "complexity_metrics_source": metrics_source,
+                        "cc_metric_version": JAVA_CC_VERSION,
+                        "structural_metric_version": JAVA_STRUCTURAL_VERSION,
                         "mnd": mnd,
                         "max_bpc": max_bpc,
                         "outgoing_degree": outgoing_degree,
@@ -708,7 +638,9 @@ class JavaProjectTestScopeExtractor:
         self.classes.clear()
         self.metric_stats.clear()
         self.parse_errors.clear()
+        self.metric_errors.clear()
         self.call_metric_errors.clear()
+        self.context_errors.clear()
         self.repository_index = None
         self._parse_project()
         candidates = []
@@ -722,7 +654,18 @@ class JavaProjectTestScopeExtractor:
         if candidates:
             relative_files = [Path(p).resolve().relative_to(Path(self.project_root)).as_posix() for p in self.files]
             t = time.monotonic()
-            self.repository_index = build_repository_index(self.project_root, allowed_files=relative_files)
+            production_paths = set(relative_files)
+            # Include test sources in the same index only when context is requested.
+            indexed_files = set(relative_files)
+            if self.include_context:
+                indexed_files.update(Path(p).resolve().relative_to(Path(self.project_root)).as_posix()
+                    for p in discover_java_files(self.project_root, include_tests=True, extra_roots=self.extra_roots))
+            self.repository_index = build_repository_index(self.project_root, allowed_files=sorted(indexed_files))
+            # Explicit source-set boundary takes priority over naming heuristics.
+            self.repository_index["production_function_ids"] = {
+                f.id for f in self.repository_index["functions"]
+                if f.path in production_paths and not f.is_test}
+
             print(f"[索引] 耗时 {time.monotonic()-t:.2f}s")
         valid = []
         t = time.monotonic()
@@ -734,7 +677,7 @@ class JavaProjectTestScopeExtractor:
                 method["project_outgoing_degree"] = metrics["resolved_project_callee_count"]
                 method["call_metrics_status"] = "ok"
                 valid.append(method)
-            except ValueError as exc:
+            except Exception as exc:
                 self.call_metric_errors.append({"file": method["src_file"], "name": method["name"], "start_line": method["start_line"], "error": str(exc)})
             if i % 250 == 0:
                 print(f"[调用解析] {i}/{len(candidates)}；耗时 {time.monotonic()-t:.2f}s", flush=True)
@@ -744,16 +687,41 @@ class JavaProjectTestScopeExtractor:
             method["project_root"] = self.project_root
             method["test_file"] = self._gen_test_file_path(method["src_file"], method["name"])
             method["src_file"] = os.path.relpath(method["src_file"], self.project_root)
+        # Distinguish overloaded methods / nested classes when filenames collide.
+        path_groups = defaultdict(list)
+        for method in valid:
+            path_groups[method["test_file"]].append(method)
+        for group in path_groups.values():
+            if len(group) > 1:
+                for method in group:
+                    path = Path(method["test_file"])
+                    method["test_file"] = path.with_name(path.stem + "_L" + str(method["start_line"]) + path.suffix).as_posix()
+        if self.include_context:
+            t = time.monotonic()
+            for method in selected:
+                try:
+                    target = match_target(method, self.repository_index)
+                    context = build_context_for_target(target, self.repository_index)
+                    # Preserve the previous context schema and expose the requested arrays.
+                    method["context"] = context
+                    for key in ("direct_callers", "dependencies", "related_tests", "related_types"):
+                        method[key] = context[key]
+                    method["context_status"] = "ok"
+                except Exception as exc:
+                    method["context_status"] = "error"
+                    method["context_error"] = str(exc)
+                    self.context_errors.append({"file": method["src_file"], "name": method["name"], "error": str(exc)})
+            print(f"[上下文] 耗时 {time.monotonic()-t:.2f}s；失败 {len(self.context_errors)} 个")
         if self.output_file:
             self._save_to_json(selected)
             path = Path(self.output_file)
             # Save all candidate metrics without duplicating source/context payloads.
-            audit = [{k:v for k,v in m.items() if k not in {"code", "class_constructor", "class_fields", "imports"}} for m in valid]
+            audit = [{k:v for k,v in m.items() if k not in {"code", "class_constructor", "class_fields", "imports", "context", "direct_callers", "dependencies", "related_tests", "related_types", "context_status", "context_error"}} for m in valid]
             path.with_suffix(".candidates.json").write_text(json.dumps(audit, ensure_ascii=False, indent=2), encoding="utf-8")
             diagnostics = {"candidate_count": len(candidates), "scored_count": len(valid), "seed": self.seed,
                 "tier_sizes": {k:len(v) for k,v in tiers.items()}, "selected_sizes": {k:sum(m["complexity_tier"]==k for m in selected) for k in tiers},
-                "metric_stats": dict(self.metric_stats), "parse_errors": self.parse_errors,
-                "call_metric_errors": self.call_metric_errors, "index_skipped": (self.repository_index or {}).get("skipped", []),
+                "min_lloc": self.min_lloc, "lloc_metric_version": LLOC_VERSION, "cc_metric_version": JAVA_CC_VERSION, "structural_metric_version": JAVA_STRUCTURAL_VERSION, "metric_stats": dict(self.metric_stats), "metric_errors": self.metric_errors, "parse_errors": self.parse_errors,
+                "call_metric_errors": self.call_metric_errors, "context_errors": self.context_errors, "production_file_count": len(self.files), "source_policy": "src/main/java plus explicit extra roots", "extra_source_roots": list(self.extra_roots), "context_enabled": self.include_context, "index_skipped": (self.repository_index or {}).get("skipped", []),
                 "elapsed_seconds": time.monotonic()-started}
             path.with_suffix(".diagnostics.json").write_text(json.dumps(diagnostics, ensure_ascii=False, indent=2), encoding="utf-8")
         print(f"[分层] { {k:len(v) for k,v in tiers.items()} }；抽样 {len(selected)}；总耗时 {time.monotonic()-started:.2f}s")
@@ -779,12 +747,14 @@ def main() -> None:
     parser = argparse.ArgumentParser(description="Java 项目四指标百分位评分及三分位抽样")
     parser.add_argument("--project-root", required=True)
     parser.add_argument("--output", default="selected_methods.json")
-    parser.add_argument("--min-loc", type=int, default=30)
+    parser.add_argument("--min-lloc", type=int, default=DEFAULT_MIN_LLOC, help="Minimum logical statements; 0 disables this filter")
+    parser.add_argument("--no-context", action="store_true", help="只计算指标并抽样，不索引测试源码或提取上下文")
+    parser.add_argument("--extra-source-root", action="append", default=[], help="显式添加相对项目根目录的非标准生产源码目录")
     parser.add_argument("--samples-per-tier", type=int, default=10)
     parser.add_argument("--seed", type=int, default=42)
     args = parser.parse_args()
-    extractor = JavaProjectTestScopeExtractor(args.project_root, discover_java_files(args.project_root), args.output,
-        min_loc_threshold=args.min_loc, samples_per_tier=args.samples_per_tier, seed=args.seed)
+    extractor = JavaProjectTestScopeExtractor(args.project_root, discover_java_files(args.project_root, extra_roots=args.extra_source_root), args.output,
+        samples_per_tier=args.samples_per_tier, seed=args.seed, include_context=not args.no_context, extra_roots=args.extra_source_root, min_lloc=args.min_lloc)
     extractor.extract_and_select_functions()
 
 if __name__ == "__main__":

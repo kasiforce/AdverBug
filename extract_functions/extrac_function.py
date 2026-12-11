@@ -41,7 +41,7 @@ from typing import Any, Dict, Iterable, List, Optional, Set, Tuple
 
 try:
     import tree_sitter_languages
-    from tree_sitter import Parser
+    from tree_sitter import Language, Parser
 except ImportError as exc:
     print(
         "Missing Tree-sitter packages. For your pinned API, install:\n"
@@ -119,7 +119,12 @@ PARSERS: Dict[str, Any] = {}
 def make_parser(language: str):
     """Create the old-API parser expected by tree-sitter==0.21.3."""
     parser = Parser()
-    parser.set_language(tree_sitter_languages.get_language(language))
+    if language == "python":
+        grammar = os.environ.get("ADVERBUG_PYTHON_GRAMMAR")
+        grammar_path = Path(grammar) if grammar else Path(__file__).parent / "grammars/libtree_sitter_python.so"
+        parser.set_language(Language(str(grammar_path), "python"))
+    else:
+        parser.set_language(tree_sitter_languages.get_language(language))
     return parser
 
 
@@ -247,27 +252,41 @@ def extract_python_docstring(function_node: Any, source: bytes) -> str:
 
 
 def callable_name(node: Any, language: str, source: bytes) -> str:
-    name = field_text(node, "name", source) or direct_identifier(node, source)
+    name = field_text(node, "name", source)
     if language == "javascript" and node.type in {
         "arrow_function", "function_expression", "generator_function", "function"
     }:
+        # A single arrow parameter is an identifier, not the callable name.
+        # Only direct initializer/assignment/property bindings are names;
+        # callbacks nested in another expression are not that expression's binding.
         if not name:
-            parent = node.parent
-            while parent is not None and parent.type not in {
-                "variable_declarator", "assignment_expression", "lexical_declaration", "variable_declaration"
-            }:
-                if parent.type in FUNCTION_TYPES[language] and parent != node:
-                    break
-                parent = parent.parent
-            if parent is not None and parent.type == "variable_declarator":
-                name = field_text(parent, "name", source) or name
-            elif parent is not None and parent.type == "assignment_expression":
-                name = field_text(parent, "left", source) or name
+            current, parent = node, node.parent
+            while parent is not None and parent.type == "parenthesized_expression":
+                current, parent = parent, parent.parent
+            if parent is not None:
+                field_by_parent = {
+                    "variable_declarator": ("value", "name"),
+                    "assignment_expression": ("right", "left"),
+                    "pair": ("value", "key"),
+                    "field_definition": ("value", "property"),
+                    "public_field_definition": ("value", "name"),
+                }
+                fields = field_by_parent.get(parent.type)
+                if fields and field_node(parent, fields[0]) == current:
+                    name = field_text(parent, fields[1], source)
+                    if not name and parent.type in {"field_definition", "public_field_definition"}:
+                        name = field_text(parent, "property", source) or field_text(parent, "name", source)
+                    if parent.type == "assignment_expression" and name:
+                        match = re.fullmatch(r"(?:module\.exports|exports)\.([A-Za-z_$][\w$]*)", name)
+                        if match:
+                            name = match.group(1)
         if not name:
             callback_name, is_test = infer_js_test_callback(node, source)
             if callback_name:
                 return callback_name
             name = f"<anonymous>@{point_row(node.start_point) + 1}"
+    else:
+        name = name or direct_identifier(node, source)
     if not name:
         name = f"<anonymous>@{point_row(node.start_point) + 1}"
     return name
@@ -793,6 +812,10 @@ class CallSite:
     code: str
     syntax_kind: str
     argument_count: Optional[int] = None
+    receiver_type: Optional[str] = None
+    receiver_field: Optional[str] = None
+    # Exact Tree-sitter lexical owners of the call body, innermost first.
+    lexical_owner_ids: Tuple[str, ...] = ()
 
 
 def get_called_name(call_node: Any, language: str, source: bytes) -> Tuple[str, str]:
@@ -838,6 +861,7 @@ def get_type_name(node: Any, source: bytes) -> str:
 def extract_class_contexts(path: str, language: str, source: bytes, root: Any,
                            max_code_chars: int) -> List[Dict[str, Any]]:
     contexts = []
+    package = _java_package_name(source.decode("utf-8", errors="replace")) if language == "java" else ""
     for node in walk(root):
         if node.type not in CLASS_TYPES[language]:
             continue
@@ -846,6 +870,13 @@ def extract_class_contexts(path: str, language: str, source: bytes, root: Any,
             continue
         parent_name = nearest_class_name(node, language, source)
         qualified = f"{parent_name}.{name}" if parent_name else name
+        java_fields = {}
+        java_supers = []
+        if language == "java":
+            for child in node.named_children:
+                if child.type in {"superclass", "super_interfaces", "extends_interfaces"}:
+                    for t in child.named_children:
+                        java_supers.extend(node_text(x, source) for x in (t.named_children if t.type == "type_list" else [t]))
         fields: List[str] = []
         constructors: List[str] = []
         body = next((c for c in node.children if c.type in TYPE_BODY_TYPES[language]), None)
@@ -854,6 +885,7 @@ def extract_class_contexts(path: str, language: str, source: bytes, root: Any,
                 if language == "java":
                     if child.type == "field_declaration":
                         fields.append(node_text(child, source).strip())
+                        java_fields.update(_java_decl_bindings(child, source))
                     elif child.type == "constructor_declaration":
                         constructors.append(node_text(child, source).strip())
                 elif language == "javascript":
@@ -885,6 +917,9 @@ def extract_class_contexts(path: str, language: str, source: bytes, root: Any,
             "name": name,
             "qualified_name": qualified,
             "kind": node.type,
+            "java_fields": java_fields,
+            "java_supers": java_supers,
+            "java_package": package,
             "start_line": point_row(node.start_point) + 1,
             "end_line": point_row(node.end_point) + 1,
             "constructors": [trim_code(x, max_code_chars) for x in constructors],
@@ -971,6 +1006,97 @@ def _ast_argument_count(node: Any) -> Optional[int]:
     return len(children)
 
 
+def _java_decl_bindings(node, source):
+    typ = field_text(node, "type", source)
+    if not typ:
+        return {}
+    if node.type in {"formal_parameter", "spread_parameter", "enhanced_for_statement", "catch_formal_parameter"}:
+        name = field_text(node, "name", source)
+        return {name: typ} if name else {}
+    return {field_text(c, "name", source): typ for c in node.named_children
+            if c.type == "variable_declarator" and field_text(c, "name", source)}
+
+
+def _java_receiver_binding(node, source):
+    """Lexical receiver evidence: local declarations, parameters, explicit fields."""
+    obj = field_node(node, "object")
+    receiver = node_text(obj, source).strip() if obj is not None else ""
+    if receiver in {"this", "super"}:
+        return None, None
+    if receiver.startswith("this.") and re.fullmatch(r"this\.[\w$]+", receiver):
+        return None, receiver[5:]
+    if not re.fullmatch(r"[A-Za-z_$][\w$]*", receiver):
+        return None, None
+    current = node
+    while current.parent is not None:
+        parent = current.parent
+        if parent.type in {"block", "constructor_body", "for_statement", "switch_block_statement_group", "try_with_resources_statement"}:
+            for sibling in reversed(parent.named_children):
+                if sibling.end_byte > current.start_byte:
+                    continue
+                if sibling.type in {"local_variable_declaration", "resource"}:
+                    bindings = _java_decl_bindings(sibling, source)
+                    if receiver in bindings:
+                        return bindings[receiver], None
+        if parent.type == "enhanced_for_statement" and field_node(parent, "body") == current:
+            bindings = _java_decl_bindings(parent, source)
+            if receiver in bindings:
+                return bindings[receiver], None
+        if parent.type in {"method_declaration", "constructor_declaration", "lambda_expression", "catch_clause"}:
+            params = field_node(parent, "parameters")
+            if params is not None:
+                for param in params.named_children:
+                    bindings = _java_decl_bindings(param, source)
+                    if receiver in bindings:
+                        return bindings[receiver], None
+                    if node_text(param, source).strip() == receiver:
+                        return "var", None
+            if parent.type == "catch_clause":
+                for param in parent.named_children:
+                    if param.type == "catch_formal_parameter":
+                        bindings = _java_decl_bindings(param, source)
+                        if receiver in bindings:
+                            return bindings[receiver], None
+        if parent.type in CLASS_TYPES["java"]:
+            break
+        current = parent
+    return None, receiver
+
+
+def lexical_callable_owners(node, path, language, node_to_id):
+    """Find enclosing registered callable bodies, not signatures or class fields.
+
+    Java/Python lambdas have no standalone FunctionInfo in the legacy index;
+    their calls are attributed to the enclosing registered callable. Python
+    class-level statements and Java/JS class initializers do not propagate to
+    an outer callable. Named methods in local classes do propagate.
+    """
+    owners = []
+    callables = FUNCTION_TYPES[language] | ({"lambda"} if language == "python" else {"lambda_expression"} if language == "java" else set())
+    class_containers = CLASS_TYPES[language] | {"class_body", "interface_body", "enum_body", "enum_body_declarations", "annotation_type_body"}
+    seen_member = False
+    child, parent = node, node.parent
+    while parent is not None:
+        if language == "python" and parent.type == "decorator":
+            break
+        if parent.type in callables:
+            body = field_node(parent, "body")
+            if body is None or child != body:
+                break
+            owner_id = node_to_id.get(node_key(path, parent))
+            if owner_id is not None:
+                owners.append(owner_id)
+            # Lambdas in fields/class assignments are not callable members.
+            if parent.type in {"method_declaration", "constructor_declaration", "compact_constructor_declaration", "method_definition", "function_definition"}:
+                seen_member = True
+        elif parent.type in {"field_declaration", "field_definition", "public_field_definition", "static_initializer", "class_static_block"}:
+            break
+        elif parent.type in class_containers and not seen_member:
+            break
+        child, parent = parent, parent.parent
+    return tuple(owners)
+
+
 def collect_calls(path: str, language: str, source: bytes, root: Any,
                   node_to_id: Dict[Tuple[str, int, int, str], str],
                   max_code_chars: int) -> List[CallSite]:
@@ -983,6 +1109,8 @@ def collect_calls(path: str, language: str, source: bytes, root: Any,
             continue
         caller_node = nearest_function_node(node, language)
         caller_id = node_to_id.get(node_key(path, caller_node)) if caller_node is not None else None
+        lexical_owners = lexical_callable_owners(node, path, language, node_to_id)
+        receiver_type, receiver_field = (_java_receiver_binding(node, source) if language == "java" and node.type == "method_invocation" else (None, None))
         calls.append(CallSite(
             path=path,
             language=language,
@@ -994,6 +1122,8 @@ def collect_calls(path: str, language: str, source: bytes, root: Any,
             code=trim_code(node_text(node, source), max_code_chars),
             syntax_kind=node.type,
             argument_count=_ast_argument_count(node),
+            receiver_type=receiver_type, receiver_field=receiver_field,
+            lexical_owner_ids=lexical_owners,
         ))
     return calls
 
@@ -1076,6 +1206,7 @@ def scan_repository(repo: Path, max_file_bytes: int = 2_000_000,
     functions_by_id = {f.id: f for f in functions}
     by_name: Dict[Tuple[str, str], List[FunctionInfo]] = defaultdict(list)
     caller_calls: Dict[str, List[CallSite]] = defaultdict(list)
+    inclusive_caller_calls: Dict[str, List[CallSite]] = defaultdict(list)
     calls_by_name: Dict[Tuple[str, str], List[CallSite]] = defaultdict(list)
     calls_by_path_name: Dict[Tuple[str, str, str], List[CallSite]] = defaultdict(list)
     paths_with_calls_by_language: Dict[str, Set[str]] = defaultdict(set)
@@ -1098,6 +1229,8 @@ def scan_repository(repo: Path, max_file_bytes: int = 2_000_000,
         paths_with_calls_by_language[call.language].add(call.path)
         if call.caller_id:
             caller_calls[call.caller_id].append(call)
+        for owner_id in call.lexical_owner_ids:
+            inclusive_caller_calls[owner_id].append(call)
 
     outgoing_expressions: Dict[str, Set[Tuple[str, str]]] = defaultdict(set)
     for call in calls:
@@ -1145,6 +1278,7 @@ def scan_repository(repo: Path, max_file_bytes: int = 2_000_000,
         "paths_with_calls_by_language": paths_with_calls_by_language,
         "import_paths_by_identifier": import_paths_by_identifier,
         "caller_calls": caller_calls,
+        "inclusive_caller_calls": inclusive_caller_calls,
         "outgoing_degree": {key: len(outgoing_expressions.get(key, set())) for key in functions_by_id},
         "classes": classes,
         "type_by_name": type_by_name,
@@ -1203,6 +1337,11 @@ def match_target(record: Dict[str, Any], index: Dict[str, Any]) -> FunctionInfo:
     repo = index["repo"]
     raw_path = record.get("src_file") or record.get("file") or record.get("target_file")
     name = record.get("name") or record.get("target_name")
+    if record.get("_target_id") is not None:
+        target = index["functions_by_id"].get(record["_target_id"])
+        if target is None or not raw_path or target.path != normalise_target_path(repo, str(raw_path)):
+            raise ValueError(f"Cannot match exact callable ID: {record['_target_id']}")
+        return target
     if not raw_path or not name:
         raise ValueError("Function record must contain src_file/file and name/target_name")
     relpath = normalise_target_path(repo, str(raw_path))
@@ -1601,6 +1740,22 @@ def _argument_count(call: CallSite) -> Optional[int]:
     return call.argument_count
 
 
+def _java_prefer_nearest(call, candidates, owners):
+    # Filter incompatible arities before choosing an overriding declaration.
+    actual = call.argument_count
+    compatible = []
+    for d in candidates:
+        params = [p for p in d.parameter_types if not p.get("declaration", "").endswith(" this") and not p.get("declaration", "").endswith(".this")]
+        varargs = bool(params and "..." in params[-1].get("declaration", ""))
+        if actual is None or actual == len(params) or (varargs and actual >= len(params)-1):
+            compatible.append(d)
+    # Only suppress inherited declarations with identical erased parameter types.
+    groups = defaultdict(list)
+    for d in compatible:
+        groups[tuple(_java_raw_type(p.get("type")) for p in d.parameter_types)].append(d)
+    return [d for group in groups.values() for d in group if owners.get((d.path, d.class_name), 999) == min(owners.get((x.path, x.class_name), 999) for x in group)]
+
+
 def _narrow_by_arity(call: CallSite, candidates: List[FunctionInfo]) -> List[FunctionInfo]:
     values = list({candidate.id: candidate for candidate in candidates}.values())
     actual = _argument_count(call)
@@ -1613,6 +1768,118 @@ def _narrow_by_arity(call: CallSite, candidates: List[FunctionInfo]) -> List[Fun
         if (variadic and actual >= len(params)-1) or (not variadic and actual == len(params)):
             compatible.append(candidate)
     return compatible if len(compatible) == 1 else []
+
+
+def _java_raw_type(value):
+    return re.sub(r"\s+", "", (value or "").split("<", 1)[0]).replace("$", ".")
+
+
+def _java_type_index(index):
+    if "_java_types" not in index:
+        types = defaultdict(list)
+        owners = {}
+        for c in index["classes"]:
+            if c["language"] != "java":
+                continue
+            fqn = ".".join(x for x in (c.get("java_package"), c["qualified_name"]) if x)
+            types[fqn].append(c)
+            owners[(c["file"], c["qualified_name"])] = c
+        index["_java_types"] = types, owners
+    return index["_java_types"]
+
+
+def _java_lookup_type(raw, path, owner, index):
+    raw = _java_raw_type(raw)
+    cache = index.setdefault("_java_lookup_type_cache", {})
+    key = (raw, path, (owner or {}).get("qualified_name"))
+    if key not in cache:
+        cache[key] = _java_lookup_type_uncached(raw, path, owner, index)
+    return cache[key]
+
+
+def _java_lookup_type_uncached(raw, path, owner, index):
+    if not raw or raw == "var":
+        return []
+    types, _ = _java_type_index(index)
+    package = owner.get("java_package", "") if owner else _java_package_name(_read_source_text(index, path))
+    imports = index["imports_by_file"].get(path, [])
+    first = raw.split(".")[0]
+    explicit = []
+    wildcard = []
+    for stmt in imports:
+        m = re.fullmatch(r"import\s+(?:static\s+)?([\w.$*]+)\s*;?", stmt.strip())
+        if not m:
+            continue
+        name = m[1]
+        if name.endswith(".*"):
+            wildcard.append(name[:-1] + raw)
+        elif name.rsplit(".", 1)[-1] == first:
+            explicit.append(name + raw[len(first):])
+    if raw in types:
+        return types[raw]
+    if owner:
+        parts = owner["qualified_name"].split(".")
+        for i in range(len(parts), 0, -1):
+            key = ".".join(filter(None, [package, ".".join(parts[:i]), raw]))
+            if key in types:
+                return types[key]
+    if explicit:
+        return [c for k in set(explicit) for c in types.get(k, [])]
+    key = ".".join(filter(None, [package, raw]))
+    if key in types:
+        return types[key]
+    return [c for k in set(wildcard) for c in types.get(k, [])]
+
+
+def _java_hierarchy(owner, index):
+    queue = [(owner, 0)] if owner else []
+    seen = set()
+    for item, depth in queue:
+        key = (item["file"], item["qualified_name"])
+        if key in seen:
+            continue
+        seen.add(key)
+        yield item, depth
+        for raw in item.get("java_supers", []):
+            queue.extend((c, depth + 1) for c in _java_lookup_type(raw, item["file"], item, index))
+
+
+def _java_receiver_owners(call, caller, index):
+    cache = index.setdefault("_java_receiver_owners", {})
+    key = (caller.id, call.receiver_type, call.receiver_field, (call.callee_expression or "").rsplit(".", 1)[0])
+    if key in cache:
+        return cache[key]
+    _, owners = _java_type_index(index)
+    owner = owners.get((caller.path, caller.class_name))
+    expression = call.callee_expression or ""
+    receiver = expression.rsplit(".", 1)[0] if "." in expression else ""
+    roots = []
+    known = False
+    if call.receiver_type:
+        known = True
+        roots = _java_lookup_type(call.receiver_type, caller.path, owner, index)
+    elif call.receiver_field:
+        for c, _ in _java_hierarchy(owner, index):
+            if call.receiver_field in c.get("java_fields", {}):
+                known = True
+                roots = _java_lookup_type(c["java_fields"][call.receiver_field], c["file"], c, index)
+                break
+    elif receiver == "this":
+        known = bool(owner)
+        roots = [owner] if owner else []
+    elif receiver == "super":
+        known = bool(owner)
+        roots = [c for raw in (owner or {}).get("java_supers", []) for c in _java_lookup_type(raw, caller.path, owner, index)]
+    if not known and receiver and re.fullmatch(r"[\w$.]+", receiver):
+        roots = _java_lookup_type(receiver, caller.path, owner, index)
+        known = bool(roots)
+    distances = {}
+    for root in roots:
+        for c, depth in _java_hierarchy(root, index):
+            k = (c["file"], c["qualified_name"])
+            distances[k] = min(depth, distances.get(k, depth))
+    cache[key] = known, distances
+    return cache[key]
 
 
 def _call_resolves_to_definition(call: CallSite, caller: FunctionInfo,
@@ -1659,6 +1926,11 @@ def _call_resolves_to_definition(call: CallSite, caller: FunctionInfo,
         )
         java_same_package = (lang == "java" and _java_same_package(call.path, definition.path, index))
         return (same_file or imports_match or java_same_package) and alias_or_type
+
+    if lang == "java" and call.syntax_kind == "method_invocation":
+        known, owners = _java_receiver_owners(call, caller, index)
+        if known:
+            return (definition.path, definition.class_name) in owners
 
     # Same-file top-level functions can be resolved directly by their declaration
     # name, provided the call is not an unrelated object's same-named method.
@@ -1753,7 +2025,7 @@ def _candidate_calls_for_target(target: FunctionInfo, index: Dict[str, Any]) -> 
 
     def add_calls(items: Iterable[CallSite]):
         for item in items:
-            identity = (item.path, item.line, item.end_line, item.callee_expression)
+            identity = (item.path, item.line, item.end_line, item.callee_expression, item.caller_id, item.receiver_type, item.receiver_field)
             if identity not in seen:
                 seen.add(identity)
                 result.append(item)
@@ -1853,9 +2125,13 @@ def build_context_for_target(target: FunctionInfo, index: Dict[str, Any],
                                       if f.is_constructor and (f.name == target.name or _function_class_leaf(f) == call.callee_name)]
         resolved = [definition for definition in same_named_definitions
                     if definition.id == target.id or _call_resolves_to_definition(call, caller, definition, index)]
-        local_resolved = [definition for definition in resolved if definition.path == call.path]
-        if local_resolved:
-            resolved = local_resolved
+        known, owners = _java_receiver_owners(call, caller, index) if target.language == "java" and call.syntax_kind == "method_invocation" else (False, {})
+        if known:
+            resolved = _java_prefer_nearest(call, resolved, owners)
+        else:
+            local_resolved = [definition for definition in resolved if definition.path == call.path]
+            if local_resolved:
+                resolved = local_resolved
         resolved = _narrow_by_arity(call, resolved)
         if any(definition.id == target.id for definition in resolved):
             call_groups[caller.id].append(call)
@@ -1874,7 +2150,7 @@ def build_context_for_target(target: FunctionInfo, index: Dict[str, Any],
         record = _source_record(caller.path, _function_source(caller))
         if caller.is_test:
             related_test_candidates.append((caller, record))
-        else:
+        elif caller.id in index["production_function_ids"]:
             direct_callers.append(record)
 
     # Test functions need explicit source-module association after the call itself
@@ -2064,37 +2340,47 @@ def resolve_project_callee_metrics(record: Dict[str, Any], repository_index: Dic
     name_only = set()
     resolved_expressions = set()
     unresolved_sites = 0
-    imports = _visible_imports(idx, target.path, target.id)
-    aliases = _import_alias_originals(imports, target.language)
-    # Avoid repeating candidate resolution for identical calls of equal arity.
+    # Resolve calls in their actual innermost registered scope, not in the
+    # outer target's scope. Deduplicate known definitions across all scopes.
     decisions = {}
-    for call in idx["caller_calls"].get(target.id, []):
+    for call in idx["inclusive_caller_calls"].get(target.id, []):
         if not call.callee_name:
             continue
+        caller = idx["functions_by_id"].get(call.lexical_owner_ids[0], target)
+        imports = _visible_imports(idx, caller.path, caller.id)
+        aliases = _import_alias_originals(imports, caller.language)
         expression = call.callee_expression or call.callee_name
-        key = (call.syntax_kind, expression, call.argument_count)
+        # Receiver/import bindings can differ between nested callables.
+        key = (call.syntax_kind, expression, call.argument_count, call.receiver_type, call.receiver_field, caller.id)
         if key not in decisions:
             names = {call.callee_name} | aliases.get(call.callee_name, set())
             candidates = []
             for name in names:
-                candidates.extend(idx["by_name"].get((target.language, name), []))
+                candidates.extend(idx["by_name"].get((caller.language, name), []))
                 if call.syntax_kind in {"call", "new_expression", "object_creation_expression"}:
-                    candidates.extend(idx["constructors_by_class"].get((target.language, name), []))
+                    candidates.extend(idx["constructors_by_class"].get((caller.language, name), []))
             if "default" in names:
-                candidates.extend(d for d in idx["default_exports_by_language"].get(target.language, [])
-                                  if call.callee_name in _imported_aliases_for_definition(target.path, d, idx, target.id))
+                candidates.extend(d for d in idx["default_exports_by_language"].get(caller.language, [])
+                                  if call.callee_name in _imported_aliases_for_definition(caller.path, d, idx, caller.id))
             if call.syntax_kind == "explicit_constructor_invocation" and call.callee_name == "this":
-                candidates = idx["constructors_by_class"].get((target.language, _function_class_leaf(target)), [])
+                candidates = idx["constructors_by_class"].get((caller.language, _function_class_leaf(caller)), [])
             if call.syntax_kind in {"new_expression", "object_creation_expression", "explicit_constructor_invocation"}:
                 candidates = [d for d in candidates if d.is_constructor]
             project = {d.id: d for d in candidates if d.id in idx["production_function_ids"]}
-            matching = [d for d in project.values() if _call_resolves_to_definition(call, target, d, idx)]
+            matching = [d for d in project.values() if _call_resolves_to_definition(call, caller, d, idx)]
+            if caller.language == "java" and call.syntax_kind == "method_invocation":
+                known, owners = _java_receiver_owners(call, caller, idx)
+                if known and matching:
+                    matching = _java_prefer_nearest(call, matching, owners)
             narrowed = _narrow_by_arity(call, matching)
+            # Retain prior fan-out semantics: a called nested definition is a
+            # distinct project callee, but target/self recursion is excluded.
+            self_ids = {target.id, caller.id}
             if len(narrowed) == 1:
-                decisions[key] = ("self" if narrowed[0].id == target.id else "resolved", narrowed[0])
-            elif any(d.id != target.id for d in matching):
+                decisions[key] = ("self" if narrowed[0].id in self_ids else "resolved", narrowed[0])
+            elif any(d.id not in self_ids for d in matching):
                 decisions[key] = ("supported", None)
-            elif any(d.id != target.id for d in project.values()):
+            elif any(d.id not in self_ids for d in project.values()):
                 decisions[key] = ("name_only", None)
             else:
                 decisions[key] = ("none", None)
@@ -2105,10 +2391,10 @@ def resolve_project_callee_metrics(record: Dict[str, Any], repository_index: Dic
         elif status in {"supported", "name_only"}:
             unresolved_sites += 1
             (supported if status == "supported" else name_only).add(key)
-    # Different arities can represent different Java overloads; other languages
-    # use expression identity only for unresolved targets.
+    # Java retains arity/type evidence; Python/JS use expression identity
+    # within each callable scope. Resolved definitions are deduplicated globally.
     def identity(key):
-        return key if target.language == "java" else key[:2]
+        return key if target.language == "java" else (key[0], key[1], key[-1])
     supported_targets = {identity(k) for k in supported}
     name_only_targets = {identity(k) for k in name_only} - supported_targets
     resolved_targets = {identity(k) for k in resolved_expressions}
@@ -2124,7 +2410,7 @@ def resolve_project_callee_metrics(record: Dict[str, Any], repository_index: Dic
         "loose_project_outgoing_degree": len(resolved) + len(supported_targets),
         "broad_project_outgoing_degree": len(resolved) + len(supported_targets) + len(name_only_targets),
         "legacy_like_project_outgoing_degree": len(resolved) + unresolved_sites,
-        "fanout_metric_version": "2.0",
+        "fanout_metric_version": "2.3-inclusive",
     }
 
 
