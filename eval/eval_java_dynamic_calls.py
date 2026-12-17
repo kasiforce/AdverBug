@@ -518,8 +518,6 @@ def _evaluate_one(
             "-v", f"{run_dir}:/results",
             "-v", f"{INSTANCE_SCRIPT}:/eval/java_eval_container.sh:ro",
             "-v", f"{agent_jar}:/trace/trace-agent.jar:ro",
-            "-v", f"{agent_jar.with_name('mvn-wrapper')}:/trace-bin/mvn:ro",
-            "-e", "PATH=/trace-bin:/usr/local/sbin:/usr/local/bin:/usr/sbin:/usr/bin:/sbin:/bin",
             "-e", "TRACE_AGENT_ARGUMENT=-javaagent:/trace/trace-agent.jar=output=/results/calls.tsv,prefix=" + prefix
                 + ",targetClass=" + str(item.get("full_class_name") or "").replace(".", "/")
                 + ",targetMethod=" + str(item.get("name") or ""),

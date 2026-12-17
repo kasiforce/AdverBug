@@ -687,15 +687,6 @@ class JavaProjectTestScopeExtractor:
             method["project_root"] = self.project_root
             method["test_file"] = self._gen_test_file_path(method["src_file"], method["name"])
             method["src_file"] = os.path.relpath(method["src_file"], self.project_root)
-        # Distinguish overloaded methods / nested classes when filenames collide.
-        path_groups = defaultdict(list)
-        for method in valid:
-            path_groups[method["test_file"]].append(method)
-        for group in path_groups.values():
-            if len(group) > 1:
-                for method in group:
-                    path = Path(method["test_file"])
-                    method["test_file"] = path.with_name(path.stem + "_L" + str(method["start_line"]) + path.suffix).as_posix()
         if self.include_context:
             t = time.monotonic()
             for method in selected:

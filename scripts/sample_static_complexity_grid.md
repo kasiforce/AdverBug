@@ -5,7 +5,7 @@
 最低 LOC 为 10。启用 `--loc-stratified` 后，每个项目的 CC × 宽松出度单元内，按候选 LOC 的最近秩 1/3、2/3 分位点划分相对短、中、长三层，再等额抽样。相同 LOC 保持同层，切点可以相同。每格 3 项时每层优先取 1 项；层内不足则从本格剩余候选均匀无放回补足；本格总量不足则全部保留。补额可能使最终长度比例偏离 1:1:1。manifest 的 `loc_cells` 保存每格的 LOC 切点、各层实际范围、候选数、初次入选数、补额来源数和最终数。配额须为 3 的正整数倍。
 
 ```bash
-python scripts/sample_static_complexity_grid.py --dataset-root dataset/fixed_cc10_20_loose_out2_5_loc_terciles_per_cell3/candidates --languages python js java --stratification fixed --loc-stratified --per-cell 3 --seed 42 --output-dir dataset/fixed_cc10_20_loose_out2_5_loc_terciles_per_cell3
+python scripts/sample_static_complexity_grid.py --dataset-root analysis_artifacts/fixed_cc10_20_loose_out2_5_loc_terciles_per_cell3/candidates --languages python js java --stratification fixed --loc-stratified --per-cell 3 --seed 42 --output-dir analysis_artifacts/fixed_cc10_20_loose_out2_5_loc_terciles_per_cell3
 ```
 
 ## 已确定的固定九宫格

@@ -260,7 +260,7 @@ def parse_instance_coverage(xml_path: Path, item: dict[str, Any]) -> dict[str, A
     }
 
 
-def parse_junit_reports(report_dir: Path) -> dict[str, Any]:
+def parse_junit_reports(report_dir: Path, maven_log: Path | None = None) -> dict[str, Any]:
     totals = {"total": 0, "failures": 0, "errors": 0, "skipped": 0}
     xml_attributes = {
         "total": "tests",
@@ -282,6 +282,20 @@ def parse_junit_reports(report_dir: Path) -> dict[str, Any]:
             except (ET.ParseError, OSError, ValueError) as error:
                 parse_errors.append(f"{report.name}: {error}")
 
+    count_source = "junit_xml"
+    if totals["total"] == 0 and maven_log is not None and maven_log.is_file():
+        # Surefire can write an empty parent-suite XML for nested JUnit tests
+        # even though its final console summary reports executed test cases.
+        summaries = re.findall(
+            r"Tests run:\s*(\d+),\s*Failures:\s*(\d+),\s*Errors:\s*(\d+),\s*Skipped:\s*(\d+)",
+            maven_log.read_text(encoding="utf-8", errors="replace"),
+        )
+        if summaries:
+            total, failures, errors, skipped = map(int, summaries[-1])
+            if total > 0:
+                totals.update(total=total, failures=failures, errors=errors, skipped=skipped)
+                count_source = "maven_log"
+
     passed = max(0, totals["total"] - totals["failures"] - totals["errors"] - totals["skipped"])
     return {
         **totals,
@@ -289,6 +303,7 @@ def parse_junit_reports(report_dir: Path) -> dict[str, Any]:
         "pass_rate": passed / totals["total"] if totals["total"] else 0.0,
         "report_count": report_count,
         "parse_errors": parse_errors,
+        "count_source": count_source,
     }
 
 
@@ -581,7 +596,7 @@ def evaluate_instance(
         evaluation["test_exit_code"] = test_exit
         evaluation["compile_pass"] = compile_exit == 0
 
-        junit = parse_junit_reports(run_dir / "reports")
+        junit = parse_junit_reports(run_dir / "reports", run_dir / "test.log")
         evaluation["test_summary"] = junit
         evaluation["test_pass"] = bool(
             compile_exit == 0

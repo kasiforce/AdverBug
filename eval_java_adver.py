@@ -371,10 +371,10 @@ def resolve_dockerfile(dockerfile_path, repo_name):
 
 
 def create_and_run_java(dockerfile_path, repo_dir, data_file, *,
-                        bug_model="gpt-5-nano",
+                        bug_model="gpt-5.6-luna",
                         judge_model="gpt-5.6-luna",
                         filter_model_a="gpt-5-nano",
-                        filter_model_b="qwen3.5-flash",
+                        filter_model_b="gpt-5.6-luna",
                         attempts=3,
                         suite_retries=1,
                         qwen_api_endpoint=None,
@@ -459,6 +459,7 @@ def create_and_run_java(dockerfile_path, repo_dir, data_file, *,
         "mini_swe_test_agent.py": "mini_swe_test_agent.py",
         "bug_generation_agent.py": "bug_generation_agent.py",
         "llm_config.py": "llm_config.py",
+        "repair_guard.py": "repair_guard.py",
         "usage_tracker.py": "usage_tracker.py",
         "valid_agent.py": "valid_agent.py",
     }
@@ -604,10 +605,10 @@ if __name__ == "__main__":
     parser.add_argument("--repo-dir", default="projects/flink",
                         help="用于推导镜像名和结果目录的项目路径")
     parser.add_argument("--data-file", default="tem/flink_10.json")
-    parser.add_argument("--bug-model", default="gpt-5-nano")
+    parser.add_argument("--bug-model", default="gpt-5.6-luna")
     parser.add_argument("--judge-model", default="gpt-5.6-luna")
     parser.add_argument("--filter-model-a", default="gpt-5-nano")
-    parser.add_argument("--filter-model-b", default="qwen3.5-flash")
+    parser.add_argument("--filter-model-b", default="gpt-5.6-luna")
     parser.add_argument("--attempts", type=int, default=3)
     parser.add_argument("--suite-retries", type=int, default=1,
                         choices=(1,),

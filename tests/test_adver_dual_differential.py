@@ -148,3 +148,13 @@ def test_compile_failure_uses_existing_restricted_repair_not_closed_book(
     assert agent.compile_repair_calls == [
         ("class GeneratedTest {}", "cannot find symbol Widget")]
     assert agent.repair_calls == []
+
+
+def test_production_tool_trace_is_scoped(adver_dual, monkeypatch):
+    import test_gen
+
+    monkeypatch.setattr(test_gen, "_execute_production_tool", lambda *args: "result")
+    with adver_dual.capture_production_tools() as trace:
+        test_gen._run_traced_tool("production_bash", "{}")
+    test_gen._run_traced_tool("production_bash", "{}")
+    assert trace == [{"tool": "production_bash", "arguments": "{}", "output": "result"}]

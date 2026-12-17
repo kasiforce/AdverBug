@@ -284,27 +284,36 @@ def _coverage_for_candidates(path: Path, candidates: set[FunctionKey]) -> dict[s
         report = json.loads(path.read_text(encoding="utf-8"))
     except (OSError, ValueError, json.JSONDecodeError):
         return result
-    seen: set[FunctionKey] = set()
+    available: dict[str, list[tuple[str, int, dict[str, Any]]]] = defaultdict(list)
     for file_name, file_data in (report.get("files") or {}).items():
         normalized_file = str(file_name).replace("\\", "/").removeprefix("./")
         for function_name, data in (file_data.get("functions") or {}).items():
-            key = (normalized_file, function_name, int(data.get("start_line", 0) or 0))
-            if key not in candidates:
-                continue
-            if key in seen:
-                continue
-            seen.add(key)
-            summary = data.get("summary") or {}
-            line_total = int(summary.get("num_statements", 0) or 0)
-            line_covered = int(summary.get("covered_lines", 0) or 0)
-            branch_total = int(summary.get("num_branches", 0) or 0)
-            branch_covered = int(summary.get("covered_branches", 0) or 0)
-            result["line"]["total"] += line_total
-            result["line"]["covered"] += line_covered
-            result["branch"]["total"] += branch_total
-            result["branch"]["covered"] += branch_covered
-            result["matched_function_count"] += 1
-    result["unmatched_function_count"] = len(candidates - seen)
+            available[normalized_file].append(
+                (function_name, int(data.get("start_line", 0) or 0), data))
+    matched_candidates: set[FunctionKey] = set()
+    used_functions: set[tuple[str, str, int]] = set()
+    for candidate in sorted(candidates):
+        file_name, qualname, first_line = candidate
+        normalized_name = qualname.replace(".<locals>", "")
+        matches = [entry for entry in available.get(file_name, [])
+                   if entry[0] == normalized_name and abs(entry[1] - first_line) <= 5]
+        if not matches:
+            continue
+        function_name, start_line, data = min(matches, key=lambda entry: abs(entry[1] - first_line))
+        matched_candidates.add(candidate)
+        identity = (file_name, function_name, start_line)
+        if identity in used_functions:
+            continue
+        used_functions.add(identity)
+        summary = data.get("summary") or {}
+        for kind, total_key, covered_key in (
+            ("line", "num_statements", "covered_lines"),
+            ("branch", "num_branches", "covered_branches"),
+        ):
+            result[kind]["total"] += int(summary.get(total_key, 0) or 0)
+            result[kind]["covered"] += int(summary.get(covered_key, 0) or 0)
+        result["matched_function_count"] += 1
+    result["unmatched_function_count"] = len(candidates - matched_candidates)
     for kind in ("line", "branch"):
         total = result[kind]["total"]
         result[kind]["rate"] = result[kind]["covered"] / total if total else None

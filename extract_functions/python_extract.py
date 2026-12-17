@@ -6,7 +6,7 @@ import re
 import textwrap
 import time
 
-from collections import Counter, defaultdict
+from collections import Counter
 from pathlib import Path
 
 from selection_policy import classify_module, infer_source_roots, path_decision, read_module
@@ -229,23 +229,6 @@ def class_metadata(owners, lines):
                 class_fields=list(dict.fromkeys(fields)), class_variables=variables)
 
 
-def assign_unique_test_paths(records):
-    groups = defaultdict(list)
-    for m in records:
-        groups[m['test_file']].append(m)
-    used = set()
-    for path, group in sorted(groups.items()):
-        for m in sorted(group, key=lambda x: (x['src_file'], x['start_line'], x['name'])):
-            p = Path(path)
-            proposed = p.with_name(f'{p.stem}_L{m["start_line"]}{p.suffix}').as_posix() if len(group) > 1 else path
-            i = 2
-            while proposed in used:
-                proposed = p.with_name(f'{p.stem}_L{m["start_line"]}_{i}{p.suffix}').as_posix()
-                i += 1
-            m['test_file'] = proposed
-            used.add(proposed)
-
-
 class EnhancedPythonFocalExtractor:
     def __init__(self, project_root, file_list=None, output_file=None,
                  samples_per_tier=10, random_seed=42, include_context=True, source_roots=(), min_lloc=DEFAULT_MIN_LLOC):
@@ -367,7 +350,6 @@ class EnhancedPythonFocalExtractor:
                 if i % 250 == 0:
                     print(f'[调用解析] {i}/{len(candidates)}',flush=True)
         selected, tiers = rank_and_sample(valid,self.samples_per_tier,self.seed)
-        assign_unique_test_paths(valid)
         excluded = {'code','imports','class_constructor','class_fields','class_variables'}
         audit = [{k:v for k,v in m.items() if k not in excluded} for m in valid]
         if self.include_context:

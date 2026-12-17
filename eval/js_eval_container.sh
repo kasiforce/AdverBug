@@ -25,6 +25,13 @@ for staged_test in "${test_files[@]}"; do
     exit 2
   fi
 done
+# A benchmark target names its test file explicitly. Use that path as Jest's
+# discovery pattern so project testMatch rules and unusual target filenames do
+# not prevent --runTestsByPath from executing the staged test.
+test_match_args=()
+for staged_test in "${test_files[@]}"; do
+  test_match_args+=("--testMatch=**/${staged_test}")
+done
 src_file="$(tr -d '\r\n' < /eval-input/src_file.txt)"
 if [[ -z "$src_file" || "$src_file" == /* || "$src_file" == *".."* ]]; then
   echo "Unsafe or empty source file path: $src_file" >&2
@@ -122,6 +129,7 @@ export NODE_OPTIONS="${NODE_OPTIONS:-} --experimental-vm-modules"
 set +e
 ADVER_TRACE_DISABLED=1 "${jest_command[@]}" \
   --runTestsByPath "${test_files[@]}" \
+  "${test_match_args[@]}" \
   --runInBand \
   --forceExit \
   --json \
@@ -148,6 +156,7 @@ fi
 
 "${jest_command[@]}" \
   --runTestsByPath "${test_files[@]}" \
+  "${test_match_args[@]}" \
   --runInBand \
   --forceExit \
   --json \

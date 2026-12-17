@@ -10,7 +10,7 @@ from pathlib import Path
 
 
 ROOT = Path(__file__).resolve().parents[1]
-INPUT = ROOT / "dataset/fixed_cc10_20_loose_out2_5_loc_terciles_per_cell3/selected_nonoverlap_old"
+INPUT = ROOT / "analysis_artifacts/fixed_cc10_20_loose_out2_5_loc_terciles_per_cell3/selected_nonoverlap_old"
 OUTPUT = ROOT / "results/agicto_gpt-6-luna_new_nonoverlap_source_only"
 AGENT = ROOT / "mini-swe-agent/src/minisweagent/run/benchmarks/testgen.py"
 CONFIG = ROOT / "mini-swe-agent/src/minisweagent/config/benchmarks/testgen_target_scoped.yaml"

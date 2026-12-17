@@ -145,18 +145,47 @@ done
 AGENT_JAR="/root/.m2/repository/org/jacoco/org.jacoco.agent/${JACOCO_VERSION}/org.jacoco.agent-${JACOCO_VERSION}-runtime.jar"
 AGENT_ARGUMENT="-javaagent:${AGENT_JAR}=destfile=/results/jacoco.exec"
 
+# A literal Surefire argLine overrides the property populated by JaCoCo's
+# prepare-agent goal. Preserve the project's JVM options while allowing the
+# agent property to be expanded by Surefire at test execution time.
+if [[ "$PROPERTY_NAME" == "argLine" && -z "${TRACE_AGENT_ARGUMENT:-}" ]]; then
+    scan_dir="/testbed/$MODULE_DIR"
+    while [[ "$scan_dir" == /testbed* ]]; do
+        pom="$scan_dir/pom.xml"
+        if [[ -f "$pom" ]] && grep -Eq '<argLine>[^<]*</argLine>' "$pom" \
+            && ! grep -E '<argLine>[^<]*</argLine>' "$pom" | grep -Eq '@\{argLine\}|\$\{argLine\}'; then
+            sed -i -E 's#<argLine>([^<]*)</argLine>#<argLine>@{argLine} \1</argLine>#g' "$pom"
+        fi
+        [[ "$scan_dir" == "/testbed" ]] && break
+        scan_dir="$(dirname "$scan_dir")"
+    done
+fi
+
 TEST_ARGS=()
 if [[ "$MODULE_TESTS" -eq 0 ]]; then
     TEST_ARGS=("-Dtest=${TEST_CLASS}" -Dsurefire.failIfNoSpecifiedTests=false)
 fi
-"${MVN[@]}" "${COMMON[@]}" \
-    "org.jacoco:jacoco-maven-plugin:${JACOCO_VERSION}:prepare-agent" \
-    test \
-    "-Djacoco.destFile=/results/jacoco.exec" \
-    "-Djacoco.propertyName=${PROPERTY_NAME}" \
-    "-D${PROPERTY_NAME}=${AGENT_ARGUMENT}" \
-    "${TEST_ARGS[@]}" \
-    > /results/test.log 2>&1
+if [[ -n "${TRACE_AGENT_ARGUMENT:-}" ]]; then
+    # JAVA_TOOL_OPTIONS reaches both Maven and any Surefire fork. JaCoCo must
+    # transform classes first so execution-data IDs match the original classes
+    # used by the report; prepare-agent would replace the trace argLine.
+    "${MVN[@]}" "${COMMON[@]}" \
+        "org.jacoco:jacoco-maven-plugin:${JACOCO_VERSION}:prepare-agent" \
+        > /results/agent_prepare.log 2>&1
+    JAVA_TOOL_OPTIONS="${JAVA_TOOL_OPTIONS:-} ${AGENT_ARGUMENT} ${TRACE_AGENT_ARGUMENT}" \
+        "${MVN[@]}" "${COMMON[@]}" test \
+        "${TEST_ARGS[@]}" \
+        > /results/test.log 2>&1
+else
+    "${MVN[@]}" "${COMMON[@]}" \
+        "org.jacoco:jacoco-maven-plugin:${JACOCO_VERSION}:prepare-agent" \
+        test \
+        "-Djacoco.destFile=/results/jacoco.exec" \
+        "-Djacoco.propertyName=${PROPERTY_NAME}" \
+        "-D${PROPERTY_NAME}=${AGENT_ARGUMENT}" \
+        "${TEST_ARGS[@]}" \
+        > /results/test.log 2>&1
+fi
 TEST_EXIT=$?
 printf '%s\n' "$TEST_EXIT" > /results/test_exit_code.txt
 
