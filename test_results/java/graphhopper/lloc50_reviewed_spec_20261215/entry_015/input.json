@@ -1,0 +1,452 @@
+[
+  {
+    "name": "doGet",
+    "method_key": "doGet(\n            @Context UriInfo uriInfo,\n            @QueryParam(\"profile\") String profileName,\n            @QueryParam(\"reverse_flow\") @DefaultValue(\"false\") boolean reverseFlow,\n            @QueryParam(\"point\") @NotNull GHPointParam point,\n            @QueryParam(\"columns\") String columnsParam,\n            @QueryParam(\"time_limit\") @DefaultValue(\"600\") OptionalLong timeLimitInSeconds,\n            @QueryParam(\"distance_limit\") @DefaultValue(\"-1\") OptionalLong distanceInMeter)",
+    "src_file": "web-bundle/src/main/java/com/graphhopper/resources/SPTResource.java",
+    "code": "@GET\n    @Produces({\"text/csv\", \"application/json\"})\n    public Response doGet(\n            @Context UriInfo uriInfo,\n            @QueryParam(\"profile\") String profileName,\n            @QueryParam(\"reverse_flow\") @DefaultValue(\"false\") boolean reverseFlow,\n            @QueryParam(\"point\") @NotNull GHPointParam point,\n            @QueryParam(\"columns\") String columnsParam,\n            @QueryParam(\"time_limit\") @DefaultValue(\"600\") OptionalLong timeLimitInSeconds,\n            @QueryParam(\"distance_limit\") @DefaultValue(\"-1\") OptionalLong distanceInMeter) {\n        StopWatch sw = new StopWatch().start();\n        PMap hintsMap = new PMap();\n        RouteResource.initHints(hintsMap, uriInfo.getQueryParameters());\n        hintsMap.putObject(Parameters.CH.DISABLE, true);\n        hintsMap.putObject(Parameters.Landmark.DISABLE, true);\n\n        PMap profileResolverHints = new PMap(hintsMap);\n        profileResolverHints.putObject(\"profile\", profileName);\n        profileName = profileResolver.resolveProfile(profileResolverHints);\n        removeLegacyParameters(hintsMap);\n\n        Profile profile = graphHopper.getProfile(profileName);\n        if (profile == null)\n            throw new IllegalArgumentException(\"The requested profile '\" + profileName + \"' does not exist\");\n        LocationIndex locationIndex = graphHopper.getLocationIndex();\n        BaseGraph graph = graphHopper.getBaseGraph();\n        Weighting weighting = graphHopper.createWeighting(profile, hintsMap);\n        BooleanEncodedValue inSubnetworkEnc = graphHopper.getEncodingManager().getBooleanEncodedValue(Subnetwork.key(profileName));\n        Snap snap = locationIndex.findClosest(point.get().lat, point.get().lon, new DefaultSnapFilter(weighting, inSubnetworkEnc));\n        if (!snap.isValid())\n            throw new IllegalArgumentException(\"Point not found:\" + point);\n        QueryGraph queryGraph = QueryGraph.create(graph, snap);\n        NodeAccess nodeAccess = queryGraph.getNodeAccess();\n        TraversalMode traversalMode = profile.hasTurnCosts() ? EDGE_BASED : NODE_BASED;\n        ShortestPathTree shortestPathTree = new ShortestPathTree(queryGraph, queryGraph.wrapWeighting(weighting), reverseFlow, traversalMode);\n\n        if (distanceInMeter.orElseThrow(() -> new IllegalArgumentException(\"query param distance_limit is not a number.\")) > 0) {\n            shortestPathTree.setDistanceLimit(distanceInMeter.getAsLong());\n        } else {\n            double limit = timeLimitInSeconds.orElseThrow(() -> new IllegalArgumentException(\"query param time_limit is not a number.\")) * 1000d;\n            shortestPathTree.setTimeLimit(limit);\n        }\n\n        final String COL_SEP = \",\", LINE_SEP = \"\\n\";\n        List<String> columns;\n        if (!Helper.isEmpty(columnsParam))\n            columns = Arrays.asList(columnsParam.split(\",\"));\n        else\n            columns = Arrays.asList(\"longitude\", \"latitude\", \"time\", \"distance\");\n\n        if (columns.isEmpty())\n            throw new IllegalArgumentException(\"Either omit the columns parameter or specify the columns via comma separated values\");\n\n        Map<String, EncodedValue> pathDetails = new HashMap<>();\n        for (String col : columns) {\n            if (encodingManager.hasEncodedValue(col))\n                pathDetails.put(col, encodingManager.getEncodedValue(col, EncodedValue.class));\n        }\n\n        StreamingOutput out = output -> {\n            try (Writer writer = new BufferedWriter(new OutputStreamWriter(output, Helper.UTF_CS))) {\n                StringBuilder sb = new StringBuilder();\n                for (String col : columns) {\n                    if (sb.length() > 0)\n                        sb.append(COL_SEP);\n                    sb.append(col);\n                }\n                sb.append(LINE_SEP);\n                writer.write(sb.toString());\n                shortestPathTree.search(snap.getClosestNode(), l -> {\n                    IsoLabelWithCoordinates label = isoLabelWithCoordinates(nodeAccess, l);\n                    sb.setLength(0);\n                    for (int colIndex = 0; colIndex < columns.size(); colIndex++) {\n                        String col = columns.get(colIndex);\n                        if (colIndex > 0)\n                            sb.append(COL_SEP);\n\n                        switch (col) {\n                            case \"node_id\":\n                                sb.append(label.nodeId);\n                                continue;\n                            case \"prev_node_id\":\n                                sb.append(label.prevNodeId);\n                                continue;\n                            case \"edge_id\":\n                                sb.append(label.edgeId);\n                                continue;\n                            case \"prev_edge_id\":\n                                sb.append(label.prevEdgeId);\n                                continue;\n                            case \"distance\":\n                                sb.append(label.distance);\n                                continue;\n                            case \"prev_distance\":\n                                sb.append(label.prevCoordinate == null ? 0 : label.prevDistance);\n                                continue;\n                            case \"time\":\n                                sb.append(label.timeMillis);\n                                continue;\n                            case \"prev_time\":\n                                sb.append(label.prevCoordinate == null ? 0 : label.prevTimeMillis);\n                                continue;\n                            case \"longitude\":\n                                sb.append(Helper.round6(label.coordinate.lon));\n                                continue;\n                            case \"prev_longitude\":\n                                sb.append(label.prevCoordinate == null ? null : Helper.round6(label.prevCoordinate.lon));\n                                continue;\n                            case \"latitude\":\n                                sb.append(Helper.round6(label.coordinate.lat));\n                                continue;\n                            case \"prev_latitude\":\n                                sb.append(label.prevCoordinate == null ? null : Helper.round6(label.prevCoordinate.lat));\n                                continue;\n                        }\n\n                        if (!EdgeIterator.Edge.isValid(label.edgeId))\n                            continue;\n\n                        EdgeIteratorState edge = queryGraph.getEdgeIteratorState(label.edgeId, label.nodeId);\n                        if (edge == null)\n                            continue;\n\n                        if (col.equals(STREET_NAME)) {\n                            sb.append(edge.getName().replaceAll(\",\", \"\"));\n                            continue;\n                        }\n\n                        EncodedValue ev = pathDetails.get(col);\n                        if (ev instanceof DecimalEncodedValue) {\n                            DecimalEncodedValue dev = (DecimalEncodedValue) ev;\n                            sb.append(reverseFlow ? edge.getReverse(dev) : edge.get(dev));\n                        } else if (ev instanceof EnumEncodedValue) {\n                            EnumEncodedValue eev = (EnumEncodedValue) ev;\n                            sb.append(reverseFlow ? edge.getReverse(eev) : edge.get(eev));\n                        } else if (ev instanceof BooleanEncodedValue) {\n                            BooleanEncodedValue eev = (BooleanEncodedValue) ev;\n                            sb.append(reverseFlow ? edge.getReverse(eev) : edge.get(eev));\n                        } else if (ev instanceof IntEncodedValue) {\n                            IntEncodedValue eev = (IntEncodedValue) ev;\n                            sb.append(reverseFlow ? edge.getReverse(eev) : edge.get(eev));\n                        } else {\n                            throw new IllegalArgumentException(\"Unknown property \" + col);\n                        }\n                    }\n                    sb.append(LINE_SEP);\n                    try {\n                        writer.write(sb.toString());\n                    } catch (IOException ex) {\n                        throw new RuntimeException(ex);\n                    }\n                });\n\n                logger.info(\"took: \" + sw.stop().getSeconds() + \", visited nodes:\" + shortestPathTree.getVisitedNodes() + \", \" + uriInfo.getQueryParameters());\n            } catch (IOException e) {\n                throw new RuntimeException(e);\n            }\n        };\n        // Give media type explicitly since we are annotating CSV and JSON, because error messages are JSON.\n        return Response.ok(out).type(\"text/csv\").build();\n    }",
+    "is_static": false,
+    "is_abstract": false,
+    "is_simple_accessor": false,
+    "is_private": false,
+    "is_protected": false,
+    "is_public": true,
+    "lloc": 110,
+    "lloc_metric_version": "1.2-ts",
+    "complexity": 42,
+    "param_count": 7,
+    "complexity_metrics_source": "tree_sitter_inclusive",
+    "cc_metric_version": "inclusive-1.1-ts-annotation-free",
+    "structural_metric_version": "inclusive-1.1-ts-annotation-free",
+    "mnd": 3,
+    "max_bpc": 1,
+    "outgoing_degree": 69,
+    "unique_callee_count": 69,
+    "is_async": false,
+    "type": "method",
+    "class_name": "SPTResource",
+    "full_class_name": "com.graphhopper.resources.SPTResource",
+    "modifiers": [
+      "public"
+    ],
+    "imports": [
+      "import com.graphhopper.GraphHopper;",
+      "import com.graphhopper.config.Profile;",
+      "import com.graphhopper.http.GHPointParam;",
+      "import com.graphhopper.http.ProfileResolver;",
+      "import com.graphhopper.isochrone.algorithm.ShortestPathTree;",
+      "import com.graphhopper.routing.ev.*;",
+      "import com.graphhopper.routing.querygraph.QueryGraph;",
+      "import com.graphhopper.routing.util.DefaultSnapFilter;",
+      "import com.graphhopper.routing.util.EncodingManager;",
+      "import com.graphhopper.routing.util.TraversalMode;",
+      "import com.graphhopper.routing.weighting.Weighting;",
+      "import com.graphhopper.storage.BaseGraph;",
+      "import com.graphhopper.storage.NodeAccess;",
+      "import com.graphhopper.storage.index.LocationIndex;",
+      "import com.graphhopper.storage.index.Snap;",
+      "import com.graphhopper.util.*;",
+      "import com.graphhopper.util.shapes.GHPoint;",
+      "import org.slf4j.Logger;",
+      "import org.slf4j.LoggerFactory;",
+      "import jakarta.inject.Inject;",
+      "import jakarta.validation.constraints.NotNull;",
+      "import jakarta.ws.rs.*;",
+      "import jakarta.ws.rs.core.Context;",
+      "import jakarta.ws.rs.core.Response;",
+      "import jakarta.ws.rs.core.StreamingOutput;",
+      "import jakarta.ws.rs.core.UriInfo;",
+      "import java.io.BufferedWriter;",
+      "import java.io.IOException;",
+      "import java.io.OutputStreamWriter;",
+      "import java.io.Writer;",
+      "import java.util.*;",
+      "import static com.graphhopper.resources.RouteResource.removeLegacyParameters;",
+      "import static com.graphhopper.routing.util.TraversalMode.EDGE_BASED;",
+      "import static com.graphhopper.routing.util.TraversalMode.NODE_BASED;",
+      "import static com.graphhopper.util.Parameters.Details.STREET_NAME;"
+    ],
+    "start_line": 70,
+    "end_line": 230,
+    "class_constructor": [
+      "@Inject\n    public SPTResource(GraphHopper graphHopper, ProfileResolver profileResolver, EncodingManager encodingManager) {\n        this.graphHopper = graphHopper;\n        this.profileResolver = profileResolver;\n        this.encodingManager = encodingManager;\n    }"
+    ],
+    "class_fields": [],
+    "resolved_project_callee_count": 33,
+    "loose_project_outgoing_degree": 38,
+    "broad_project_outgoing_degree": 52,
+    "unresolved_project_candidate_call_sites": 27,
+    "unresolved_supported_target_count": 5,
+    "unresolved_name_only_target_count": 14,
+    "legacy_like_project_outgoing_degree": 60,
+    "fanout_metric_version": "2.3-inclusive",
+    "project_outgoing_degree": 33,
+    "call_metrics_status": "ok",
+    "cc_percentile": 0.9305555555555556,
+    "fanout_percentile": 0.8888888888888888,
+    "mnd_percentile": 0.375,
+    "max_bpc_percentile": 0.20833333333333334,
+    "complexity_score": 0.6006944444444444,
+    "complexity_tier": "medium",
+    "project_root": "/data/home/cjy/Adver_bug/projects/graphhopper",
+    "test_file": "web-bundle/src/test/java/com/graphhopper/resources/SPTResourceDoGetTests.java",
+    "context": {
+      "target_function": {
+        "file": "web-bundle/src/main/java/com/graphhopper/resources/SPTResource.java",
+        "code": "// Annotating this as application/json because errors come out as json, and\n    // IllegalArgumentExceptions are not mapped to a fixed mediatype, because in RouteResource, it could be GPX.\n@GET\n    @Produces({\"text/csv\", \"application/json\"})\n    public Response doGet(\n            @Context UriInfo uriInfo,\n            @QueryParam(\"profile\") String profileName,\n            @QueryParam(\"reverse_flow\") @DefaultValue(\"false\") boolean reverseFlow,\n            @QueryParam(\"point\") @NotNull GHPointParam point,\n            @QueryParam(\"columns\") String columnsParam,\n            @QueryParam(\"time_limit\") @DefaultValue(\"600\") OptionalLong timeLimitInSeconds,\n            @QueryParam(\"distance_limit\") @DefaultValue(\"-1\") OptionalLong distanceInMeter) {\n        StopWatch sw = new StopWatch().start();\n        PMap hintsMap = new PMap();\n        RouteResource.initHints(hintsMap, uriInfo.getQueryParameters());\n        hintsMap.putObject(Parameters.CH.DISABLE, true);\n        hintsMap.putObject(Parameters.Landmark.DISABLE, true);\n\n        PMap profileResolverHints = new PMap(hintsMap);\n        profileResolverHints.putObject(\"profile\", profileName);\n        profileName = profileResolver.resolveProfile(profileResolverHints);\n        removeLegacyParameters(hintsMap);\n\n        Profile profile = graphHopper.getProfile(profileName);\n        if (profile == null)\n            throw new IllegalArgumentException(\"The requested profile '\" + profileName + \"' does not exist\");\n        LocationIndex locationIndex = graphHopper.getLocationIndex();\n        BaseGraph graph = graphHopper.getBaseGraph();\n        Weighting weighting = graphHopper.createWeighting(profile, hintsMap);\n        BooleanEncodedValue inSubnetworkEnc = graphHopper.getEncodingManager().getBooleanEncodedValue(Subnetwork.key(profileName));\n        Snap snap = locationIndex.findClosest(point.get().lat, point.get().lon, new DefaultSnapFilter(weighting, inSubnetworkEnc));\n        if (!snap.isValid())\n            throw new IllegalArgumentException(\"Point not found:\" + point);\n        QueryGraph queryGraph = QueryGraph.create(graph, snap);\n        NodeAccess nodeAccess = queryGraph.getNodeAccess();\n        TraversalMode traversalMode = profile.hasTurnCosts() ? EDGE_BASED : NODE_BASED;\n        ShortestPathTree shortestPathTree = new ShortestPathTree(queryGraph, queryGraph.wrapWeighting(weighting), reverseFlow, traversalMode);\n\n        if (distanceInMeter.orElseThrow(() -> new IllegalArgumentException(\"query param distance_limit is not a number.\")) > 0) {\n            shortestPathTree.setDistanceLimit(distanceInMeter.getAsLong());\n        } else {\n            double limit = timeLimitInSeconds.orElseThrow(() -> new IllegalArgumentException(\"query param time_limit is not a number.\")) * 1000d;\n            shortestPathTree.setTimeLimit(limit);\n        }\n\n        final String COL_SEP = \",\", LINE_SEP = \"\\n\";\n        List<String> columns;\n        if (!Helper.isEmpty(columnsParam))\n            columns = Arrays.asList(columnsParam.split(\",\"));\n        else\n            columns = Arrays.asList(\"longitude\", \"latitude\", \"time\", \"distance\");\n\n        if (columns.isEmpty())\n            throw new IllegalArgumentException(\"Either omit the columns parameter or specify the columns via comma separated values\");\n\n        Map<String, EncodedValue> pathDetails = new HashMap<>();\n        for (String col : columns) {\n            if (encodingManager.hasEncodedValue(col))\n                pathDetails.put(col, encodingManager.getEncodedValue(col, EncodedValue.class));\n        }\n\n        StreamingOutput out = output -> {\n            try (Writer writer = new BufferedWriter(new OutputStreamWriter(output, Helper.UTF_CS))) {\n                StringBuilder sb = new StringBuilder();\n                for (String col : columns) {\n                    if (sb.length() > 0)\n                        sb.append(COL_SEP);\n                    sb.append(col);\n                }\n                sb.append(LINE_SEP);\n                writer.write(sb.toString());\n                shortestPathTree.search(snap.getClosestNode(), l -> {\n                    IsoLabelWithCoordinates label = isoLabelWithCoordinates(nodeAccess, l);\n                    sb.setLength(0);\n                    for (int colIndex = 0; colIndex < columns.size(); colIndex++) {\n                        String col = columns.get(colIndex);\n                        if (colIndex > 0)\n                            sb.append(COL_SEP);\n\n                        switch (col) {\n                            case \"node_id\":\n                                sb.append(label.nodeId);\n                                continue;\n                            case \"prev_node_id\":\n                                sb.append(label.prevNodeId);\n                                continue;\n                            case \"edge_id\":\n                                sb.append(label.edgeId);\n                                continue;\n                            case \"prev_edge_id\":\n                                sb.append(label.prevEdgeId);\n                                continue;\n                            case \"distance\":\n                                sb.append(label.distance);\n                                continue;\n                            case \"prev_distance\":\n                                sb.append(label.prevCoordinate == null ? 0 : label.prevDistance);\n                                continue;\n                            case \"time\":\n                                sb.append(label.timeMillis);\n                                continue;\n                            case \"prev_time\":\n                                sb.append(label.prevCoordinate == null ? 0 : label.prevTimeMillis);\n                                continue;\n                            case \"longitude\":\n                                sb.append(Helper.round6(label.coordinate.lon));\n                                continue;\n                            case \"prev_longitude\":\n                                sb.append(label.prevCoordinate == null ? null : Helper.round6(label.prevCoordinate.lon));\n                                continue;\n                            case \"latitude\":\n                                sb.append(Helper.round6(label.coordinate.lat));\n                                continue;\n                            case \"prev_latitude\":\n                                sb.append(label.prevCoordinate == null ? null : Helper.round6(label.prevCoordinate.lat));\n                                continue;\n                        }\n\n                        if (!EdgeIterator.Edge.isValid(label.edgeId))\n                            continue;\n\n                        EdgeIteratorState edge = queryGraph.getEdgeIteratorState(label.edgeId, label.nodeId);\n                        if (edge == null)\n                            continue;\n\n                        if (col.equals(STREET_NAME)) {\n                            sb.append(edge.getName().replaceAll(\",\", \"\"));\n                            continue;\n                        }\n\n                        EncodedValue ev = pathDetails.get(col);\n                        if (ev instanceof DecimalEncodedValue) {\n                            DecimalEncodedValue dev = (DecimalEncodedValue) ev;\n                            sb.append(reverseFlow ? edge.getReverse(dev) : edge.get(dev));\n                        } else if (ev instanceof EnumEncodedValue) {\n                            EnumEncodedValue eev = (EnumEncodedValue) ev;\n                            sb.append(reverseFlow ? edge.getReverse(eev) : edge.get(eev));\n                        } else if (ev instanceof BooleanEncodedValue) {\n                            BooleanEncodedValue eev = (BooleanEncodedValue) ev;\n                            sb.append(reverseFlow ? edge.getReverse(eev) : edge.get(eev));\n                        } else if (ev instanceof IntEncodedValue) {\n                            IntEncodedValue eev = (IntEncodedValue) ev;\n                            sb.append(reverseFlow ? edge.getReverse(eev) : edge.get(eev));\n                        } else {\n                            throw new IllegalArgumentException(\"Unknown property \" + col);\n                        }\n                    }\n                    sb.append(LINE_SEP);\n                    try {\n                        writer.write(sb.toString());\n                    } catch (IOException ex) {\n                        throw new RuntimeException(ex);\n                    }\n                });\n\n                logger.info(\"took: \" + sw.stop().getSeconds() + \", visited nodes:\" + shortestPathTree.getVisitedNodes() + \", \" + uriInfo.getQueryParameters());\n            } catch (IOException e) {\n                throw new RuntimeException(e);\n            }\n        };\n        // Give media type explicitly since we are annotating CSV and JSON, because error messages are JSON.\n        return Response.ok(out).type(\"text/csv\").build();\n    }",
+        "imports": [
+          "import com.graphhopper.config.Profile;",
+          "import com.graphhopper.http.GHPointParam;",
+          "import com.graphhopper.isochrone.algorithm.ShortestPathTree;",
+          "import com.graphhopper.routing.ev.*;",
+          "import com.graphhopper.routing.querygraph.QueryGraph;",
+          "import com.graphhopper.routing.util.DefaultSnapFilter;",
+          "import com.graphhopper.routing.util.TraversalMode;",
+          "import com.graphhopper.routing.weighting.Weighting;",
+          "import com.graphhopper.storage.BaseGraph;",
+          "import com.graphhopper.storage.NodeAccess;",
+          "import com.graphhopper.storage.index.LocationIndex;",
+          "import com.graphhopper.storage.index.Snap;",
+          "import com.graphhopper.util.*;",
+          "import jakarta.validation.constraints.NotNull;",
+          "import jakarta.ws.rs.*;",
+          "import jakarta.ws.rs.core.Context;",
+          "import jakarta.ws.rs.core.Response;",
+          "import jakarta.ws.rs.core.StreamingOutput;",
+          "import jakarta.ws.rs.core.UriInfo;",
+          "import java.io.BufferedWriter;",
+          "import java.io.IOException;",
+          "import java.io.OutputStreamWriter;",
+          "import java.io.Writer;",
+          "import java.util.*;",
+          "import static com.graphhopper.resources.RouteResource.removeLegacyParameters;",
+          "import static com.graphhopper.routing.util.TraversalMode.EDGE_BASED;",
+          "import static com.graphhopper.routing.util.TraversalMode.NODE_BASED;",
+          "import static com.graphhopper.util.Parameters.Details.STREET_NAME;"
+        ]
+      },
+      "related_tests": [],
+      "direct_callers": [],
+      "dependencies": [
+        {
+          "file": "core/src/main/java/com/graphhopper/GraphHopper.java",
+          "code": "public EncodingManager getEncodingManager() {\n        if (encodingManager == null)\n            throw new IllegalStateException(\"EncodingManager not yet built\");\n        return encodingManager;\n    }"
+        },
+        {
+          "file": "core/src/main/java/com/graphhopper/GraphHopper.java",
+          "code": "/**\n     * Returns the profile for the given profile name, or null if it does not exist\n     */\npublic Profile getProfile(String profileName) {\n        return profilesByName.get(profileName);\n    }"
+        },
+        {
+          "file": "core/src/main/java/com/graphhopper/GraphHopper.java",
+          "code": "/**\n     * The underlying graph used in algorithms.\n     *\n     * @throws IllegalStateException if graph is not instantiated.\n     */\npublic BaseGraph getBaseGraph() {\n        if (baseGraph == null)\n            throw new IllegalStateException(\"GraphHopper storage not initialized\");\n\n        return baseGraph;\n    }"
+        },
+        {
+          "file": "core/src/main/java/com/graphhopper/GraphHopper.java",
+          "code": "/**\n     * The location index created from the graph.\n     *\n     * @throws IllegalStateException if index is not initialized\n     */\npublic LocationIndex getLocationIndex() {\n        if (locationIndex == null)\n            throw new IllegalStateException(\"LocationIndex not initialized\");\n\n        return locationIndex;\n    }"
+        },
+        {
+          "file": "core/src/main/java/com/graphhopper/GraphHopper.java",
+          "code": "public final Weighting createWeighting(Profile profile, PMap hints) {\n        return createWeighting(profile, hints, false);\n    }"
+        },
+        {
+          "file": "core/src/main/java/com/graphhopper/config/Profile.java",
+          "code": "public boolean hasTurnCosts() {\n        return turnCostsConfig != null;\n    }"
+        },
+        {
+          "file": "core/src/main/java/com/graphhopper/isochrone/algorithm/ShortestPathTree.java",
+          "code": "public ShortestPathTree(Graph g, Weighting weighting, boolean reverseFlow, TraversalMode traversalMode) {\n        super(g, weighting, traversalMode);\n        queueByWeighting = new PriorityQueue<>(1000, comparingDouble(l -> l.weight));\n        queueByZ = new PriorityQueue<>(1000);\n        fromMap = new GHIntObjectHashMap<>(1000);\n        this.reverseFlow = reverseFlow;\n    }"
+        },
+        {
+          "file": "core/src/main/java/com/graphhopper/isochrone/algorithm/ShortestPathTree.java",
+          "code": "/**\n     * Time limit in milliseconds\n     */\npublic void setTimeLimit(double limit) {\n        exploreType = TIME;\n        this.limit = limit;\n        this.queueByZ = new PriorityQueue<>(1000, comparingLong(l -> l.time));\n    }"
+        },
+        {
+          "file": "core/src/main/java/com/graphhopper/isochrone/algorithm/ShortestPathTree.java",
+          "code": "/**\n     * Distance limit in meter\n     */\npublic void setDistanceLimit(double limit) {\n        exploreType = DISTANCE;\n        this.limit = limit;\n        this.queueByZ = new PriorityQueue<>(1000, comparingDouble(l -> l.distance));\n    }"
+        },
+        {
+          "file": "core/src/main/java/com/graphhopper/isochrone/algorithm/ShortestPathTree.java",
+          "code": "public void search(int from, final Consumer<IsoLabel> consumer) {\n        checkAlreadyRun();\n        IsoLabel currentLabel = new IsoLabel(from, -1, 0, 0, 0, null);\n        queueByWeighting.add(currentLabel);\n        queueByZ.add(currentLabel);\n        if (traversalMode == TraversalMode.NODE_BASED) {\n            fromMap.put(from, currentLabel);\n        }\n        while (!finished()) {\n            currentLabel = queueByWeighting.poll();\n            if (currentLabel.deleted)\n                continue;\n            if (getExploreValue(currentLabel) <= limit) {\n                consumer.accept(currentLabel);\n            }\n            currentLabel.deleted = true;\n            visitedNodes++;\n\n            EdgeIterator iter = edgeExplorer.setBaseNode(currentLabel.node);\n            while (iter.next()) {\n                if (!accept(iter, currentLabel.edge)) {\n                    continue;\n                }\n\n                double nextWeight = GHUtility.calcWeightWithTurnWeight(weighting, iter, reverseFlow, currentLabel.edge) + currentLabel.weight;\n                if (Double.isInfinite(nextWeight))\n                    continue;\n\n                double nextDistance = iter.getDistance() + currentLabel.distance;\n                long nextTime = GHUtility.calcMillisWithTurnMillis(weighting, iter, reverseFlow, currentLabel.edge) + currentLabel.time;\n                int nextTraversalId = traversalMode.createTraversalId(iter, reverseFlow);\n                IsoLabel nextLabel = fromMap.get(nextTraversalId);\n                if (nextLabel == null) {\n                    nextLabel = new IsoLabel(iter.getAdjNode(), iter.getEdge(), nextWeight, nextTime, nextDistance, currentLabel);\n                    fromMap.put(nextTraversalId, nextLabel);\n                    queueByWeighting.add(nextLabel);\n                    queueByZ.add(nextLabel);\n                } else if (nextLabel.weight > nextWeight) {\n                    nextLabel.deleted = true;\n                    nextLabel = new IsoLabel(iter.getAdjNode(), iter.getEdge(), nextWeight, nextTime, nextDistance, currentLabel);\n                    fromMap.put(nextTraversalId, nextLabel);\n                    queueByWeighting.add(nextLabel);\n                    queueByZ.add(nextLabel);\n                }\n            }\n        }\n    }"
+        },
+        {
+          "file": "core/src/main/java/com/graphhopper/isochrone/algorithm/ShortestPathTree.java",
+          "code": "@Override\n    public int getVisitedNodes() {\n        return visitedNodes;\n    }"
+        },
+        {
+          "file": "core/src/main/java/com/graphhopper/routing/ev/Subnetwork.java",
+          "code": "public static String key(String prefix) {\n        if (prefix.contains(\"subnetwork\"))\n            throw new IllegalArgumentException(\"Cannot create key containing 'subnetwork' in prefix: \" + prefix);\n        return prefix + \"_subnetwork\";\n    }"
+        },
+        {
+          "file": "core/src/main/java/com/graphhopper/routing/querygraph/QueryGraph.java",
+          "code": "@Override\n    public NodeAccess getNodeAccess() {\n        return nodeAccess;\n    }"
+        },
+        {
+          "file": "core/src/main/java/com/graphhopper/routing/querygraph/QueryGraph.java",
+          "code": "@Override\n    public EdgeIteratorState getEdgeIteratorState(int origEdgeId, int adjNode) {\n        if (!isVirtualEdge(origEdgeId))\n            return baseGraph.getEdgeIteratorState(origEdgeId, adjNode);\n\n        int edgeId = getInternalVirtualEdgeId(origEdgeId);\n        EdgeIteratorState eis = getVirtualEdge(edgeId);\n        if (eis.getAdjNode() == adjNode || adjNode == Integer.MIN_VALUE)\n            return eis;\n        edgeId = getPosOfReverseEdge(edgeId);\n\n        EdgeIteratorState eis2 = getVirtualEdge(edgeId);\n        if (eis2.getAdjNode() == adjNode)\n            return eis2;\n        throw new IllegalStateException(\"Edge \" + origEdgeId + \" not found with adjNode:\" + adjNode\n                + \". found edges were:\" + eis + \", \" + eis2);\n    }"
+        },
+        {
+          "file": "core/src/main/java/com/graphhopper/routing/querygraph/QueryGraph.java",
+          "code": "@Override\n    public Weighting wrapWeighting(Weighting weighting) {\n        if (weighting instanceof QueryGraphWeighting)\n            return weighting;\n        QueryOverlay.WeightsAndTimes result = QueryOverlay.calcAdjustedVirtualWeightsAndTimes(queryOverlay, baseGraph, weighting);\n        return new QueryGraphWeighting(baseGraph, weighting, queryOverlay.getClosestEdges(), result.weights(), result.times());\n    }"
+        },
+        {
+          "file": "core/src/main/java/com/graphhopper/routing/util/DefaultSnapFilter.java",
+          "code": "public DefaultSnapFilter(Weighting weighting, BooleanEncodedValue inSubnetworkEnc) {\n        this.weighting = weighting;\n        this.inSubnetworkEnc = inSubnetworkEnc;\n    }"
+        },
+        {
+          "file": "core/src/main/java/com/graphhopper/routing/util/EncodingManager.java",
+          "code": "public boolean hasEncodedValue(String key) {\n        return encodedValueMap.get(key) != null;\n    }"
+        },
+        {
+          "file": "core/src/main/java/com/graphhopper/routing/util/EncodingManager.java",
+          "code": "@Override\n    public <T extends EncodedValue> T getEncodedValue(String key, Class<T> encodedValueType) {\n        EncodedValue ev = encodedValueMap.get(key);\n        // todo: why do we not just return null when EV is missing? just like java.util.Map? -> https://github.com/graphhopper/graphhopper/pull/2561#discussion_r859770067\n        if (ev == null)\n            throw new IllegalArgumentException(\"Cannot find EncodedValue '\" + key + \"' in collection: \" + encodedValueMap.keySet());\n        return (T) ev;\n    }"
+        },
+        {
+          "file": "core/src/main/java/com/graphhopper/storage/index/LocationIndex.java",
+          "code": "/**\n     * This method returns the closest Snap for the specified location (lat, lon) and only if\n     * the filter accepts the edge as valid candidate (e.g. filtering away car-only results for bike\n     * search)\n     * <p>\n     *\n     * @param edgeFilter if a graph supports multiple vehicles we have to make sure that the entry\n     *                   node into the graph is accessible from a selected vehicle. E.g. if you have a FOOT-query do:\n     *                   <pre>AccessFilter.allEdges(footFlagEncoder);</pre>\n     * @return An object containing the closest node and edge for the specified location. The node id\n     * has at least one edge which is accepted by the specified edgeFilter. If nothing is found\n     * the method Snap.isValid will return false.\n     */\nSnap findClosest(double lat, double lon, EdgeFilter edgeFilter);"
+        },
+        {
+          "file": "core/src/main/java/com/graphhopper/storage/index/Snap.java",
+          "code": "/**\n     * Returns the closest matching node. This is either a tower node of the base graph\n     * or a virtual node (see also {@link QueryGraph#create(BaseGraph, List)}).\n     *\n     * @return {@link #INVALID_NODE} if nothing found, this should be avoided via a call of 'isValid'\n     */\npublic int getClosestNode() {\n        return closestNode;\n    }"
+        },
+        {
+          "file": "core/src/main/java/com/graphhopper/storage/index/Snap.java",
+          "code": "/**\n     * @return true if a closest node was found\n     */\npublic boolean isValid() {\n        return closestNode >= 0;\n    }"
+        },
+        {
+          "file": "core/src/main/java/com/graphhopper/util/EdgeIterator.java",
+          "code": "/**\n         * Checks if a given integer edge ID is valid or not. Edge IDs >= 0 are considered valid, while negative\n         * values are considered as invalid. However, some negative values are used as special values, e.g. {@link\n         * #NO_EDGE}.\n         */\npublic static boolean isValid(int edgeId) {\n            return edgeId >= 0;\n        }"
+        },
+        {
+          "file": "core/src/main/java/com/graphhopper/util/StopWatch.java",
+          "code": "public StopWatch() {\n    }"
+        },
+        {
+          "file": "core/src/main/java/com/graphhopper/util/StopWatch.java",
+          "code": "public StopWatch start() {\n        lastTime = System.nanoTime();\n        return this;\n    }"
+        },
+        {
+          "file": "core/src/main/java/com/graphhopper/util/StopWatch.java",
+          "code": "public StopWatch stop() {\n        if (lastTime < 0)\n            return this;\n\n        elapsedNanos += System.nanoTime() - lastTime;\n        lastTime = -1;\n        return this;\n    }"
+        },
+        {
+          "file": "web-api/src/main/java/com/graphhopper/util/Helper.java",
+          "code": "public static boolean isEmpty(String str) {\n        return str == null || str.trim().length() == 0;\n    }"
+        },
+        {
+          "file": "web-api/src/main/java/com/graphhopper/util/Helper.java",
+          "code": "public static double round6(double value) {\n        return round(value, 6);\n    }"
+        },
+        {
+          "file": "web-api/src/main/java/com/graphhopper/util/PMap.java",
+          "code": "public PMap() {\n        this(5);\n    }"
+        },
+        {
+          "file": "web-api/src/main/java/com/graphhopper/util/PMap.java",
+          "code": "public PMap putObject(String key, Object object) {\n        map.put(key, object);\n        return this;\n    }"
+        },
+        {
+          "file": "web-bundle/src/main/java/com/graphhopper/http/ProfileResolver.java",
+          "code": "public String resolveProfile(PMap hints) {\n        String profileName = hints.getString(\"profile\", \"\");\n        if (profileName.isEmpty())\n            throw new IllegalArgumentException(\"profile parameter required\");\n        errorIfLegacyParameters(hints);\n        String profile = doResolveProfile(profileName, hints);\n        if (profile == null)\n            throw new IllegalArgumentException(\"The requested profile '\" + profileName + \"' does not exist.\\nAvailable profiles: \" + profilesByName.keySet());\n        return profile;\n    }"
+        },
+        {
+          "file": "web-bundle/src/main/java/com/graphhopper/resources/RouteResource.java",
+          "code": "public static void removeLegacyParameters(PMap hints) {\n        // these parameters should only be used to resolve the profile, but should not be passed to GraphHopper\n        hints.remove(\"weighting\");\n        hints.remove(\"vehicle\");\n        hints.remove(\"edge_based\");\n        hints.remove(\"turn_costs\");\n    }"
+        },
+        {
+          "file": "web-bundle/src/main/java/com/graphhopper/resources/RouteResource.java",
+          "code": "static void initHints(PMap m, MultivaluedMap<String, String> parameterMap) {\n        for (Map.Entry<String, List<String>> e : parameterMap.entrySet()) {\n            if (e.getValue().size() == 1) {\n                m.putObject(Helper.camelCaseToUnderScore(e.getKey()), Helper.toObject(e.getValue().get(0)));\n            } else {\n                // TODO e.g. 'point' parameter occurs multiple times and we cannot throw an exception here\n                //  unknown parameters (hints) should be allowed to be multiparameters, too, or we shouldn't use them for\n                //  known parameters either, _or_ known parameters must be filtered before they come to this code point,\n                //  _or_ we stop passing unknown parameters altogether.\n                // throw new WebApplicationException(String.format(\"This query parameter (hint) is not allowed to occur multiple times: %s\", e.getKey()));\n                // see also #1976\n            }\n        }\n    }"
+        },
+        {
+          "file": "web-bundle/src/main/java/com/graphhopper/resources/SPTResource.java",
+          "code": "private IsoLabelWithCoordinates isoLabelWithCoordinates(NodeAccess na, ShortestPathTree.IsoLabel label) {\n        double lat = na.getLat(label.node);\n        double lon = na.getLon(label.node);\n        IsoLabelWithCoordinates isoLabelWC = new IsoLabelWithCoordinates();\n        isoLabelWC.nodeId = label.node;\n        isoLabelWC.coordinate = new GHPoint(lat, lon);\n        isoLabelWC.timeMillis = Math.round(label.time);\n        isoLabelWC.distance = (int) Math.round(label.distance);\n        isoLabelWC.edgeId = label.edge;\n        if (label.parent != null) {\n            ShortestPathTree.IsoLabel prevLabel = label.parent;\n            int prevNodeId = prevLabel.node;\n            double prevLat = na.getLat(prevNodeId);\n            double prevLon = na.getLon(prevNodeId);\n            isoLabelWC.prevNodeId = prevNodeId;\n            isoLabelWC.prevEdgeId = prevLabel.edge;\n            isoLabelWC.prevCoordinate = new GHPoint(prevLat, prevLon);\n            isoLabelWC.prevDistance = (int) Math.round(prevLabel.distance);\n            isoLabelWC.prevTimeMillis = Math.round(prevLabel.time);\n        }\n        return isoLabelWC;\n    }"
+        }
+      ],
+      "class_context": [
+        {
+          "file": "web-bundle/src/main/java/com/graphhopper/resources/SPTResource.java",
+          "code": "@Inject\n    public SPTResource(GraphHopper graphHopper, ProfileResolver profileResolver, EncodingManager encodingManager) {\n        this.graphHopper = graphHopper;\n        this.profileResolver = profileResolver;\n        this.encodingManager = encodingManager;\n    }"
+        },
+        {
+          "file": "web-bundle/src/main/java/com/graphhopper/resources/SPTResource.java",
+          "code": "private static final Logger logger = LoggerFactory.getLogger(SPTResource.class);"
+        },
+        {
+          "file": "web-bundle/src/main/java/com/graphhopper/resources/SPTResource.java",
+          "code": "private final GraphHopper graphHopper;"
+        },
+        {
+          "file": "web-bundle/src/main/java/com/graphhopper/resources/SPTResource.java",
+          "code": "private final ProfileResolver profileResolver;"
+        },
+        {
+          "file": "web-bundle/src/main/java/com/graphhopper/resources/SPTResource.java",
+          "code": "private final EncodingManager encodingManager;"
+        }
+      ],
+      "related_types": [
+        {
+          "name": "GHPointParam",
+          "qualified_name": "GHPointParam",
+          "language": "java",
+          "file": "web-bundle/src/main/java/com/graphhopper/http/GHPointParam.java",
+          "kind": "class_declaration",
+          "start_line": 38,
+          "end_line": 55,
+          "code": "public class GHPointParam extends AbstractParam<GHPoint> {\n\n    public GHPointParam(String input) {\n        super(input);\n    }\n\n    public GHPointParam(String input, String parameterName) {\n        super(input, parameterName);\n    }\n\n    @Override\n    protected GHPoint parse(String input) {\n        if (input == null)\n            return null;\n        return GHPoint.fromString(input);\n    }\n\n}",
+          "relation_evidence": "type appears explicitly in target parameter/return annotations"
+        }
+      ]
+    },
+    "direct_callers": [],
+    "dependencies": [
+      {
+        "file": "core/src/main/java/com/graphhopper/GraphHopper.java",
+        "code": "public EncodingManager getEncodingManager() {\n        if (encodingManager == null)\n            throw new IllegalStateException(\"EncodingManager not yet built\");\n        return encodingManager;\n    }"
+      },
+      {
+        "file": "core/src/main/java/com/graphhopper/GraphHopper.java",
+        "code": "/**\n     * Returns the profile for the given profile name, or null if it does not exist\n     */\npublic Profile getProfile(String profileName) {\n        return profilesByName.get(profileName);\n    }"
+      },
+      {
+        "file": "core/src/main/java/com/graphhopper/GraphHopper.java",
+        "code": "/**\n     * The underlying graph used in algorithms.\n     *\n     * @throws IllegalStateException if graph is not instantiated.\n     */\npublic BaseGraph getBaseGraph() {\n        if (baseGraph == null)\n            throw new IllegalStateException(\"GraphHopper storage not initialized\");\n\n        return baseGraph;\n    }"
+      },
+      {
+        "file": "core/src/main/java/com/graphhopper/GraphHopper.java",
+        "code": "/**\n     * The location index created from the graph.\n     *\n     * @throws IllegalStateException if index is not initialized\n     */\npublic LocationIndex getLocationIndex() {\n        if (locationIndex == null)\n            throw new IllegalStateException(\"LocationIndex not initialized\");\n\n        return locationIndex;\n    }"
+      },
+      {
+        "file": "core/src/main/java/com/graphhopper/GraphHopper.java",
+        "code": "public final Weighting createWeighting(Profile profile, PMap hints) {\n        return createWeighting(profile, hints, false);\n    }"
+      },
+      {
+        "file": "core/src/main/java/com/graphhopper/config/Profile.java",
+        "code": "public boolean hasTurnCosts() {\n        return turnCostsConfig != null;\n    }"
+      },
+      {
+        "file": "core/src/main/java/com/graphhopper/isochrone/algorithm/ShortestPathTree.java",
+        "code": "public ShortestPathTree(Graph g, Weighting weighting, boolean reverseFlow, TraversalMode traversalMode) {\n        super(g, weighting, traversalMode);\n        queueByWeighting = new PriorityQueue<>(1000, comparingDouble(l -> l.weight));\n        queueByZ = new PriorityQueue<>(1000);\n        fromMap = new GHIntObjectHashMap<>(1000);\n        this.reverseFlow = reverseFlow;\n    }"
+      },
+      {
+        "file": "core/src/main/java/com/graphhopper/isochrone/algorithm/ShortestPathTree.java",
+        "code": "/**\n     * Time limit in milliseconds\n     */\npublic void setTimeLimit(double limit) {\n        exploreType = TIME;\n        this.limit = limit;\n        this.queueByZ = new PriorityQueue<>(1000, comparingLong(l -> l.time));\n    }"
+      },
+      {
+        "file": "core/src/main/java/com/graphhopper/isochrone/algorithm/ShortestPathTree.java",
+        "code": "/**\n     * Distance limit in meter\n     */\npublic void setDistanceLimit(double limit) {\n        exploreType = DISTANCE;\n        this.limit = limit;\n        this.queueByZ = new PriorityQueue<>(1000, comparingDouble(l -> l.distance));\n    }"
+      },
+      {
+        "file": "core/src/main/java/com/graphhopper/isochrone/algorithm/ShortestPathTree.java",
+        "code": "public void search(int from, final Consumer<IsoLabel> consumer) {\n        checkAlreadyRun();\n        IsoLabel currentLabel = new IsoLabel(from, -1, 0, 0, 0, null);\n        queueByWeighting.add(currentLabel);\n        queueByZ.add(currentLabel);\n        if (traversalMode == TraversalMode.NODE_BASED) {\n            fromMap.put(from, currentLabel);\n        }\n        while (!finished()) {\n            currentLabel = queueByWeighting.poll();\n            if (currentLabel.deleted)\n                continue;\n            if (getExploreValue(currentLabel) <= limit) {\n                consumer.accept(currentLabel);\n            }\n            currentLabel.deleted = true;\n            visitedNodes++;\n\n            EdgeIterator iter = edgeExplorer.setBaseNode(currentLabel.node);\n            while (iter.next()) {\n                if (!accept(iter, currentLabel.edge)) {\n                    continue;\n                }\n\n                double nextWeight = GHUtility.calcWeightWithTurnWeight(weighting, iter, reverseFlow, currentLabel.edge) + currentLabel.weight;\n                if (Double.isInfinite(nextWeight))\n                    continue;\n\n                double nextDistance = iter.getDistance() + currentLabel.distance;\n                long nextTime = GHUtility.calcMillisWithTurnMillis(weighting, iter, reverseFlow, currentLabel.edge) + currentLabel.time;\n                int nextTraversalId = traversalMode.createTraversalId(iter, reverseFlow);\n                IsoLabel nextLabel = fromMap.get(nextTraversalId);\n                if (nextLabel == null) {\n                    nextLabel = new IsoLabel(iter.getAdjNode(), iter.getEdge(), nextWeight, nextTime, nextDistance, currentLabel);\n                    fromMap.put(nextTraversalId, nextLabel);\n                    queueByWeighting.add(nextLabel);\n                    queueByZ.add(nextLabel);\n                } else if (nextLabel.weight > nextWeight) {\n                    nextLabel.deleted = true;\n                    nextLabel = new IsoLabel(iter.getAdjNode(), iter.getEdge(), nextWeight, nextTime, nextDistance, currentLabel);\n                    fromMap.put(nextTraversalId, nextLabel);\n                    queueByWeighting.add(nextLabel);\n                    queueByZ.add(nextLabel);\n                }\n            }\n        }\n    }"
+      },
+      {
+        "file": "core/src/main/java/com/graphhopper/isochrone/algorithm/ShortestPathTree.java",
+        "code": "@Override\n    public int getVisitedNodes() {\n        return visitedNodes;\n    }"
+      },
+      {
+        "file": "core/src/main/java/com/graphhopper/routing/ev/Subnetwork.java",
+        "code": "public static String key(String prefix) {\n        if (prefix.contains(\"subnetwork\"))\n            throw new IllegalArgumentException(\"Cannot create key containing 'subnetwork' in prefix: \" + prefix);\n        return prefix + \"_subnetwork\";\n    }"
+      },
+      {
+        "file": "core/src/main/java/com/graphhopper/routing/querygraph/QueryGraph.java",
+        "code": "@Override\n    public NodeAccess getNodeAccess() {\n        return nodeAccess;\n    }"
+      },
+      {
+        "file": "core/src/main/java/com/graphhopper/routing/querygraph/QueryGraph.java",
+        "code": "@Override\n    public EdgeIteratorState getEdgeIteratorState(int origEdgeId, int adjNode) {\n        if (!isVirtualEdge(origEdgeId))\n            return baseGraph.getEdgeIteratorState(origEdgeId, adjNode);\n\n        int edgeId = getInternalVirtualEdgeId(origEdgeId);\n        EdgeIteratorState eis = getVirtualEdge(edgeId);\n        if (eis.getAdjNode() == adjNode || adjNode == Integer.MIN_VALUE)\n            return eis;\n        edgeId = getPosOfReverseEdge(edgeId);\n\n        EdgeIteratorState eis2 = getVirtualEdge(edgeId);\n        if (eis2.getAdjNode() == adjNode)\n            return eis2;\n        throw new IllegalStateException(\"Edge \" + origEdgeId + \" not found with adjNode:\" + adjNode\n                + \". found edges were:\" + eis + \", \" + eis2);\n    }"
+      },
+      {
+        "file": "core/src/main/java/com/graphhopper/routing/querygraph/QueryGraph.java",
+        "code": "@Override\n    public Weighting wrapWeighting(Weighting weighting) {\n        if (weighting instanceof QueryGraphWeighting)\n            return weighting;\n        QueryOverlay.WeightsAndTimes result = QueryOverlay.calcAdjustedVirtualWeightsAndTimes(queryOverlay, baseGraph, weighting);\n        return new QueryGraphWeighting(baseGraph, weighting, queryOverlay.getClosestEdges(), result.weights(), result.times());\n    }"
+      },
+      {
+        "file": "core/src/main/java/com/graphhopper/routing/util/DefaultSnapFilter.java",
+        "code": "public DefaultSnapFilter(Weighting weighting, BooleanEncodedValue inSubnetworkEnc) {\n        this.weighting = weighting;\n        this.inSubnetworkEnc = inSubnetworkEnc;\n    }"
+      },
+      {
+        "file": "core/src/main/java/com/graphhopper/routing/util/EncodingManager.java",
+        "code": "public boolean hasEncodedValue(String key) {\n        return encodedValueMap.get(key) != null;\n    }"
+      },
+      {
+        "file": "core/src/main/java/com/graphhopper/routing/util/EncodingManager.java",
+        "code": "@Override\n    public <T extends EncodedValue> T getEncodedValue(String key, Class<T> encodedValueType) {\n        EncodedValue ev = encodedValueMap.get(key);\n        // todo: why do we not just return null when EV is missing? just like java.util.Map? -> https://github.com/graphhopper/graphhopper/pull/2561#discussion_r859770067\n        if (ev == null)\n            throw new IllegalArgumentException(\"Cannot find EncodedValue '\" + key + \"' in collection: \" + encodedValueMap.keySet());\n        return (T) ev;\n    }"
+      },
+      {
+        "file": "core/src/main/java/com/graphhopper/storage/index/LocationIndex.java",
+        "code": "/**\n     * This method returns the closest Snap for the specified location (lat, lon) and only if\n     * the filter accepts the edge as valid candidate (e.g. filtering away car-only results for bike\n     * search)\n     * <p>\n     *\n     * @param edgeFilter if a graph supports multiple vehicles we have to make sure that the entry\n     *                   node into the graph is accessible from a selected vehicle. E.g. if you have a FOOT-query do:\n     *                   <pre>AccessFilter.allEdges(footFlagEncoder);</pre>\n     * @return An object containing the closest node and edge for the specified location. The node id\n     * has at least one edge which is accepted by the specified edgeFilter. If nothing is found\n     * the method Snap.isValid will return false.\n     */\nSnap findClosest(double lat, double lon, EdgeFilter edgeFilter);"
+      },
+      {
+        "file": "core/src/main/java/com/graphhopper/storage/index/Snap.java",
+        "code": "/**\n     * Returns the closest matching node. This is either a tower node of the base graph\n     * or a virtual node (see also {@link QueryGraph#create(BaseGraph, List)}).\n     *\n     * @return {@link #INVALID_NODE} if nothing found, this should be avoided via a call of 'isValid'\n     */\npublic int getClosestNode() {\n        return closestNode;\n    }"
+      },
+      {
+        "file": "core/src/main/java/com/graphhopper/storage/index/Snap.java",
+        "code": "/**\n     * @return true if a closest node was found\n     */\npublic boolean isValid() {\n        return closestNode >= 0;\n    }"
+      },
+      {
+        "file": "core/src/main/java/com/graphhopper/util/EdgeIterator.java",
+        "code": "/**\n         * Checks if a given integer edge ID is valid or not. Edge IDs >= 0 are considered valid, while negative\n         * values are considered as invalid. However, some negative values are used as special values, e.g. {@link\n         * #NO_EDGE}.\n         */\npublic static boolean isValid(int edgeId) {\n            return edgeId >= 0;\n        }"
+      },
+      {
+        "file": "core/src/main/java/com/graphhopper/util/StopWatch.java",
+        "code": "public StopWatch() {\n    }"
+      },
+      {
+        "file": "core/src/main/java/com/graphhopper/util/StopWatch.java",
+        "code": "public StopWatch start() {\n        lastTime = System.nanoTime();\n        return this;\n    }"
+      },
+      {
+        "file": "core/src/main/java/com/graphhopper/util/StopWatch.java",
+        "code": "public StopWatch stop() {\n        if (lastTime < 0)\n            return this;\n\n        elapsedNanos += System.nanoTime() - lastTime;\n        lastTime = -1;\n        return this;\n    }"
+      },
+      {
+        "file": "web-api/src/main/java/com/graphhopper/util/Helper.java",
+        "code": "public static boolean isEmpty(String str) {\n        return str == null || str.trim().length() == 0;\n    }"
+      },
+      {
+        "file": "web-api/src/main/java/com/graphhopper/util/Helper.java",
+        "code": "public static double round6(double value) {\n        return round(value, 6);\n    }"
+      },
+      {
+        "file": "web-api/src/main/java/com/graphhopper/util/PMap.java",
+        "code": "public PMap() {\n        this(5);\n    }"
+      },
+      {
+        "file": "web-api/src/main/java/com/graphhopper/util/PMap.java",
+        "code": "public PMap putObject(String key, Object object) {\n        map.put(key, object);\n        return this;\n    }"
+      },
+      {
+        "file": "web-bundle/src/main/java/com/graphhopper/http/ProfileResolver.java",
+        "code": "public String resolveProfile(PMap hints) {\n        String profileName = hints.getString(\"profile\", \"\");\n        if (profileName.isEmpty())\n            throw new IllegalArgumentException(\"profile parameter required\");\n        errorIfLegacyParameters(hints);\n        String profile = doResolveProfile(profileName, hints);\n        if (profile == null)\n            throw new IllegalArgumentException(\"The requested profile '\" + profileName + \"' does not exist.\\nAvailable profiles: \" + profilesByName.keySet());\n        return profile;\n    }"
+      },
+      {
+        "file": "web-bundle/src/main/java/com/graphhopper/resources/RouteResource.java",
+        "code": "public static void removeLegacyParameters(PMap hints) {\n        // these parameters should only be used to resolve the profile, but should not be passed to GraphHopper\n        hints.remove(\"weighting\");\n        hints.remove(\"vehicle\");\n        hints.remove(\"edge_based\");\n        hints.remove(\"turn_costs\");\n    }"
+      },
+      {
+        "file": "web-bundle/src/main/java/com/graphhopper/resources/RouteResource.java",
+        "code": "static void initHints(PMap m, MultivaluedMap<String, String> parameterMap) {\n        for (Map.Entry<String, List<String>> e : parameterMap.entrySet()) {\n            if (e.getValue().size() == 1) {\n                m.putObject(Helper.camelCaseToUnderScore(e.getKey()), Helper.toObject(e.getValue().get(0)));\n            } else {\n                // TODO e.g. 'point' parameter occurs multiple times and we cannot throw an exception here\n                //  unknown parameters (hints) should be allowed to be multiparameters, too, or we shouldn't use them for\n                //  known parameters either, _or_ known parameters must be filtered before they come to this code point,\n                //  _or_ we stop passing unknown parameters altogether.\n                // throw new WebApplicationException(String.format(\"This query parameter (hint) is not allowed to occur multiple times: %s\", e.getKey()));\n                // see also #1976\n            }\n        }\n    }"
+      },
+      {
+        "file": "web-bundle/src/main/java/com/graphhopper/resources/SPTResource.java",
+        "code": "private IsoLabelWithCoordinates isoLabelWithCoordinates(NodeAccess na, ShortestPathTree.IsoLabel label) {\n        double lat = na.getLat(label.node);\n        double lon = na.getLon(label.node);\n        IsoLabelWithCoordinates isoLabelWC = new IsoLabelWithCoordinates();\n        isoLabelWC.nodeId = label.node;\n        isoLabelWC.coordinate = new GHPoint(lat, lon);\n        isoLabelWC.timeMillis = Math.round(label.time);\n        isoLabelWC.distance = (int) Math.round(label.distance);\n        isoLabelWC.edgeId = label.edge;\n        if (label.parent != null) {\n            ShortestPathTree.IsoLabel prevLabel = label.parent;\n            int prevNodeId = prevLabel.node;\n            double prevLat = na.getLat(prevNodeId);\n            double prevLon = na.getLon(prevNodeId);\n            isoLabelWC.prevNodeId = prevNodeId;\n            isoLabelWC.prevEdgeId = prevLabel.edge;\n            isoLabelWC.prevCoordinate = new GHPoint(prevLat, prevLon);\n            isoLabelWC.prevDistance = (int) Math.round(prevLabel.distance);\n            isoLabelWC.prevTimeMillis = Math.round(prevLabel.time);\n        }\n        return isoLabelWC;\n    }"
+      }
+    ],
+    "related_tests": [],
+    "related_types": [
+      {
+        "name": "GHPointParam",
+        "qualified_name": "GHPointParam",
+        "language": "java",
+        "file": "web-bundle/src/main/java/com/graphhopper/http/GHPointParam.java",
+        "kind": "class_declaration",
+        "start_line": 38,
+        "end_line": 55,
+        "code": "public class GHPointParam extends AbstractParam<GHPoint> {\n\n    public GHPointParam(String input) {\n        super(input);\n    }\n\n    public GHPointParam(String input, String parameterName) {\n        super(input, parameterName);\n    }\n\n    @Override\n    protected GHPoint parse(String input) {\n        if (input == null)\n            return null;\n        return GHPoint.fromString(input);\n    }\n\n}",
+        "relation_evidence": "type appears explicitly in target parameter/return annotations"
+      }
+    ],
+    "context_status": "ok",
+    "specification": "Functional Description:\nPrepares a shortest-path-tree search and returns a streaming CSV response. Profile/snap/limit setup occurs before return, while the search and CSV writing execute later through the StreamingOutput callback.\nArgs:\n- uriInfo (UriInfo): Supplies query hints and later logging parameters; other constraints UNSPECIFIED.\n- profileName (String): Initial profile hint replaced by the resolver result; other constraints UNSPECIFIED.\n- reverseFlow (boolean): Selects reverse search and reverse encoded edge-value access in CSV rows.\n- point (GHPointParam): Supplies the snapping coordinate; other constraints UNSPECIFIED.\n- columnsParam (String): Nonempty text is split on commas without trimming; null/empty selects longitude,latitude,time,distance.\n- timeLimitInSeconds (OptionalLong): Required only when the distance limit is present and nonpositive; converted to milliseconds.\n- distanceInMeter (OptionalLong): Must be present when evaluated; a positive value selects distance instead of time.\nReturns:\nResponse: HTTP OK with text/csv media type and a StreamingOutput entity; returning it does not itself run the tree search.\nPreconditions:\nNone\nPostconditions:\n- Disables CH/LM hints, resolves the profile, removes legacy hints, snaps the point and selects edge-based traversal for profiles with turn costs. Unlike the isochrone endpoint, does not add a margin to its search limit.\n- The callback writes requested column names as a header, then one row per search label. Built-ins expose node/edge IDs, distance/time and current/previous coordinates; previous time/distance default to zero and previous coordinates render null when absent. Coordinates are rounded to six decimals.\n- For non-built-in columns, invalid/missing incoming edges yield an empty value. street_name removes commas. Supported encoded values are Decimal, Enum, Boolean and Int, using reverse values exactly when reverseFlow is true; arbitrary strings are not automatically supported.\n- The writer is closed by try-with-resources; search timing and visited nodes are logged after streaming search completes.\nInvariants:\nNone\nException:\n- IllegalArgumentException: The resolved profile is missing, or the subsequent snap is invalid.\n- IllegalArgumentException: After valid profile/snap setup distanceInMeter is empty; or it is nonpositive and timeLimitInSeconds is empty. After limit selection, a split producing no columns is rejected.\n- During streaming, IllegalArgumentException: A non-built-in, non-street_name column is reached on a valid existing edge but its encoded value is not a handled type.\n- During streaming, RuntimeException wrapping IOException: Writing the header/rows or closing the writer throws IOException; row-write IOException is wrapped inside the search callback.",
+    "specification_status": "ok"
+  }
+]

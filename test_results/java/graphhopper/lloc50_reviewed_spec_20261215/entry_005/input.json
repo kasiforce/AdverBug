@@ -1,0 +1,501 @@
+[
+  {
+    "name": "doGet",
+    "method_key": "doGet(\n            @Context UriInfo uriInfo,\n            @QueryParam(\"profile\") String profileName,\n            @QueryParam(\"buckets\") @Range(min = 1, max = 20) @DefaultValue(\"1\") OptionalInt nBuckets,\n            @QueryParam(\"reverse_flow\") @DefaultValue(\"false\") boolean reverseFlow,\n            @QueryParam(\"point\") @NotNull GHPointParam point,\n            @QueryParam(\"time_limit\") @DefaultValue(\"600\") OptionalLong timeLimitInSeconds,\n            @QueryParam(\"distance_limit\") @DefaultValue(\"-1\") OptionalLong distanceLimitInMeter,\n            @QueryParam(\"weight_limit\") @DefaultValue(\"-1\") OptionalLong weightLimit,\n            @QueryParam(\"type\") @DefaultValue(\"json\") ResponseType respType,\n            @QueryParam(\"tolerance\") @DefaultValue(\"0\") double toleranceInMeter,\n            @QueryParam(\"full_geometry\") @DefaultValue(\"false\") boolean fullGeometry)",
+    "src_file": "web-bundle/src/main/java/com/graphhopper/resources/IsochroneResource.java",
+    "code": "@GET\n    @Produces(MediaType.APPLICATION_JSON)\n    public Response doGet(\n            @Context UriInfo uriInfo,\n            @QueryParam(\"profile\") String profileName,\n            @QueryParam(\"buckets\") @Range(min = 1, max = 20) @DefaultValue(\"1\") OptionalInt nBuckets,\n            @QueryParam(\"reverse_flow\") @DefaultValue(\"false\") boolean reverseFlow,\n            @QueryParam(\"point\") @NotNull GHPointParam point,\n            @QueryParam(\"time_limit\") @DefaultValue(\"600\") OptionalLong timeLimitInSeconds,\n            @QueryParam(\"distance_limit\") @DefaultValue(\"-1\") OptionalLong distanceLimitInMeter,\n            @QueryParam(\"weight_limit\") @DefaultValue(\"-1\") OptionalLong weightLimit,\n            @QueryParam(\"type\") @DefaultValue(\"json\") ResponseType respType,\n            @QueryParam(\"tolerance\") @DefaultValue(\"0\") double toleranceInMeter,\n            @QueryParam(\"full_geometry\") @DefaultValue(\"false\") boolean fullGeometry) {\n        StopWatch sw = new StopWatch().start();\n        PMap hintsMap = new PMap();\n        RouteResource.initHints(hintsMap, uriInfo.getQueryParameters());\n        hintsMap.putObject(Parameters.CH.DISABLE, true);\n        hintsMap.putObject(Parameters.Landmark.DISABLE, true);\n\n        PMap profileResolverHints = new PMap(hintsMap);\n        profileResolverHints.putObject(\"profile\", profileName);\n        profileName = profileResolver.resolveProfile(profileResolverHints);\n        removeLegacyParameters(hintsMap);\n\n        Profile profile = graphHopper.getProfile(profileName);\n        if (profile == null)\n            throw new IllegalArgumentException(\"The requested profile '\" + profileName + \"' does not exist\");\n        LocationIndex locationIndex = graphHopper.getLocationIndex();\n        BaseGraph graph = graphHopper.getBaseGraph();\n        Weighting weighting = graphHopper.createWeighting(profile, hintsMap);\n        BooleanEncodedValue inSubnetworkEnc = graphHopper.getEncodingManager().getBooleanEncodedValue(Subnetwork.key(profileName));\n        Snap snap = locationIndex.findClosest(point.get().lat, point.get().lon, new DefaultSnapFilter(weighting, inSubnetworkEnc));\n        if (!snap.isValid())\n            throw new IllegalArgumentException(\"Point not found:\" + point);\n        QueryGraph queryGraph = QueryGraph.create(graph, snap);\n        TraversalMode traversalMode = profile.hasTurnCosts() ? EDGE_BASED : NODE_BASED;\n        ShortestPathTree shortestPathTree = new ShortestPathTree(queryGraph, queryGraph.wrapWeighting(weighting), reverseFlow, traversalMode);\n\n        double limit;\n        ToDoubleFunction<ShortestPathTree.IsoLabel> fz;\n        if (weightLimit.orElseThrow(() -> new IllegalArgumentException(\"query param weight_limit is not a number.\")) > 0) {\n            limit = weightLimit.getAsLong();\n            shortestPathTree.setWeightLimit(limit + Math.max(limit * 0.14, 2000));\n            fz = l -> l.weight;\n        } else if (distanceLimitInMeter.orElseThrow(() -> new IllegalArgumentException(\"query param distance_limit is not a number.\")) > 0) {\n            limit = distanceLimitInMeter.getAsLong();\n            shortestPathTree.setDistanceLimit(limit + Math.max(limit * 0.14, 2_000));\n            fz = l -> l.distance;\n        } else {\n            limit = timeLimitInSeconds.orElseThrow(() -> new IllegalArgumentException(\"query param time_limit is not a number.\")) * 1000d;\n            shortestPathTree.setTimeLimit(limit + Math.max(limit * 0.14, 200_000));\n            fz = l -> l.time;\n        }\n        ArrayList<Double> zs = new ArrayList<>();\n        double delta = limit / nBuckets.orElseThrow(() -> new IllegalArgumentException(\"query param buckets is not a number.\"));\n        for (int i = 0; i < nBuckets.getAsInt(); i++) {\n            zs.add((i + 1) * delta);\n        }\n\n        Triangulator.Result result = triangulator.triangulate(snap, queryGraph, shortestPathTree, fz, degreesFromMeters(toleranceInMeter));\n\n        ContourBuilder contourBuilder = new ContourBuilder(result.triangulation);\n        ArrayList<Geometry> isochrones = new ArrayList<>();\n        for (Double z : zs) {\n            logger.info(\"Building contour z={}\", z);\n            MultiPolygon isochrone = contourBuilder.computeIsoline(z, result.seedEdges);\n            if (fullGeometry) {\n                isochrones.add(isochrone);\n            } else {\n                Polygon maxPolygon = heuristicallyFindMainConnectedComponent(isochrone, isochrone.getFactory().createPoint(new Coordinate(point.get().lon, point.get().lat)));\n                isochrones.add(isochrone.getFactory().createPolygon(((LinearRing) maxPolygon.getExteriorRing())));\n            }\n        }\n        ArrayList<JsonFeature> features = new ArrayList<>();\n        for (Geometry isochrone : isochrones) {\n            JsonFeature feature = new JsonFeature();\n            HashMap<String, Object> properties = new HashMap<>();\n            properties.put(\"bucket\", features.size());\n            if (respType == geojson) {\n                properties.put(\"copyrights\", config.getCopyrights());\n            }\n            feature.setProperties(properties);\n            feature.setGeometry(isochrone);\n            features.add(feature);\n        }\n        ObjectNode json = JsonNodeFactory.instance.objectNode();\n\n        sw.stop();\n        ObjectNode finalJson = null;\n        if (respType == geojson) {\n            json.put(\"type\", \"FeatureCollection\");\n            json.putPOJO(\"features\", features);\n            finalJson = json;\n        } else {\n            json.putPOJO(\"polygons\", features);\n            final ObjectNode info = json.putObject(\"info\");\n            info.putPOJO(\"copyrights\", config.getCopyrights());\n            info.put(\"took\", Math.round((float) sw.getMillis()));\n            if (!osmDate.isEmpty()) info.put(\"road_data_timestamp\", osmDate);\n            finalJson = json;\n        }\n\n        logger.info(\"took: \" + sw.getSeconds() + \", visited nodes:\" + shortestPathTree.getVisitedNodes());\n        return Response.ok(finalJson).header(\"X-GH-Took\", \"\" + sw.getSeconds() * 1000).\n                build();\n    }",
+    "is_static": false,
+    "is_abstract": false,
+    "is_simple_accessor": false,
+    "is_private": false,
+    "is_protected": false,
+    "is_public": true,
+    "lloc": 82,
+    "lloc_metric_version": "1.2-ts",
+    "complexity": 13,
+    "param_count": 11,
+    "complexity_metrics_source": "tree_sitter_inclusive",
+    "cc_metric_version": "inclusive-1.1-ts-annotation-free",
+    "structural_metric_version": "inclusive-1.1-ts-annotation-free",
+    "mnd": 2,
+    "max_bpc": 1,
+    "outgoing_degree": 73,
+    "unique_callee_count": 73,
+    "is_async": false,
+    "type": "method",
+    "class_name": "IsochroneResource",
+    "full_class_name": "com.graphhopper.resources.IsochroneResource",
+    "modifiers": [
+      "public"
+    ],
+    "imports": [
+      "import com.fasterxml.jackson.databind.node.JsonNodeFactory;",
+      "import com.fasterxml.jackson.databind.node.ObjectNode;",
+      "import com.graphhopper.GraphHopper;",
+      "import com.graphhopper.GraphHopperConfig;",
+      "import com.graphhopper.config.Profile;",
+      "import com.graphhopper.http.GHPointParam;",
+      "import com.graphhopper.http.ProfileResolver;",
+      "import com.graphhopper.isochrone.algorithm.ContourBuilder;",
+      "import com.graphhopper.isochrone.algorithm.ShortestPathTree;",
+      "import com.graphhopper.isochrone.algorithm.Triangulator;",
+      "import com.graphhopper.routing.ev.BooleanEncodedValue;",
+      "import com.graphhopper.routing.ev.Subnetwork;",
+      "import com.graphhopper.routing.querygraph.QueryGraph;",
+      "import com.graphhopper.routing.util.DefaultSnapFilter;",
+      "import com.graphhopper.routing.util.TraversalMode;",
+      "import com.graphhopper.routing.weighting.Weighting;",
+      "import com.graphhopper.storage.BaseGraph;",
+      "import com.graphhopper.storage.index.LocationIndex;",
+      "import com.graphhopper.storage.index.Snap;",
+      "import com.graphhopper.util.*;",
+      "import org.hibernate.validator.constraints.Range;",
+      "import org.locationtech.jts.geom.*;",
+      "import org.slf4j.Logger;",
+      "import org.slf4j.LoggerFactory;",
+      "import jakarta.inject.Inject;",
+      "import jakarta.validation.constraints.NotNull;",
+      "import jakarta.ws.rs.*;",
+      "import jakarta.ws.rs.core.Context;",
+      "import jakarta.ws.rs.core.MediaType;",
+      "import jakarta.ws.rs.core.Response;",
+      "import jakarta.ws.rs.core.UriInfo;",
+      "import java.util.ArrayList;",
+      "import java.util.HashMap;",
+      "import java.util.OptionalInt;",
+      "import java.util.OptionalLong;",
+      "import java.util.function.ToDoubleFunction;",
+      "import static com.graphhopper.resources.IsochroneResource.ResponseType.geojson;",
+      "import static com.graphhopper.resources.RouteResource.removeLegacyParameters;",
+      "import static com.graphhopper.routing.util.TraversalMode.EDGE_BASED;",
+      "import static com.graphhopper.routing.util.TraversalMode.NODE_BASED;"
+    ],
+    "start_line": 68,
+    "end_line": 174,
+    "class_constructor": [
+      "@Inject\n    public IsochroneResource(GraphHopperConfig config, GraphHopper graphHopper, Triangulator triangulator, ProfileResolver profileResolver) {\n        this.config = config;\n        this.graphHopper = graphHopper;\n        this.triangulator = triangulator;\n        this.profileResolver = profileResolver;\n        this.osmDate = graphHopper.getProperties().get(\"datareader.data.date\");\n    }"
+    ],
+    "class_fields": [],
+    "resolved_project_callee_count": 34,
+    "loose_project_outgoing_degree": 37,
+    "broad_project_outgoing_degree": 51,
+    "unresolved_project_candidate_call_sites": 23,
+    "unresolved_supported_target_count": 3,
+    "unresolved_name_only_target_count": 14,
+    "legacy_like_project_outgoing_degree": 57,
+    "fanout_metric_version": "2.3-inclusive",
+    "project_outgoing_degree": 34,
+    "call_metrics_status": "ok",
+    "cc_percentile": 0.18055555555555555,
+    "fanout_percentile": 0.8611111111111112,
+    "mnd_percentile": 0.1527777777777778,
+    "max_bpc_percentile": 0.20833333333333334,
+    "complexity_score": 0.3506944444444445,
+    "complexity_tier": "low",
+    "project_root": "/data/home/cjy/Adver_bug/projects/graphhopper",
+    "test_file": "web-bundle/src/test/java/com/graphhopper/resources/IsochroneResourceDoGetTests.java",
+    "context": {
+      "target_function": {
+        "file": "web-bundle/src/main/java/com/graphhopper/resources/IsochroneResource.java",
+        "code": "@GET\n    @Produces(MediaType.APPLICATION_JSON)\n    public Response doGet(\n            @Context UriInfo uriInfo,\n            @QueryParam(\"profile\") String profileName,\n            @QueryParam(\"buckets\") @Range(min = 1, max = 20) @DefaultValue(\"1\") OptionalInt nBuckets,\n            @QueryParam(\"reverse_flow\") @DefaultValue(\"false\") boolean reverseFlow,\n            @QueryParam(\"point\") @NotNull GHPointParam point,\n            @QueryParam(\"time_limit\") @DefaultValue(\"600\") OptionalLong timeLimitInSeconds,\n            @QueryParam(\"distance_limit\") @DefaultValue(\"-1\") OptionalLong distanceLimitInMeter,\n            @QueryParam(\"weight_limit\") @DefaultValue(\"-1\") OptionalLong weightLimit,\n            @QueryParam(\"type\") @DefaultValue(\"json\") ResponseType respType,\n            @QueryParam(\"tolerance\") @DefaultValue(\"0\") double toleranceInMeter,\n            @QueryParam(\"full_geometry\") @DefaultValue(\"false\") boolean fullGeometry) {\n        StopWatch sw = new StopWatch().start();\n        PMap hintsMap = new PMap();\n        RouteResource.initHints(hintsMap, uriInfo.getQueryParameters());\n        hintsMap.putObject(Parameters.CH.DISABLE, true);\n        hintsMap.putObject(Parameters.Landmark.DISABLE, true);\n\n        PMap profileResolverHints = new PMap(hintsMap);\n        profileResolverHints.putObject(\"profile\", profileName);\n        profileName = profileResolver.resolveProfile(profileResolverHints);\n        removeLegacyParameters(hintsMap);\n\n        Profile profile = graphHopper.getProfile(profileName);\n        if (profile == null)\n            throw new IllegalArgumentException(\"The requested profile '\" + profileName + \"' does not exist\");\n        LocationIndex locationIndex = graphHopper.getLocationIndex();\n        BaseGraph graph = graphHopper.getBaseGraph();\n        Weighting weighting = graphHopper.createWeighting(profile, hintsMap);\n        BooleanEncodedValue inSubnetworkEnc = graphHopper.getEncodingManager().getBooleanEncodedValue(Subnetwork.key(profileName));\n        Snap snap = locationIndex.findClosest(point.get().lat, point.get().lon, new DefaultSnapFilter(weighting, inSubnetworkEnc));\n        if (!snap.isValid())\n            throw new IllegalArgumentException(\"Point not found:\" + point);\n        QueryGraph queryGraph = QueryGraph.create(graph, snap);\n        TraversalMode traversalMode = profile.hasTurnCosts() ? EDGE_BASED : NODE_BASED;\n        ShortestPathTree shortestPathTree = new ShortestPathTree(queryGraph, queryGraph.wrapWeighting(weighting), reverseFlow, traversalMode);\n\n        double limit;\n        ToDoubleFunction<ShortestPathTree.IsoLabel> fz;\n        if (weightLimit.orElseThrow(() -> new IllegalArgumentException(\"query param weight_limit is not a number.\")) > 0) {\n            limit = weightLimit.getAsLong();\n            shortestPathTree.setWeightLimit(limit + Math.max(limit * 0.14, 2000));\n            fz = l -> l.weight;\n        } else if (distanceLimitInMeter.orElseThrow(() -> new IllegalArgumentException(\"query param distance_limit is not a number.\")) > 0) {\n            limit = distanceLimitInMeter.getAsLong();\n            shortestPathTree.setDistanceLimit(limit + Math.max(limit * 0.14, 2_000));\n            fz = l -> l.distance;\n        } else {\n            limit = timeLimitInSeconds.orElseThrow(() -> new IllegalArgumentException(\"query param time_limit is not a number.\")) * 1000d;\n            shortestPathTree.setTimeLimit(limit + Math.max(limit * 0.14, 200_000));\n            fz = l -> l.time;\n        }\n        ArrayList<Double> zs = new ArrayList<>();\n        double delta = limit / nBuckets.orElseThrow(() -> new IllegalArgumentException(\"query param buckets is not a number.\"));\n        for (int i = 0; i < nBuckets.getAsInt(); i++) {\n            zs.add((i + 1) * delta);\n        }\n\n        Triangulator.Result result = triangulator.triangulate(snap, queryGraph, shortestPathTree, fz, degreesFromMeters(toleranceInMeter));\n\n        ContourBuilder contourBuilder = new ContourBuilder(result.triangulation);\n        ArrayList<Geometry> isochrones = new ArrayList<>();\n        for (Double z : zs) {\n            logger.info(\"Building contour z={}\", z);\n            MultiPolygon isochrone = contourBuilder.computeIsoline(z, result.seedEdges);\n            if (fullGeometry) {\n                isochrones.add(isochrone);\n            } else {\n                Polygon maxPolygon = heuristicallyFindMainConnectedComponent(isochrone, isochrone.getFactory().createPoint(new Coordinate(point.get().lon, point.get().lat)));\n                isochrones.add(isochrone.getFactory().createPolygon(((LinearRing) maxPolygon.getExteriorRing())));\n            }\n        }\n        ArrayList<JsonFeature> features = new ArrayList<>();\n        for (Geometry isochrone : isochrones) {\n            JsonFeature feature = new JsonFeature();\n            HashMap<String, Object> properties = new HashMap<>();\n            properties.put(\"bucket\", features.size());\n            if (respType == geojson) {\n                properties.put(\"copyrights\", config.getCopyrights());\n            }\n            feature.setProperties(properties);\n            feature.setGeometry(isochrone);\n            features.add(feature);\n        }\n        ObjectNode json = JsonNodeFactory.instance.objectNode();\n\n        sw.stop();\n        ObjectNode finalJson = null;\n        if (respType == geojson) {\n            json.put(\"type\", \"FeatureCollection\");\n            json.putPOJO(\"features\", features);\n            finalJson = json;\n        } else {\n            json.putPOJO(\"polygons\", features);\n            final ObjectNode info = json.putObject(\"info\");\n            info.putPOJO(\"copyrights\", config.getCopyrights());\n            info.put(\"took\", Math.round((float) sw.getMillis()));\n            if (!osmDate.isEmpty()) info.put(\"road_data_timestamp\", osmDate);\n            finalJson = json;\n        }\n\n        logger.info(\"took: \" + sw.getSeconds() + \", visited nodes:\" + shortestPathTree.getVisitedNodes());\n        return Response.ok(finalJson).header(\"X-GH-Took\", \"\" + sw.getSeconds() * 1000).\n                build();\n    }",
+        "imports": [
+          "import com.fasterxml.jackson.databind.node.JsonNodeFactory;",
+          "import com.fasterxml.jackson.databind.node.ObjectNode;",
+          "import com.graphhopper.config.Profile;",
+          "import com.graphhopper.http.GHPointParam;",
+          "import com.graphhopper.isochrone.algorithm.ContourBuilder;",
+          "import com.graphhopper.isochrone.algorithm.ShortestPathTree;",
+          "import com.graphhopper.isochrone.algorithm.Triangulator;",
+          "import com.graphhopper.routing.ev.BooleanEncodedValue;",
+          "import com.graphhopper.routing.ev.Subnetwork;",
+          "import com.graphhopper.routing.querygraph.QueryGraph;",
+          "import com.graphhopper.routing.util.DefaultSnapFilter;",
+          "import com.graphhopper.routing.util.TraversalMode;",
+          "import com.graphhopper.routing.weighting.Weighting;",
+          "import com.graphhopper.storage.BaseGraph;",
+          "import com.graphhopper.storage.index.LocationIndex;",
+          "import com.graphhopper.storage.index.Snap;",
+          "import com.graphhopper.util.*;",
+          "import org.hibernate.validator.constraints.Range;",
+          "import org.locationtech.jts.geom.*;",
+          "import jakarta.validation.constraints.NotNull;",
+          "import jakarta.ws.rs.*;",
+          "import jakarta.ws.rs.core.Context;",
+          "import jakarta.ws.rs.core.MediaType;",
+          "import jakarta.ws.rs.core.Response;",
+          "import jakarta.ws.rs.core.UriInfo;",
+          "import java.util.ArrayList;",
+          "import java.util.HashMap;",
+          "import java.util.OptionalInt;",
+          "import java.util.OptionalLong;",
+          "import java.util.function.ToDoubleFunction;",
+          "import static com.graphhopper.resources.IsochroneResource.ResponseType.geojson;",
+          "import static com.graphhopper.resources.RouteResource.removeLegacyParameters;",
+          "import static com.graphhopper.routing.util.TraversalMode.EDGE_BASED;",
+          "import static com.graphhopper.routing.util.TraversalMode.NODE_BASED;"
+        ]
+      },
+      "related_tests": [],
+      "direct_callers": [],
+      "dependencies": [
+        {
+          "file": "core/src/main/java/com/graphhopper/GraphHopper.java",
+          "code": "public EncodingManager getEncodingManager() {\n        if (encodingManager == null)\n            throw new IllegalStateException(\"EncodingManager not yet built\");\n        return encodingManager;\n    }"
+        },
+        {
+          "file": "core/src/main/java/com/graphhopper/GraphHopper.java",
+          "code": "/**\n     * Returns the profile for the given profile name, or null if it does not exist\n     */\npublic Profile getProfile(String profileName) {\n        return profilesByName.get(profileName);\n    }"
+        },
+        {
+          "file": "core/src/main/java/com/graphhopper/GraphHopper.java",
+          "code": "/**\n     * The underlying graph used in algorithms.\n     *\n     * @throws IllegalStateException if graph is not instantiated.\n     */\npublic BaseGraph getBaseGraph() {\n        if (baseGraph == null)\n            throw new IllegalStateException(\"GraphHopper storage not initialized\");\n\n        return baseGraph;\n    }"
+        },
+        {
+          "file": "core/src/main/java/com/graphhopper/GraphHopper.java",
+          "code": "/**\n     * The location index created from the graph.\n     *\n     * @throws IllegalStateException if index is not initialized\n     */\npublic LocationIndex getLocationIndex() {\n        if (locationIndex == null)\n            throw new IllegalStateException(\"LocationIndex not initialized\");\n\n        return locationIndex;\n    }"
+        },
+        {
+          "file": "core/src/main/java/com/graphhopper/GraphHopper.java",
+          "code": "public final Weighting createWeighting(Profile profile, PMap hints) {\n        return createWeighting(profile, hints, false);\n    }"
+        },
+        {
+          "file": "core/src/main/java/com/graphhopper/GraphHopperConfig.java",
+          "code": "public List<String> getCopyrights() {\n        return copyrights;\n    }"
+        },
+        {
+          "file": "core/src/main/java/com/graphhopper/config/Profile.java",
+          "code": "public boolean hasTurnCosts() {\n        return turnCostsConfig != null;\n    }"
+        },
+        {
+          "file": "core/src/main/java/com/graphhopper/isochrone/algorithm/ContourBuilder.java",
+          "code": "public ContourBuilder(ReadableTriangulation triangulation) {\n        this.triangulation = triangulation;\n    }"
+        },
+        {
+          "file": "core/src/main/java/com/graphhopper/isochrone/algorithm/ShortestPathTree.java",
+          "code": "public ShortestPathTree(Graph g, Weighting weighting, boolean reverseFlow, TraversalMode traversalMode) {\n        super(g, weighting, traversalMode);\n        queueByWeighting = new PriorityQueue<>(1000, comparingDouble(l -> l.weight));\n        queueByZ = new PriorityQueue<>(1000);\n        fromMap = new GHIntObjectHashMap<>(1000);\n        this.reverseFlow = reverseFlow;\n    }"
+        },
+        {
+          "file": "core/src/main/java/com/graphhopper/isochrone/algorithm/ShortestPathTree.java",
+          "code": "/**\n     * Time limit in milliseconds\n     */\npublic void setTimeLimit(double limit) {\n        exploreType = TIME;\n        this.limit = limit;\n        this.queueByZ = new PriorityQueue<>(1000, comparingLong(l -> l.time));\n    }"
+        },
+        {
+          "file": "core/src/main/java/com/graphhopper/isochrone/algorithm/ShortestPathTree.java",
+          "code": "/**\n     * Distance limit in meter\n     */\npublic void setDistanceLimit(double limit) {\n        exploreType = DISTANCE;\n        this.limit = limit;\n        this.queueByZ = new PriorityQueue<>(1000, comparingDouble(l -> l.distance));\n    }"
+        },
+        {
+          "file": "core/src/main/java/com/graphhopper/isochrone/algorithm/ShortestPathTree.java",
+          "code": "public void setWeightLimit(double limit) {\n        exploreType = WEIGHT;\n        this.limit = limit;\n        this.queueByZ = new PriorityQueue<>(1000, comparingDouble(l -> l.weight));\n    }"
+        },
+        {
+          "file": "core/src/main/java/com/graphhopper/isochrone/algorithm/ShortestPathTree.java",
+          "code": "@Override\n    public int getVisitedNodes() {\n        return visitedNodes;\n    }"
+        },
+        {
+          "file": "core/src/main/java/com/graphhopper/isochrone/algorithm/Triangulator.java",
+          "code": "Result triangulate(Snap snap, QueryGraph queryGraph, ShortestPathTree shortestPathTree, ToDoubleFunction<ShortestPathTree.IsoLabel> fz, double tolerance);"
+        },
+        {
+          "file": "core/src/main/java/com/graphhopper/routing/ev/Subnetwork.java",
+          "code": "public static String key(String prefix) {\n        if (prefix.contains(\"subnetwork\"))\n            throw new IllegalArgumentException(\"Cannot create key containing 'subnetwork' in prefix: \" + prefix);\n        return prefix + \"_subnetwork\";\n    }"
+        },
+        {
+          "file": "core/src/main/java/com/graphhopper/routing/querygraph/QueryGraph.java",
+          "code": "@Override\n    public Weighting wrapWeighting(Weighting weighting) {\n        if (weighting instanceof QueryGraphWeighting)\n            return weighting;\n        QueryOverlay.WeightsAndTimes result = QueryOverlay.calcAdjustedVirtualWeightsAndTimes(queryOverlay, baseGraph, weighting);\n        return new QueryGraphWeighting(baseGraph, weighting, queryOverlay.getClosestEdges(), result.weights(), result.times());\n    }"
+        },
+        {
+          "file": "core/src/main/java/com/graphhopper/routing/util/DefaultSnapFilter.java",
+          "code": "public DefaultSnapFilter(Weighting weighting, BooleanEncodedValue inSubnetworkEnc) {\n        this.weighting = weighting;\n        this.inSubnetworkEnc = inSubnetworkEnc;\n    }"
+        },
+        {
+          "file": "core/src/main/java/com/graphhopper/storage/index/LocationIndex.java",
+          "code": "/**\n     * This method returns the closest Snap for the specified location (lat, lon) and only if\n     * the filter accepts the edge as valid candidate (e.g. filtering away car-only results for bike\n     * search)\n     * <p>\n     *\n     * @param edgeFilter if a graph supports multiple vehicles we have to make sure that the entry\n     *                   node into the graph is accessible from a selected vehicle. E.g. if you have a FOOT-query do:\n     *                   <pre>AccessFilter.allEdges(footFlagEncoder);</pre>\n     * @return An object containing the closest node and edge for the specified location. The node id\n     * has at least one edge which is accepted by the specified edgeFilter. If nothing is found\n     * the method Snap.isValid will return false.\n     */\nSnap findClosest(double lat, double lon, EdgeFilter edgeFilter);"
+        },
+        {
+          "file": "core/src/main/java/com/graphhopper/storage/index/Snap.java",
+          "code": "/**\n     * @return true if a closest node was found\n     */\npublic boolean isValid() {\n        return closestNode >= 0;\n    }"
+        },
+        {
+          "file": "core/src/main/java/com/graphhopper/util/StopWatch.java",
+          "code": "public StopWatch() {\n    }"
+        },
+        {
+          "file": "core/src/main/java/com/graphhopper/util/StopWatch.java",
+          "code": "public StopWatch start() {\n        lastTime = System.nanoTime();\n        return this;\n    }"
+        },
+        {
+          "file": "core/src/main/java/com/graphhopper/util/StopWatch.java",
+          "code": "public StopWatch stop() {\n        if (lastTime < 0)\n            return this;\n\n        elapsedNanos += System.nanoTime() - lastTime;\n        lastTime = -1;\n        return this;\n    }"
+        },
+        {
+          "file": "core/src/main/java/com/graphhopper/util/StopWatch.java",
+          "code": "public float getSeconds() {\n        return elapsedNanos / 1e9f;\n    }"
+        },
+        {
+          "file": "core/src/main/java/com/graphhopper/util/StopWatch.java",
+          "code": "public long getMillis() {\n        return elapsedNanos / 1_000_000;\n    }"
+        },
+        {
+          "file": "web-api/src/main/java/com/graphhopper/util/JsonFeature.java",
+          "code": "public JsonFeature() {\n    }"
+        },
+        {
+          "file": "web-api/src/main/java/com/graphhopper/util/JsonFeature.java",
+          "code": "public void setGeometry(Geometry geometry) {\n        this.geometry = geometry;\n    }"
+        },
+        {
+          "file": "web-api/src/main/java/com/graphhopper/util/JsonFeature.java",
+          "code": "public void setProperties(Map<String, Object> properties) {\n        this.properties = properties;\n    }"
+        },
+        {
+          "file": "web-api/src/main/java/com/graphhopper/util/PMap.java",
+          "code": "public PMap() {\n        this(5);\n    }"
+        },
+        {
+          "file": "web-api/src/main/java/com/graphhopper/util/PMap.java",
+          "code": "public PMap putObject(String key, Object object) {\n        map.put(key, object);\n        return this;\n    }"
+        },
+        {
+          "file": "web-bundle/src/main/java/com/graphhopper/http/ProfileResolver.java",
+          "code": "public String resolveProfile(PMap hints) {\n        String profileName = hints.getString(\"profile\", \"\");\n        if (profileName.isEmpty())\n            throw new IllegalArgumentException(\"profile parameter required\");\n        errorIfLegacyParameters(hints);\n        String profile = doResolveProfile(profileName, hints);\n        if (profile == null)\n            throw new IllegalArgumentException(\"The requested profile '\" + profileName + \"' does not exist.\\nAvailable profiles: \" + profilesByName.keySet());\n        return profile;\n    }"
+        },
+        {
+          "file": "web-bundle/src/main/java/com/graphhopper/resources/IsochroneResource.java",
+          "code": "private Polygon heuristicallyFindMainConnectedComponent(MultiPolygon multiPolygon, Point point) {\n        int maxPoints = 0;\n        Polygon maxPolygon = null;\n        for (int j = 0; j < multiPolygon.getNumGeometries(); j++) {\n            Polygon polygon = (Polygon) multiPolygon.getGeometryN(j);\n            if (polygon.contains(point)) {\n                return polygon;\n            }\n            if (polygon.getNumPoints() > maxPoints) {\n                maxPoints = polygon.getNumPoints();\n                maxPolygon = polygon;\n            }\n        }\n        return maxPolygon;\n    }"
+        },
+        {
+          "file": "web-bundle/src/main/java/com/graphhopper/resources/IsochroneResource.java",
+          "code": "/**\n     * We want to specify a tolerance in something like meters, but we need it in unprojected lat/lon-space.\n     * This is more correct in some parts of the world, and in some directions, than in others.\n     *\n     * @param distanceInMeters distance in meters\n     * @return \"distance\" in degrees\n     */\nstatic double degreesFromMeters(double distanceInMeters) {\n        return distanceInMeters / DistanceCalcEarth.METERS_PER_DEGREE;\n    }"
+        },
+        {
+          "file": "web-bundle/src/main/java/com/graphhopper/resources/RouteResource.java",
+          "code": "public static void removeLegacyParameters(PMap hints) {\n        // these parameters should only be used to resolve the profile, but should not be passed to GraphHopper\n        hints.remove(\"weighting\");\n        hints.remove(\"vehicle\");\n        hints.remove(\"edge_based\");\n        hints.remove(\"turn_costs\");\n    }"
+        },
+        {
+          "file": "web-bundle/src/main/java/com/graphhopper/resources/RouteResource.java",
+          "code": "static void initHints(PMap m, MultivaluedMap<String, String> parameterMap) {\n        for (Map.Entry<String, List<String>> e : parameterMap.entrySet()) {\n            if (e.getValue().size() == 1) {\n                m.putObject(Helper.camelCaseToUnderScore(e.getKey()), Helper.toObject(e.getValue().get(0)));\n            } else {\n                // TODO e.g. 'point' parameter occurs multiple times and we cannot throw an exception here\n                //  unknown parameters (hints) should be allowed to be multiparameters, too, or we shouldn't use them for\n                //  known parameters either, _or_ known parameters must be filtered before they come to this code point,\n                //  _or_ we stop passing unknown parameters altogether.\n                // throw new WebApplicationException(String.format(\"This query parameter (hint) is not allowed to occur multiple times: %s\", e.getKey()));\n                // see also #1976\n            }\n        }\n    }"
+        }
+      ],
+      "class_context": [
+        {
+          "file": "web-bundle/src/main/java/com/graphhopper/resources/IsochroneResource.java",
+          "code": "@Inject\n    public IsochroneResource(GraphHopperConfig config, GraphHopper graphHopper, Triangulator triangulator, ProfileResolver profileResolver) {\n        this.config = config;\n        this.graphHopper = graphHopper;\n        this.triangulator = triangulator;\n        this.profileResolver = profileResolver;\n        this.osmDate = graphHopper.getProperties().get(\"datareader.data.date\");\n    }"
+        },
+        {
+          "file": "web-bundle/src/main/java/com/graphhopper/resources/IsochroneResource.java",
+          "code": "private static final Logger logger = LoggerFactory.getLogger(IsochroneResource.class);"
+        },
+        {
+          "file": "web-bundle/src/main/java/com/graphhopper/resources/IsochroneResource.java",
+          "code": "private final GraphHopperConfig config;"
+        },
+        {
+          "file": "web-bundle/src/main/java/com/graphhopper/resources/IsochroneResource.java",
+          "code": "private final GraphHopper graphHopper;"
+        },
+        {
+          "file": "web-bundle/src/main/java/com/graphhopper/resources/IsochroneResource.java",
+          "code": "private final Triangulator triangulator;"
+        },
+        {
+          "file": "web-bundle/src/main/java/com/graphhopper/resources/IsochroneResource.java",
+          "code": "private final ProfileResolver profileResolver;"
+        },
+        {
+          "file": "web-bundle/src/main/java/com/graphhopper/resources/IsochroneResource.java",
+          "code": "private final String osmDate;"
+        }
+      ],
+      "related_types": [
+        {
+          "name": "GHPointParam",
+          "qualified_name": "GHPointParam",
+          "language": "java",
+          "file": "web-bundle/src/main/java/com/graphhopper/http/GHPointParam.java",
+          "kind": "class_declaration",
+          "start_line": 38,
+          "end_line": 55,
+          "code": "public class GHPointParam extends AbstractParam<GHPoint> {\n\n    public GHPointParam(String input) {\n        super(input);\n    }\n\n    public GHPointParam(String input, String parameterName) {\n        super(input, parameterName);\n    }\n\n    @Override\n    protected GHPoint parse(String input) {\n        if (input == null)\n            return null;\n        return GHPoint.fromString(input);\n    }\n\n}",
+          "relation_evidence": "type appears explicitly in target parameter/return annotations"
+        },
+        {
+          "name": "ResponseType",
+          "qualified_name": "IsochroneResource.ResponseType",
+          "language": "java",
+          "file": "web-bundle/src/main/java/com/graphhopper/resources/IsochroneResource.java",
+          "kind": "enum_declaration",
+          "start_line": 66,
+          "end_line": 66,
+          "code": "public enum ResponseType {json, geojson}",
+          "relation_evidence": "type appears explicitly in target parameter/return annotations"
+        }
+      ]
+    },
+    "direct_callers": [],
+    "dependencies": [
+      {
+        "file": "core/src/main/java/com/graphhopper/GraphHopper.java",
+        "code": "public EncodingManager getEncodingManager() {\n        if (encodingManager == null)\n            throw new IllegalStateException(\"EncodingManager not yet built\");\n        return encodingManager;\n    }"
+      },
+      {
+        "file": "core/src/main/java/com/graphhopper/GraphHopper.java",
+        "code": "/**\n     * Returns the profile for the given profile name, or null if it does not exist\n     */\npublic Profile getProfile(String profileName) {\n        return profilesByName.get(profileName);\n    }"
+      },
+      {
+        "file": "core/src/main/java/com/graphhopper/GraphHopper.java",
+        "code": "/**\n     * The underlying graph used in algorithms.\n     *\n     * @throws IllegalStateException if graph is not instantiated.\n     */\npublic BaseGraph getBaseGraph() {\n        if (baseGraph == null)\n            throw new IllegalStateException(\"GraphHopper storage not initialized\");\n\n        return baseGraph;\n    }"
+      },
+      {
+        "file": "core/src/main/java/com/graphhopper/GraphHopper.java",
+        "code": "/**\n     * The location index created from the graph.\n     *\n     * @throws IllegalStateException if index is not initialized\n     */\npublic LocationIndex getLocationIndex() {\n        if (locationIndex == null)\n            throw new IllegalStateException(\"LocationIndex not initialized\");\n\n        return locationIndex;\n    }"
+      },
+      {
+        "file": "core/src/main/java/com/graphhopper/GraphHopper.java",
+        "code": "public final Weighting createWeighting(Profile profile, PMap hints) {\n        return createWeighting(profile, hints, false);\n    }"
+      },
+      {
+        "file": "core/src/main/java/com/graphhopper/GraphHopperConfig.java",
+        "code": "public List<String> getCopyrights() {\n        return copyrights;\n    }"
+      },
+      {
+        "file": "core/src/main/java/com/graphhopper/config/Profile.java",
+        "code": "public boolean hasTurnCosts() {\n        return turnCostsConfig != null;\n    }"
+      },
+      {
+        "file": "core/src/main/java/com/graphhopper/isochrone/algorithm/ContourBuilder.java",
+        "code": "public ContourBuilder(ReadableTriangulation triangulation) {\n        this.triangulation = triangulation;\n    }"
+      },
+      {
+        "file": "core/src/main/java/com/graphhopper/isochrone/algorithm/ShortestPathTree.java",
+        "code": "public ShortestPathTree(Graph g, Weighting weighting, boolean reverseFlow, TraversalMode traversalMode) {\n        super(g, weighting, traversalMode);\n        queueByWeighting = new PriorityQueue<>(1000, comparingDouble(l -> l.weight));\n        queueByZ = new PriorityQueue<>(1000);\n        fromMap = new GHIntObjectHashMap<>(1000);\n        this.reverseFlow = reverseFlow;\n    }"
+      },
+      {
+        "file": "core/src/main/java/com/graphhopper/isochrone/algorithm/ShortestPathTree.java",
+        "code": "/**\n     * Time limit in milliseconds\n     */\npublic void setTimeLimit(double limit) {\n        exploreType = TIME;\n        this.limit = limit;\n        this.queueByZ = new PriorityQueue<>(1000, comparingLong(l -> l.time));\n    }"
+      },
+      {
+        "file": "core/src/main/java/com/graphhopper/isochrone/algorithm/ShortestPathTree.java",
+        "code": "/**\n     * Distance limit in meter\n     */\npublic void setDistanceLimit(double limit) {\n        exploreType = DISTANCE;\n        this.limit = limit;\n        this.queueByZ = new PriorityQueue<>(1000, comparingDouble(l -> l.distance));\n    }"
+      },
+      {
+        "file": "core/src/main/java/com/graphhopper/isochrone/algorithm/ShortestPathTree.java",
+        "code": "public void setWeightLimit(double limit) {\n        exploreType = WEIGHT;\n        this.limit = limit;\n        this.queueByZ = new PriorityQueue<>(1000, comparingDouble(l -> l.weight));\n    }"
+      },
+      {
+        "file": "core/src/main/java/com/graphhopper/isochrone/algorithm/ShortestPathTree.java",
+        "code": "@Override\n    public int getVisitedNodes() {\n        return visitedNodes;\n    }"
+      },
+      {
+        "file": "core/src/main/java/com/graphhopper/isochrone/algorithm/Triangulator.java",
+        "code": "Result triangulate(Snap snap, QueryGraph queryGraph, ShortestPathTree shortestPathTree, ToDoubleFunction<ShortestPathTree.IsoLabel> fz, double tolerance);"
+      },
+      {
+        "file": "core/src/main/java/com/graphhopper/routing/ev/Subnetwork.java",
+        "code": "public static String key(String prefix) {\n        if (prefix.contains(\"subnetwork\"))\n            throw new IllegalArgumentException(\"Cannot create key containing 'subnetwork' in prefix: \" + prefix);\n        return prefix + \"_subnetwork\";\n    }"
+      },
+      {
+        "file": "core/src/main/java/com/graphhopper/routing/querygraph/QueryGraph.java",
+        "code": "@Override\n    public Weighting wrapWeighting(Weighting weighting) {\n        if (weighting instanceof QueryGraphWeighting)\n            return weighting;\n        QueryOverlay.WeightsAndTimes result = QueryOverlay.calcAdjustedVirtualWeightsAndTimes(queryOverlay, baseGraph, weighting);\n        return new QueryGraphWeighting(baseGraph, weighting, queryOverlay.getClosestEdges(), result.weights(), result.times());\n    }"
+      },
+      {
+        "file": "core/src/main/java/com/graphhopper/routing/util/DefaultSnapFilter.java",
+        "code": "public DefaultSnapFilter(Weighting weighting, BooleanEncodedValue inSubnetworkEnc) {\n        this.weighting = weighting;\n        this.inSubnetworkEnc = inSubnetworkEnc;\n    }"
+      },
+      {
+        "file": "core/src/main/java/com/graphhopper/storage/index/LocationIndex.java",
+        "code": "/**\n     * This method returns the closest Snap for the specified location (lat, lon) and only if\n     * the filter accepts the edge as valid candidate (e.g. filtering away car-only results for bike\n     * search)\n     * <p>\n     *\n     * @param edgeFilter if a graph supports multiple vehicles we have to make sure that the entry\n     *                   node into the graph is accessible from a selected vehicle. E.g. if you have a FOOT-query do:\n     *                   <pre>AccessFilter.allEdges(footFlagEncoder);</pre>\n     * @return An object containing the closest node and edge for the specified location. The node id\n     * has at least one edge which is accepted by the specified edgeFilter. If nothing is found\n     * the method Snap.isValid will return false.\n     */\nSnap findClosest(double lat, double lon, EdgeFilter edgeFilter);"
+      },
+      {
+        "file": "core/src/main/java/com/graphhopper/storage/index/Snap.java",
+        "code": "/**\n     * @return true if a closest node was found\n     */\npublic boolean isValid() {\n        return closestNode >= 0;\n    }"
+      },
+      {
+        "file": "core/src/main/java/com/graphhopper/util/StopWatch.java",
+        "code": "public StopWatch() {\n    }"
+      },
+      {
+        "file": "core/src/main/java/com/graphhopper/util/StopWatch.java",
+        "code": "public StopWatch start() {\n        lastTime = System.nanoTime();\n        return this;\n    }"
+      },
+      {
+        "file": "core/src/main/java/com/graphhopper/util/StopWatch.java",
+        "code": "public StopWatch stop() {\n        if (lastTime < 0)\n            return this;\n\n        elapsedNanos += System.nanoTime() - lastTime;\n        lastTime = -1;\n        return this;\n    }"
+      },
+      {
+        "file": "core/src/main/java/com/graphhopper/util/StopWatch.java",
+        "code": "public float getSeconds() {\n        return elapsedNanos / 1e9f;\n    }"
+      },
+      {
+        "file": "core/src/main/java/com/graphhopper/util/StopWatch.java",
+        "code": "public long getMillis() {\n        return elapsedNanos / 1_000_000;\n    }"
+      },
+      {
+        "file": "web-api/src/main/java/com/graphhopper/util/JsonFeature.java",
+        "code": "public JsonFeature() {\n    }"
+      },
+      {
+        "file": "web-api/src/main/java/com/graphhopper/util/JsonFeature.java",
+        "code": "public void setGeometry(Geometry geometry) {\n        this.geometry = geometry;\n    }"
+      },
+      {
+        "file": "web-api/src/main/java/com/graphhopper/util/JsonFeature.java",
+        "code": "public void setProperties(Map<String, Object> properties) {\n        this.properties = properties;\n    }"
+      },
+      {
+        "file": "web-api/src/main/java/com/graphhopper/util/PMap.java",
+        "code": "public PMap() {\n        this(5);\n    }"
+      },
+      {
+        "file": "web-api/src/main/java/com/graphhopper/util/PMap.java",
+        "code": "public PMap putObject(String key, Object object) {\n        map.put(key, object);\n        return this;\n    }"
+      },
+      {
+        "file": "web-bundle/src/main/java/com/graphhopper/http/ProfileResolver.java",
+        "code": "public String resolveProfile(PMap hints) {\n        String profileName = hints.getString(\"profile\", \"\");\n        if (profileName.isEmpty())\n            throw new IllegalArgumentException(\"profile parameter required\");\n        errorIfLegacyParameters(hints);\n        String profile = doResolveProfile(profileName, hints);\n        if (profile == null)\n            throw new IllegalArgumentException(\"The requested profile '\" + profileName + \"' does not exist.\\nAvailable profiles: \" + profilesByName.keySet());\n        return profile;\n    }"
+      },
+      {
+        "file": "web-bundle/src/main/java/com/graphhopper/resources/IsochroneResource.java",
+        "code": "private Polygon heuristicallyFindMainConnectedComponent(MultiPolygon multiPolygon, Point point) {\n        int maxPoints = 0;\n        Polygon maxPolygon = null;\n        for (int j = 0; j < multiPolygon.getNumGeometries(); j++) {\n            Polygon polygon = (Polygon) multiPolygon.getGeometryN(j);\n            if (polygon.contains(point)) {\n                return polygon;\n            }\n            if (polygon.getNumPoints() > maxPoints) {\n                maxPoints = polygon.getNumPoints();\n                maxPolygon = polygon;\n            }\n        }\n        return maxPolygon;\n    }"
+      },
+      {
+        "file": "web-bundle/src/main/java/com/graphhopper/resources/IsochroneResource.java",
+        "code": "/**\n     * We want to specify a tolerance in something like meters, but we need it in unprojected lat/lon-space.\n     * This is more correct in some parts of the world, and in some directions, than in others.\n     *\n     * @param distanceInMeters distance in meters\n     * @return \"distance\" in degrees\n     */\nstatic double degreesFromMeters(double distanceInMeters) {\n        return distanceInMeters / DistanceCalcEarth.METERS_PER_DEGREE;\n    }"
+      },
+      {
+        "file": "web-bundle/src/main/java/com/graphhopper/resources/RouteResource.java",
+        "code": "public static void removeLegacyParameters(PMap hints) {\n        // these parameters should only be used to resolve the profile, but should not be passed to GraphHopper\n        hints.remove(\"weighting\");\n        hints.remove(\"vehicle\");\n        hints.remove(\"edge_based\");\n        hints.remove(\"turn_costs\");\n    }"
+      },
+      {
+        "file": "web-bundle/src/main/java/com/graphhopper/resources/RouteResource.java",
+        "code": "static void initHints(PMap m, MultivaluedMap<String, String> parameterMap) {\n        for (Map.Entry<String, List<String>> e : parameterMap.entrySet()) {\n            if (e.getValue().size() == 1) {\n                m.putObject(Helper.camelCaseToUnderScore(e.getKey()), Helper.toObject(e.getValue().get(0)));\n            } else {\n                // TODO e.g. 'point' parameter occurs multiple times and we cannot throw an exception here\n                //  unknown parameters (hints) should be allowed to be multiparameters, too, or we shouldn't use them for\n                //  known parameters either, _or_ known parameters must be filtered before they come to this code point,\n                //  _or_ we stop passing unknown parameters altogether.\n                // throw new WebApplicationException(String.format(\"This query parameter (hint) is not allowed to occur multiple times: %s\", e.getKey()));\n                // see also #1976\n            }\n        }\n    }"
+      }
+    ],
+    "related_tests": [],
+    "related_types": [
+      {
+        "name": "GHPointParam",
+        "qualified_name": "GHPointParam",
+        "language": "java",
+        "file": "web-bundle/src/main/java/com/graphhopper/http/GHPointParam.java",
+        "kind": "class_declaration",
+        "start_line": 38,
+        "end_line": 55,
+        "code": "public class GHPointParam extends AbstractParam<GHPoint> {\n\n    public GHPointParam(String input) {\n        super(input);\n    }\n\n    public GHPointParam(String input, String parameterName) {\n        super(input, parameterName);\n    }\n\n    @Override\n    protected GHPoint parse(String input) {\n        if (input == null)\n            return null;\n        return GHPoint.fromString(input);\n    }\n\n}",
+        "relation_evidence": "type appears explicitly in target parameter/return annotations"
+      },
+      {
+        "name": "ResponseType",
+        "qualified_name": "IsochroneResource.ResponseType",
+        "language": "java",
+        "file": "web-bundle/src/main/java/com/graphhopper/resources/IsochroneResource.java",
+        "kind": "enum_declaration",
+        "start_line": 66,
+        "end_line": 66,
+        "code": "public enum ResponseType {json, geojson}",
+        "relation_evidence": "type appears explicitly in target parameter/return annotations"
+      }
+    ],
+    "context_status": "ok",
+    "specification": "Functional Description:\nResolves a routing profile, snaps a point, and creates a shortest-path-tree-based isochrone response using a triangulator and contour builder. Positive weight limits take precedence over positive distance limits, otherwise a time limit is used.\nArgs:\n- uriInfo (UriInfo): Supplies query parameters for hints; other constraints UNSPECIFIED.\n- profileName (String): Initial profile hint, replaced by the resolver result; other constraints UNSPECIFIED.\n- nBuckets (OptionalInt): Required when bucket levels are constructed; its value controls the loop count and level spacing. No numeric range is enforced by this method body.\n- reverseFlow (boolean): Passed to ShortestPathTree to choose traversal direction.\n- point (GHPointParam): Supplies latitude/longitude for snapping and choosing a contour component; other constraints UNSPECIFIED.\n- timeLimitInSeconds (OptionalLong): Consulted only when weight and distance limits are nonpositive; converted to milliseconds.\n- distanceLimitInMeter (OptionalLong): Consulted only when the weight limit is nonpositive; a positive value selects distance.\n- weightLimit (OptionalLong): Consulted first after valid profile/snap setup; a positive value selects weight.\n- respType (ResponseType): geojson selects FeatureCollection output; every other value takes the polygons/info branch.\n- toleranceInMeter (double): Converted to degrees and passed to triangulate.\n- fullGeometry (boolean): Keeps complete MultiPolygons when true; otherwise selects a main component and retains its exterior ring only.\nReturns:\nResponse: HTTP OK JSON entity with X-GH-Took set from elapsed seconds multiplied by 1000.\nPreconditions:\nNone\nPostconditions:\n- Builds hints with CH and LM disabled; resolves the profile using a copy, then removes legacy routing parameters from working hints.\n- Uses edge-based traversal exactly for a profile with turn costs. Search limits include extra margins: max(14% of limit, 2000) for weight/distance and max(14%, 200000 milliseconds) for time.\n- Uses bucket levels (i+1)*limit/buckets. Each feature has a zero-based bucket property; geojson features also have copyrights.\n- geojson returns type FeatureCollection and features. Other response types return polygons and info with copyrights, rounded took milliseconds, and nonempty road_data_timestamp; logs contour levels and visited-node timing.\nInvariants:\nNone\nException:\n- IllegalArgumentException: The resolved profile is absent; or, after profile/weighting setup, the snap is invalid.\n- IllegalArgumentException: After valid profile and snap setup weightLimit is empty; distanceLimitInMeter is empty when weightLimit is present and nonpositive; or timeLimitInSeconds is empty when both preceding limits are present and nonpositive.\n- IllegalArgumentException: nBuckets is empty when bucket levels are constructed after successful limit selection.",
+    "specification_status": "ok"
+  }
+]

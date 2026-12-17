@@ -1,0 +1,209 @@
+[
+  {
+    "name": "run",
+    "method_key": "run(GraphHopperBundleConfiguration configuration, Environment environment)",
+    "src_file": "web-bundle/src/main/java/com/graphhopper/http/GraphHopperBundle.java",
+    "code": "@Override\n    public void run(GraphHopperBundleConfiguration configuration, Environment environment) {\n        for (Object k : System.getProperties().keySet()) {\n            if (k instanceof String && ((String) k).startsWith(\"graphhopper.\"))\n                throw new IllegalArgumentException(\"You need to prefix system parameters with '-Ddw.graphhopper.' instead of '-Dgraphhopper.' see #1879 and #1897\");\n        }\n\n        // When Dropwizard's Hibernate Validation misvalidates a query parameter,\n        // a JerseyViolationException is thrown.\n        // With this mapper, we use our custom format for that (backwards compatibility),\n        // and also coerce the media type of the response to JSON, so we can return JSON error\n        // messages from methods that normally have a different return type.\n        // That's questionable, but on the other hand, Dropwizard itself does the same thing,\n        // not here, but in a different place (the custom parameter parsers).\n        // So for the moment we have to assume that both mechanisms\n        // a) always return JSON error messages, and\n        // b) there's no need to annotate the method with media type JSON for that.\n        //\n        // However, for places that throw IllegalArgumentException or MultiException,\n        // we DO need to use the media type JSON annotation, because\n        // those are agnostic to the media type (could be GPX!), so the server needs to know\n        // that a JSON error response is supported. (See below.)\n        environment.jersey().register(new GHJerseyViolationExceptionMapper());\n\n        // If the \"?type=gpx\" parameter is present, sets a corresponding media type header\n        environment.jersey().register(new TypeGPXFilter());\n\n        // Together, these two take care that MultiExceptions thrown from RouteResource\n        // come out as JSON or GPX, depending on the media type\n        environment.jersey().register(new MultiExceptionMapper());\n        environment.jersey().register(new MultiExceptionGPXMessageBodyWriter());\n\n        // This makes an IllegalArgumentException come out as a MultiException with\n        // a single entry.\n        environment.jersey().register(new IllegalArgumentExceptionMapper());\n\n        final GraphHopperManaged graphHopperManaged = new GraphHopperManaged(configuration.getGraphHopperConfiguration());\n        environment.lifecycle().manage(graphHopperManaged);\n        final GraphHopper graphHopper = graphHopperManaged.getGraphHopper();\n        environment.jersey().register(new AbstractBinder() {\n            @Override\n            protected void configure() {\n                bind(configuration.getGraphHopperConfiguration()).to(GraphHopperConfig.class);\n                bind(graphHopper).to(GraphHopper.class);\n\n                bind(new JTSTriangulator(graphHopper.getRouterConfig())).to(Triangulator.class);\n                bindFactory(MapMatchingRouterFactoryFactory.class).to(MapMatchingResource.MapMatchingRouterFactory.class);\n                bindFactory(PathDetailsBuilderFactoryFactory.class).to(PathDetailsBuilderFactory.class);\n                bindFactory(ProfileResolverFactory.class).to(ProfileResolver.class);\n                bindFactory(GHRequestTransformerFactory.class).to(GHRequestTransformer.class);\n                bindFactory(HasElevation.class).to(Boolean.class).named(\"hasElevation\");\n                bindFactory(LocationIndexFactory.class).to(LocationIndex.class);\n                bindFactory(TranslationMapFactory.class).to(TranslationMap.class);\n                bindFactory(EncodingManagerFactory.class).to(EncodingManager.class);\n                bindFactory(BaseGraphFactory.class).to(BaseGraph.class);\n                bindFactory(GtfsStorageFactory.class).to(GtfsStorage.class);\n            }\n        });\n\n        environment.jersey().register(MVTResource.class);\n        environment.jersey().register(NearestResource.class);\n        environment.jersey().register(RouteResource.class);\n        environment.jersey().register(IsochroneResource.class);\n        environment.jersey().register(MapMatchingResource.class);\n\n        if (configuration.getGraphHopperConfiguration().has(\"gtfs.file\")) {\n            // These are pt-specific implementations of /route and /isochrone, but the same API.\n            // We serve them under different paths (/route-pt and /isochrone-pt), and forward\n            // requests for ?vehicle=pt there.\n            environment.jersey().register(new AbstractBinder() {\n                @Override\n                protected void configure() {\n                    if (configuration.getGraphHopperConfiguration().getBool(\"gtfs.free_walk\", false)) {\n                        bind(PtRouterFreeWalkImpl.class).to(PtRouter.class);\n                    } else if (configuration.getGraphHopperConfiguration().getBool(\"gtfs.trip_based\", false)) {\n                        bind(PtRouterTripBasedImpl.class).to(PtRouter.class);\n                    } else {\n                        bind(PtRouterImpl.class).to(PtRouter.class);\n                    }\n                    bind(PtRouterImpl.class).to(PtRouter.class).named(\"classic\");\n                    bind(PtRouterFreeWalkImpl.class).to(PtRouter.class).named(\"free_walk\");\n                    bind(PtRouterTripBasedImpl.class).to(PtRouter.class).named(\"trip_based\");\n                }\n            });\n            environment.jersey().register(PtRouteResource.class);\n            environment.jersey().register(PtIsochroneResource.class);\n            environment.jersey().register(PtMVTResource.class);\n            environment.jersey().register(PtRedirectFilter.class);\n        }\n        environment.jersey().register(SPTResource.class);\n        environment.jersey().register(I18NResource.class);\n        environment.jersey().register(InfoResource.class);\n        environment.healthChecks().register(\"graphhopper\", new GraphHopperHealthCheck(graphHopper));\n        environment.jersey().register(environment.healthChecks());\n        environment.jersey().register(HealthCheckResource.class);\n\n        if (configuration.gtfsrealtime().getFeeds().isEmpty()) {\n            environment.jersey().register(new AbstractBinder() {\n                @Override\n                protected void configure() {\n                    bindFactory(EmptyRealtimeFeedFactory.class).to(RealtimeFeed.class).in(Singleton.class);\n                }\n            });\n        } else {\n            final HttpClient httpClient = new HttpClientBuilder(environment)\n                    .using(configuration.gtfsrealtime().getHttpClientConfiguration())\n                    .build(\"gtfs-realtime-feed-loader\");\n            RealtimeFeedLoadingCache realtimeFeedLoadingCache = new RealtimeFeedLoadingCache(((GraphHopperGtfs) graphHopper), httpClient, configuration);\n            environment.lifecycle().manage(realtimeFeedLoadingCache);\n            environment.jersey().register(new AbstractBinder() {\n                @Override\n                protected void configure() {\n                    bind(httpClient).to(HttpClient.class);\n                    bindFactory(realtimeFeedLoadingCache).to(RealtimeFeed.class);\n                }\n            });\n        }\n    }",
+    "is_static": false,
+    "is_abstract": false,
+    "is_simple_accessor": false,
+    "is_private": false,
+    "is_protected": false,
+    "is_public": true,
+    "lloc": 59,
+    "lloc_metric_version": "1.2-ts",
+    "complexity": 8,
+    "param_count": 2,
+    "complexity_metrics_source": "tree_sitter_inclusive",
+    "cc_metric_version": "inclusive-1.1-ts-annotation-free",
+    "structural_metric_version": "inclusive-1.1-ts-annotation-free",
+    "mnd": 2,
+    "max_bpc": 2,
+    "outgoing_degree": 58,
+    "unique_callee_count": 58,
+    "is_async": false,
+    "type": "method",
+    "class_name": "GraphHopperBundle",
+    "full_class_name": "com.graphhopper.http.GraphHopperBundle",
+    "modifiers": [
+      "public"
+    ],
+    "imports": [
+      "import com.fasterxml.jackson.databind.MapperFeature;",
+      "import com.fasterxml.jackson.databind.util.StdDateFormat;",
+      "import com.fasterxml.jackson.datatype.jdk8.Jdk8Module;",
+      "import com.graphhopper.GraphHopper;",
+      "import com.graphhopper.GraphHopperConfig;",
+      "import com.graphhopper.gtfs.*;",
+      "import com.graphhopper.http.health.GraphHopperHealthCheck;",
+      "import com.graphhopper.isochrone.algorithm.JTSTriangulator;",
+      "import com.graphhopper.isochrone.algorithm.Triangulator;",
+      "import com.graphhopper.jackson.Jackson;",
+      "import com.graphhopper.matching.MapMatching;",
+      "import com.graphhopper.resources.*;",
+      "import com.graphhopper.routing.util.EncodingManager;",
+      "import com.graphhopper.storage.BaseGraph;",
+      "import com.graphhopper.storage.index.LocationIndex;",
+      "import com.graphhopper.util.TranslationMap;",
+      "import com.graphhopper.util.details.PathDetailsBuilderFactory;",
+      "import io.dropwizard.client.HttpClientBuilder;",
+      "import io.dropwizard.core.ConfiguredBundle;",
+      "import io.dropwizard.core.setup.Bootstrap;",
+      "import io.dropwizard.core.setup.Environment;",
+      "import jakarta.inject.Inject;",
+      "import jakarta.inject.Singleton;",
+      "import org.apache.hc.client5.http.classic.HttpClient;",
+      "import org.glassfish.hk2.api.Factory;",
+      "import org.glassfish.hk2.utilities.binding.AbstractBinder;"
+    ],
+    "start_line": 239,
+    "end_line": 356,
+    "class_constructor": [],
+    "class_fields": [],
+    "resolved_project_callee_count": 8,
+    "loose_project_outgoing_degree": 8,
+    "broad_project_outgoing_degree": 18,
+    "unresolved_project_candidate_call_sites": 33,
+    "unresolved_supported_target_count": 0,
+    "unresolved_name_only_target_count": 10,
+    "legacy_like_project_outgoing_degree": 41,
+    "fanout_metric_version": "2.3-inclusive",
+    "project_outgoing_degree": 8,
+    "call_metrics_status": "ok",
+    "cc_percentile": 0.0,
+    "fanout_percentile": 0.20833333333333334,
+    "mnd_percentile": 0.1527777777777778,
+    "max_bpc_percentile": 0.5277777777777778,
+    "complexity_score": 0.22222222222222224,
+    "complexity_tier": "low",
+    "project_root": "/data/home/cjy/Adver_bug/projects/graphhopper",
+    "test_file": "web-bundle/src/test/java/com/graphhopper/http/GraphHopperBundleRunTests.java",
+    "context": {
+      "target_function": {
+        "file": "web-bundle/src/main/java/com/graphhopper/http/GraphHopperBundle.java",
+        "code": "@Override\n    public void run(GraphHopperBundleConfiguration configuration, Environment environment) {\n        for (Object k : System.getProperties().keySet()) {\n            if (k instanceof String && ((String) k).startsWith(\"graphhopper.\"))\n                throw new IllegalArgumentException(\"You need to prefix system parameters with '-Ddw.graphhopper.' instead of '-Dgraphhopper.' see #1879 and #1897\");\n        }\n\n        // When Dropwizard's Hibernate Validation misvalidates a query parameter,\n        // a JerseyViolationException is thrown.\n        // With this mapper, we use our custom format for that (backwards compatibility),\n        // and also coerce the media type of the response to JSON, so we can return JSON error\n        // messages from methods that normally have a different return type.\n        // That's questionable, but on the other hand, Dropwizard itself does the same thing,\n        // not here, but in a different place (the custom parameter parsers).\n        // So for the moment we have to assume that both mechanisms\n        // a) always return JSON error messages, and\n        // b) there's no need to annotate the method with media type JSON for that.\n        //\n        // However, for places that throw IllegalArgumentException or MultiException,\n        // we DO need to use the media type JSON annotation, because\n        // those are agnostic to the media type (could be GPX!), so the server needs to know\n        // that a JSON error response is supported. (See below.)\n        environment.jersey().register(new GHJerseyViolationExceptionMapper());\n\n        // If the \"?type=gpx\" parameter is present, sets a corresponding media type header\n        environment.jersey().register(new TypeGPXFilter());\n\n        // Together, these two take care that MultiExceptions thrown from RouteResource\n        // come out as JSON or GPX, depending on the media type\n        environment.jersey().register(new MultiExceptionMapper());\n        environment.jersey().register(new MultiExceptionGPXMessageBodyWriter());\n\n        // This makes an IllegalArgumentException come out as a MultiException with\n        // a single entry.\n        environment.jersey().register(new IllegalArgumentExceptionMapper());\n\n        final GraphHopperManaged graphHopperManaged = new GraphHopperManaged(configuration.getGraphHopperConfiguration());\n        environment.lifecycle().manage(graphHopperManaged);\n        final GraphHopper graphHopper = graphHopperManaged.getGraphHopper();\n        environment.jersey().register(new AbstractBinder() {\n            @Override\n            protected void configure() {\n                bind(configuration.getGraphHopperConfiguration()).to(GraphHopperConfig.class);\n                bind(graphHopper).to(GraphHopper.class);\n\n                bind(new JTSTriangulator(graphHopper.getRouterConfig())).to(Triangulator.class);\n                bindFactory(MapMatchingRouterFactoryFactory.class).to(MapMatchingResource.MapMatchingRouterFactory.class);\n                bindFactory(PathDetailsBuilderFactoryFactory.class).to(PathDetailsBuilderFactory.class);\n                bindFactory(ProfileResolverFactory.class).to(ProfileResolver.class);\n                bindFactory(GHRequestTransformerFactory.class).to(GHRequestTransformer.class);\n                bindFactory(HasElevation.class).to(Boolean.class).named(\"hasElevation\");\n                bindFactory(LocationIndexFactory.class).to(LocationIndex.class);\n                bindFactory(TranslationMapFactory.class).to(TranslationMap.class);\n                bindFactory(EncodingManagerFactory.class).to(EncodingManager.class);\n                bindFactory(BaseGraphFactory.class).to(BaseGraph.class);\n                bindFactory(GtfsStorageFactory.class).to(GtfsStorage.class);\n            }\n        });\n\n        environment.jersey().register(MVTResource.class);\n        environment.jersey().register(NearestResource.class);\n        environment.jersey().register(RouteResource.class);\n        environment.jersey().register(IsochroneResource.class);\n        environment.jersey().register(MapMatchingResource.class);\n\n        if (configuration.getGraphHopperConfiguration().has(\"gtfs.file\")) {\n            // These are pt-specific implementations of /route and /isochrone, but the same API.\n            // We serve them under different paths (/route-pt and /isochrone-pt), and forward\n            // requests for ?vehicle=pt there.\n            environment.jersey().register(new AbstractBinder() {\n                @Override\n                protected void configure() {\n                    if (configuration.getGraphHopperConfiguration().getBool(\"gtfs.free_walk\", false)) {\n                        bind(PtRouterFreeWalkImpl.class).to(PtRouter.class);\n                    } else if (configuration.getGraphHopperConfiguration().getBool(\"gtfs.trip_based\", false)) {\n                        bind(PtRouterTripBasedImpl.class).to(PtRouter.class);\n                    } else {\n                        bind(PtRouterImpl.class).to(PtRouter.class);\n                    }\n                    bind(PtRouterImpl.class).to(PtRouter.class).named(\"classic\");\n                    bind(PtRouterFreeWalkImpl.class).to(PtRouter.class).named(\"free_walk\");\n                    bind(PtRouterTripBasedImpl.class).to(PtRouter.class).named(\"trip_based\");\n                }\n            });\n            environment.jersey().register(PtRouteResource.class);\n            environment.jersey().register(PtIsochroneResource.class);\n            environment.jersey().register(PtMVTResource.class);\n            environment.jersey().register(PtRedirectFilter.class);\n        }\n        environment.jersey().register(SPTResource.class);\n        environment.jersey().register(I18NResource.class);\n        environment.jersey().register(InfoResource.class);\n        environment.healthChecks().register(\"graphhopper\", new GraphHopperHealthCheck(graphHopper));\n        environment.jersey().register(environment.healthChecks());\n        environment.jersey().register(HealthCheckResource.class);\n\n        if (configuration.gtfsrealtime().getFeeds().isEmpty()) {\n            environment.jersey().register(new AbstractBinder() {\n                @Override\n                protected void configure() {\n                    bindFactory(EmptyRealtimeFeedFactory.class).to(RealtimeFeed.class).in(Singleton.class);\n                }\n            });\n        } else {\n            final HttpClient httpClient = new HttpClientBuilder(environment)\n                    .using(configuration.gtfsrealtime().getHttpClientConfiguration())\n                    .build(\"gtfs-realtime-feed-loader\");\n            RealtimeFeedLoadingCache realtimeFeedLoadingCache = new RealtimeFeedLoadingCache(((GraphHopperGtfs) graphHopper), httpClient, configuration);\n            environment.lifecycle().manage(realtimeFeedLoadingCache);\n            environment.jersey().register(new AbstractBinder() {\n                @Override\n                protected void configure() {\n                    bind(httpClient).to(HttpClient.class);\n                    bindFactory(realtimeFeedLoadingCache).to(RealtimeFeed.class);\n                }\n            });\n        }\n    }",
+        "imports": [
+          "import com.graphhopper.GraphHopper;",
+          "import com.graphhopper.GraphHopperConfig;",
+          "import com.graphhopper.gtfs.*;",
+          "import com.graphhopper.http.health.GraphHopperHealthCheck;",
+          "import com.graphhopper.isochrone.algorithm.JTSTriangulator;",
+          "import com.graphhopper.isochrone.algorithm.Triangulator;",
+          "import com.graphhopper.resources.*;",
+          "import com.graphhopper.routing.util.EncodingManager;",
+          "import com.graphhopper.storage.BaseGraph;",
+          "import com.graphhopper.storage.index.LocationIndex;",
+          "import com.graphhopper.util.TranslationMap;",
+          "import com.graphhopper.util.details.PathDetailsBuilderFactory;",
+          "import io.dropwizard.client.HttpClientBuilder;",
+          "import io.dropwizard.core.setup.Environment;",
+          "import jakarta.inject.Singleton;",
+          "import org.apache.hc.client5.http.classic.HttpClient;",
+          "import org.glassfish.hk2.utilities.binding.AbstractBinder;"
+        ]
+      },
+      "related_tests": [],
+      "direct_callers": [],
+      "dependencies": [
+        {
+          "file": "core/src/main/java/com/graphhopper/GraphHopper.java",
+          "code": "public RouterConfig getRouterConfig() {\n        return routerConfig;\n    }"
+        },
+        {
+          "file": "core/src/main/java/com/graphhopper/isochrone/algorithm/JTSTriangulator.java",
+          "code": "public JTSTriangulator(RouterConfig routerConfig) {\n        this.routerConfig = routerConfig;\n    }"
+        },
+        {
+          "file": "web-bundle/src/main/java/com/graphhopper/http/GraphHopperBundleConfiguration.java",
+          "code": "GraphHopperConfig getGraphHopperConfiguration();"
+        },
+        {
+          "file": "web-bundle/src/main/java/com/graphhopper/http/GraphHopperBundleConfiguration.java",
+          "code": "RealtimeConfiguration gtfsrealtime();"
+        },
+        {
+          "file": "web-bundle/src/main/java/com/graphhopper/http/GraphHopperManaged.java",
+          "code": "public GraphHopperManaged(GraphHopperConfig configuration) {\n        if (configuration.has(\"gtfs.file\")) {\n            graphHopper = new GraphHopperGtfs(configuration);\n        } else {\n            graphHopper = new GraphHopper();\n        }\n        graphHopper.init(configuration);\n    }"
+        },
+        {
+          "file": "web-bundle/src/main/java/com/graphhopper/http/GraphHopperManaged.java",
+          "code": "public GraphHopper getGraphHopper() {\n        return graphHopper;\n    }"
+        },
+        {
+          "file": "web-bundle/src/main/java/com/graphhopper/http/RealtimeFeedLoadingCache.java",
+          "code": "@Inject\n    RealtimeFeedLoadingCache(GraphHopperGtfs graphHopper, HttpClient httpClient, GraphHopperBundleConfiguration bundleConfiguration) {\n        this.graphHopper = graphHopper;\n        this.bundleConfiguration = bundleConfiguration;\n        this.httpClient = httpClient;\n    }"
+        },
+        {
+          "file": "web-bundle/src/main/java/com/graphhopper/http/health/GraphHopperHealthCheck.java",
+          "code": "public GraphHopperHealthCheck(GraphHopper graphHopper) {\n        this.graphHopper = graphHopper;\n    }"
+        }
+      ],
+      "class_context": [],
+      "related_types": [
+        {
+          "name": "GraphHopperBundleConfiguration",
+          "qualified_name": "GraphHopperBundleConfiguration",
+          "language": "java",
+          "file": "web-bundle/src/main/java/com/graphhopper/http/GraphHopperBundleConfiguration.java",
+          "kind": "interface_declaration",
+          "start_line": 23,
+          "end_line": 29,
+          "code": "public interface GraphHopperBundleConfiguration {\n\n    GraphHopperConfig getGraphHopperConfiguration();\n\n    RealtimeConfiguration gtfsrealtime();\n\n}",
+          "relation_evidence": "type appears explicitly in target parameter/return annotations"
+        }
+      ]
+    },
+    "direct_callers": [],
+    "dependencies": [
+      {
+        "file": "core/src/main/java/com/graphhopper/GraphHopper.java",
+        "code": "public RouterConfig getRouterConfig() {\n        return routerConfig;\n    }"
+      },
+      {
+        "file": "core/src/main/java/com/graphhopper/isochrone/algorithm/JTSTriangulator.java",
+        "code": "public JTSTriangulator(RouterConfig routerConfig) {\n        this.routerConfig = routerConfig;\n    }"
+      },
+      {
+        "file": "web-bundle/src/main/java/com/graphhopper/http/GraphHopperBundleConfiguration.java",
+        "code": "GraphHopperConfig getGraphHopperConfiguration();"
+      },
+      {
+        "file": "web-bundle/src/main/java/com/graphhopper/http/GraphHopperBundleConfiguration.java",
+        "code": "RealtimeConfiguration gtfsrealtime();"
+      },
+      {
+        "file": "web-bundle/src/main/java/com/graphhopper/http/GraphHopperManaged.java",
+        "code": "public GraphHopperManaged(GraphHopperConfig configuration) {\n        if (configuration.has(\"gtfs.file\")) {\n            graphHopper = new GraphHopperGtfs(configuration);\n        } else {\n            graphHopper = new GraphHopper();\n        }\n        graphHopper.init(configuration);\n    }"
+      },
+      {
+        "file": "web-bundle/src/main/java/com/graphhopper/http/GraphHopperManaged.java",
+        "code": "public GraphHopper getGraphHopper() {\n        return graphHopper;\n    }"
+      },
+      {
+        "file": "web-bundle/src/main/java/com/graphhopper/http/RealtimeFeedLoadingCache.java",
+        "code": "@Inject\n    RealtimeFeedLoadingCache(GraphHopperGtfs graphHopper, HttpClient httpClient, GraphHopperBundleConfiguration bundleConfiguration) {\n        this.graphHopper = graphHopper;\n        this.bundleConfiguration = bundleConfiguration;\n        this.httpClient = httpClient;\n    }"
+      },
+      {
+        "file": "web-bundle/src/main/java/com/graphhopper/http/health/GraphHopperHealthCheck.java",
+        "code": "public GraphHopperHealthCheck(GraphHopper graphHopper) {\n        this.graphHopper = graphHopper;\n    }"
+      }
+    ],
+    "related_tests": [],
+    "related_types": [
+      {
+        "name": "GraphHopperBundleConfiguration",
+        "qualified_name": "GraphHopperBundleConfiguration",
+        "language": "java",
+        "file": "web-bundle/src/main/java/com/graphhopper/http/GraphHopperBundleConfiguration.java",
+        "kind": "interface_declaration",
+        "start_line": 23,
+        "end_line": 29,
+        "code": "public interface GraphHopperBundleConfiguration {\n\n    GraphHopperConfig getGraphHopperConfiguration();\n\n    RealtimeConfiguration gtfsrealtime();\n\n}",
+        "relation_evidence": "type appears explicitly in target parameter/return annotations"
+      }
+    ],
+    "context_status": "ok",
+    "specification": "Functional Description:\nConfigures the supplied Dropwizard environment with GraphHopper lifecycle management, Jersey bindings, route resources and health checks. Transit resources depend on the gtfs.file setting, while realtime-feed bindings independently depend on whether configured realtime feeds are empty.\nArgs:\n- configuration (GraphHopperBundleConfiguration): Supplies GraphHopper settings and realtime-feed/client settings; nullability and other constraints UNSPECIFIED.\n- environment (Environment): Receives lifecycle-managed objects, Jersey registrations and health-check registration; other constraints UNSPECIFIED.\nReturns:\nNone - The function does not return a value.\nPreconditions:\n- System properties must have no String key starting with graphhopper.; this is checked before any environment registration.\nPostconditions:\n- Before registrations, rejects any String system-property key starting with graphhopper.; the supported alternative is conveyed in the exception message as dw.graphhopper.\n- Registers the violation mapper, GPX filter, MultiException mappers/writer, a managed GraphHopper instance, and bindings for configuration, graph, triangulation and the listed routing factories.\n- Always registers MVT, nearest, route, isochrone, map-matching, SPT, i18n, info and health resources, and registers a graphhopper health check.\n- When gtfs.file is present, registers PT resources/redirect filter and a PtRouter binding: free_walk takes precedence over trip_based, otherwise classic; also registers all three named variants.\n- For empty realtime feeds binds EmptyRealtimeFeedFactory as a singleton. Otherwise creates the named HTTP client, creates and lifecycle-manages RealtimeFeedLoadingCache, and binds its factory and client.\nInvariants:\nNone\nException:\n- IllegalArgumentException: A String system-property key starts with graphhopper., before all environment changes.",
+    "specification_status": "ok"
+  }
+]

@@ -1,0 +1,397 @@
+[
+  {
+    "name": "importPublicTransit",
+    "method_key": "importPublicTransit()",
+    "src_file": "reader-gtfs/src/main/java/com/graphhopper/gtfs/GraphHopperGtfs.java",
+    "code": "@Override\n    protected void importPublicTransit() {\n        ptGraph = new PtGraph(getBaseGraph().getDirectory(), 100);\n        gtfsStorage = new GtfsStorage(getBaseGraph().getDirectory());\n        gtfsStorage.setPtGraph(ptGraph);\n        LineIntIndex stopIndex = new LineIntIndex(new BBox(-180.0, 180.0, -90.0, 90.0), getBaseGraph().getDirectory(), \"stop_index\");\n        if (getGtfsStorage().loadExisting()) {\n            ptGraph.loadExisting();\n            stopIndex.loadExisting();\n            if (ghConfig.getBool(\"gtfs.trip_based\", false)) {\n                for (String trafficDayString : ghConfig.getString(\"gtfs.schedule_day\", null).split(\",\")) {\n                    LocalDate trafficDay = LocalDate.parse(trafficDayString);\n                    LOGGER.info(\"Loading trip-based transfers for pt router. Schedule day: {}\", trafficDay);\n                    gtfsStorage.tripTransfers.getTripTransfers().put(trafficDay, gtfsStorage.deserializeTripTransfersMap(\"trip_transfers_\" + trafficDayString));\n                }\n                for (Map.Entry<String, GTFSFeed> entry : this.gtfsStorage.getGtfsFeeds().entrySet()) {\n                    for (Stop stop : entry.getValue().stops.values()) {\n                        gtfsStorage.tripTransfers.getPatternBoardings(new GtfsStorage.FeedIdWithStopId(entry.getKey(), stop.stop_id));\n                    }\n                }\n            }\n        } else {\n            ensureWriteAccess();\n            getGtfsStorage().create();\n            ptGraph.create(100);\n            InMemConstructionIndex indexBuilder = new InMemConstructionIndex(IndexStructureInfo.create(\n                    new BBox(-180.0, 180.0, -90.0, 90.0), 300));\n            try {\n                int idx = 0;\n                List<String> gtfsFiles = ghConfig.has(\"gtfs.file\") ? Arrays.asList(ghConfig.getString(\"gtfs.file\", \"\").split(\",\")) : Collections.emptyList();\n                for (String gtfsFile : gtfsFiles) {\n                    getGtfsStorage().loadGtfsFromZipFileOrDirectory(\"gtfs_\" + idx++, new File(gtfsFile));\n                }\n                getGtfsStorage().postInit();\n                Map<String, Transfers> allTransfers = new HashMap<>();\n                HashMap<String, GtfsReader> allReaders = new HashMap<>();\n                getGtfsStorage().getGtfsFeeds().forEach((id, gtfsFeed) -> {\n                    Transfers transfers = new Transfers(gtfsFeed);\n                    allTransfers.put(id, transfers);\n                    GtfsReader gtfsReader = new GtfsReader(id, ptGraph, ptGraph, getGtfsStorage(), getLocationIndex(), transfers, indexBuilder);\n                    // Stops must be connected to the networks of all the modes\n                    List<DefaultSnapFilter> snapFilters = getProfiles().stream().map(p ->\n                            new DefaultSnapFilter(createWeighting(p, new PMap()), getEncodingManager().getBooleanEncodedValue(Subnetwork.key(p.getName())))).collect(Collectors.toList());\n                    gtfsReader.connectStopsToStreetNetwork(e -> {\n                        for (DefaultSnapFilter snapFilter : snapFilters) {\n                            if (!snapFilter.accept(e))\n                                return false;\n                        }\n                        return true;\n                    });\n                    LOGGER.info(\"Building transit graph for feed {}\", gtfsFeed.feedId);\n                    gtfsReader.buildPtNetwork();\n                    allReaders.put(id, gtfsReader);\n                });\n                interpolateTransfers(allReaders, allTransfers);\n                if (ghConfig.getBool(\"gtfs.trip_based\", false)) {\n                    ArrayListMultimap<Integer, GtfsStorage.FeedIdWithStopId> stopsForStationNode = Multimaps.invertFrom(Multimaps.forMap(gtfsStorage.getStationNodes()), ArrayListMultimap.create());\n                    for (String trafficDayString : ghConfig.getString(\"gtfs.schedule_day\", null).split(\",\")) {\n                        LocalDate trafficDay = LocalDate.parse(trafficDayString);\n                        LOGGER.info(\"Computing trip-based transfers for pt router. Schedule day: {}\", trafficDay);\n                        Map<Trips.TripAtStopTime, Collection<Trips.TripAtStopTime>> tripTransfersMap = gtfsStorage.tripTransfers.getTripTransfers(trafficDay);\n                        gtfsStorage.tripTransfers.findAllTripTransfersInto(tripTransfersMap, trafficDay, allTransfers, stopsForStationNode);\n                        LOGGER.info(\"Writing. Schedule day: {}\", trafficDay);\n                        gtfsStorage.serializeTripTransfersMap(\"trip_transfers_\" + trafficDayString, tripTransfersMap);\n                    }\n                }\n            } catch (Exception e) {\n                throw new RuntimeException(\"Error while constructing transit network. Is your GTFS file valid? Please check log for possible causes.\", e);\n            }\n            ptGraph.flush();\n            getGtfsStorage().flush();\n            stopIndex.store(indexBuilder);\n            stopIndex.flush();\n        }\n        gtfsStorage.setStopIndex(stopIndex);\n    }",
+    "is_static": false,
+    "is_abstract": false,
+    "is_simple_accessor": false,
+    "is_private": false,
+    "is_protected": true,
+    "is_public": false,
+    "lloc": 57,
+    "lloc_metric_version": "1.2-ts",
+    "complexity": 13,
+    "param_count": 0,
+    "complexity_metrics_source": "tree_sitter_inclusive",
+    "cc_metric_version": "inclusive-1.1-ts-annotation-free",
+    "structural_metric_version": "inclusive-1.1-ts-annotation-free",
+    "mnd": 4,
+    "max_bpc": 1,
+    "outgoing_degree": 74,
+    "unique_callee_count": 74,
+    "is_async": false,
+    "type": "method",
+    "class_name": "GraphHopperGtfs",
+    "full_class_name": "com.graphhopper.gtfs.GraphHopperGtfs",
+    "modifiers": [
+      "protected"
+    ],
+    "imports": [
+      "import com.conveyal.gtfs.GTFSFeed;",
+      "import com.conveyal.gtfs.model.Stop;",
+      "import com.conveyal.gtfs.model.Transfer;",
+      "import com.google.common.collect.ArrayListMultimap;",
+      "import com.google.common.collect.Multimaps;",
+      "import com.graphhopper.GraphHopper;",
+      "import com.graphhopper.GraphHopperConfig;",
+      "import com.graphhopper.routing.ev.Subnetwork;",
+      "import com.graphhopper.routing.querygraph.QueryGraph;",
+      "import com.graphhopper.routing.util.DefaultSnapFilter;",
+      "import com.graphhopper.routing.weighting.Weighting;",
+      "import com.graphhopper.storage.index.InMemConstructionIndex;",
+      "import com.graphhopper.storage.index.IndexStructureInfo;",
+      "import com.graphhopper.storage.index.LineIntIndex;",
+      "import com.graphhopper.util.EdgeIteratorState;",
+      "import com.graphhopper.util.PMap;",
+      "import com.graphhopper.util.shapes.BBox;",
+      "import org.slf4j.Logger;",
+      "import org.slf4j.LoggerFactory;",
+      "import java.io.File;",
+      "import java.time.Duration;",
+      "import java.time.Instant;",
+      "import java.time.LocalDate;",
+      "import java.util.*;",
+      "import java.util.stream.Collectors;"
+    ],
+    "start_line": 69,
+    "end_line": 144,
+    "class_constructor": [
+      "public GraphHopperGtfs(GraphHopperConfig ghConfig) {\n        this.ghConfig = ghConfig;\n    }"
+    ],
+    "class_fields": [],
+    "resolved_project_callee_count": 32,
+    "loose_project_outgoing_degree": 32,
+    "broad_project_outgoing_degree": 62,
+    "unresolved_project_candidate_call_sites": 35,
+    "unresolved_supported_target_count": 0,
+    "unresolved_name_only_target_count": 30,
+    "legacy_like_project_outgoing_degree": 67,
+    "fanout_metric_version": "2.3-inclusive",
+    "project_outgoing_degree": 32,
+    "call_metrics_status": "ok",
+    "cc_percentile": 0.18055555555555555,
+    "fanout_percentile": 0.7638888888888888,
+    "mnd_percentile": 0.6388888888888888,
+    "max_bpc_percentile": 0.20833333333333334,
+    "complexity_score": 0.44791666666666663,
+    "complexity_tier": "medium",
+    "project_root": "/data/home/cjy/Adver_bug/projects/graphhopper",
+    "test_file": "reader-gtfs/src/test/java/com/graphhopper/gtfs/GraphHopperGtfsImportPublicTransitTests.java",
+    "context": {
+      "target_function": {
+        "file": "reader-gtfs/src/main/java/com/graphhopper/gtfs/GraphHopperGtfs.java",
+        "code": "@Override\n    protected void importPublicTransit() {\n        ptGraph = new PtGraph(getBaseGraph().getDirectory(), 100);\n        gtfsStorage = new GtfsStorage(getBaseGraph().getDirectory());\n        gtfsStorage.setPtGraph(ptGraph);\n        LineIntIndex stopIndex = new LineIntIndex(new BBox(-180.0, 180.0, -90.0, 90.0), getBaseGraph().getDirectory(), \"stop_index\");\n        if (getGtfsStorage().loadExisting()) {\n            ptGraph.loadExisting();\n            stopIndex.loadExisting();\n            if (ghConfig.getBool(\"gtfs.trip_based\", false)) {\n                for (String trafficDayString : ghConfig.getString(\"gtfs.schedule_day\", null).split(\",\")) {\n                    LocalDate trafficDay = LocalDate.parse(trafficDayString);\n                    LOGGER.info(\"Loading trip-based transfers for pt router. Schedule day: {}\", trafficDay);\n                    gtfsStorage.tripTransfers.getTripTransfers().put(trafficDay, gtfsStorage.deserializeTripTransfersMap(\"trip_transfers_\" + trafficDayString));\n                }\n                for (Map.Entry<String, GTFSFeed> entry : this.gtfsStorage.getGtfsFeeds().entrySet()) {\n                    for (Stop stop : entry.getValue().stops.values()) {\n                        gtfsStorage.tripTransfers.getPatternBoardings(new GtfsStorage.FeedIdWithStopId(entry.getKey(), stop.stop_id));\n                    }\n                }\n            }\n        } else {\n            ensureWriteAccess();\n            getGtfsStorage().create();\n            ptGraph.create(100);\n            InMemConstructionIndex indexBuilder = new InMemConstructionIndex(IndexStructureInfo.create(\n                    new BBox(-180.0, 180.0, -90.0, 90.0), 300));\n            try {\n                int idx = 0;\n                List<String> gtfsFiles = ghConfig.has(\"gtfs.file\") ? Arrays.asList(ghConfig.getString(\"gtfs.file\", \"\").split(\",\")) : Collections.emptyList();\n                for (String gtfsFile : gtfsFiles) {\n                    getGtfsStorage().loadGtfsFromZipFileOrDirectory(\"gtfs_\" + idx++, new File(gtfsFile));\n                }\n                getGtfsStorage().postInit();\n                Map<String, Transfers> allTransfers = new HashMap<>();\n                HashMap<String, GtfsReader> allReaders = new HashMap<>();\n                getGtfsStorage().getGtfsFeeds().forEach((id, gtfsFeed) -> {\n                    Transfers transfers = new Transfers(gtfsFeed);\n                    allTransfers.put(id, transfers);\n                    GtfsReader gtfsReader = new GtfsReader(id, ptGraph, ptGraph, getGtfsStorage(), getLocationIndex(), transfers, indexBuilder);\n                    // Stops must be connected to the networks of all the modes\n                    List<DefaultSnapFilter> snapFilters = getProfiles().stream().map(p ->\n                            new DefaultSnapFilter(createWeighting(p, new PMap()), getEncodingManager().getBooleanEncodedValue(Subnetwork.key(p.getName())))).collect(Collectors.toList());\n                    gtfsReader.connectStopsToStreetNetwork(e -> {\n                        for (DefaultSnapFilter snapFilter : snapFilters) {\n                            if (!snapFilter.accept(e))\n                                return false;\n                        }\n                        return true;\n                    });\n                    LOGGER.info(\"Building transit graph for feed {}\", gtfsFeed.feedId);\n                    gtfsReader.buildPtNetwork();\n                    allReaders.put(id, gtfsReader);\n                });\n                interpolateTransfers(allReaders, allTransfers);\n                if (ghConfig.getBool(\"gtfs.trip_based\", false)) {\n                    ArrayListMultimap<Integer, GtfsStorage.FeedIdWithStopId> stopsForStationNode = Multimaps.invertFrom(Multimaps.forMap(gtfsStorage.getStationNodes()), ArrayListMultimap.create());\n                    for (String trafficDayString : ghConfig.getString(\"gtfs.schedule_day\", null).split(\",\")) {\n                        LocalDate trafficDay = LocalDate.parse(trafficDayString);\n                        LOGGER.info(\"Computing trip-based transfers for pt router. Schedule day: {}\", trafficDay);\n                        Map<Trips.TripAtStopTime, Collection<Trips.TripAtStopTime>> tripTransfersMap = gtfsStorage.tripTransfers.getTripTransfers(trafficDay);\n                        gtfsStorage.tripTransfers.findAllTripTransfersInto(tripTransfersMap, trafficDay, allTransfers, stopsForStationNode);\n                        LOGGER.info(\"Writing. Schedule day: {}\", trafficDay);\n                        gtfsStorage.serializeTripTransfersMap(\"trip_transfers_\" + trafficDayString, tripTransfersMap);\n                    }\n                }\n            } catch (Exception e) {\n                throw new RuntimeException(\"Error while constructing transit network. Is your GTFS file valid? Please check log for possible causes.\", e);\n            }\n            ptGraph.flush();\n            getGtfsStorage().flush();\n            stopIndex.store(indexBuilder);\n            stopIndex.flush();\n        }\n        gtfsStorage.setStopIndex(stopIndex);\n    }",
+        "imports": [
+          "import com.conveyal.gtfs.GTFSFeed;",
+          "import com.conveyal.gtfs.model.Stop;",
+          "import com.google.common.collect.ArrayListMultimap;",
+          "import com.google.common.collect.Multimaps;",
+          "import com.graphhopper.routing.ev.Subnetwork;",
+          "import com.graphhopper.routing.util.DefaultSnapFilter;",
+          "import com.graphhopper.storage.index.InMemConstructionIndex;",
+          "import com.graphhopper.storage.index.IndexStructureInfo;",
+          "import com.graphhopper.storage.index.LineIntIndex;",
+          "import com.graphhopper.util.PMap;",
+          "import com.graphhopper.util.shapes.BBox;",
+          "import java.io.File;",
+          "import java.time.LocalDate;",
+          "import java.util.*;",
+          "import java.util.stream.Collectors;"
+        ]
+      },
+      "related_tests": [],
+      "direct_callers": [],
+      "dependencies": [
+        {
+          "file": "core/src/main/java/com/graphhopper/GraphHopperConfig.java",
+          "code": "public boolean has(String key) {\n        return map.has(key);\n    }"
+        },
+        {
+          "file": "core/src/main/java/com/graphhopper/GraphHopperConfig.java",
+          "code": "public boolean getBool(String key, boolean _default) {\n        return map.getBool(key, _default);\n    }"
+        },
+        {
+          "file": "core/src/main/java/com/graphhopper/GraphHopperConfig.java",
+          "code": "public String getString(String key, String _default) {\n        return map.getString(key, _default);\n    }"
+        },
+        {
+          "file": "core/src/main/java/com/graphhopper/routing/ev/Subnetwork.java",
+          "code": "public static String key(String prefix) {\n        if (prefix.contains(\"subnetwork\"))\n            throw new IllegalArgumentException(\"Cannot create key containing 'subnetwork' in prefix: \" + prefix);\n        return prefix + \"_subnetwork\";\n    }"
+        },
+        {
+          "file": "core/src/main/java/com/graphhopper/routing/util/DefaultSnapFilter.java",
+          "code": "public DefaultSnapFilter(Weighting weighting, BooleanEncodedValue inSubnetworkEnc) {\n        this.weighting = weighting;\n        this.inSubnetworkEnc = inSubnetworkEnc;\n    }"
+        },
+        {
+          "file": "core/src/main/java/com/graphhopper/routing/util/DefaultSnapFilter.java",
+          "code": "@Override\n    public boolean accept(EdgeIteratorState edgeState) {\n        return !edgeState.get(inSubnetworkEnc) && (Double.isFinite(weighting.calcEdgeWeight(edgeState, false)) ||\n                Double.isFinite(weighting.calcEdgeWeight(edgeState, true)));\n    }"
+        },
+        {
+          "file": "core/src/main/java/com/graphhopper/storage/index/InMemConstructionIndex.java",
+          "code": "public InMemConstructionIndex(IndexStructureInfo indexStructureInfo) {\n        this.root = new InMemTreeEntry(indexStructureInfo.getEntries()[0]);\n        this.entries = indexStructureInfo.getEntries();\n        this.shifts = indexStructureInfo.getShifts();\n        this.pixelGridTraversal = indexStructureInfo.getPixelGridTraversal();\n        this.keyAlgo = indexStructureInfo.getKeyAlgo();\n    }"
+        },
+        {
+          "file": "core/src/main/java/com/graphhopper/storage/index/IndexStructureInfo.java",
+          "code": "public static IndexStructureInfo create(BBox bounds, int minResolutionInMeter) {\n        // I still need to be able to save and load an empty LocationIndex, and I can't when the extent\n        // is zero.\n        if (!bounds.isValid())\n            bounds = new BBox(-10.0, 10.0, -10.0, 10.0);\n\n        double lat = Math.min(Math.abs(bounds.maxLat), Math.abs(bounds.minLat));\n        double maxDistInMeter = Math.max(\n                (bounds.maxLat - bounds.minLat) / 360 * C,\n                (bounds.maxLon - bounds.minLon) / 360 * DIST_EARTH.calcCircumference(lat));\n        double tmp = maxDistInMeter / minResolutionInMeter;\n        tmp = tmp * tmp;\n        IntArrayList tmpEntries = new IntArrayList();\n        // the last one is always 4 to reduce costs if only a single entry\n        tmp /= 4;\n        while (tmp > 1) {\n            int tmpNo;\n            if (tmp >= 16) {\n                tmpNo = 16;\n            } else if (tmp >= 4) {\n                tmpNo = 4;\n            } else {\n                break;\n            }\n            tmpEntries.add(tmpNo);\n            tmp /= tmpNo;\n        }\n        tmpEntries.add(4);\n        int[] entries = tmpEntries.toArray();\n        if (entries.length < 1) {\n            // at least one depth should have been specified\n            throw new IllegalStateException(\"depth needs to be at least 1\");\n        }\n        int depth = entries.length;\n        byte[] shifts = new byte[depth];\n        int lastEntry = entries[0];\n        for (int i1 = 0; i1 < depth; i1++) {\n            if (lastEntry < entries[i1]) {\n                throw new IllegalStateException(\"entries should decrease or stay but was:\"\n                        + Arrays.toString(entries));\n            }\n            lastEntry = entries[i1];\n            shifts[i1] = getShift(entries[i1]);\n        }\n        int shiftSum = 0;\n        long parts = 1;\n        for (int i = 0; i < shifts.length; i++) {\n            shiftSum += shifts[i];\n            parts *= entries[i];\n        }\n        if (shiftSum > 64)\n            throw new IllegalStateException(\"sum of all shifts does not fit into a long variable\");\n        parts = (int) Math.round(Math.sqrt(parts));\n\n        return new IndexStructureInfo(entries, shifts, new PixelGridTraversal((int) parts, bounds), new SpatialKeyAlgo(shiftSum, bounds), bounds, (int) parts);\n    }"
+        },
+        {
+          "file": "core/src/main/java/com/graphhopper/storage/index/LineIntIndex.java",
+          "code": "public LineIntIndex(BBox bBox, Directory dir, String name) {\n        this(bBox, dir, name, dir.getDefaultType(name, true));\n    }"
+        },
+        {
+          "file": "core/src/main/java/com/graphhopper/storage/index/LineIntIndex.java",
+          "code": "public boolean loadExisting() {\n        if (initialized)\n            throw new IllegalStateException(\"Call loadExisting only once\");\n\n        if (!dataAccess.loadExisting())\n            return false;\n\n        GHUtility.checkDAVersion(\"location_index\", Constants.VERSION_LOCATION_IDX, dataAccess.getHeader(0));\n        checksum = dataAccess.getHeader(1 * 4);\n        minResolutionInMeter = dataAccess.getHeader(2 * 4);\n        indexStructureInfo = IndexStructureInfo.create(bounds, minResolutionInMeter);\n        keyAlgo = indexStructureInfo.getKeyAlgo();\n        entries = indexStructureInfo.getEntries();\n        shifts = indexStructureInfo.getShifts();\n        initialized = true;\n        return true;\n    }"
+        },
+        {
+          "file": "core/src/main/java/com/graphhopper/storage/index/LineIntIndex.java",
+          "code": "public void store(InMemConstructionIndex inMem) {\n        indexStructureInfo = IndexStructureInfo.create(bounds, minResolutionInMeter);\n        keyAlgo = indexStructureInfo.getKeyAlgo();\n        entries = indexStructureInfo.getEntries();\n        shifts = indexStructureInfo.getShifts();\n        dataAccess.create(64 * 1024);\n        try {\n            store(inMem.root, START_POINTER);\n        } catch (Exception ex) {\n            throw new IllegalStateException(\"Problem while storing location index. \" + Helper.getMemInfo(), ex);\n        }\n        initialized = true;\n    }"
+        },
+        {
+          "file": "core/src/main/java/com/graphhopper/storage/index/LineIntIndex.java",
+          "code": "public void flush() {\n        dataAccess.setHeader(0, Constants.VERSION_LOCATION_IDX);\n        dataAccess.setHeader(1 * 4, checksum);\n        dataAccess.setHeader(2 * 4, minResolutionInMeter);\n\n        // saving space not necessary: dataAccess.trimTo((lastPointer + 1) * 4);\n        dataAccess.flush();\n    }"
+        },
+        {
+          "file": "core/src/main/java/com/graphhopper/util/shapes/BBox.java",
+          "code": "public BBox(double minLon, double maxLon, double minLat, double maxLat) {\n        this(minLon, maxLon, minLat, maxLat, Double.NaN, Double.NaN, false);\n    }"
+        },
+        {
+          "file": "reader-gtfs/src/main/java/com/graphhopper/gtfs/GraphHopperGtfs.java",
+          "code": "private void interpolateTransfers(HashMap<String, GtfsReader> readers, Map<String, Transfers> allTransfers) {\n        LOGGER.info(\"Looking for transfers\");\n        final int maxTransferWalkTimeSeconds = ghConfig.getInt(\"gtfs.max_transfer_interpolation_walk_time_seconds\", 120);\n        QueryGraph queryGraph = QueryGraph.create(getBaseGraph(), Collections.emptyList());\n        Weighting transferWeighting = createWeighting(getProfile(\"foot\"), new PMap());\n        final GraphExplorer graphExplorer = new GraphExplorer(queryGraph, ptGraph, transferWeighting, getGtfsStorage(), RealtimeFeed.empty(), true, true, false, 5.0, false, 0);\n        getGtfsStorage().getStationNodes().values().stream().distinct().map(n -> new Label.NodeId(gtfsStorage.getPtToStreet().getOrDefault(n, -1), n)).forEach(stationNode -> {\n            MultiCriteriaLabelSetting router = new MultiCriteriaLabelSetting(graphExplorer, true, false, false, 0, new ArrayList<>());\n            router.setLimitStreetTime(Duration.ofSeconds(maxTransferWalkTimeSeconds).toMillis());\n            for (Label label : router.calcLabels(stationNode, Instant.ofEpochMilli(0))) {\n                if (label.parent != null) {\n                    if (label.edge.getType() == GtfsStorage.EdgeType.EXIT_PT) {\n                        GtfsStorage.PlatformDescriptor fromPlatformDescriptor = label.edge.getPlatformDescriptor();\n                        Transfers transfers = allTransfers.get(fromPlatformDescriptor.feed_id);\n                        for (PtGraph.PtEdge ptEdge : ptGraph.edgesAround(stationNode.ptNode)) {\n                            if (ptEdge.getType() == GtfsStorage.EdgeType.ENTER_PT) {\n                                GtfsStorage.PlatformDescriptor toPlatformDescriptor = ptEdge.getAttrs().platformDescriptor;\n                                LOGGER.debug(fromPlatformDescriptor + \" -> \" + toPlatformDescriptor);\n                                if (!toPlatformDescriptor.feed_id.equals(fromPlatformDescriptor.feed_id)) {\n                                    LOGGER.debug(\" Different feed. Inserting transfer with \" + (int) (label.streetTime / 1000L) + \" s.\");\n                                    insertInterpolatedTripTransfer(fromPlatformDescriptor, toPlatformDescriptor, (int) (label.streetTime / 1000L), getSkippedEdgesForTransfer(label));\n                                    insertInterpolatedTransfer(label, toPlatformDescriptor, readers, getSkippedEdgesForTransfer(label));\n                                } else {\n                                    List<Transfer> transfersToStop = transfers.getTransfersToStop(toPlatformDescriptor.stop_id, routeIdOrNull(toPlatformDescriptor));\n                                    if (transfersToStop.stream().noneMatch(t -> t.from_stop_id.equals(fromPlatformDescriptor.stop_id))) {\n                                        LOGGER.debug(\"  Inserting transfer with \" + (int) (label.streetTime / 1000L) + \" s.\");\n                                        insertInterpolatedTripTransfer(fromPlatformDescriptor, toPlatformDescriptor, (int) (label.streetTime / 1000L), getSkippedEdgesForTransfer(label));\n                                        insertInterpolatedTransfer(label, toPlatformDescriptor, readers, getSkippedEdgesForTransfer(label));\n                                    }\n                                }\n                            }\n                        }\n                    }\n                }\n            }\n        });\n    }"
+        },
+        {
+          "file": "reader-gtfs/src/main/java/com/graphhopper/gtfs/GraphHopperGtfs.java",
+          "code": "public GtfsStorage getGtfsStorage() {\n        return gtfsStorage;\n    }"
+        },
+        {
+          "file": "reader-gtfs/src/main/java/com/graphhopper/gtfs/GtfsReader.java",
+          "code": "GtfsReader(String id, PtGraph ptGraph, PtGraphOut out, GtfsStorage gtfsStorage, LocationIndex streetNetworkIndex, Transfers transfers, InMemConstructionIndex indexBuilder) {\n        this.id = id;\n        this.gtfsStorage = gtfsStorage;\n        this.streetNetworkIndex = streetNetworkIndex;\n        this.feed = this.gtfsStorage.getGtfsFeeds().get(id);\n        this.transfers = transfers;\n        this.startDate = feed.getStartDate();\n        this.endDate = feed.getEndDate();\n        this.ptGraph = ptGraph;\n        this.out = out;\n        this.indexBuilder = indexBuilder;\n    }"
+        },
+        {
+          "file": "reader-gtfs/src/main/java/com/graphhopper/gtfs/GtfsReader.java",
+          "code": "void connectStopsToStreetNetwork(EdgeFilter filter) {\n        for (Stop stop : feed.stops.values()) {\n            if (stop.location_type == 0) { // Only stops. Not interested in parent stations for now.\n                Snap locationSnap = streetNetworkIndex.findClosest(stop.stop_lat, stop.stop_lon, filter);\n                int stopNode;\n                if (locationSnap.isValid()) {\n                    stopNode = gtfsStorage.getStreetToPt().getOrDefault(locationSnap.getClosestNode(), -1);\n                    if (stopNode == -1) {\n                        stopNode = out.createNode();\n                        indexBuilder.addToAllTilesOnLine(stopNode, stop.stop_lat, stop.stop_lon, stop.stop_lat, stop.stop_lon);\n                        gtfsStorage.getPtToStreet().put(stopNode, locationSnap.getClosestNode());\n                        gtfsStorage.getStreetToPt().put(locationSnap.getClosestNode(), stopNode);\n                    }\n                } else {\n                    stopNode = out.createNode();\n                    indexBuilder.addToAllTilesOnLine(stopNode, stop.stop_lat, stop.stop_lon, stop.stop_lat, stop.stop_lon);\n                }\n                gtfsStorage.getStationNodes().put(new GtfsStorage.FeedIdWithStopId(id, stop.stop_id), stopNode);\n            }\n        }\n    }"
+        },
+        {
+          "file": "reader-gtfs/src/main/java/com/graphhopper/gtfs/GtfsReader.java",
+          "code": "void buildPtNetwork() {\n        createTrips();\n        wireUpStops();\n        insertGtfsTransfers();\n    }"
+        },
+        {
+          "file": "reader-gtfs/src/main/java/com/graphhopper/gtfs/GtfsStorage.java",
+          "code": "public void setStopIndex(LineIntIndex stopIndex) {\n\t\tthis.stopIndex = stopIndex;\n\t}"
+        },
+        {
+          "file": "reader-gtfs/src/main/java/com/graphhopper/gtfs/GtfsStorage.java",
+          "code": "public void setPtGraph(PtGraph ptGraph) {\n        this.ptGraph = ptGraph;\n    }"
+        },
+        {
+          "file": "reader-gtfs/src/main/java/com/graphhopper/gtfs/GtfsStorage.java",
+          "code": "public FeedIdWithStopId(@JsonProperty(\"feed_id\") String feedId,\n\t\t\t\t\t\t\t\t@JsonProperty(\"stop_id\") String stopId) {\n\t\t\tthis.feedId = feedId;\n\t\t\tthis.stopId = stopId;\n\t\t}"
+        },
+        {
+          "file": "reader-gtfs/src/main/java/com/graphhopper/gtfs/GtfsStorage.java",
+          "code": "public GtfsStorage(Directory dir) {\n\t\tthis.dir = dir;\n\t}"
+        },
+        {
+          "file": "reader-gtfs/src/main/java/com/graphhopper/gtfs/GtfsStorage.java",
+          "code": "public Map<String, GTFSFeed> getGtfsFeeds() {\n\t\treturn Collections.unmodifiableMap(gtfsFeeds);\n\t}"
+        },
+        {
+          "file": "reader-gtfs/src/main/java/com/graphhopper/gtfs/GtfsStorage.java",
+          "code": "public Map<FeedIdWithStopId, Integer> getStationNodes() {\n\t\treturn stationNodes;\n\t}"
+        },
+        {
+          "file": "reader-gtfs/src/main/java/com/graphhopper/gtfs/GtfsStorage.java",
+          "code": "public void serializeTripTransfersMap(String filename, Map<Trips.TripAtStopTime, Collection<Trips.TripAtStopTime>> data) {\n\t\ttry (ObjectOutputStream oos = new ObjectOutputStream(new BufferedOutputStream(Files.newOutputStream(Paths.get(dir.getLocation() + filename))))) {\n\t\t\toos.writeInt(data.size());\n\t\t\tfor (Map.Entry<Trips.TripAtStopTime, Collection<Trips.TripAtStopTime>> entry : data.entrySet()) {\n\t\t\t\toos.writeInt(entry.getKey().tripIdx);\n\t\t\t\toos.writeInt(entry.getKey().stop_sequence);\n\t\t\t\toos.writeInt(entry.getValue().size());\n\t\t\t\tfor (Trips.TripAtStopTime tripAtStopTime : entry.getValue()) {\n\t\t\t\t\toos.writeInt(tripAtStopTime.tripIdx);\n\t\t\t\t\toos.writeInt(tripAtStopTime.stop_sequence);\n\t\t\t\t}\n\t\t\t}\n\t\t} catch (IOException e) {\n\t\t\tthrow new RuntimeException(e);\n\t\t}\n\t}"
+        },
+        {
+          "file": "reader-gtfs/src/main/java/com/graphhopper/gtfs/GtfsStorage.java",
+          "code": "public Map<Trips.TripAtStopTime, Collection<Trips.TripAtStopTime>> deserializeTripTransfersMap(String filename) {\n\t\ttry (FileInputStream in = new FileInputStream(dir.getLocation() + filename)) {\n\t\t\tObjectInputStream ois = new ObjectInputStream(new BufferedInputStream(in));\n\t\t\tint size = ois.readInt();\n\t\t\tMap<Trips.TripAtStopTime, Collection<Trips.TripAtStopTime>> result = new TreeMap<>();\n\t\t\tfor (int i = 0; i < size; i++) {\n\t\t\t\tTrips.TripAtStopTime origin = new Trips.TripAtStopTime(ois.readInt(), ois.readInt());\n\t\t\t\tint nDestinations = ois.readInt();\n\t\t\t\tList<Trips.TripAtStopTime> destinations = new ArrayList<>(nDestinations);\n\t\t\t\tfor (int j = 0; j < nDestinations; j++) {\n\t\t\t\t\tint tripIdxTo = ois.readInt();\n\t\t\t\t\tint stop_sequenceTo = ois.readInt();\n\t\t\t\t\tdestinations.add(new Trips.TripAtStopTime(tripIdxTo, stop_sequenceTo));\n\t\t\t\t}\n\t\t\t\tresult.put(origin, destinations);\n\t\t\t}\n\t\t\treturn result;\n\t\t} catch (IOException e) {\n\t\t\tthrow new RuntimeException(e);\n\t\t}\n\t}"
+        },
+        {
+          "file": "reader-gtfs/src/main/java/com/graphhopper/gtfs/PtGraph.java",
+          "code": "public PtGraph(Directory dir, int firstNode) {\n        this.dir = dir;\n        nextNode = firstNode;\n        nodes = dir.create(\"pt_nodes\", dir.getDefaultType(\"pt_nodes\", true), -1);\n        edges = dir.create(\"pt_edges\", dir.getDefaultType(\"pt_edges\", true), -1);\n        attrs = dir.create(\"pt_edge_attrs\", dir.getDefaultType(\"pt_edge_attrs\", true), -1);\n\n        nodeEntryBytes = 8;\n\n        // memory layout for edges\n        E_NODEA = 0;\n        E_NODEB = 4;\n        E_LINKA = 8;\n        E_LINKB = 12;\n        E_ATTRS = 16;\n        edgeEntryBytes = E_ATTRS + 8;\n    }"
+        },
+        {
+          "file": "reader-gtfs/src/main/java/com/graphhopper/gtfs/PtGraph.java",
+          "code": "public void create(long initSize) {\n        nodes.create(initSize);\n        edges.create(initSize);\n        attrs.create(initSize);\n    }"
+        },
+        {
+          "file": "reader-gtfs/src/main/java/com/graphhopper/gtfs/PtGraph.java",
+          "code": "public boolean loadExisting() {\n        if (!nodes.loadExisting() || !edges.loadExisting() || !attrs.loadExisting())\n            return false;\n\n        nodeCount = nodes.getHeader(2 * 4);\n        edgeCount = edges.getHeader(2 * 4);\n        try {\n            deserializeExtraStuff();\n        } catch (IOException | ClassNotFoundException e) {\n            throw new RuntimeException(e);\n        }\n        return true;\n    }"
+        },
+        {
+          "file": "reader-gtfs/src/main/java/com/graphhopper/gtfs/PtGraph.java",
+          "code": "public void flush() {\n        nodes.setHeader(2 * 4, nodeCount);\n        edges.setHeader(2 * 4, edgeCount);\n\n        edges.flush();\n        nodes.flush();\n        attrs.flush();\n        try {\n            serializeExtraStuff();\n        } catch (IOException e) {\n            throw new RuntimeException(e);\n        }\n    }"
+        },
+        {
+          "file": "reader-gtfs/src/main/java/com/graphhopper/gtfs/Transfers.java",
+          "code": "public Transfers(GTFSFeed feed) {\n        this.transfersToStop = explodeTransfers(feed).collect(Collectors.groupingBy(t -> t.to_stop_id));\n        this.transfersFromStop = explodeTransfers(feed).collect(Collectors.groupingBy(t -> t.from_stop_id));\n        this.routesByStop = GTFSFeed.stream(feed.stop_times.values())\n                .collect(Collectors.groupingBy(stopTime -> stopTime.stop_id,\n                        Collectors.mapping(stopTime -> feed.trips.get(stopTime.trip_id).route_id, Collectors.toSet())));\n    }"
+        },
+        {
+          "file": "web-api/src/main/java/com/graphhopper/util/PMap.java",
+          "code": "public PMap() {\n        this(5);\n    }"
+        }
+      ],
+      "class_context": [
+        {
+          "file": "reader-gtfs/src/main/java/com/graphhopper/gtfs/GraphHopperGtfs.java",
+          "code": "public GraphHopperGtfs(GraphHopperConfig ghConfig) {\n        this.ghConfig = ghConfig;\n    }"
+        },
+        {
+          "file": "reader-gtfs/src/main/java/com/graphhopper/gtfs/GraphHopperGtfs.java",
+          "code": "private static final Logger LOGGER = LoggerFactory.getLogger(GraphHopperGtfs.class);"
+        },
+        {
+          "file": "reader-gtfs/src/main/java/com/graphhopper/gtfs/GraphHopperGtfs.java",
+          "code": "private final GraphHopperConfig ghConfig;"
+        },
+        {
+          "file": "reader-gtfs/src/main/java/com/graphhopper/gtfs/GraphHopperGtfs.java",
+          "code": "private GtfsStorage gtfsStorage;"
+        },
+        {
+          "file": "reader-gtfs/src/main/java/com/graphhopper/gtfs/GraphHopperGtfs.java",
+          "code": "private PtGraph ptGraph;"
+        }
+      ],
+      "related_types": []
+    },
+    "direct_callers": [],
+    "dependencies": [
+      {
+        "file": "core/src/main/java/com/graphhopper/GraphHopperConfig.java",
+        "code": "public boolean has(String key) {\n        return map.has(key);\n    }"
+      },
+      {
+        "file": "core/src/main/java/com/graphhopper/GraphHopperConfig.java",
+        "code": "public boolean getBool(String key, boolean _default) {\n        return map.getBool(key, _default);\n    }"
+      },
+      {
+        "file": "core/src/main/java/com/graphhopper/GraphHopperConfig.java",
+        "code": "public String getString(String key, String _default) {\n        return map.getString(key, _default);\n    }"
+      },
+      {
+        "file": "core/src/main/java/com/graphhopper/routing/ev/Subnetwork.java",
+        "code": "public static String key(String prefix) {\n        if (prefix.contains(\"subnetwork\"))\n            throw new IllegalArgumentException(\"Cannot create key containing 'subnetwork' in prefix: \" + prefix);\n        return prefix + \"_subnetwork\";\n    }"
+      },
+      {
+        "file": "core/src/main/java/com/graphhopper/routing/util/DefaultSnapFilter.java",
+        "code": "public DefaultSnapFilter(Weighting weighting, BooleanEncodedValue inSubnetworkEnc) {\n        this.weighting = weighting;\n        this.inSubnetworkEnc = inSubnetworkEnc;\n    }"
+      },
+      {
+        "file": "core/src/main/java/com/graphhopper/routing/util/DefaultSnapFilter.java",
+        "code": "@Override\n    public boolean accept(EdgeIteratorState edgeState) {\n        return !edgeState.get(inSubnetworkEnc) && (Double.isFinite(weighting.calcEdgeWeight(edgeState, false)) ||\n                Double.isFinite(weighting.calcEdgeWeight(edgeState, true)));\n    }"
+      },
+      {
+        "file": "core/src/main/java/com/graphhopper/storage/index/InMemConstructionIndex.java",
+        "code": "public InMemConstructionIndex(IndexStructureInfo indexStructureInfo) {\n        this.root = new InMemTreeEntry(indexStructureInfo.getEntries()[0]);\n        this.entries = indexStructureInfo.getEntries();\n        this.shifts = indexStructureInfo.getShifts();\n        this.pixelGridTraversal = indexStructureInfo.getPixelGridTraversal();\n        this.keyAlgo = indexStructureInfo.getKeyAlgo();\n    }"
+      },
+      {
+        "file": "core/src/main/java/com/graphhopper/storage/index/IndexStructureInfo.java",
+        "code": "public static IndexStructureInfo create(BBox bounds, int minResolutionInMeter) {\n        // I still need to be able to save and load an empty LocationIndex, and I can't when the extent\n        // is zero.\n        if (!bounds.isValid())\n            bounds = new BBox(-10.0, 10.0, -10.0, 10.0);\n\n        double lat = Math.min(Math.abs(bounds.maxLat), Math.abs(bounds.minLat));\n        double maxDistInMeter = Math.max(\n                (bounds.maxLat - bounds.minLat) / 360 * C,\n                (bounds.maxLon - bounds.minLon) / 360 * DIST_EARTH.calcCircumference(lat));\n        double tmp = maxDistInMeter / minResolutionInMeter;\n        tmp = tmp * tmp;\n        IntArrayList tmpEntries = new IntArrayList();\n        // the last one is always 4 to reduce costs if only a single entry\n        tmp /= 4;\n        while (tmp > 1) {\n            int tmpNo;\n            if (tmp >= 16) {\n                tmpNo = 16;\n            } else if (tmp >= 4) {\n                tmpNo = 4;\n            } else {\n                break;\n            }\n            tmpEntries.add(tmpNo);\n            tmp /= tmpNo;\n        }\n        tmpEntries.add(4);\n        int[] entries = tmpEntries.toArray();\n        if (entries.length < 1) {\n            // at least one depth should have been specified\n            throw new IllegalStateException(\"depth needs to be at least 1\");\n        }\n        int depth = entries.length;\n        byte[] shifts = new byte[depth];\n        int lastEntry = entries[0];\n        for (int i1 = 0; i1 < depth; i1++) {\n            if (lastEntry < entries[i1]) {\n                throw new IllegalStateException(\"entries should decrease or stay but was:\"\n                        + Arrays.toString(entries));\n            }\n            lastEntry = entries[i1];\n            shifts[i1] = getShift(entries[i1]);\n        }\n        int shiftSum = 0;\n        long parts = 1;\n        for (int i = 0; i < shifts.length; i++) {\n            shiftSum += shifts[i];\n            parts *= entries[i];\n        }\n        if (shiftSum > 64)\n            throw new IllegalStateException(\"sum of all shifts does not fit into a long variable\");\n        parts = (int) Math.round(Math.sqrt(parts));\n\n        return new IndexStructureInfo(entries, shifts, new PixelGridTraversal((int) parts, bounds), new SpatialKeyAlgo(shiftSum, bounds), bounds, (int) parts);\n    }"
+      },
+      {
+        "file": "core/src/main/java/com/graphhopper/storage/index/LineIntIndex.java",
+        "code": "public LineIntIndex(BBox bBox, Directory dir, String name) {\n        this(bBox, dir, name, dir.getDefaultType(name, true));\n    }"
+      },
+      {
+        "file": "core/src/main/java/com/graphhopper/storage/index/LineIntIndex.java",
+        "code": "public boolean loadExisting() {\n        if (initialized)\n            throw new IllegalStateException(\"Call loadExisting only once\");\n\n        if (!dataAccess.loadExisting())\n            return false;\n\n        GHUtility.checkDAVersion(\"location_index\", Constants.VERSION_LOCATION_IDX, dataAccess.getHeader(0));\n        checksum = dataAccess.getHeader(1 * 4);\n        minResolutionInMeter = dataAccess.getHeader(2 * 4);\n        indexStructureInfo = IndexStructureInfo.create(bounds, minResolutionInMeter);\n        keyAlgo = indexStructureInfo.getKeyAlgo();\n        entries = indexStructureInfo.getEntries();\n        shifts = indexStructureInfo.getShifts();\n        initialized = true;\n        return true;\n    }"
+      },
+      {
+        "file": "core/src/main/java/com/graphhopper/storage/index/LineIntIndex.java",
+        "code": "public void store(InMemConstructionIndex inMem) {\n        indexStructureInfo = IndexStructureInfo.create(bounds, minResolutionInMeter);\n        keyAlgo = indexStructureInfo.getKeyAlgo();\n        entries = indexStructureInfo.getEntries();\n        shifts = indexStructureInfo.getShifts();\n        dataAccess.create(64 * 1024);\n        try {\n            store(inMem.root, START_POINTER);\n        } catch (Exception ex) {\n            throw new IllegalStateException(\"Problem while storing location index. \" + Helper.getMemInfo(), ex);\n        }\n        initialized = true;\n    }"
+      },
+      {
+        "file": "core/src/main/java/com/graphhopper/storage/index/LineIntIndex.java",
+        "code": "public void flush() {\n        dataAccess.setHeader(0, Constants.VERSION_LOCATION_IDX);\n        dataAccess.setHeader(1 * 4, checksum);\n        dataAccess.setHeader(2 * 4, minResolutionInMeter);\n\n        // saving space not necessary: dataAccess.trimTo((lastPointer + 1) * 4);\n        dataAccess.flush();\n    }"
+      },
+      {
+        "file": "core/src/main/java/com/graphhopper/util/shapes/BBox.java",
+        "code": "public BBox(double minLon, double maxLon, double minLat, double maxLat) {\n        this(minLon, maxLon, minLat, maxLat, Double.NaN, Double.NaN, false);\n    }"
+      },
+      {
+        "file": "reader-gtfs/src/main/java/com/graphhopper/gtfs/GraphHopperGtfs.java",
+        "code": "private void interpolateTransfers(HashMap<String, GtfsReader> readers, Map<String, Transfers> allTransfers) {\n        LOGGER.info(\"Looking for transfers\");\n        final int maxTransferWalkTimeSeconds = ghConfig.getInt(\"gtfs.max_transfer_interpolation_walk_time_seconds\", 120);\n        QueryGraph queryGraph = QueryGraph.create(getBaseGraph(), Collections.emptyList());\n        Weighting transferWeighting = createWeighting(getProfile(\"foot\"), new PMap());\n        final GraphExplorer graphExplorer = new GraphExplorer(queryGraph, ptGraph, transferWeighting, getGtfsStorage(), RealtimeFeed.empty(), true, true, false, 5.0, false, 0);\n        getGtfsStorage().getStationNodes().values().stream().distinct().map(n -> new Label.NodeId(gtfsStorage.getPtToStreet().getOrDefault(n, -1), n)).forEach(stationNode -> {\n            MultiCriteriaLabelSetting router = new MultiCriteriaLabelSetting(graphExplorer, true, false, false, 0, new ArrayList<>());\n            router.setLimitStreetTime(Duration.ofSeconds(maxTransferWalkTimeSeconds).toMillis());\n            for (Label label : router.calcLabels(stationNode, Instant.ofEpochMilli(0))) {\n                if (label.parent != null) {\n                    if (label.edge.getType() == GtfsStorage.EdgeType.EXIT_PT) {\n                        GtfsStorage.PlatformDescriptor fromPlatformDescriptor = label.edge.getPlatformDescriptor();\n                        Transfers transfers = allTransfers.get(fromPlatformDescriptor.feed_id);\n                        for (PtGraph.PtEdge ptEdge : ptGraph.edgesAround(stationNode.ptNode)) {\n                            if (ptEdge.getType() == GtfsStorage.EdgeType.ENTER_PT) {\n                                GtfsStorage.PlatformDescriptor toPlatformDescriptor = ptEdge.getAttrs().platformDescriptor;\n                                LOGGER.debug(fromPlatformDescriptor + \" -> \" + toPlatformDescriptor);\n                                if (!toPlatformDescriptor.feed_id.equals(fromPlatformDescriptor.feed_id)) {\n                                    LOGGER.debug(\" Different feed. Inserting transfer with \" + (int) (label.streetTime / 1000L) + \" s.\");\n                                    insertInterpolatedTripTransfer(fromPlatformDescriptor, toPlatformDescriptor, (int) (label.streetTime / 1000L), getSkippedEdgesForTransfer(label));\n                                    insertInterpolatedTransfer(label, toPlatformDescriptor, readers, getSkippedEdgesForTransfer(label));\n                                } else {\n                                    List<Transfer> transfersToStop = transfers.getTransfersToStop(toPlatformDescriptor.stop_id, routeIdOrNull(toPlatformDescriptor));\n                                    if (transfersToStop.stream().noneMatch(t -> t.from_stop_id.equals(fromPlatformDescriptor.stop_id))) {\n                                        LOGGER.debug(\"  Inserting transfer with \" + (int) (label.streetTime / 1000L) + \" s.\");\n                                        insertInterpolatedTripTransfer(fromPlatformDescriptor, toPlatformDescriptor, (int) (label.streetTime / 1000L), getSkippedEdgesForTransfer(label));\n                                        insertInterpolatedTransfer(label, toPlatformDescriptor, readers, getSkippedEdgesForTransfer(label));\n                                    }\n                                }\n                            }\n                        }\n                    }\n                }\n            }\n        });\n    }"
+      },
+      {
+        "file": "reader-gtfs/src/main/java/com/graphhopper/gtfs/GraphHopperGtfs.java",
+        "code": "public GtfsStorage getGtfsStorage() {\n        return gtfsStorage;\n    }"
+      },
+      {
+        "file": "reader-gtfs/src/main/java/com/graphhopper/gtfs/GtfsReader.java",
+        "code": "GtfsReader(String id, PtGraph ptGraph, PtGraphOut out, GtfsStorage gtfsStorage, LocationIndex streetNetworkIndex, Transfers transfers, InMemConstructionIndex indexBuilder) {\n        this.id = id;\n        this.gtfsStorage = gtfsStorage;\n        this.streetNetworkIndex = streetNetworkIndex;\n        this.feed = this.gtfsStorage.getGtfsFeeds().get(id);\n        this.transfers = transfers;\n        this.startDate = feed.getStartDate();\n        this.endDate = feed.getEndDate();\n        this.ptGraph = ptGraph;\n        this.out = out;\n        this.indexBuilder = indexBuilder;\n    }"
+      },
+      {
+        "file": "reader-gtfs/src/main/java/com/graphhopper/gtfs/GtfsReader.java",
+        "code": "void connectStopsToStreetNetwork(EdgeFilter filter) {\n        for (Stop stop : feed.stops.values()) {\n            if (stop.location_type == 0) { // Only stops. Not interested in parent stations for now.\n                Snap locationSnap = streetNetworkIndex.findClosest(stop.stop_lat, stop.stop_lon, filter);\n                int stopNode;\n                if (locationSnap.isValid()) {\n                    stopNode = gtfsStorage.getStreetToPt().getOrDefault(locationSnap.getClosestNode(), -1);\n                    if (stopNode == -1) {\n                        stopNode = out.createNode();\n                        indexBuilder.addToAllTilesOnLine(stopNode, stop.stop_lat, stop.stop_lon, stop.stop_lat, stop.stop_lon);\n                        gtfsStorage.getPtToStreet().put(stopNode, locationSnap.getClosestNode());\n                        gtfsStorage.getStreetToPt().put(locationSnap.getClosestNode(), stopNode);\n                    }\n                } else {\n                    stopNode = out.createNode();\n                    indexBuilder.addToAllTilesOnLine(stopNode, stop.stop_lat, stop.stop_lon, stop.stop_lat, stop.stop_lon);\n                }\n                gtfsStorage.getStationNodes().put(new GtfsStorage.FeedIdWithStopId(id, stop.stop_id), stopNode);\n            }\n        }\n    }"
+      },
+      {
+        "file": "reader-gtfs/src/main/java/com/graphhopper/gtfs/GtfsReader.java",
+        "code": "void buildPtNetwork() {\n        createTrips();\n        wireUpStops();\n        insertGtfsTransfers();\n    }"
+      },
+      {
+        "file": "reader-gtfs/src/main/java/com/graphhopper/gtfs/GtfsStorage.java",
+        "code": "public void setStopIndex(LineIntIndex stopIndex) {\n\t\tthis.stopIndex = stopIndex;\n\t}"
+      },
+      {
+        "file": "reader-gtfs/src/main/java/com/graphhopper/gtfs/GtfsStorage.java",
+        "code": "public void setPtGraph(PtGraph ptGraph) {\n        this.ptGraph = ptGraph;\n    }"
+      },
+      {
+        "file": "reader-gtfs/src/main/java/com/graphhopper/gtfs/GtfsStorage.java",
+        "code": "public FeedIdWithStopId(@JsonProperty(\"feed_id\") String feedId,\n\t\t\t\t\t\t\t\t@JsonProperty(\"stop_id\") String stopId) {\n\t\t\tthis.feedId = feedId;\n\t\t\tthis.stopId = stopId;\n\t\t}"
+      },
+      {
+        "file": "reader-gtfs/src/main/java/com/graphhopper/gtfs/GtfsStorage.java",
+        "code": "public GtfsStorage(Directory dir) {\n\t\tthis.dir = dir;\n\t}"
+      },
+      {
+        "file": "reader-gtfs/src/main/java/com/graphhopper/gtfs/GtfsStorage.java",
+        "code": "public Map<String, GTFSFeed> getGtfsFeeds() {\n\t\treturn Collections.unmodifiableMap(gtfsFeeds);\n\t}"
+      },
+      {
+        "file": "reader-gtfs/src/main/java/com/graphhopper/gtfs/GtfsStorage.java",
+        "code": "public Map<FeedIdWithStopId, Integer> getStationNodes() {\n\t\treturn stationNodes;\n\t}"
+      },
+      {
+        "file": "reader-gtfs/src/main/java/com/graphhopper/gtfs/GtfsStorage.java",
+        "code": "public void serializeTripTransfersMap(String filename, Map<Trips.TripAtStopTime, Collection<Trips.TripAtStopTime>> data) {\n\t\ttry (ObjectOutputStream oos = new ObjectOutputStream(new BufferedOutputStream(Files.newOutputStream(Paths.get(dir.getLocation() + filename))))) {\n\t\t\toos.writeInt(data.size());\n\t\t\tfor (Map.Entry<Trips.TripAtStopTime, Collection<Trips.TripAtStopTime>> entry : data.entrySet()) {\n\t\t\t\toos.writeInt(entry.getKey().tripIdx);\n\t\t\t\toos.writeInt(entry.getKey().stop_sequence);\n\t\t\t\toos.writeInt(entry.getValue().size());\n\t\t\t\tfor (Trips.TripAtStopTime tripAtStopTime : entry.getValue()) {\n\t\t\t\t\toos.writeInt(tripAtStopTime.tripIdx);\n\t\t\t\t\toos.writeInt(tripAtStopTime.stop_sequence);\n\t\t\t\t}\n\t\t\t}\n\t\t} catch (IOException e) {\n\t\t\tthrow new RuntimeException(e);\n\t\t}\n\t}"
+      },
+      {
+        "file": "reader-gtfs/src/main/java/com/graphhopper/gtfs/GtfsStorage.java",
+        "code": "public Map<Trips.TripAtStopTime, Collection<Trips.TripAtStopTime>> deserializeTripTransfersMap(String filename) {\n\t\ttry (FileInputStream in = new FileInputStream(dir.getLocation() + filename)) {\n\t\t\tObjectInputStream ois = new ObjectInputStream(new BufferedInputStream(in));\n\t\t\tint size = ois.readInt();\n\t\t\tMap<Trips.TripAtStopTime, Collection<Trips.TripAtStopTime>> result = new TreeMap<>();\n\t\t\tfor (int i = 0; i < size; i++) {\n\t\t\t\tTrips.TripAtStopTime origin = new Trips.TripAtStopTime(ois.readInt(), ois.readInt());\n\t\t\t\tint nDestinations = ois.readInt();\n\t\t\t\tList<Trips.TripAtStopTime> destinations = new ArrayList<>(nDestinations);\n\t\t\t\tfor (int j = 0; j < nDestinations; j++) {\n\t\t\t\t\tint tripIdxTo = ois.readInt();\n\t\t\t\t\tint stop_sequenceTo = ois.readInt();\n\t\t\t\t\tdestinations.add(new Trips.TripAtStopTime(tripIdxTo, stop_sequenceTo));\n\t\t\t\t}\n\t\t\t\tresult.put(origin, destinations);\n\t\t\t}\n\t\t\treturn result;\n\t\t} catch (IOException e) {\n\t\t\tthrow new RuntimeException(e);\n\t\t}\n\t}"
+      },
+      {
+        "file": "reader-gtfs/src/main/java/com/graphhopper/gtfs/PtGraph.java",
+        "code": "public PtGraph(Directory dir, int firstNode) {\n        this.dir = dir;\n        nextNode = firstNode;\n        nodes = dir.create(\"pt_nodes\", dir.getDefaultType(\"pt_nodes\", true), -1);\n        edges = dir.create(\"pt_edges\", dir.getDefaultType(\"pt_edges\", true), -1);\n        attrs = dir.create(\"pt_edge_attrs\", dir.getDefaultType(\"pt_edge_attrs\", true), -1);\n\n        nodeEntryBytes = 8;\n\n        // memory layout for edges\n        E_NODEA = 0;\n        E_NODEB = 4;\n        E_LINKA = 8;\n        E_LINKB = 12;\n        E_ATTRS = 16;\n        edgeEntryBytes = E_ATTRS + 8;\n    }"
+      },
+      {
+        "file": "reader-gtfs/src/main/java/com/graphhopper/gtfs/PtGraph.java",
+        "code": "public void create(long initSize) {\n        nodes.create(initSize);\n        edges.create(initSize);\n        attrs.create(initSize);\n    }"
+      },
+      {
+        "file": "reader-gtfs/src/main/java/com/graphhopper/gtfs/PtGraph.java",
+        "code": "public boolean loadExisting() {\n        if (!nodes.loadExisting() || !edges.loadExisting() || !attrs.loadExisting())\n            return false;\n\n        nodeCount = nodes.getHeader(2 * 4);\n        edgeCount = edges.getHeader(2 * 4);\n        try {\n            deserializeExtraStuff();\n        } catch (IOException | ClassNotFoundException e) {\n            throw new RuntimeException(e);\n        }\n        return true;\n    }"
+      },
+      {
+        "file": "reader-gtfs/src/main/java/com/graphhopper/gtfs/PtGraph.java",
+        "code": "public void flush() {\n        nodes.setHeader(2 * 4, nodeCount);\n        edges.setHeader(2 * 4, edgeCount);\n\n        edges.flush();\n        nodes.flush();\n        attrs.flush();\n        try {\n            serializeExtraStuff();\n        } catch (IOException e) {\n            throw new RuntimeException(e);\n        }\n    }"
+      },
+      {
+        "file": "reader-gtfs/src/main/java/com/graphhopper/gtfs/Transfers.java",
+        "code": "public Transfers(GTFSFeed feed) {\n        this.transfersToStop = explodeTransfers(feed).collect(Collectors.groupingBy(t -> t.to_stop_id));\n        this.transfersFromStop = explodeTransfers(feed).collect(Collectors.groupingBy(t -> t.from_stop_id));\n        this.routesByStop = GTFSFeed.stream(feed.stop_times.values())\n                .collect(Collectors.groupingBy(stopTime -> stopTime.stop_id,\n                        Collectors.mapping(stopTime -> feed.trips.get(stopTime.trip_id).route_id, Collectors.toSet())));\n    }"
+      },
+      {
+        "file": "web-api/src/main/java/com/graphhopper/util/PMap.java",
+        "code": "public PMap() {\n        this(5);\n    }"
+      }
+    ],
+    "related_tests": [],
+    "related_types": [],
+    "context_status": "ok",
+    "specification": "Functional Description:\nCreates instance transit-storage/index objects and either loads an existing transit graph or constructs one from configured GTFS feeds. Trip-based transfers are loaded or computed for each configured schedule day when that mode is enabled.\nArgs:\nNone\nReturns:\nNone - The function does not return a value.\nPreconditions:\nNone\nPostconditions:\n- Replaces ptGraph and gtfsStorage, links them and creates a global-bounds stop index before testing loadExisting.\n- On existing storage, calls loadExisting on ptGraph and stopIndex without testing those return values. In trip-based mode loads each schedule-day transfer map and initializes pattern-boardings access for every feed stop.\n- For new storage, checks write access, creates storage/graph/index structures, loads comma-separated gtfs.file entries as gtfs_0, gtfs_1, etc., post-initializes storage and builds each feed's transit network.\n- Stop-to-street connections require every profile-specific snap filter to accept an edge. Interpolates transfers, optionally computes/serializes schedule-day trip-based transfers, then flushes graph/storage and stores/flushes the stop index.\n- Sets gtfsStorage.stopIndex after the successful load or build branch.\nInvariants:\nNone\nException:\n- IllegalStateException: Existing transit storage was not loaded and ensureWriteAccess sees readOnly true; newly assigned instance storage objects already exist.\n- RuntimeException with a transit-network-construction message: Any Exception escapes the construction try block (feed loading through optional transfer serialization). The existing-storage branch, write-access/create steps before try and flush/index operations after try are outside that catch.",
+    "specification_status": "ok"
+  }
+]

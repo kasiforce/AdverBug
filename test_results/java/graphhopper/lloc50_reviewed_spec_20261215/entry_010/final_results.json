@@ -1,0 +1,399 @@
+[
+    {
+        "name": "execute",
+        "method_key": "execute()",
+        "src_file": "core/src/main/java/com/graphhopper/reader/dem/BridgeTunnelTowerCorrection.java",
+        "code": "public void execute() {\n        final NodeAccess nodeAccess = graph.getNodeAccess();\n        final EdgeExplorer explorer = graph.createEdgeExplorer();\n        final int numNodes = graph.getNodes();\n\n        StopWatch sw = new StopWatch().start();\n\n        // structure-touching tower nodes are correction candidates. Later a bit is\n        // cleared if the elevation doesn't change (too few ground samples, the computed value equals\n        // the DEM, or the guard rejected it), so afterwards a set bit means \"elevation changed\" —\n        // which is what the pillar loop needs.\n        BitSet pendingNodes = new BitSet(numNodes);\n        // nodes with at least one non-structure edge.\n        BitSet groundTouching = new BitSet(numNodes);\n        AllEdgesIterator allIter = graph.getAllEdges();\n        while (allIter.next()) {\n            if (isStructureEdge(allIter)) {\n                pendingNodes.set(allIter.getBaseNode());\n                pendingNodes.set(allIter.getAdjNode());\n            } else {\n                groundTouching.set(allIter.getBaseNode());\n                groundTouching.set(allIter.getAdjNode());\n            }\n        }\n\n        float initTime = sw.stop().getSeconds();\n        sw = new StopWatch().start();\n\n        // For each tower, collect ground samples via Dijkstra and compute the IDW elevation.\n        // Corrections are staged in newEles (not applied in place) so the guard below can judge\n        // every tower against the same full set of proposals, independent of node order.\n        // Scratch buffers are allocated once and clear()ed per tower to avoid GC churn.\n        DoubleArrayList sampleEles = new DoubleArrayList();\n        DoubleArrayList sampleDists = new DoubleArrayList();\n        GHBitSet settled = new GHTBitSet();\n        IntDoubleHashMap distFromStart = new IntDoubleHashMap();\n        IntFloatBinaryHeap heap = new IntFloatBinaryHeap();\n        IntDoubleHashMap newEles = new IntDoubleHashMap();\n        int skipped = 0;\n        for (int n = 0; n < numNodes; n++) {\n            if (!pendingNodes.get(n)) continue;\n            sampleEles.clear();\n            sampleDists.clear();\n            settled.clear();\n            distFromStart.clear();\n            heap.clear();\n            dijkstraCollectRoadSamples(n, nodeAccess, explorer, sampleEles, sampleDists,\n                    settled, distFromStart, heap);\n            if (sampleEles.isEmpty()) {\n                pendingNodes.clear(n);\n                skipped++;\n                continue;\n            }\n            // Replace the DEM value outright (no dampening): if it is already consistent IDW ≈ obs,\n            // and the threshold below leaves it untouched.\n            double newZ = inverseDistanceWeightedMean(sampleEles, sampleDists);\n            double obs = nodeAccess.getEle(n);\n            if (Math.abs(newZ - obs) > 1e-6)\n                newEles.put(n, newZ);\n            else\n                pendingNodes.clear(n);\n        }\n\n        // Guard: drop any correction that would steepen the ramp or structure (see steepensIncidentEdges).\n        // Decisions use the full set of proposals (collect first, then remove) so they don't depend\n        // on node order — a valley viaduct's two towers are still lifted together. Removing one tower\n        // can make a neighbour that was only accepted thanks to that tower's lift now steepen against\n        // the reverted DEM, so we repeat until a pass rejects nothing. Removals only ever add\n        // rejections, so this reaches a fixed point.\n        int rejectedCount = 0;\n        IntArrayList rejected = new IntArrayList();\n        boolean changed;\n        do {\n            rejected.clear();\n            for (IntDoubleCursor c : newEles)\n                if (steepensIncidentEdges(c.key, c.value, nodeAccess, explorer, newEles, groundTouching))\n                    rejected.add(c.key);\n            changed = !rejected.isEmpty();\n            for (IntCursor c : rejected) {\n                newEles.remove(c.value);\n                pendingNodes.clear(c.value);\n            }\n            rejectedCount += rejected.size();\n        } while (changed);\n        for (IntDoubleCursor c : newEles)\n            nodeAccess.setNode(c.key, nodeAccess.getLat(c.key), nodeAccess.getLon(c.key), c.value);\n        int corrected = newEles.size();\n\n        float dijkstraTime = sw.stop().getSeconds();\n        sw = new StopWatch().start();\n\n        // Re-interpolate pillars only on ramp edges whose tower endpoints actually moved (very important filter for performance).\n        ElevationInterpolator elevationInterpolator = new ElevationInterpolator();\n        AllEdgesIterator edgeIter = graph.getAllEdges();\n        while (edgeIter.next()) {\n            if (isStructureEdge(edgeIter)) continue;\n            if (pendingNodes.get(edgeIter.getBaseNode())\n                    || pendingNodes.get(edgeIter.getAdjNode()))\n                reinterpolatePillars(edgeIter, nodeAccess, elevationInterpolator);\n        }\n\n        LOGGER.info(\"BridgeTunnelTowerCorrection: corrected {} towers, skipped {} (insufficient road samples), \" +\n                        \"rejected {} (would steepen the road network). init {}s, dijkstra {}s, interpolate {}s\",\n                corrected, skipped, rejectedCount, (int) initTime, (int) dijkstraTime, (int) sw.stop().getSeconds());\n    }",
+        "is_static": false,
+        "is_abstract": false,
+        "is_simple_accessor": false,
+        "is_private": false,
+        "is_protected": false,
+        "is_public": true,
+        "lloc": 66,
+        "lloc_metric_version": "1.2-ts",
+        "complexity": 16,
+        "param_count": 0,
+        "complexity_metrics_source": "tree_sitter_inclusive",
+        "cc_metric_version": "inclusive-1.1-ts-annotation-free",
+        "structural_metric_version": "inclusive-1.1-ts-annotation-free",
+        "mnd": 3,
+        "max_bpc": 2,
+        "outgoing_degree": 49,
+        "unique_callee_count": 49,
+        "is_async": false,
+        "type": "method",
+        "class_name": "BridgeTunnelTowerCorrection",
+        "full_class_name": "com.graphhopper.reader.dem.BridgeTunnelTowerCorrection",
+        "modifiers": [
+            "public"
+        ],
+        "imports": [
+            "import com.carrotsearch.hppc.DoubleArrayList;",
+            "import com.carrotsearch.hppc.IntArrayList;",
+            "import com.carrotsearch.hppc.IntDoubleHashMap;",
+            "import com.carrotsearch.hppc.cursors.IntCursor;",
+            "import com.carrotsearch.hppc.cursors.IntDoubleCursor;",
+            "import com.graphhopper.apache.commons.collections.IntFloatBinaryHeap;",
+            "import com.graphhopper.coll.GHBitSet;",
+            "import com.graphhopper.coll.GHTBitSet;",
+            "import com.graphhopper.routing.ev.EnumEncodedValue;",
+            "import com.graphhopper.routing.ev.RoadEnvironment;",
+            "import com.graphhopper.routing.util.AllEdgesIterator;",
+            "import com.graphhopper.storage.BaseGraph;",
+            "import com.graphhopper.storage.NodeAccess;",
+            "import com.graphhopper.util.*;",
+            "import org.slf4j.Logger;",
+            "import org.slf4j.LoggerFactory;",
+            "import java.util.BitSet;"
+        ],
+        "start_line": 76,
+        "end_line": 180,
+        "class_constructor": [
+            "public BridgeTunnelTowerCorrection(BaseGraph graph, EnumEncodedValue<RoadEnvironment> roadEnvEnc) {\n        this.graph = graph;\n        this.roadEnvEnc = roadEnvEnc;\n    }"
+        ],
+        "class_fields": [],
+        "resolved_project_callee_count": 23,
+        "loose_project_outgoing_degree": 23,
+        "broad_project_outgoing_degree": 39,
+        "unresolved_project_candidate_call_sites": 24,
+        "unresolved_supported_target_count": 0,
+        "unresolved_name_only_target_count": 16,
+        "legacy_like_project_outgoing_degree": 47,
+        "fanout_metric_version": "2.3-inclusive",
+        "project_outgoing_degree": 23,
+        "call_metrics_status": "ok",
+        "cc_percentile": 0.3333333333333333,
+        "fanout_percentile": 0.5416666666666666,
+        "mnd_percentile": 0.375,
+        "max_bpc_percentile": 0.5277777777777778,
+        "complexity_score": 0.4444444444444444,
+        "complexity_tier": "medium",
+        "project_root": "/data/home/cjy/Adver_bug/projects/graphhopper",
+        "test_file": "core/src/test/java/com/graphhopper/reader/dem/BridgeTunnelTowerCorrectionExecuteTests.java",
+        "context": {
+            "target_function": {
+                "file": "core/src/main/java/com/graphhopper/reader/dem/BridgeTunnelTowerCorrection.java",
+                "code": "public void execute() {\n        final NodeAccess nodeAccess = graph.getNodeAccess();\n        final EdgeExplorer explorer = graph.createEdgeExplorer();\n        final int numNodes = graph.getNodes();\n\n        StopWatch sw = new StopWatch().start();\n\n        // structure-touching tower nodes are correction candidates. Later a bit is\n        // cleared if the elevation doesn't change (too few ground samples, the computed value equals\n        // the DEM, or the guard rejected it), so afterwards a set bit means \"elevation changed\" —\n        // which is what the pillar loop needs.\n        BitSet pendingNodes = new BitSet(numNodes);\n        // nodes with at least one non-structure edge.\n        BitSet groundTouching = new BitSet(numNodes);\n        AllEdgesIterator allIter = graph.getAllEdges();\n        while (allIter.next()) {\n            if (isStructureEdge(allIter)) {\n                pendingNodes.set(allIter.getBaseNode());\n                pendingNodes.set(allIter.getAdjNode());\n            } else {\n                groundTouching.set(allIter.getBaseNode());\n                groundTouching.set(allIter.getAdjNode());\n            }\n        }\n\n        float initTime = sw.stop().getSeconds();\n        sw = new StopWatch().start();\n\n        // For each tower, collect ground samples via Dijkstra and compute the IDW elevation.\n        // Corrections are staged in newEles (not applied in place) so the guard below can judge\n        // every tower against the same full set of proposals, independent of node order.\n        // Scratch buffers are allocated once and clear()ed per tower to avoid GC churn.\n        DoubleArrayList sampleEles = new DoubleArrayList();\n        DoubleArrayList sampleDists = new DoubleArrayList();\n        GHBitSet settled = new GHTBitSet();\n        IntDoubleHashMap distFromStart = new IntDoubleHashMap();\n        IntFloatBinaryHeap heap = new IntFloatBinaryHeap();\n        IntDoubleHashMap newEles = new IntDoubleHashMap();\n        int skipped = 0;\n        for (int n = 0; n < numNodes; n++) {\n            if (!pendingNodes.get(n)) continue;\n            sampleEles.clear();\n            sampleDists.clear();\n            settled.clear();\n            distFromStart.clear();\n            heap.clear();\n            dijkstraCollectRoadSamples(n, nodeAccess, explorer, sampleEles, sampleDists,\n                    settled, distFromStart, heap);\n            if (sampleEles.isEmpty()) {\n                pendingNodes.clear(n);\n                skipped++;\n                continue;\n            }\n            // Replace the DEM value outright (no dampening): if it is already consistent IDW ≈ obs,\n            // and the threshold below leaves it untouched.\n            double newZ = inverseDistanceWeightedMean(sampleEles, sampleDists);\n            double obs = nodeAccess.getEle(n);\n            if (Math.abs(newZ - obs) > 1e-6)\n                newEles.put(n, newZ);\n            else\n                pendingNodes.clear(n);\n        }\n\n        // Guard: drop any correction that would steepen the ramp or structure (see steepensIncidentEdges).\n        // Decisions use the full set of proposals (collect first, then remove) so they don't depend\n        // on node order — a valley viaduct's two towers are still lifted together. Removing one tower\n        // can make a neighbour that was only accepted thanks to that tower's lift now steepen against\n        // the reverted DEM, so we repeat until a pass rejects nothing. Removals only ever add\n        // rejections, so this reaches a fixed point.\n        int rejectedCount = 0;\n        IntArrayList rejected = new IntArrayList();\n        boolean changed;\n        do {\n            rejected.clear();\n            for (IntDoubleCursor c : newEles)\n                if (steepensIncidentEdges(c.key, c.value, nodeAccess, explorer, newEles, groundTouching))\n                    rejected.add(c.key);\n            changed = !rejected.isEmpty();\n            for (IntCursor c : rejected) {\n                newEles.remove(c.value);\n                pendingNodes.clear(c.value);\n            }\n            rejectedCount += rejected.size();\n        } while (changed);\n        for (IntDoubleCursor c : newEles)\n            nodeAccess.setNode(c.key, nodeAccess.getLat(c.key), nodeAccess.getLon(c.key), c.value);\n        int corrected = newEles.size();\n\n        float dijkstraTime = sw.stop().getSeconds();\n        sw = new StopWatch().start();\n\n        // Re-interpolate pillars only on ramp edges whose tower endpoints actually moved (very important filter for performance).\n        ElevationInterpolator elevationInterpolator = new ElevationInterpolator();\n        AllEdgesIterator edgeIter = graph.getAllEdges();\n        while (edgeIter.next()) {\n            if (isStructureEdge(edgeIter)) continue;\n            if (pendingNodes.get(edgeIter.getBaseNode())\n                    || pendingNodes.get(edgeIter.getAdjNode()))\n                reinterpolatePillars(edgeIter, nodeAccess, elevationInterpolator);\n        }\n\n        LOGGER.info(\"BridgeTunnelTowerCorrection: corrected {} towers, skipped {} (insufficient road samples), \" +\n                        \"rejected {} (would steepen the road network). init {}s, dijkstra {}s, interpolate {}s\",\n                corrected, skipped, rejectedCount, (int) initTime, (int) dijkstraTime, (int) sw.stop().getSeconds());\n    }",
+                "imports": [
+                    "import com.carrotsearch.hppc.DoubleArrayList;",
+                    "import com.carrotsearch.hppc.IntArrayList;",
+                    "import com.carrotsearch.hppc.IntDoubleHashMap;",
+                    "import com.carrotsearch.hppc.cursors.IntCursor;",
+                    "import com.carrotsearch.hppc.cursors.IntDoubleCursor;",
+                    "import com.graphhopper.apache.commons.collections.IntFloatBinaryHeap;",
+                    "import com.graphhopper.coll.GHBitSet;",
+                    "import com.graphhopper.coll.GHTBitSet;",
+                    "import com.graphhopper.routing.util.AllEdgesIterator;",
+                    "import com.graphhopper.storage.NodeAccess;",
+                    "import com.graphhopper.util.*;",
+                    "import java.util.BitSet;"
+                ]
+            },
+            "related_tests": [],
+            "direct_callers": [],
+            "dependencies": [
+                {
+                    "file": "core/src/main/java/com/graphhopper/apache/commons/collections/IntFloatBinaryHeap.java",
+                    "code": "public IntFloatBinaryHeap() {\n        this(1000);\n    }"
+                },
+                {
+                    "file": "core/src/main/java/com/graphhopper/apache/commons/collections/IntFloatBinaryHeap.java",
+                    "code": "public void clear() {\n        trimTo(0);\n    }"
+                },
+                {
+                    "file": "core/src/main/java/com/graphhopper/coll/GHBitSet.java",
+                    "code": "void clear();"
+                },
+                {
+                    "file": "core/src/main/java/com/graphhopper/coll/GHTBitSet.java",
+                    "code": "public GHTBitSet() {\n        this(1000);\n    }"
+                },
+                {
+                    "file": "core/src/main/java/com/graphhopper/reader/dem/BridgeTunnelTowerCorrection.java",
+                    "code": "/**\n     * True if setting the tower to {@code newZ} would make the road steeper than the raw DEM — i.e.\n     * the \"correction\" would create a spike rather than remove one — so it is rejected and the DEM\n     * kept. This happens at a tower on a real gradient: the structure blocks one side, all samples\n     * are uphill, and the IDW pulls a self-consistent tower up.\n     * <p>\n     * Rejected if the lift increases the steepest slope over either (a) all incident edges, or\n     * (b) the structure edges alone (with a tolerance of {@link #STRUCTURE_SLOPE_FLOOR}). Test (b) is\n     * needed because the lift flattens the steep ramp under\n     * such a tower, which would hide the structure steepening if only (a) were checked (the Gsollstraße\n     * bridges near the B115). Both compare the steepest edge before/after, so a structure whose DEM is\n     * already spiky can still be smoothed (a Monaco hillside tunnel), and (a) still keeps a tower\n     * whose lift would steepen the uphill ramp.\n     * <p>\n     * A neighbour with its own proposed correction is judged at that value; inner towers (no ground\n     * contact) carry a meaningless DEM and are skipped — they are filled later by\n     * {@link EdgeElevationInterpolator}.\n     */\nprivate boolean steepensIncidentEdges(int node, double newZ, NodeAccess nodeAccess, EdgeExplorer explorer,\n                                          IntDoubleHashMap newEles, BitSet groundTouching) {\n        double obs = nodeAccess.getEle(node);\n        double maxBefore = 0, maxAfter = 0, maxStructureBefore = 0, maxStructureAfter = 0;\n        EdgeIterator it = explorer.setBaseNode(node);\n        while (it.next()) {\n            // skip only zero-length edges (they have no slope)\n            double dist = it.getDistance();\n            if (dist == 0) continue;\n            int adj = it.getAdjNode();\n            // Skip inner towers (no ground touching edges, e.g. B in a bridge A-B-C): B is not lifted but\n            // interpolated later, so judging A and C against B's stale elevation would wrongly reject both.\n            // Not caught: A lifted while C lowered worsens the combined A-C slope, but we accept it.\n            if (!groundTouching.get(adj)) continue;\n            double adjObs = nodeAccess.getEle(adj);\n            double adjNew = newEles.getOrDefault(adj, adjObs);\n            double slopeBefore = Math.abs(adjObs - obs) / dist;\n            double slopeAfter = Math.abs(adjNew - newZ) / dist;\n            maxBefore = Math.max(maxBefore, slopeBefore);\n            maxAfter = Math.max(maxAfter, slopeAfter);\n            if (isStructureEdge(it)) {\n                maxStructureBefore = Math.max(maxStructureBefore, slopeBefore);\n                maxStructureAfter = Math.max(maxStructureAfter, slopeAfter);\n            }\n        }\n        return maxAfter > maxBefore + 1e-9\n                || maxStructureAfter > Math.max(maxStructureBefore, STRUCTURE_SLOPE_FLOOR) + 1e-9;\n    }"
+                },
+                {
+                    "file": "core/src/main/java/com/graphhopper/reader/dem/BridgeTunnelTowerCorrection.java",
+                    "code": "/**\n     * Collect pure-ground node elevations within {@link #MAX_DIST_M} via Dijkstra, so the IDW weights\n     * and the distance cutoff use each node's true shortest-path distance from the tower. Whether a\n     * node touches a structure is checked inline at settle time.\n     */\nprivate void dijkstraCollectRoadSamples(int startTower,\n                                            NodeAccess nodeAccess, EdgeExplorer explorer,\n                                            DoubleArrayList sampleEles, DoubleArrayList sampleDists,\n                                            GHBitSet settled, IntDoubleHashMap distFromStart,\n                                            IntFloatBinaryHeap heap) {\n        distFromStart.put(startTower, 0.0);\n        heap.insert(0.0, startTower);\n\n        while (!heap.isEmpty()) {\n            int n = heap.poll();\n            double dN = distFromStart.get(n); // full-precision settled distance (heap key is only a float ordering hint)\n\n            if (settled.contains(n)) continue; // stale entry — n was already settled via a shorter path\n            settled.add(n);\n\n            EdgeIterator it = explorer.setBaseNode(n);\n            boolean nodeTouchesStructure = false;\n            while (it.next()) {\n                if (isStructureEdge(it)) {\n                    nodeTouchesStructure = true;\n                    continue;\n                }\n                int adj = it.getAdjNode();\n                double edgeDist = it.getDistance();\n                double newDist = dN + edgeDist;\n                if (newDist > MAX_DIST_M) {\n                    // Edge overshoots: sample along way-geometry at the budget cutoff.\n                    double remaining = MAX_DIST_M - dN;\n                    if (remaining > 0) {\n                        double virtualEle = sampleEleAlongEdge(it, remaining);\n                        if (!Double.isNaN(virtualEle)) {\n                            sampleEles.add(virtualEle);\n                            sampleDists.add(dN + remaining);\n                        }\n                    }\n                    continue;\n                }\n                if (!settled.contains(adj)\n                        && (!distFromStart.containsKey(adj) || newDist < distFromStart.get(adj))) {\n                    distFromStart.put(adj, newDist);\n                    // Enqueue structure nodes too (walk past them) so parallel bridges sharing a tower\n                    // (e.g. the Albertbrücke) don't stop the search; sampling is decided per settled node.\n                    heap.insert(newDist, adj);\n                }\n            }\n            // Sample n only if it is pure ground (the start tower touches a structure, so it's excluded).\n            if (!nodeTouchesStructure) {\n                sampleEles.add(nodeAccess.getEle(n));\n                sampleDists.add(dN);\n            }\n        }\n    }"
+                },
+                {
+                    "file": "core/src/main/java/com/graphhopper/reader/dem/BridgeTunnelTowerCorrection.java",
+                    "code": "/**\n     * Inverse-distance-squared weighting: closer samples dominate, so far ones don't drag the result\n     * away from the road right next to the bridge end on steadily climbing/descending terrain.\n     */\nprivate static double inverseDistanceWeightedMean(DoubleArrayList eles, DoubleArrayList dists) {\n        double weightedSum = 0, totalWeight = 0;\n        for (int i = 0; i < eles.size(); i++) {\n            double d = Math.max(dists.get(i), 1.0);\n            double w = 1.0 / (d * d);\n            weightedSum += w * eles.get(i);\n            totalWeight += w;\n        }\n        return weightedSum / totalWeight;\n    }"
+                },
+                {
+                    "file": "core/src/main/java/com/graphhopper/reader/dem/BridgeTunnelTowerCorrection.java",
+                    "code": "/**\n     * Re-interpolate pillar nodes on a non-structure edge linearly between its two\n     * tower endpoints. Mirrors {@link EdgeElevationInterpolator}'s Phase 2 for\n     * bridge/tunnel edges. Also recomputes the edge distance.\n     */\nprivate void reinterpolatePillars(EdgeIteratorState edge, NodeAccess nodeAccess,\n                                      ElevationInterpolator elevationInterpolator) {\n        int firstNodeId = edge.getBaseNode();\n        int secondNodeId = edge.getAdjNode();\n        double lat0 = nodeAccess.getLat(firstNodeId);\n        double lon0 = nodeAccess.getLon(firstNodeId);\n        double ele0 = nodeAccess.getEle(firstNodeId);\n        double lat1 = nodeAccess.getLat(secondNodeId);\n        double lon1 = nodeAccess.getLon(secondNodeId);\n        double ele1 = nodeAccess.getEle(secondNodeId);\n\n        // Mutate the fetched PointList in place (mirrors EdgeElevationInterpolator). Always recompute\n        // the distance — even with no pillars a tower endpoint's elevation may have changed.\n        PointList pointList = edge.fetchWayGeometry(FetchMode.ALL);\n        int count = pointList.size();\n        for (int index = 1; index < count - 1; index++) {\n            double lat = pointList.getLat(index);\n            double lon = pointList.getLon(index);\n            double ele = elevationInterpolator.calculateElevationBasedOnTwoPoints(lat, lon,\n                    lat0, lon0, ele0, lat1, lon1, ele1);\n            pointList.set(index, lat, lon, ele);\n        }\n        if (count > 2)\n            edge.setWayGeometry(pointList.shallowCopy(1, count - 1, false));\n        edge.setDistance(DistanceCalcEarth.DIST_EARTH.calcDistance(pointList));\n    }"
+                },
+                {
+                    "file": "core/src/main/java/com/graphhopper/reader/dem/BridgeTunnelTowerCorrection.java",
+                    "code": "private boolean isStructureEdge(EdgeIteratorState edge) {\n        RoadEnvironment re = edge.get(roadEnvEnc);\n        return re == RoadEnvironment.BRIDGE || re == RoadEnvironment.TUNNEL || re == RoadEnvironment.FERRY;\n    }"
+                },
+                {
+                    "file": "core/src/main/java/com/graphhopper/storage/BaseGraph.java",
+                    "code": "@Override\n    public int getNodes() {\n        return store.getNodes();\n    }"
+                },
+                {
+                    "file": "core/src/main/java/com/graphhopper/storage/BaseGraph.java",
+                    "code": "@Override\n    public NodeAccess getNodeAccess() {\n        return nodeAccess;\n    }"
+                },
+                {
+                    "file": "core/src/main/java/com/graphhopper/storage/BaseGraph.java",
+                    "code": "@Override\n    public EdgeExplorer createEdgeExplorer() {\n        return createEdgeExplorer(EdgeFilter.ALL_EDGES);\n    }"
+                },
+                {
+                    "file": "core/src/main/java/com/graphhopper/storage/BaseGraph.java",
+                    "code": "@Override\n    public AllEdgesIterator getAllEdges() {\n        return new AllEdgeIterator(this);\n    }"
+                },
+                {
+                    "file": "core/src/main/java/com/graphhopper/util/EdgeIterator.java",
+                    "code": "/**\n     * To be called to go to the next edge state.\n     * <p>\n     *\n     * @return true if an edge state is available\n     */\nboolean next();"
+                },
+                {
+                    "file": "core/src/main/java/com/graphhopper/util/EdgeIteratorState.java",
+                    "code": "/**\n     * Returns the node used to instantiate the EdgeIterator. Often only used for convenience reasons.\n     * Do not confuse this with a <i>source node</i> of a directed edge.\n     *\n     * @return the requested node itself\n     * @see EdgeIterator\n     */\nint getBaseNode();"
+                },
+                {
+                    "file": "core/src/main/java/com/graphhopper/util/EdgeIteratorState.java",
+                    "code": "/**\n     * @return the adjacent node of baseNode for the current edge.\n     * @see EdgeIterator\n     */\nint getAdjNode();"
+                },
+                {
+                    "file": "core/src/main/java/com/graphhopper/util/StopWatch.java",
+                    "code": "public StopWatch() {\n    }"
+                },
+                {
+                    "file": "core/src/main/java/com/graphhopper/util/StopWatch.java",
+                    "code": "public StopWatch start() {\n        lastTime = System.nanoTime();\n        return this;\n    }"
+                },
+                {
+                    "file": "core/src/main/java/com/graphhopper/util/StopWatch.java",
+                    "code": "public StopWatch stop() {\n        if (lastTime < 0)\n            return this;\n\n        elapsedNanos += System.nanoTime() - lastTime;\n        lastTime = -1;\n        return this;\n    }"
+                },
+                {
+                    "file": "web-api/src/main/java/com/graphhopper/util/PointAccess.java",
+                    "code": "/**\n     * This method ensures that the node with the specified index exists and prepares access to it.\n     * The index goes from 0 (inclusive) to graph.getNodes() (exclusive)\n     * <p>\n     * This methods sets the latitude, longitude and elevation to the specified value.\n     */\nvoid setNode(int nodeId, double lat, double lon, double ele);"
+                },
+                {
+                    "file": "web-api/src/main/java/com/graphhopper/util/PointAccess.java",
+                    "code": "/**\n     * @return the latitude at the specified node index\n     */\ndouble getLat(int nodeId);"
+                },
+                {
+                    "file": "web-api/src/main/java/com/graphhopper/util/PointAccess.java",
+                    "code": "/**\n     * @return the longitude at the specified node index\n     */\ndouble getLon(int nodeId);"
+                },
+                {
+                    "file": "web-api/src/main/java/com/graphhopper/util/PointAccess.java",
+                    "code": "/**\n     * Returns the elevation of the specified nodeId.\n     */\ndouble getEle(int nodeId);"
+                }
+            ],
+            "class_context": [
+                {
+                    "file": "core/src/main/java/com/graphhopper/reader/dem/BridgeTunnelTowerCorrection.java",
+                    "code": "public BridgeTunnelTowerCorrection(BaseGraph graph, EnumEncodedValue<RoadEnvironment> roadEnvEnc) {\n        this.graph = graph;\n        this.roadEnvEnc = roadEnvEnc;\n    }"
+                },
+                {
+                    "file": "core/src/main/java/com/graphhopper/reader/dem/BridgeTunnelTowerCorrection.java",
+                    "code": "private static final Logger LOGGER = LoggerFactory.getLogger(BridgeTunnelTowerCorrection.class);"
+                },
+                {
+                    "file": "core/src/main/java/com/graphhopper/reader/dem/BridgeTunnelTowerCorrection.java",
+                    "code": "private static final double MAX_DIST_M = 50.0;"
+                },
+                {
+                    "file": "core/src/main/java/com/graphhopper/reader/dem/BridgeTunnelTowerCorrection.java",
+                    "code": "private static final double STRUCTURE_SLOPE_FLOOR = 0.015;"
+                },
+                {
+                    "file": "core/src/main/java/com/graphhopper/reader/dem/BridgeTunnelTowerCorrection.java",
+                    "code": "private final BaseGraph graph;"
+                },
+                {
+                    "file": "core/src/main/java/com/graphhopper/reader/dem/BridgeTunnelTowerCorrection.java",
+                    "code": "private final EnumEncodedValue<RoadEnvironment> roadEnvEnc;"
+                }
+            ],
+            "related_types": []
+        },
+        "direct_callers": [],
+        "dependencies": [
+            {
+                "file": "core/src/main/java/com/graphhopper/apache/commons/collections/IntFloatBinaryHeap.java",
+                "code": "public IntFloatBinaryHeap() {\n        this(1000);\n    }"
+            },
+            {
+                "file": "core/src/main/java/com/graphhopper/apache/commons/collections/IntFloatBinaryHeap.java",
+                "code": "public void clear() {\n        trimTo(0);\n    }"
+            },
+            {
+                "file": "core/src/main/java/com/graphhopper/coll/GHBitSet.java",
+                "code": "void clear();"
+            },
+            {
+                "file": "core/src/main/java/com/graphhopper/coll/GHTBitSet.java",
+                "code": "public GHTBitSet() {\n        this(1000);\n    }"
+            },
+            {
+                "file": "core/src/main/java/com/graphhopper/reader/dem/BridgeTunnelTowerCorrection.java",
+                "code": "/**\n     * True if setting the tower to {@code newZ} would make the road steeper than the raw DEM — i.e.\n     * the \"correction\" would create a spike rather than remove one — so it is rejected and the DEM\n     * kept. This happens at a tower on a real gradient: the structure blocks one side, all samples\n     * are uphill, and the IDW pulls a self-consistent tower up.\n     * <p>\n     * Rejected if the lift increases the steepest slope over either (a) all incident edges, or\n     * (b) the structure edges alone (with a tolerance of {@link #STRUCTURE_SLOPE_FLOOR}). Test (b) is\n     * needed because the lift flattens the steep ramp under\n     * such a tower, which would hide the structure steepening if only (a) were checked (the Gsollstraße\n     * bridges near the B115). Both compare the steepest edge before/after, so a structure whose DEM is\n     * already spiky can still be smoothed (a Monaco hillside tunnel), and (a) still keeps a tower\n     * whose lift would steepen the uphill ramp.\n     * <p>\n     * A neighbour with its own proposed correction is judged at that value; inner towers (no ground\n     * contact) carry a meaningless DEM and are skipped — they are filled later by\n     * {@link EdgeElevationInterpolator}.\n     */\nprivate boolean steepensIncidentEdges(int node, double newZ, NodeAccess nodeAccess, EdgeExplorer explorer,\n                                          IntDoubleHashMap newEles, BitSet groundTouching) {\n        double obs = nodeAccess.getEle(node);\n        double maxBefore = 0, maxAfter = 0, maxStructureBefore = 0, maxStructureAfter = 0;\n        EdgeIterator it = explorer.setBaseNode(node);\n        while (it.next()) {\n            // skip only zero-length edges (they have no slope)\n            double dist = it.getDistance();\n            if (dist == 0) continue;\n            int adj = it.getAdjNode();\n            // Skip inner towers (no ground touching edges, e.g. B in a bridge A-B-C): B is not lifted but\n            // interpolated later, so judging A and C against B's stale elevation would wrongly reject both.\n            // Not caught: A lifted while C lowered worsens the combined A-C slope, but we accept it.\n            if (!groundTouching.get(adj)) continue;\n            double adjObs = nodeAccess.getEle(adj);\n            double adjNew = newEles.getOrDefault(adj, adjObs);\n            double slopeBefore = Math.abs(adjObs - obs) / dist;\n            double slopeAfter = Math.abs(adjNew - newZ) / dist;\n            maxBefore = Math.max(maxBefore, slopeBefore);\n            maxAfter = Math.max(maxAfter, slopeAfter);\n            if (isStructureEdge(it)) {\n                maxStructureBefore = Math.max(maxStructureBefore, slopeBefore);\n                maxStructureAfter = Math.max(maxStructureAfter, slopeAfter);\n            }\n        }\n        return maxAfter > maxBefore + 1e-9\n                || maxStructureAfter > Math.max(maxStructureBefore, STRUCTURE_SLOPE_FLOOR) + 1e-9;\n    }"
+            },
+            {
+                "file": "core/src/main/java/com/graphhopper/reader/dem/BridgeTunnelTowerCorrection.java",
+                "code": "/**\n     * Collect pure-ground node elevations within {@link #MAX_DIST_M} via Dijkstra, so the IDW weights\n     * and the distance cutoff use each node's true shortest-path distance from the tower. Whether a\n     * node touches a structure is checked inline at settle time.\n     */\nprivate void dijkstraCollectRoadSamples(int startTower,\n                                            NodeAccess nodeAccess, EdgeExplorer explorer,\n                                            DoubleArrayList sampleEles, DoubleArrayList sampleDists,\n                                            GHBitSet settled, IntDoubleHashMap distFromStart,\n                                            IntFloatBinaryHeap heap) {\n        distFromStart.put(startTower, 0.0);\n        heap.insert(0.0, startTower);\n\n        while (!heap.isEmpty()) {\n            int n = heap.poll();\n            double dN = distFromStart.get(n); // full-precision settled distance (heap key is only a float ordering hint)\n\n            if (settled.contains(n)) continue; // stale entry — n was already settled via a shorter path\n            settled.add(n);\n\n            EdgeIterator it = explorer.setBaseNode(n);\n            boolean nodeTouchesStructure = false;\n            while (it.next()) {\n                if (isStructureEdge(it)) {\n                    nodeTouchesStructure = true;\n                    continue;\n                }\n                int adj = it.getAdjNode();\n                double edgeDist = it.getDistance();\n                double newDist = dN + edgeDist;\n                if (newDist > MAX_DIST_M) {\n                    // Edge overshoots: sample along way-geometry at the budget cutoff.\n                    double remaining = MAX_DIST_M - dN;\n                    if (remaining > 0) {\n                        double virtualEle = sampleEleAlongEdge(it, remaining);\n                        if (!Double.isNaN(virtualEle)) {\n                            sampleEles.add(virtualEle);\n                            sampleDists.add(dN + remaining);\n                        }\n                    }\n                    continue;\n                }\n                if (!settled.contains(adj)\n                        && (!distFromStart.containsKey(adj) || newDist < distFromStart.get(adj))) {\n                    distFromStart.put(adj, newDist);\n                    // Enqueue structure nodes too (walk past them) so parallel bridges sharing a tower\n                    // (e.g. the Albertbrücke) don't stop the search; sampling is decided per settled node.\n                    heap.insert(newDist, adj);\n                }\n            }\n            // Sample n only if it is pure ground (the start tower touches a structure, so it's excluded).\n            if (!nodeTouchesStructure) {\n                sampleEles.add(nodeAccess.getEle(n));\n                sampleDists.add(dN);\n            }\n        }\n    }"
+            },
+            {
+                "file": "core/src/main/java/com/graphhopper/reader/dem/BridgeTunnelTowerCorrection.java",
+                "code": "/**\n     * Inverse-distance-squared weighting: closer samples dominate, so far ones don't drag the result\n     * away from the road right next to the bridge end on steadily climbing/descending terrain.\n     */\nprivate static double inverseDistanceWeightedMean(DoubleArrayList eles, DoubleArrayList dists) {\n        double weightedSum = 0, totalWeight = 0;\n        for (int i = 0; i < eles.size(); i++) {\n            double d = Math.max(dists.get(i), 1.0);\n            double w = 1.0 / (d * d);\n            weightedSum += w * eles.get(i);\n            totalWeight += w;\n        }\n        return weightedSum / totalWeight;\n    }"
+            },
+            {
+                "file": "core/src/main/java/com/graphhopper/reader/dem/BridgeTunnelTowerCorrection.java",
+                "code": "/**\n     * Re-interpolate pillar nodes on a non-structure edge linearly between its two\n     * tower endpoints. Mirrors {@link EdgeElevationInterpolator}'s Phase 2 for\n     * bridge/tunnel edges. Also recomputes the edge distance.\n     */\nprivate void reinterpolatePillars(EdgeIteratorState edge, NodeAccess nodeAccess,\n                                      ElevationInterpolator elevationInterpolator) {\n        int firstNodeId = edge.getBaseNode();\n        int secondNodeId = edge.getAdjNode();\n        double lat0 = nodeAccess.getLat(firstNodeId);\n        double lon0 = nodeAccess.getLon(firstNodeId);\n        double ele0 = nodeAccess.getEle(firstNodeId);\n        double lat1 = nodeAccess.getLat(secondNodeId);\n        double lon1 = nodeAccess.getLon(secondNodeId);\n        double ele1 = nodeAccess.getEle(secondNodeId);\n\n        // Mutate the fetched PointList in place (mirrors EdgeElevationInterpolator). Always recompute\n        // the distance — even with no pillars a tower endpoint's elevation may have changed.\n        PointList pointList = edge.fetchWayGeometry(FetchMode.ALL);\n        int count = pointList.size();\n        for (int index = 1; index < count - 1; index++) {\n            double lat = pointList.getLat(index);\n            double lon = pointList.getLon(index);\n            double ele = elevationInterpolator.calculateElevationBasedOnTwoPoints(lat, lon,\n                    lat0, lon0, ele0, lat1, lon1, ele1);\n            pointList.set(index, lat, lon, ele);\n        }\n        if (count > 2)\n            edge.setWayGeometry(pointList.shallowCopy(1, count - 1, false));\n        edge.setDistance(DistanceCalcEarth.DIST_EARTH.calcDistance(pointList));\n    }"
+            },
+            {
+                "file": "core/src/main/java/com/graphhopper/reader/dem/BridgeTunnelTowerCorrection.java",
+                "code": "private boolean isStructureEdge(EdgeIteratorState edge) {\n        RoadEnvironment re = edge.get(roadEnvEnc);\n        return re == RoadEnvironment.BRIDGE || re == RoadEnvironment.TUNNEL || re == RoadEnvironment.FERRY;\n    }"
+            },
+            {
+                "file": "core/src/main/java/com/graphhopper/storage/BaseGraph.java",
+                "code": "@Override\n    public int getNodes() {\n        return store.getNodes();\n    }"
+            },
+            {
+                "file": "core/src/main/java/com/graphhopper/storage/BaseGraph.java",
+                "code": "@Override\n    public NodeAccess getNodeAccess() {\n        return nodeAccess;\n    }"
+            },
+            {
+                "file": "core/src/main/java/com/graphhopper/storage/BaseGraph.java",
+                "code": "@Override\n    public EdgeExplorer createEdgeExplorer() {\n        return createEdgeExplorer(EdgeFilter.ALL_EDGES);\n    }"
+            },
+            {
+                "file": "core/src/main/java/com/graphhopper/storage/BaseGraph.java",
+                "code": "@Override\n    public AllEdgesIterator getAllEdges() {\n        return new AllEdgeIterator(this);\n    }"
+            },
+            {
+                "file": "core/src/main/java/com/graphhopper/util/EdgeIterator.java",
+                "code": "/**\n     * To be called to go to the next edge state.\n     * <p>\n     *\n     * @return true if an edge state is available\n     */\nboolean next();"
+            },
+            {
+                "file": "core/src/main/java/com/graphhopper/util/EdgeIteratorState.java",
+                "code": "/**\n     * Returns the node used to instantiate the EdgeIterator. Often only used for convenience reasons.\n     * Do not confuse this with a <i>source node</i> of a directed edge.\n     *\n     * @return the requested node itself\n     * @see EdgeIterator\n     */\nint getBaseNode();"
+            },
+            {
+                "file": "core/src/main/java/com/graphhopper/util/EdgeIteratorState.java",
+                "code": "/**\n     * @return the adjacent node of baseNode for the current edge.\n     * @see EdgeIterator\n     */\nint getAdjNode();"
+            },
+            {
+                "file": "core/src/main/java/com/graphhopper/util/StopWatch.java",
+                "code": "public StopWatch() {\n    }"
+            },
+            {
+                "file": "core/src/main/java/com/graphhopper/util/StopWatch.java",
+                "code": "public StopWatch start() {\n        lastTime = System.nanoTime();\n        return this;\n    }"
+            },
+            {
+                "file": "core/src/main/java/com/graphhopper/util/StopWatch.java",
+                "code": "public StopWatch stop() {\n        if (lastTime < 0)\n            return this;\n\n        elapsedNanos += System.nanoTime() - lastTime;\n        lastTime = -1;\n        return this;\n    }"
+            },
+            {
+                "file": "web-api/src/main/java/com/graphhopper/util/PointAccess.java",
+                "code": "/**\n     * This method ensures that the node with the specified index exists and prepares access to it.\n     * The index goes from 0 (inclusive) to graph.getNodes() (exclusive)\n     * <p>\n     * This methods sets the latitude, longitude and elevation to the specified value.\n     */\nvoid setNode(int nodeId, double lat, double lon, double ele);"
+            },
+            {
+                "file": "web-api/src/main/java/com/graphhopper/util/PointAccess.java",
+                "code": "/**\n     * @return the latitude at the specified node index\n     */\ndouble getLat(int nodeId);"
+            },
+            {
+                "file": "web-api/src/main/java/com/graphhopper/util/PointAccess.java",
+                "code": "/**\n     * @return the longitude at the specified node index\n     */\ndouble getLon(int nodeId);"
+            },
+            {
+                "file": "web-api/src/main/java/com/graphhopper/util/PointAccess.java",
+                "code": "/**\n     * Returns the elevation of the specified nodeId.\n     */\ndouble getEle(int nodeId);"
+            }
+        ],
+        "related_tests": [],
+        "related_types": [],
+        "context_status": "ok",
+        "specification": "Functional Description:\nProposes replacement elevations for nodes touching bridge, tunnel or ferry edges using nearby road samples. Rejects proposals through repeated slope-guard passes, then writes accepted tower elevations and reinterpolates affected non-structure edges.\nArgs:\nNone\nReturns:\nNone - The function does not return a value.\nPreconditions:\nNone\nPostconditions:\n- Marks nodes incident to structure edges and separately those incident to non-structure edges. Collects samples over non-structure routes using the supplied 50-meter-limited Dijkstra helper, including usable cutoff samples on overshooting edges.\n- For each candidate uses inverse-square distance weights with distance floored at 1.0. No samples or an elevation difference not greater than 1e-6 clears its changed-node bit; writes are staged until all proposals exist.\n- Repeatedly removes all proposals rejected against the current full proposal set until no rejection occurs. The guard skips zero-length edges and neighbors without ground-touching edges; it rejects overall slope maximum increases above 1e-9 or a structure maximum exceeding max(old structure maximum, 0.015) + 1e-9. This is not an unrestricted guarantee about every edge slope.\n- Writes surviving elevations with each node's existing latitude/longitude. Only non-structure edges with a changed endpoint are passed to reinterpolatePillars; the helper rewrites internal pillar elevations and recomputes edge distance even when there are no pillars. Logs correction, skip/rejection counts and timings.\nInvariants:\nNone\nException:\nNone",
+        "specification_status": "ok",
+        "buggy_code": [
+            "public void execute() {\n        final NodeAccess nodeAccess = graph.getNodeAccess();\n        final EdgeExplorer explorer = graph.createEdgeExplorer();\n        final int numNodes = graph.getNodes();\n\n        StopWatch sw = new StopWatch().start();\n\n        // structure-touching tower nodes are correction candidates. Later a bit is\n        // cleared if the elevation doesn't change (too few ground samples, the computed value equals\n        // the DEM, or the guard rejected it), so afterwards a set bit means \"elevation changed\" —\n        // which is what the pillar loop needs.\n        BitSet pendingNodes = new BitSet(numNodes);\n        // nodes with at least one non-structure edge.\n        BitSet groundTouching = new BitSet(numNodes);\n        AllEdgesIterator allIter = graph.getAllEdges();\n        while (allIter.next()) {\n            if (isStructureEdge(allIter)) {\n                pendingNodes.set(allIter.getBaseNode());\n                pendingNodes.set(allIter.getAdjNode());\n            } else {\n                groundTouching.set(allIter.getBaseNode());\n                groundTouching.set(allIter.getAdjNode());\n            }\n        }\n\n        float initTime = sw.stop().getSeconds();\n        sw = new StopWatch().start();\n\n        // For each tower, collect ground samples via Dijkstra and compute the IDW elevation.\n        // Corrections are staged in newEles (not applied in place) so the guard below can judge\n        // every tower against the same full set of proposals, independent of node order.\n        // Scratch buffers are allocated once and clear()ed per tower to avoid GC churn.\n        DoubleArrayList sampleEles = new DoubleArrayList();\n        DoubleArrayList sampleDists = new DoubleArrayList();\n        GHBitSet settled = new GHTBitSet();\n        IntDoubleHashMap distFromStart = new IntDoubleHashMap();\n        IntFloatBinaryHeap heap = new IntFloatBinaryHeap();\n        IntDoubleHashMap newEles = new IntDoubleHashMap();\n        int skipped = 0;\n        for (int n = 0; n < numNodes; n++) {\n            if (!pendingNodes.get(n)) continue;\n            sampleEles.clear();\n            sampleDists.clear();\n            settled.clear();\n            distFromStart.clear();\n            heap.clear();\n            dijkstraCollectRoadSamples(n, nodeAccess, explorer, sampleEles, sampleDists,\n                    settled, distFromStart, heap);\n            if (sampleEles.isEmpty()) {\n                pendingNodes.clear(n);\n                skipped++;\n                continue;\n            }\n            // Replace the DEM value outright (no dampening): if it is already consistent IDW ≈ obs,\n            // and the threshold below leaves it untouched.\n            double newZ = inverseDistanceWeightedMean(sampleEles, sampleDists);\n            double obs = nodeAccess.getEle(n);\n            if (Math.abs(newZ - obs) > 1e-6)\n                newEles.put(n, newZ);\n            else\n                pendingNodes.clear(n);\n        }\n\n        // Guard: drop any correction that would steepen the ramp or structure (see steepensIncidentEdges).\n        // Decisions use the full set of proposals (collect first, then remove) so they don't depend\n        // on node order — a valley viaduct's two towers are still lifted together. Removing one tower\n        // can make a neighbour that was only accepted thanks to that tower's lift now steepen against\n        // the reverted DEM, so we repeat until a pass rejects nothing. Removals only ever add\n        // rejections, so this reaches a fixed point.\n        int rejectedCount = 0;\n        IntArrayList rejected = new IntArrayList();\n        boolean changed;\n        do {\n            rejected.clear();\n            for (IntDoubleCursor c : newEles)\n                if (steepensIncidentEdges(c.key, c.value, nodeAccess, explorer, newEles, pendingNodes))\n                    rejected.add(c.key);\n            changed = !rejected.isEmpty();\n            for (IntCursor c : rejected) {\n                newEles.remove(c.value);\n                pendingNodes.clear(c.value);\n            }\n            rejectedCount += rejected.size();\n        } while (changed);\n        for (IntDoubleCursor c : newEles)\n            nodeAccess.setNode(c.key, nodeAccess.getLat(c.key), nodeAccess.getLon(c.key), c.value);\n        int corrected = newEles.size();\n\n        float dijkstraTime = sw.stop().getSeconds();\n        sw = new StopWatch().start();\n\n        // Re-interpolate pillars only on ramp edges whose tower endpoints actually moved (very important filter for performance).\n        ElevationInterpolator elevationInterpolator = new ElevationInterpolator();\n        AllEdgesIterator edgeIter = graph.getAllEdges();\n        while (edgeIter.next()) {\n            if (isStructureEdge(edgeIter)) continue;\n            if (pendingNodes.get(edgeIter.getBaseNode())\n                    || pendingNodes.get(edgeIter.getAdjNode()))\n                reinterpolatePillars(edgeIter, nodeAccess, elevationInterpolator);\n        }\n\n        LOGGER.info(\"BridgeTunnelTowerCorrection: corrected {} towers, skipped {} (insufficient road samples), \" +\n                        \"rejected {} (would steepen the road network). init {}s, dijkstra {}s, interpolate {}s\",\n                corrected, skipped, rejectedCount, (int) initTime, (int) dijkstraTime, (int) sw.stop().getSeconds());\n    }"
+        ],
+        "tests": [
+            "package com.graphhopper.reader.dem;\n\nimport com.carrotsearch.hppc.DoubleArrayList;\nimport org.junit.jupiter.api.Test;\n\nimport java.lang.reflect.Method;\n\nimport static org.junit.jupiter.api.Assertions.assertEquals;\n\npublic class BridgeTunnelTowerCorrectionExecuteTests {\n\n    @Test\n    public void testInverseDistanceWeightedMeanFloorsDistancesAtOneMeterMinimum() throws Exception {\n        Method method = BridgeTunnelTowerCorrection.class.getDeclaredMethod(\n                \"inverseDistanceWeightedMean\", DoubleArrayList.class, DoubleArrayList.class);\n        method.setAccessible(true);\n\n        DoubleArrayList eles = new DoubleArrayList();\n        eles.add(2.0);\n        eles.add(6.0);\n        eles.add(3.0);\n\n        // Distances include zeros and small values that should be floored to 1.0\n        DoubleArrayList dists = new DoubleArrayList();\n        dists.add(0.0);   // floor to 1.0\n        dists.add(5.0);\n        dists.add(1.0);   // already >= 1.0\n\n        double expected = (2.0 * 1.0 + 6.0 * (1.0 / (5.0 * 5.0)) + 3.0 * 1.0) /\n                          (1.0 + (1.0 / (5.0 * 5.0)) + 1.0);\n        double actual = (Double) method.invoke(null, eles, dists);\n\n        assertEquals(expected, actual, 1e-12);\n    }\n\n    @Test\n    public void testInverseDistanceWeightedMeanWithEqualDistances() throws Exception {\n        Method method = BridgeTunnelTowerCorrection.class.getDeclaredMethod(\n                \"inverseDistanceWeightedMean\", DoubleArrayList.class, DoubleArrayList.class);\n        method.setAccessible(true);\n\n        DoubleArrayList eles = new DoubleArrayList();\n        eles.add(3.0);\n        eles.add(5.0);\n\n        // Equal distances -> equal weights\n        DoubleArrayList dists = new DoubleArrayList();\n        dists.add(2.0);\n        dists.add(2.0);\n\n        double expected = (3.0 * 0.25 + 5.0 * 0.25) / (0.25 + 0.25);\n        double actual = (Double) method.invoke(null, eles, dists);\n\n        assertEquals(expected, actual, 1e-12);\n    }\n\n    @Test\n    public void testInverseDistanceWeightedMeanDistancesFlooredToOneWhenLessThanOne() throws Exception {\n        Method method = BridgeTunnelTowerCorrection.class.getDeclaredMethod(\n                \"inverseDistanceWeightedMean\", DoubleArrayList.class, DoubleArrayList.class);\n        method.setAccessible(true);\n\n        DoubleArrayList eles = new DoubleArrayList();\n        eles.add(1.0);\n        eles.add(3.0);\n\n        // Distances less than 1 should be floored to 1\n        DoubleArrayList dists = new DoubleArrayList();\n        dists.add(0.0);  // floor to 1\n        dists.add(0.5);  // floor to 1\n\n        double expected = (1.0 * 0.25 + 3.0 * 0.25) / (0.25 + 0.25); // equal weights\n        double actual = (Double) method.invoke(null, eles, dists);\n\n        assertEquals(2.0, actual, 1e-12); // (1+3)/2 = 2\n        // Also verify the computed value matches the expected calculation above\n        assertEquals(expected, actual, 1e-12);\n    }\n}",
+            "package com.graphhopper.reader.dem;\n\nimport com.graphhopper.routing.ev.EnumEncodedValue;\nimport com.graphhopper.routing.ev.RoadEnvironment;\nimport com.graphhopper.routing.util.EncodingManager;\nimport com.graphhopper.storage.BaseGraph;\nimport com.graphhopper.storage.NodeAccess;\nimport org.junit.jupiter.api.Test;\n\nimport static org.junit.jupiter.api.Assertions.assertEquals;\n\nclass BridgeTunnelTowerCorrectionExecuteTests {\n\n    @Test\n    void executeCorrectsBridgeTowerFromNearbyRoadElevation() {\n        EnumEncodedValue<RoadEnvironment> roadEnvironment = RoadEnvironment.create();\n        EncodingManager encodingManager = new EncodingManager.Builder()\n                .add(roadEnvironment)\n                .build();\n        BaseGraph graph = new BaseGraph.Builder(encodingManager)\n                .set3D(true)\n                .create();\n\n        NodeAccess nodeAccess = graph.getNodeAccess();\n        nodeAccess.setNode(0, 0.0, 0.0, 0.0);\n        nodeAccess.setNode(1, 0.0, 0.01, 0.0);\n        nodeAccess.setNode(2, 0.0, 0.02, 10.0);\n\n        graph.edge(0, 1)\n                .setDistance(1000)\n                .set(roadEnvironment, RoadEnvironment.BRIDGE);\n        graph.edge(0, 2).setDistance(10);\n\n        new BridgeTunnelTowerCorrection(graph, roadEnvironment).execute();\n\n        assertEquals(10.0, nodeAccess.getEle(0), 1e-6);\n        assertEquals(0.0, nodeAccess.getEle(1), 1e-6);\n        assertEquals(10.0, nodeAccess.getEle(2), 1e-6);\n    }\n}"
+        ],
+        "bug_summary": "The slope guard is given the candidate-tracking bit set instead of the bit set identifying nodes incident to non-structure edges. As a result, guard decisions can differ for structure-only and ground-connected neighbors, particularly across repeated rejection passes.",
+        "flag": "dual_filter_pass",
+        "status": "accepted",
+        "filter_results": {
+            "model_a": {
+                "detected": false,
+                "total_cases": 3,
+                "note": "passed_on_buggy",
+                "auto_repairs": [],
+                "repair_history": [],
+                "suite": 1,
+                "repair_attempts": 0,
+                "suite_diagnostics": [
+                    {
+                        "suite": 1,
+                        "repair_attempts": 0,
+                        "reason": "passed_on_buggy"
+                    }
+                ],
+                "model": "gpt-5-nano"
+            },
+            "model_b": {
+                "detected": false,
+                "total_cases": 1,
+                "note": "passed_on_buggy",
+                "auto_repairs": [
+                    {
+                        "kind": "missing_import",
+                        "symbol": "EncodingManager",
+                        "import": "com.graphhopper.routing.util.EncodingManager"
+                    }
+                ],
+                "repair_history": [
+                    {
+                        "type": "runtime_false_positive",
+                        "suite": 1,
+                        "repair_attempt": 2,
+                        "original_failure_output": "[INFO] Scanning for projects...\n[INFO] \n[INFO] ------------------< com.graphhopper:graphhopper-core >------------------\n[INFO] Building GraphHopper Core 12.0-SNAPSHOT\n[INFO]   from pom.xml\n[INFO] --------------------------------[ jar ]---------------------------------\n[INFO] \n[INFO] --- surefire:3.5.4:test (default-cli) @ graphhopper-core ---\n[WARNING] useSystemClassLoader setting has no effect when not forking\n[WARNING] The parameter forkCount should likely not be 0. Forking a JVM for tests improves test accuracy. Ensure to have a <forkCount> >= 1.\n[INFO] Using auto detected provider org.apache.maven.surefire.junitplatform.JUnitPlatformProvider\n[INFO] Running com.graphhopper.reader.dem.BridgeTunnelTowerCorrectionExecuteTests\n[ERROR] Tests run: 1, Failures: 1, Errors: 0, Skipped: 0, Time elapsed: 0.243 s <<< FAILURE! -- in com.graphhopper.reader.dem.BridgeTunnelTowerCorrectionExecuteTests\n[ERROR] com.graphhopper.reader.dem.BridgeTunnelTowerCorrectionExecuteTests.executeReplacesBridgeTowerElevationWithNearbyRoadElevation -- Time elapsed: 0.217 s <<< FAILURE!\norg.opentest4j.AssertionFailedError: expected: <10.0> but was: <0.0>\n\tat org.junit.jupiter.api.AssertionFailureBuilder.build(AssertionFailureBuilder.java:151)\n\tat org.junit.jupiter.api.AssertionFailureBuilder.buildAndThrow(AssertionFailureBuilder.java:132)\n\tat org.junit.jupiter.api.AssertEquals.failNotEqual(AssertEquals.java:197)\n\tat org.junit.jupiter.api.AssertEquals.assertEquals(AssertEquals.java:86)\n\tat org.junit.jupiter.api.AssertEquals.assertEquals(AssertEquals.java:81)\n\tat org.junit.jupiter.api.Assertions.assertEquals(Assertions.java:1014)\n\tat com.graphhopper.reader.dem.BridgeTunnelTowerCorrectionExecuteTests.executeReplacesBridgeTowerElevationWithNearbyRoadElevation(BridgeTunnelTowerCorrectionExecuteTests.java:37)\n\tat java.base/java.lang.reflect.Method.invoke(Method.java:565)\n\tat java.base/java.util.ArrayList.forEach(ArrayList.java:1604)\n\tat java.base/java.util.ArrayList.forEach(ArrayList.java:1604)\n\n[INFO] \n[INFO] Results:\n[INFO] \n[ERROR] Failures: \n[ERROR]   BridgeTunnelTowerCorrectionExecuteTests.executeReplacesBridgeTowerElevationWithNearbyRoadElevation:37 expected: <10.0> but was: <0.0>\n[INFO] \n[ERROR] Tests run: 1, Failures: 1, Errors: 0, Skipped: 0\n[INFO] \n[INFO] ------------------------------------------------------------------------\n[INFO] BUILD FAILURE\n[INFO] ------------------------------------------------------------------------\n[INFO] Total time:  1.278 s\n[INFO] Finished at: 2026-12-15T08:47:44Z\n[INFO] ------------------------------------------------------------------------\n[ERROR] Failed to execute goal org.apache.maven.plugins:maven-surefire-plugin:3.5.4:test (default-cli) on project graphhopper-core: There are test failures.\n[ERROR] \n[ERROR] See /testbed/core/target/surefire-reports for the individual test results.\n[ERROR] See dump files (if any exist) [date].dump, [date]-jvmRun[N].dump and [date].dumpstream.\n[ERROR] -> [Help 1]\n[ERROR] \n[ERROR] To see the full stack trace of the errors, re-run Maven with the -e switch.\n[ERROR] Re-run Maven using the -X switch to enable full debug logging.\n[ERROR] \n[ERROR] For more information about the errors and possible solutions, please read the following articles:\n[ERROR] [Help 1] http://cwiki.apache.org/confluence/display/MAVEN/MojoFailureException\nWARNING: A terminally deprecated method in sun.misc.Unsafe has been called\nWARNING: sun.misc.Unsafe::staticFieldBase has been called by com.google.inject.internal.aop.HiddenClassDefiner (file:/usr/share/maven/lib/guice-5.1.0-classes.jar)\nWARNING: Please consider reporting this to the maintainers of class com.google.inject.internal.aop.HiddenClassDefiner\nWARNING: sun.misc.Unsafe::staticFieldBase will be removed in a future release\n",
+                        "tests_before": "package com.graphhopper.reader.dem;\n\nimport com.graphhopper.routing.ev.EnumEncodedValue;\nimport com.graphhopper.routing.ev.RoadEnvironment;\nimport com.graphhopper.routing.util.EncodingManager;\nimport com.graphhopper.storage.BaseGraph;\nimport com.graphhopper.storage.NodeAccess;\nimport com.graphhopper.util.EdgeIteratorState;\nimport org.junit.jupiter.api.Test;\n\nimport static org.junit.jupiter.api.Assertions.assertEquals;\n\nclass BridgeTunnelTowerCorrectionExecuteTests {\n\n    @Test\n    void executeReplacesBridgeTowerElevationWithNearbyRoadElevation() {\n        EnumEncodedValue<RoadEnvironment> roadEnvironment = RoadEnvironment.create();\n        EncodingManager encodingManager = new EncodingManager.Builder()\n                .add(roadEnvironment)\n                .build();\n        BaseGraph graph = new BaseGraph.Builder(encodingManager)\n                .set3D(true)\n                .create();\n\n        NodeAccess nodeAccess = graph.getNodeAccess();\n        nodeAccess.setNode(0, 0.0, 0.0, 10.0);\n        nodeAccess.setNode(1, 0.0, 0.01, 0.0);\n        nodeAccess.setNode(2, 0.0, 0.02, 10.0);\n\n        EdgeIteratorState bridge = graph.edge(1, 0)\n                .setDistance(1000.0)\n                .set(roadEnvironment, RoadEnvironment.BRIDGE);\n        graph.edge(0, 2).setDistance(10.0);\n\n        new BridgeTunnelTowerCorrection(graph, roadEnvironment).execute();\n\n        assertEquals(10.0, nodeAccess.getEle(1), 1e-6);\n        assertEquals(0.0, nodeAccess.getLat(1), 0.0);\n        assertEquals(0.01, nodeAccess.getLon(1), 0.0);\n    }\n}",
+                        "tests_after": "package com.graphhopper.reader.dem;\n\nimport com.graphhopper.routing.ev.EnumEncodedValue;\nimport com.graphhopper.routing.ev.RoadEnvironment;\nimport com.graphhopper.routing.util.EncodingManager;\nimport com.graphhopper.storage.BaseGraph;\nimport com.graphhopper.storage.NodeAccess;\nimport com.graphhopper.util.EdgeIteratorState;\nimport org.junit.jupiter.api.Test;\n\nimport static org.junit.jupiter.api.Assertions.assertEquals;\n\nclass BridgeTunnelTowerCorrectionExecuteTests {\n\n    @Test\n    void executeReplacesBridgeTowerElevationWithNearbyRoadElevation() {\n        EnumEncodedValue<RoadEnvironment> roadEnvironment = RoadEnvironment.create();\n        EncodingManager encodingManager = new EncodingManager.Builder()\n                .add(roadEnvironment)\n                .build();\n        BaseGraph graph = new BaseGraph.Builder(encodingManager)\n                .set3D(true)\n                .create();\n\n        NodeAccess nodeAccess = graph.getNodeAccess();\n        nodeAccess.setNode(0, 0.0, 0.0, 10.0);\n        nodeAccess.setNode(1, 0.0, 0.01, 0.0);\n        nodeAccess.setNode(2, 0.0, 0.02, 10.0);\n\n        EdgeIteratorState bridge = graph.edge(1, 0)\n                .setDistance(1000.0)\n                .set(roadEnvironment, RoadEnvironment.BRIDGE);\n        graph.edge(0, 2).setDistance(10.0);\n\n        new BridgeTunnelTowerCorrection(graph, roadEnvironment).execute();\n\n        assertEquals(10.0, nodeAccess.getEle(1), 1e-6);\n        assertEquals(0.0, nodeAccess.getLat(1), 0.0);\n        assertEquals(0.01, nodeAccess.getLon(1), 0.0);\n    }\n}",
+                        "repair_succeeded": false
+                    },
+                    {
+                        "type": "runtime_false_positive",
+                        "suite": 2,
+                        "repair_attempt": 2,
+                        "original_failure_output": "[INFO] Scanning for projects...\n[INFO] \n[INFO] ------------------< com.graphhopper:graphhopper-core >------------------\n[INFO] Building GraphHopper Core 12.0-SNAPSHOT\n[INFO]   from pom.xml\n[INFO] --------------------------------[ jar ]---------------------------------\n[INFO] \n[INFO] --- surefire:3.5.4:test (default-cli) @ graphhopper-core ---\n[WARNING] useSystemClassLoader setting has no effect when not forking\n[WARNING] The parameter forkCount should likely not be 0. Forking a JVM for tests improves test accuracy. Ensure to have a <forkCount> >= 1.\n[INFO] Using auto detected provider org.apache.maven.surefire.junitplatform.JUnitPlatformProvider\n[INFO] Running com.graphhopper.reader.dem.BridgeTunnelTowerCorrectionExecuteTests\n[ERROR] Tests run: 1, Failures: 0, Errors: 1, Skipped: 0, Time elapsed: 0.051 s <<< FAILURE! -- in com.graphhopper.reader.dem.BridgeTunnelTowerCorrectionExecuteTests\n[ERROR] com.graphhopper.reader.dem.BridgeTunnelTowerCorrectionExecuteTests.executeCorrectsBridgeTowerFromNearbyRoadElevation -- Time elapsed: 0.031 s <<< ERROR!\njava.lang.IllegalStateException: EncodedValue road_environment not initialized\n\tat com.graphhopper.routing.ev.IntEncodedValueImpl.checkValue(IntEncodedValueImpl.java:158)\n\tat com.graphhopper.routing.ev.IntEncodedValueImpl.setInt(IntEncodedValueImpl.java:152)\n\tat com.graphhopper.routing.ev.EnumEncodedValue.setEnum(EnumEncodedValue.java:74)\n\tat com.graphhopper.storage.BaseGraph$EdgeIteratorStateImpl.set(BaseGraph.java:1074)\n\tat com.graphhopper.reader.dem.BridgeTunnelTowerCorrectionExecuteTests.executeCorrectsBridgeTowerFromNearbyRoadElevation(BridgeTunnelTowerCorrectionExecuteTests.java:29)\n\tat java.base/java.lang.reflect.Method.invoke(Method.java:565)\n\tat java.base/java.util.ArrayList.forEach(ArrayList.java:1604)\n\tat java.base/java.util.ArrayList.forEach(ArrayList.java:1604)\n\n[INFO] \n[INFO] Results:\n[INFO] \n[ERROR] Errors: \n[ERROR]   BridgeTunnelTowerCorrectionExecuteTests.executeCorrectsBridgeTowerFromNearbyRoadElevation:29 » IllegalState EncodedValue road_environment not initialized\n[INFO] \n[ERROR] Tests run: 1, Failures: 0, Errors: 1, Skipped: 0\n[INFO] \n[INFO] ------------------------------------------------------------------------\n[INFO] BUILD FAILURE\n[INFO] ------------------------------------------------------------------------\n[INFO] Total time:  0.842 s\n[INFO] Finished at: 2026-12-15T08:49:54Z\n[INFO] ------------------------------------------------------------------------\n[ERROR] Failed to execute goal org.apache.maven.plugins:maven-surefire-plugin:3.5.4:test (default-cli) on project graphhopper-core: \n[ERROR] \n[ERROR] See /testbed/core/target/surefire-reports for the individual test results.\n[ERROR] See dump files (if any exist) [date].dump, [date]-jvmRun[N].dump and [date].dumpstream.\n[ERROR] -> [Help 1]\n[ERROR] \n[ERROR] To see the full stack trace of the errors, re-run Maven with the -e switch.\n[ERROR] Re-run Maven using the -X switch to enable full debug logging.\n[ERROR] \n[ERROR] For more information about the errors and possible solutions, please read the following articles:\n[ERROR] [Help 1] http://cwiki.apache.org/confluence/display/MAVEN/MojoFailureException\nWARNING: A terminally deprecated method in sun.misc.Unsafe has been called\nWARNING: sun.misc.Unsafe::staticFieldBase has been called by com.google.inject.internal.aop.HiddenClassDefiner (file:/usr/share/maven/lib/guice-5.1.0-classes.jar)\nWARNING: Please consider reporting this to the maintainers of class com.google.inject.internal.aop.HiddenClassDefiner\nWARNING: sun.misc.Unsafe::staticFieldBase will be removed in a future release\n",
+                        "tests_before": "package com.graphhopper.reader.dem;\n\nimport com.graphhopper.routing.ev.RoadEnvironment;\nimport com.graphhopper.routing.util.EncodingManager;\nimport com.graphhopper.storage.BaseGraph;\nimport com.graphhopper.storage.NodeAccess;\nimport org.junit.jupiter.api.Test;\n\nimport static org.junit.jupiter.api.Assertions.assertEquals;\n\nclass BridgeTunnelTowerCorrectionExecuteTests {\n\n    @Test\n    void executeCorrectsBridgeTowerFromNearbyRoadElevation() {\n        EncodingManager encodingManager = new EncodingManager.Builder()\n                .add(RoadEnvironment.create())\n                .build();\n        BaseGraph graph = new BaseGraph.Builder(encodingManager)\n                .set3D(true)\n                .create();\n\n        NodeAccess nodeAccess = graph.getNodeAccess();\n        nodeAccess.setNode(0, 0.0, 0.0, 0.0);\n        nodeAccess.setNode(1, 0.0, 0.01, 0.0);\n        nodeAccess.setNode(2, 0.0, 0.02, 10.0);\n\n        graph.edge(0, 1)\n                .setDistance(1000)\n                .set(RoadEnvironment.create(), RoadEnvironment.BRIDGE);\n        graph.edge(0, 2).setDistance(10);\n\n        new BridgeTunnelTowerCorrection(graph, RoadEnvironment.create()).execute();\n\n        assertEquals(10.0, nodeAccess.getEle(0), 1e-6);\n        assertEquals(0.0, nodeAccess.getEle(1), 1e-6);\n        assertEquals(10.0, nodeAccess.getEle(2), 1e-6);\n    }\n}",
+                        "tests_after": "package com.graphhopper.reader.dem;\n\nimport com.graphhopper.routing.ev.RoadEnvironment;\nimport com.graphhopper.routing.util.EncodingManager;\nimport com.graphhopper.storage.BaseGraph;\nimport com.graphhopper.storage.NodeAccess;\nimport org.junit.jupiter.api.Test;\n\nimport static org.junit.jupiter.api.Assertions.assertEquals;\n\nclass BridgeTunnelTowerCorrectionExecuteTests {\n\n    @Test\n    void executeCorrectsBridgeTowerFromNearbyRoadElevation() {\n        RoadEnvironment roadEnvironment = RoadEnvironment.create();\n        EncodingManager encodingManager = new EncodingManager.Builder()\n                .add(roadEnvironment)\n                .build();\n        BaseGraph graph = new BaseGraph.Builder(encodingManager)\n                .set3D(true)\n                .create();\n\n        NodeAccess nodeAccess = graph.getNodeAccess();\n        nodeAccess.setNode(0, 0.0, 0.0, 0.0);\n        nodeAccess.setNode(1, 0.0, 0.01, 0.0);\n        nodeAccess.setNode(2, 0.0, 0.02, 10.0);\n\n        graph.edge(0, 1)\n                .setDistance(1000)\n                .set(roadEnvironment, RoadEnvironment.BRIDGE);\n        graph.edge(0, 2).setDistance(10);\n\n        new BridgeTunnelTowerCorrection(graph, roadEnvironment).execute();\n\n        assertEquals(10.0, nodeAccess.getEle(0), 1e-6);\n        assertEquals(0.0, nodeAccess.getEle(1), 1e-6);\n        assertEquals(10.0, nodeAccess.getEle(2), 1e-6);\n    }\n}",
+                        "repair_succeeded": true
+                    }
+                ],
+                "suite": 2,
+                "repair_attempts": 3,
+                "suite_diagnostics": [
+                    {
+                        "suite": 1,
+                        "repair_attempts": 2,
+                        "reason": "test runtime repair returned no change"
+                    },
+                    {
+                        "suite": 2,
+                        "repair_attempts": 3,
+                        "reason": "passed_on_buggy"
+                    }
+                ],
+                "model": "gpt-5.6-luna"
+            }
+        },
+        "validation_result": {
+            "is_valid_bug": true,
+            "reason": "The original guard receives groundTouching, which identifies nodes incident to at least one non-structure edge. The buggy code passes pendingNodes instead, which identifies structure-edge candidates and is also mutated as corrections are rejected or skipped. These bitsets can differ—for example, a tower connected only to structure edges is pending but not ground-touching, while a road node may be ground-touching but not pending—so steepensIncidentEdges can make different rejection decisions. This can change which tower elevations are applied and which pillars are reinterpolated."
+        },
+        "filter_attempts": 1
+    }
+]

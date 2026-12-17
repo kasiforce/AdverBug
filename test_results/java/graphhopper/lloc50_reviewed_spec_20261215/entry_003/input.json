@@ -1,0 +1,289 @@
+[
+  {
+    "name": "calcAlternatives",
+    "method_key": "calcAlternatives(final int s, final int t)",
+    "src_file": "core/src/main/java/com/graphhopper/routing/AlternativeRouteCH.java",
+    "code": "List<AlternativeInfo> calcAlternatives(final int s, final int t) {\n        // First, do a regular bidirectional route search\n        checkAlreadyRun();\n        init(s, 0, t, 0);\n        runAlgo();\n        final Path bestPath = extractPath();\n        if (!bestPath.isFound()) {\n            return Collections.emptyList();\n        }\n\n        alternatives.add(new AlternativeInfo(bestPath, 0));\n\n        final ArrayList<PotentialAlternativeInfo> potentialAlternativeInfos = new ArrayList<>();\n\n        bestWeightMapFrom.forEach((IntObjectPredicate<SPTEntry>) (v, fromSPTEntry) -> {\n            SPTEntry toSPTEntry = bestWeightMapTo.get(v);\n            if (toSPTEntry == null)\n                return true;\n\n            if (fromSPTEntry.getWeightOfVisitedPath() + toSPTEntry.getWeightOfVisitedPath() > bestPath.getWeight() * maxWeightFactor)\n                return true;\n\n            // This gives us a path s -> v -> t, but since we are using contraction hierarchies,\n            // s -> v and v -> t need not be shortest paths. In fact, they can sometimes be pretty strange.\n            // We still use this preliminary path to filter for shared path length with other alternatives,\n            // so we don't have to work so much.\n            Path preliminaryRoute = createPathExtractor().extract(fromSPTEntry, toSPTEntry, fromSPTEntry.getWeightOfVisitedPath() + toSPTEntry.getWeightOfVisitedPath());\n            double preliminaryShare = calculateShare(preliminaryRoute);\n            if (preliminaryShare > maxShareFactor) {\n                return true;\n            }\n            PotentialAlternativeInfo potentialAlternativeInfo = new PotentialAlternativeInfo();\n            potentialAlternativeInfo.v = v;\n            potentialAlternativeInfo.weight = 0.2 * (fromSPTEntry.getWeightOfVisitedPath() + toSPTEntry.getWeightOfVisitedPath()) + preliminaryShare;\n            potentialAlternativeInfos.add(potentialAlternativeInfo);\n            return true;\n        });\n\n        potentialAlternativeInfos.sort(Comparator.comparingDouble(o -> o.weight));\n\n        for (PotentialAlternativeInfo potentialAlternativeInfo : potentialAlternativeInfos) {\n            int v = potentialAlternativeInfo.v;\n\n            // Okay, now we want the s -> v -> t shortest via-path, so we route s -> v and v -> t\n            // and glue them together.\n            DijkstraBidirectionCH svRouter = new DijkstraBidirectionCH(graph);\n            svRouter.setPathExtractorSupplier(this::createPathExtractor);\n            final Path svPath = svRouter.calcPath(s, v);\n            extraVisitedNodes += svRouter.getVisitedNodes();\n\n            DijkstraBidirectionCH vtRouter = new DijkstraBidirectionCH(graph);\n            vtRouter.setPathExtractorSupplier(this::createPathExtractor);\n            final Path vtPath = vtRouter.calcPath(v, t);\n            Path path = concat(graph.getBaseGraph(), svPath, vtPath);\n            extraVisitedNodes += vtRouter.getVisitedNodes();\n\n            double sharedDistanceWithShortest = sharedDistanceWithShortest(path);\n            double detourLength = path.getDistance() - sharedDistanceWithShortest;\n            double directLength = bestPath.getDistance() - sharedDistanceWithShortest;\n            if (detourLength > directLength * maxWeightFactor) {\n                continue;\n            }\n\n            double share = calculateShare(path);\n            if (share > maxShareFactor) {\n                continue;\n            }\n\n            // This is the final test we need: Discard paths that are not \"locally shortest\" around v.\n            // So move a couple of nodes to the left and right from v on our path,\n            // route, and check if v is on the shortest path.\n            final IntIndexedContainer svNodes = svPath.calcNodes();\n            int vIndex = svNodes.size() - 1;\n            if (!tTest(path, vIndex))\n                continue;\n\n            alternatives.add(new AlternativeInfo(path, share));\n            if (alternatives.size() >= maxPaths)\n                break;\n        }\n        return alternatives;\n    }",
+    "is_static": false,
+    "is_abstract": false,
+    "is_simple_accessor": false,
+    "is_private": false,
+    "is_protected": false,
+    "is_public": false,
+    "lloc": 52,
+    "lloc_metric_version": "1.2-ts",
+    "complexity": 10,
+    "param_count": 2,
+    "complexity_metrics_source": "tree_sitter_inclusive",
+    "cc_metric_version": "inclusive-1.1-ts-annotation-free",
+    "structural_metric_version": "inclusive-1.1-ts-annotation-free",
+    "mnd": 2,
+    "max_bpc": 1,
+    "outgoing_degree": 37,
+    "unique_callee_count": 37,
+    "is_async": false,
+    "type": "method",
+    "class_name": "AlternativeRouteCH",
+    "full_class_name": "com.graphhopper.routing.AlternativeRouteCH",
+    "modifiers": [],
+    "imports": [
+      "import com.carrotsearch.hppc.IntHashSet;",
+      "import com.carrotsearch.hppc.IntIndexedContainer;",
+      "import com.carrotsearch.hppc.IntSet;",
+      "import com.carrotsearch.hppc.predicates.IntObjectPredicate;",
+      "import com.graphhopper.storage.Graph;",
+      "import com.graphhopper.storage.RoutingCHGraph;",
+      "import com.graphhopper.util.EdgeIteratorState;",
+      "import com.graphhopper.util.PMap;",
+      "import java.util.ArrayList;",
+      "import java.util.Collections;",
+      "import java.util.Comparator;",
+      "import java.util.List;"
+    ],
+    "start_line": 73,
+    "end_line": 154,
+    "class_constructor": [
+      "public AlternativeRouteCH(RoutingCHGraph graph, PMap hints) {\n        super(graph);\n        maxWeightFactor = hints.getDouble(\"alternative_route.max_weight_factor\", 1.25);\n        maxShareFactor = hints.getDouble(\"alternative_route.max_share_factor\", 0.8);\n        localOptimalityFactor = hints.getDouble(\"alternative_route.local_optimality_factor\", 0.25);\n        maxPaths = hints.getInt(\"alternative_route.max_paths\", 3);\n    }"
+    ],
+    "class_fields": [],
+    "resolved_project_callee_count": 14,
+    "loose_project_outgoing_degree": 15,
+    "broad_project_outgoing_degree": 28,
+    "unresolved_project_candidate_call_sites": 18,
+    "unresolved_supported_target_count": 1,
+    "unresolved_name_only_target_count": 13,
+    "legacy_like_project_outgoing_degree": 32,
+    "fanout_metric_version": "2.3-inclusive",
+    "project_outgoing_degree": 14,
+    "call_metrics_status": "ok",
+    "cc_percentile": 0.041666666666666664,
+    "fanout_percentile": 0.4027777777777778,
+    "mnd_percentile": 0.1527777777777778,
+    "max_bpc_percentile": 0.20833333333333334,
+    "complexity_score": 0.2013888888888889,
+    "complexity_tier": "low",
+    "project_root": "/data/home/cjy/Adver_bug/projects/graphhopper",
+    "test_file": "core/src/test/java/com/graphhopper/routing/AlternativeRouteCHCalcAlternativesTests.java",
+    "context": {
+      "target_function": {
+        "file": "core/src/main/java/com/graphhopper/routing/AlternativeRouteCH.java",
+        "code": "List<AlternativeInfo> calcAlternatives(final int s, final int t) {\n        // First, do a regular bidirectional route search\n        checkAlreadyRun();\n        init(s, 0, t, 0);\n        runAlgo();\n        final Path bestPath = extractPath();\n        if (!bestPath.isFound()) {\n            return Collections.emptyList();\n        }\n\n        alternatives.add(new AlternativeInfo(bestPath, 0));\n\n        final ArrayList<PotentialAlternativeInfo> potentialAlternativeInfos = new ArrayList<>();\n\n        bestWeightMapFrom.forEach((IntObjectPredicate<SPTEntry>) (v, fromSPTEntry) -> {\n            SPTEntry toSPTEntry = bestWeightMapTo.get(v);\n            if (toSPTEntry == null)\n                return true;\n\n            if (fromSPTEntry.getWeightOfVisitedPath() + toSPTEntry.getWeightOfVisitedPath() > bestPath.getWeight() * maxWeightFactor)\n                return true;\n\n            // This gives us a path s -> v -> t, but since we are using contraction hierarchies,\n            // s -> v and v -> t need not be shortest paths. In fact, they can sometimes be pretty strange.\n            // We still use this preliminary path to filter for shared path length with other alternatives,\n            // so we don't have to work so much.\n            Path preliminaryRoute = createPathExtractor().extract(fromSPTEntry, toSPTEntry, fromSPTEntry.getWeightOfVisitedPath() + toSPTEntry.getWeightOfVisitedPath());\n            double preliminaryShare = calculateShare(preliminaryRoute);\n            if (preliminaryShare > maxShareFactor) {\n                return true;\n            }\n            PotentialAlternativeInfo potentialAlternativeInfo = new PotentialAlternativeInfo();\n            potentialAlternativeInfo.v = v;\n            potentialAlternativeInfo.weight = 0.2 * (fromSPTEntry.getWeightOfVisitedPath() + toSPTEntry.getWeightOfVisitedPath()) + preliminaryShare;\n            potentialAlternativeInfos.add(potentialAlternativeInfo);\n            return true;\n        });\n\n        potentialAlternativeInfos.sort(Comparator.comparingDouble(o -> o.weight));\n\n        for (PotentialAlternativeInfo potentialAlternativeInfo : potentialAlternativeInfos) {\n            int v = potentialAlternativeInfo.v;\n\n            // Okay, now we want the s -> v -> t shortest via-path, so we route s -> v and v -> t\n            // and glue them together.\n            DijkstraBidirectionCH svRouter = new DijkstraBidirectionCH(graph);\n            svRouter.setPathExtractorSupplier(this::createPathExtractor);\n            final Path svPath = svRouter.calcPath(s, v);\n            extraVisitedNodes += svRouter.getVisitedNodes();\n\n            DijkstraBidirectionCH vtRouter = new DijkstraBidirectionCH(graph);\n            vtRouter.setPathExtractorSupplier(this::createPathExtractor);\n            final Path vtPath = vtRouter.calcPath(v, t);\n            Path path = concat(graph.getBaseGraph(), svPath, vtPath);\n            extraVisitedNodes += vtRouter.getVisitedNodes();\n\n            double sharedDistanceWithShortest = sharedDistanceWithShortest(path);\n            double detourLength = path.getDistance() - sharedDistanceWithShortest;\n            double directLength = bestPath.getDistance() - sharedDistanceWithShortest;\n            if (detourLength > directLength * maxWeightFactor) {\n                continue;\n            }\n\n            double share = calculateShare(path);\n            if (share > maxShareFactor) {\n                continue;\n            }\n\n            // This is the final test we need: Discard paths that are not \"locally shortest\" around v.\n            // So move a couple of nodes to the left and right from v on our path,\n            // route, and check if v is on the shortest path.\n            final IntIndexedContainer svNodes = svPath.calcNodes();\n            int vIndex = svNodes.size() - 1;\n            if (!tTest(path, vIndex))\n                continue;\n\n            alternatives.add(new AlternativeInfo(path, share));\n            if (alternatives.size() >= maxPaths)\n                break;\n        }\n        return alternatives;\n    }",
+        "imports": [
+          "import com.carrotsearch.hppc.IntIndexedContainer;",
+          "import com.carrotsearch.hppc.predicates.IntObjectPredicate;",
+          "import java.util.ArrayList;",
+          "import java.util.Collections;",
+          "import java.util.Comparator;",
+          "import java.util.List;"
+        ]
+      },
+      "related_tests": [
+        {
+          "file": "core/src/test/java/com/graphhopper/routing/AlternativeRouteCHTest.java",
+          "code": "@Test\n    public void testCalcAlternatives() {\n        BaseGraph g = createTestGraph(em);\n        PMap hints = new PMap();\n        hints.putObject(\"alternative_route.max_weight_factor\", 2.3);\n        hints.putObject(\"alternative_route.local_optimality_factor\", 0.5);\n        hints.putObject(\"alternative_route.max_paths\", 4);\n        RoutingCHGraph routingCHGraph = prepareCH(g);\n        AlternativeRouteCH altDijkstra = new AlternativeRouteCH(routingCHGraph, hints);\n        List<AlternativeRouteCH.AlternativeInfo> pathInfos = altDijkstra.calcAlternatives(5, 10);\n        assertEquals(3, pathInfos.size());\n        // 4 -> 11 -> 12 is shorter than 4 -> 10 -> 12 (11 is an admissible via node), BUT\n        // 4 -> 11 -> 12 -> 10 is too long compared to 4 -> 10\n    }"
+        },
+        {
+          "file": "core/src/test/java/com/graphhopper/routing/AlternativeRouteCHTest.java",
+          "code": "@Test\n    public void testRelaxMaximumStretch() {\n        BaseGraph g = createTestGraph(em);\n        PMap hints = new PMap();\n        hints.putObject(\"alternative_route.max_weight_factor\", 4);\n        hints.putObject(\"alternative_route.local_optimality_factor\", 0.5);\n        hints.putObject(\"alternative_route.max_paths\", 4);\n        RoutingCHGraph routingCHGraph = prepareCH(g);\n        AlternativeRouteCH altDijkstra = new AlternativeRouteCH(routingCHGraph, hints);\n        List<AlternativeRouteCH.AlternativeInfo> pathInfos = altDijkstra.calcAlternatives(5, 10);\n        assertEquals(4, pathInfos.size());\n        // 4 -> 11 -> 12 is shorter than 4 -> 10 -> 12 (11 is an admissible via node), AND\n        // 4 -> 11 -> 12 -> 10 is not too long compared to 4 -> 10\n    }"
+        }
+      ],
+      "direct_callers": [
+        {
+          "file": "core/src/main/java/com/graphhopper/routing/AlternativeRouteCH.java",
+          "code": "@Override\n    public List<Path> calcPaths(int from, int to) {\n        List<AlternativeInfo> alts = calcAlternatives(from, to);\n        if (alts.isEmpty()) {\n            return Collections.singletonList(createEmptyPath());\n        }\n        List<Path> paths = new ArrayList<>(alts.size());\n        for (AlternativeInfo a : alts) {\n            paths.add(a.path);\n        }\n        return paths;\n    }"
+        }
+      ],
+      "dependencies": [
+        {
+          "file": "core/src/main/java/com/graphhopper/routing/AbstractBidirAlgo.java",
+          "code": "@Override\n    public Path calcPath(int from, int to) {\n        return calcPath(from, to, ANY_EDGE, ANY_EDGE);\n    }"
+        },
+        {
+          "file": "core/src/main/java/com/graphhopper/routing/AbstractBidirAlgo.java",
+          "code": "@Override\n    public int getVisitedNodes() {\n        return visitedCountFrom + visitedCountTo;\n    }"
+        },
+        {
+          "file": "core/src/main/java/com/graphhopper/routing/AbstractBidirCHAlgo.java",
+          "code": "public void setPathExtractorSupplier(Supplier<BidirPathExtractor> pathExtractorSupplier) {\n        this.pathExtractorSupplier = pathExtractorSupplier;\n    }"
+        },
+        {
+          "file": "core/src/main/java/com/graphhopper/routing/AlternativeRouteCH.java",
+          "code": "private double calculateShare(final Path path) {\n        double sharedDistance = sharedDistance(path);\n        return sharedDistance / path.getDistance();\n    }"
+        },
+        {
+          "file": "core/src/main/java/com/graphhopper/routing/AlternativeRouteCH.java",
+          "code": "private double sharedDistanceWithShortest(Path path) {\n        double sharedDistance = 0.0;\n        List<EdgeIteratorState> edges = path.calcEdges();\n        for (EdgeIteratorState edge : edges) {\n            if (alternatives.getFirst().nodes.contains(edge.getBaseNode()) && alternatives.getFirst().nodes.contains(edge.getAdjNode())) {\n                sharedDistance += edge.getDistance();\n            }\n        }\n        return sharedDistance;\n    }"
+        },
+        {
+          "file": "core/src/main/java/com/graphhopper/routing/AlternativeRouteCH.java",
+          "code": "private boolean tTest(Path path, int vIndex) {\n        if (path.getEdgeCount() == 0) return true;\n        double detourDistance = detourDistance(path);\n        double T = 0.5 * localOptimalityFactor * detourDistance;\n        int fromNode = getPreviousNodeTMetersAway(path, vIndex, T);\n        int toNode = getNextNodeTMetersAway(path, vIndex, T);\n        DijkstraBidirectionCH tRouter = new DijkstraBidirectionCH(graph);\n        tRouter.setPathExtractorSupplier(this::createPathExtractor);\n        Path tPath = tRouter.calcPath(fromNode, toNode);\n        extraVisitedNodes += tRouter.getVisitedNodes();\n        IntIndexedContainer tNodes = tPath.calcNodes();\n        int v = path.calcNodes().get(vIndex);\n        return tNodes.contains(v);\n    }"
+        },
+        {
+          "file": "core/src/main/java/com/graphhopper/routing/AlternativeRouteCH.java",
+          "code": "private static Path concat(Graph graph, Path svPath, Path vtPath) {\n        Path path = new Path(graph);\n        path.getEdges().addAll(svPath.getEdges());\n        path.getEdges().addAll(vtPath.getEdges());\n        path.setFromNode(svPath.getFromNode());\n        path.setEndNode(vtPath.getEndNode());\n        path.setWeight(svPath.getWeight() + vtPath.getWeight());\n        path.addDistance_mm(svPath.getDistance_mm() + vtPath.getDistance_mm());\n        path.addTime(svPath.getTime() + vtPath.getTime());\n        path.setFound(true);\n        return path;\n    }"
+        },
+        {
+          "file": "core/src/main/java/com/graphhopper/routing/DijkstraBidirectionCH.java",
+          "code": "public DijkstraBidirectionCH(RoutingCHGraph graph) {\n        super(graph);\n    }"
+        },
+        {
+          "file": "core/src/main/java/com/graphhopper/routing/Path.java",
+          "code": "public boolean isFound() {\n        return found;\n    }"
+        },
+        {
+          "file": "core/src/main/java/com/graphhopper/routing/Path.java",
+          "code": "/**\n     * @return distance in meter\n     */\npublic double getDistance() {\n        return distance_mm / 1000.0;\n    }"
+        },
+        {
+          "file": "core/src/main/java/com/graphhopper/routing/Path.java",
+          "code": "/**\n     * This weight will be updated during the algorithm. The initial value is maximum double.\n     */\npublic double getWeight() {\n        return weight;\n    }"
+        },
+        {
+          "file": "core/src/main/java/com/graphhopper/routing/Path.java",
+          "code": "/**\n     * @return the uncached node indices of the tower nodes in this path.\n     */\npublic IntIndexedContainer calcNodes() {\n        final IntArrayList nodes = new IntArrayList(edgeIds.size() + 1);\n        if (edgeIds.isEmpty()) {\n            if (isFound()) {\n                nodes.add(endNode);\n            }\n            return nodes;\n        }\n\n        int tmpNode = getFromNode();\n        nodes.add(tmpNode);\n        forEveryEdge(new EdgeVisitor() {\n            @Override\n            public void next(EdgeIteratorState eb, int index, int prevEdgeId) {\n                nodes.add(eb.getAdjNode());\n            }\n\n            @Override\n            public void finish() {\n\n            }\n        });\n        return nodes;\n    }"
+        },
+        {
+          "file": "core/src/main/java/com/graphhopper/routing/SPTEntry.java",
+          "code": "/**\n     * This method returns the weight to the origin e.g. to the start for the forward SPT and to the\n     * destination for the backward SPT. Where the variable 'weight' is used to let heap select\n     * smallest *full* weight (from start to destination).\n     */\npublic double getWeightOfVisitedPath() {\n        return weight;\n    }"
+        },
+        {
+          "file": "core/src/main/java/com/graphhopper/storage/RoutingCHGraph.java",
+          "code": "/**\n     * @return the graph this CH graph is based on, i.e. a the base {@link Graph} or a {@link QueryGraph} on top of the\n     * base graph\n     * todo: maybe it would be better to remove this method and use a direct reference to the base graph when it is\n     * needed\n     */\nGraph getBaseGraph();"
+        }
+      ],
+      "class_context": [
+        {
+          "file": "core/src/main/java/com/graphhopper/routing/AlternativeRouteCH.java",
+          "code": "public AlternativeRouteCH(RoutingCHGraph graph, PMap hints) {\n        super(graph);\n        maxWeightFactor = hints.getDouble(\"alternative_route.max_weight_factor\", 1.25);\n        maxShareFactor = hints.getDouble(\"alternative_route.max_share_factor\", 0.8);\n        localOptimalityFactor = hints.getDouble(\"alternative_route.local_optimality_factor\", 0.25);\n        maxPaths = hints.getInt(\"alternative_route.max_paths\", 3);\n    }"
+        },
+        {
+          "file": "core/src/main/java/com/graphhopper/routing/AlternativeRouteCH.java",
+          "code": "private final double maxWeightFactor;"
+        },
+        {
+          "file": "core/src/main/java/com/graphhopper/routing/AlternativeRouteCH.java",
+          "code": "private final double maxShareFactor;"
+        },
+        {
+          "file": "core/src/main/java/com/graphhopper/routing/AlternativeRouteCH.java",
+          "code": "private final double localOptimalityFactor;"
+        },
+        {
+          "file": "core/src/main/java/com/graphhopper/routing/AlternativeRouteCH.java",
+          "code": "private final int maxPaths;"
+        },
+        {
+          "file": "core/src/main/java/com/graphhopper/routing/AlternativeRouteCH.java",
+          "code": "private final List<AlternativeInfo> alternatives = new ArrayList<>();"
+        },
+        {
+          "file": "core/src/main/java/com/graphhopper/routing/AlternativeRouteCH.java",
+          "code": "private int extraVisitedNodes = 0;"
+        }
+      ],
+      "related_types": [
+        {
+          "name": "AlternativeInfo",
+          "qualified_name": "AlternativeRouteCH.AlternativeInfo",
+          "language": "java",
+          "file": "core/src/main/java/com/graphhopper/routing/AlternativeRouteCH.java",
+          "kind": "class_declaration",
+          "start_line": 264,
+          "end_line": 287,
+          "code": "public static class AlternativeInfo {\n        final double shareWeight;\n        final Path path;\n        final IntSet nodes;\n\n        AlternativeInfo(Path path, double shareWeight) {\n            this.path = path;\n            this.shareWeight = shareWeight;\n            this.nodes = new IntHashSet(path.calcNodes());\n        }\n\n        @Override\n        public String toString() {\n            return \"AlternativeInfo{\" +\n                    \"shareWeight=\" + shareWeight +\n                    \", path=\" + path.calcNodes() +\n                    '}';\n        }\n\n        public Path getPath() {\n            return path;\n        }\n\n    }",
+          "relation_evidence": "type appears explicitly in target parameter/return annotations"
+        }
+      ]
+    },
+    "direct_callers": [
+      {
+        "file": "core/src/main/java/com/graphhopper/routing/AlternativeRouteCH.java",
+        "code": "@Override\n    public List<Path> calcPaths(int from, int to) {\n        List<AlternativeInfo> alts = calcAlternatives(from, to);\n        if (alts.isEmpty()) {\n            return Collections.singletonList(createEmptyPath());\n        }\n        List<Path> paths = new ArrayList<>(alts.size());\n        for (AlternativeInfo a : alts) {\n            paths.add(a.path);\n        }\n        return paths;\n    }"
+      }
+    ],
+    "dependencies": [
+      {
+        "file": "core/src/main/java/com/graphhopper/routing/AbstractBidirAlgo.java",
+        "code": "@Override\n    public Path calcPath(int from, int to) {\n        return calcPath(from, to, ANY_EDGE, ANY_EDGE);\n    }"
+      },
+      {
+        "file": "core/src/main/java/com/graphhopper/routing/AbstractBidirAlgo.java",
+        "code": "@Override\n    public int getVisitedNodes() {\n        return visitedCountFrom + visitedCountTo;\n    }"
+      },
+      {
+        "file": "core/src/main/java/com/graphhopper/routing/AbstractBidirCHAlgo.java",
+        "code": "public void setPathExtractorSupplier(Supplier<BidirPathExtractor> pathExtractorSupplier) {\n        this.pathExtractorSupplier = pathExtractorSupplier;\n    }"
+      },
+      {
+        "file": "core/src/main/java/com/graphhopper/routing/AlternativeRouteCH.java",
+        "code": "private double calculateShare(final Path path) {\n        double sharedDistance = sharedDistance(path);\n        return sharedDistance / path.getDistance();\n    }"
+      },
+      {
+        "file": "core/src/main/java/com/graphhopper/routing/AlternativeRouteCH.java",
+        "code": "private double sharedDistanceWithShortest(Path path) {\n        double sharedDistance = 0.0;\n        List<EdgeIteratorState> edges = path.calcEdges();\n        for (EdgeIteratorState edge : edges) {\n            if (alternatives.getFirst().nodes.contains(edge.getBaseNode()) && alternatives.getFirst().nodes.contains(edge.getAdjNode())) {\n                sharedDistance += edge.getDistance();\n            }\n        }\n        return sharedDistance;\n    }"
+      },
+      {
+        "file": "core/src/main/java/com/graphhopper/routing/AlternativeRouteCH.java",
+        "code": "private boolean tTest(Path path, int vIndex) {\n        if (path.getEdgeCount() == 0) return true;\n        double detourDistance = detourDistance(path);\n        double T = 0.5 * localOptimalityFactor * detourDistance;\n        int fromNode = getPreviousNodeTMetersAway(path, vIndex, T);\n        int toNode = getNextNodeTMetersAway(path, vIndex, T);\n        DijkstraBidirectionCH tRouter = new DijkstraBidirectionCH(graph);\n        tRouter.setPathExtractorSupplier(this::createPathExtractor);\n        Path tPath = tRouter.calcPath(fromNode, toNode);\n        extraVisitedNodes += tRouter.getVisitedNodes();\n        IntIndexedContainer tNodes = tPath.calcNodes();\n        int v = path.calcNodes().get(vIndex);\n        return tNodes.contains(v);\n    }"
+      },
+      {
+        "file": "core/src/main/java/com/graphhopper/routing/AlternativeRouteCH.java",
+        "code": "private static Path concat(Graph graph, Path svPath, Path vtPath) {\n        Path path = new Path(graph);\n        path.getEdges().addAll(svPath.getEdges());\n        path.getEdges().addAll(vtPath.getEdges());\n        path.setFromNode(svPath.getFromNode());\n        path.setEndNode(vtPath.getEndNode());\n        path.setWeight(svPath.getWeight() + vtPath.getWeight());\n        path.addDistance_mm(svPath.getDistance_mm() + vtPath.getDistance_mm());\n        path.addTime(svPath.getTime() + vtPath.getTime());\n        path.setFound(true);\n        return path;\n    }"
+      },
+      {
+        "file": "core/src/main/java/com/graphhopper/routing/DijkstraBidirectionCH.java",
+        "code": "public DijkstraBidirectionCH(RoutingCHGraph graph) {\n        super(graph);\n    }"
+      },
+      {
+        "file": "core/src/main/java/com/graphhopper/routing/Path.java",
+        "code": "public boolean isFound() {\n        return found;\n    }"
+      },
+      {
+        "file": "core/src/main/java/com/graphhopper/routing/Path.java",
+        "code": "/**\n     * @return distance in meter\n     */\npublic double getDistance() {\n        return distance_mm / 1000.0;\n    }"
+      },
+      {
+        "file": "core/src/main/java/com/graphhopper/routing/Path.java",
+        "code": "/**\n     * This weight will be updated during the algorithm. The initial value is maximum double.\n     */\npublic double getWeight() {\n        return weight;\n    }"
+      },
+      {
+        "file": "core/src/main/java/com/graphhopper/routing/Path.java",
+        "code": "/**\n     * @return the uncached node indices of the tower nodes in this path.\n     */\npublic IntIndexedContainer calcNodes() {\n        final IntArrayList nodes = new IntArrayList(edgeIds.size() + 1);\n        if (edgeIds.isEmpty()) {\n            if (isFound()) {\n                nodes.add(endNode);\n            }\n            return nodes;\n        }\n\n        int tmpNode = getFromNode();\n        nodes.add(tmpNode);\n        forEveryEdge(new EdgeVisitor() {\n            @Override\n            public void next(EdgeIteratorState eb, int index, int prevEdgeId) {\n                nodes.add(eb.getAdjNode());\n            }\n\n            @Override\n            public void finish() {\n\n            }\n        });\n        return nodes;\n    }"
+      },
+      {
+        "file": "core/src/main/java/com/graphhopper/routing/SPTEntry.java",
+        "code": "/**\n     * This method returns the weight to the origin e.g. to the start for the forward SPT and to the\n     * destination for the backward SPT. Where the variable 'weight' is used to let heap select\n     * smallest *full* weight (from start to destination).\n     */\npublic double getWeightOfVisitedPath() {\n        return weight;\n    }"
+      },
+      {
+        "file": "core/src/main/java/com/graphhopper/storage/RoutingCHGraph.java",
+        "code": "/**\n     * @return the graph this CH graph is based on, i.e. a the base {@link Graph} or a {@link QueryGraph} on top of the\n     * base graph\n     * todo: maybe it would be better to remove this method and use a direct reference to the base graph when it is\n     * needed\n     */\nGraph getBaseGraph();"
+      }
+    ],
+    "related_tests": [
+      {
+        "file": "core/src/test/java/com/graphhopper/routing/AlternativeRouteCHTest.java",
+        "code": "@Test\n    public void testCalcAlternatives() {\n        BaseGraph g = createTestGraph(em);\n        PMap hints = new PMap();\n        hints.putObject(\"alternative_route.max_weight_factor\", 2.3);\n        hints.putObject(\"alternative_route.local_optimality_factor\", 0.5);\n        hints.putObject(\"alternative_route.max_paths\", 4);\n        RoutingCHGraph routingCHGraph = prepareCH(g);\n        AlternativeRouteCH altDijkstra = new AlternativeRouteCH(routingCHGraph, hints);\n        List<AlternativeRouteCH.AlternativeInfo> pathInfos = altDijkstra.calcAlternatives(5, 10);\n        assertEquals(3, pathInfos.size());\n        // 4 -> 11 -> 12 is shorter than 4 -> 10 -> 12 (11 is an admissible via node), BUT\n        // 4 -> 11 -> 12 -> 10 is too long compared to 4 -> 10\n    }"
+      },
+      {
+        "file": "core/src/test/java/com/graphhopper/routing/AlternativeRouteCHTest.java",
+        "code": "@Test\n    public void testRelaxMaximumStretch() {\n        BaseGraph g = createTestGraph(em);\n        PMap hints = new PMap();\n        hints.putObject(\"alternative_route.max_weight_factor\", 4);\n        hints.putObject(\"alternative_route.local_optimality_factor\", 0.5);\n        hints.putObject(\"alternative_route.max_paths\", 4);\n        RoutingCHGraph routingCHGraph = prepareCH(g);\n        AlternativeRouteCH altDijkstra = new AlternativeRouteCH(routingCHGraph, hints);\n        List<AlternativeRouteCH.AlternativeInfo> pathInfos = altDijkstra.calcAlternatives(5, 10);\n        assertEquals(4, pathInfos.size());\n        // 4 -> 11 -> 12 is shorter than 4 -> 10 -> 12 (11 is an admissible via node), AND\n        // 4 -> 11 -> 12 -> 10 is not too long compared to 4 -> 10\n    }"
+      }
+    ],
+    "related_types": [
+      {
+        "name": "AlternativeInfo",
+        "qualified_name": "AlternativeRouteCH.AlternativeInfo",
+        "language": "java",
+        "file": "core/src/main/java/com/graphhopper/routing/AlternativeRouteCH.java",
+        "kind": "class_declaration",
+        "start_line": 264,
+        "end_line": 287,
+        "code": "public static class AlternativeInfo {\n        final double shareWeight;\n        final Path path;\n        final IntSet nodes;\n\n        AlternativeInfo(Path path, double shareWeight) {\n            this.path = path;\n            this.shareWeight = shareWeight;\n            this.nodes = new IntHashSet(path.calcNodes());\n        }\n\n        @Override\n        public String toString() {\n            return \"AlternativeInfo{\" +\n                    \"shareWeight=\" + shareWeight +\n                    \", path=\" + path.calcNodes() +\n                    '}';\n        }\n\n        public Path getPath() {\n            return path;\n        }\n\n    }",
+        "relation_evidence": "type appears explicitly in target parameter/return annotations"
+      }
+    ],
+    "context_status": "ok",
+    "specification": "Functional Description:\nRuns an initial bidirectional contraction-hierarchy search, then ranks candidate via nodes and reroutes candidate paths through them. The best found path is added first; further paths must pass detour-distance, shared-distance and local optimality tests.\nArgs:\n- s (int): Source node passed to the initial search and each source-to-via search; other constraints UNSPECIFIED.\n- t (int): Target node passed to the initial search and each via-to-target search; other constraints UNSPECIFIED.\nReturns:\n- List<AlternativeInfo>: Collections.emptyList() if the initial extracted path is not found.\n- Otherwise returns the instance alternatives list, including the initial path with share zero and accepted alternatives in candidate-processing order.\nPreconditions:\nNone\nPostconditions:\n- Calls the inherited single-use check before initializing or running the search; the check sets alreadyRun on its first successful call.\n- Matches forward and backward entries by traversal key. Candidate weight is 0.2 times the two visited-path weights plus preliminary share; candidates above the initial weight factor or preliminary share threshold are skipped.\n- Processes candidates in ascending candidate weight; rejects detourLength > directLength * maxWeightFactor, share > maxShareFactor, and a false tTest result.\n- The share helper counts a candidate edge when both endpoint nodes belong to the union of accepted-alternative nodes, then divides that distance sum by candidate distance. Shared distance with the initial path similarly uses its node membership, not exact shared edge identity.\n- Routes source to via and via to target with DijkstraBidirectionCH and the configured extractor; concatenates them and adds both routers' visited counts to extraVisitedNodes.\n- Checks alternatives.size() >= maxPaths only after appending an accepted alternative, then breaks. This is a stopping threshold, not an upfront cap that suppresses the initial path or candidate iteration.\nInvariants:\nNone\nException:\n- IllegalStateException: The inherited checkAlreadyRun finds alreadyRun true, before search initialization.",
+    "specification_status": "ok"
+  }
+]

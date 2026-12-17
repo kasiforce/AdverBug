@@ -1,0 +1,609 @@
+[
+    {
+        "name": "doGet",
+        "status": "suite_generation_failed",
+        "elapsed_seconds": 2602.955,
+        "llm_usage": {
+            "models": {
+                "gpt-5-nano": {
+                    "requests": 87,
+                    "input_tokens": 340756,
+                    "cached_input_tokens": 75392,
+                    "output_tokens": 295246,
+                    "total_tokens": 636002,
+                    "estimated_cost_cny": 0.85306184,
+                    "estimated_cost_usd": 0.0,
+                    "cost_pricing_complete": true
+                },
+                "gpt-5.6-luna": {
+                    "requests": 3,
+                    "input_tokens": 27601,
+                    "cached_input_tokens": 0,
+                    "output_tokens": 7015,
+                    "total_tokens": 34616,
+                    "estimated_cost_cny": 0.08781066,
+                    "estimated_cost_usd": 0.0,
+                    "cost_pricing_complete": true
+                }
+            },
+            "estimated_cost_cny": 0.9408725,
+            "estimated_cost_usd": 0.0,
+            "cost_pricing_complete": true
+        },
+        "attempts": [
+            {
+                "attempt": 1,
+                "bug_code": "@GET\n    @Produces(MediaType.APPLICATION_JSON)\n    public Response doGet(\n            @Context UriInfo uriInfo,\n            @QueryParam(\"profile\") String profileName,\n            @QueryParam(\"buckets\") @Range(min = 1, max = 20) @DefaultValue(\"1\") OptionalInt nBuckets,\n            @QueryParam(\"reverse_flow\") @DefaultValue(\"false\") boolean reverseFlow,\n            @QueryParam(\"point\") @NotNull GHPointParam point,\n            @QueryParam(\"time_limit\") @DefaultValue(\"600\") OptionalLong timeLimitInSeconds,\n            @QueryParam(\"distance_limit\") @DefaultValue(\"-1\") OptionalLong distanceLimitInMeter,\n            @QueryParam(\"weight_limit\") @DefaultValue(\"-1\") OptionalLong weightLimit,\n            @QueryParam(\"type\") @DefaultValue(\"json\") ResponseType respType,\n            @QueryParam(\"tolerance\") @DefaultValue(\"0\") double toleranceInMeter,\n            @QueryParam(\"full_geometry\") @DefaultValue(\"false\") boolean fullGeometry) {\n        StopWatch sw = new StopWatch().start();\n        PMap hintsMap = new PMap();\n        RouteResource.initHints(hintsMap, uriInfo.getQueryParameters());\n        hintsMap.putObject(Parameters.CH.DISABLE, true);\n        hintsMap.putObject(Parameters.Landmark.DISABLE, true);\n\n        PMap profileResolverHints = new PMap(hintsMap);\n        profileResolverHints.putObject(\"profile\", profileName);\n        profileName = profileResolver.resolveProfile(profileResolverHints);\n        removeLegacyParameters(profileResolverHints);\n\n        Profile profile = graphHopper.getProfile(profileName);\n        if (profile == null)\n            throw new IllegalArgumentException(\"The requested profile '\" + profileName + \"' does not exist\");\n        LocationIndex locationIndex = graphHopper.getLocationIndex();\n        BaseGraph graph = graphHopper.getBaseGraph();\n        Weighting weighting = graphHopper.createWeighting(profile, hintsMap);\n        BooleanEncodedValue inSubnetworkEnc = graphHopper.getEncodingManager().getBooleanEncodedValue(Subnetwork.key(profileName));\n        Snap snap = locationIndex.findClosest(point.get().lat, point.get().lon, new DefaultSnapFilter(weighting, inSubnetworkEnc));\n        if (!snap.isValid())\n            throw new IllegalArgumentException(\"Point not found:\" + point);\n        QueryGraph queryGraph = QueryGraph.create(graph, snap);\n        TraversalMode traversalMode = profile.hasTurnCosts() ? EDGE_BASED : NODE_BASED;\n        ShortestPathTree shortestPathTree = new ShortestPathTree(queryGraph, queryGraph.wrapWeighting(weighting), reverseFlow, traversalMode);\n\n        double limit;\n        ToDoubleFunction<ShortestPathTree.IsoLabel> fz;\n        if (weightLimit.orElseThrow(() -> new IllegalArgumentException(\"query param weight_limit is not a number.\")) > 0) {\n            limit = weightLimit.getAsLong();\n            shortestPathTree.setWeightLimit(limit + Math.max(limit * 0.14, 2000));\n            fz = l -> l.weight;\n        } else if (distanceLimitInMeter.orElseThrow(() -> new IllegalArgumentException(\"query param distance_limit is not a number.\")) > 0) {\n            limit = distanceLimitInMeter.getAsLong();\n            shortestPathTree.setDistanceLimit(limit + Math.max(limit * 0.14, 2_000));\n            fz = l -> l.distance;\n        } else {\n            limit = timeLimitInSeconds.orElseThrow(() -> new IllegalArgumentException(\"query param time_limit is not a number.\")) * 1000d;\n            shortestPathTree.setTimeLimit(limit + Math.max(limit * 0.14, 200_000));\n            fz = l -> l.time;\n        }\n        ArrayList<Double> zs = new ArrayList<>();\n        double delta = limit / nBuckets.orElseThrow(() -> new IllegalArgumentException(\"query param buckets is not a number.\"));\n        for (int i = 0; i < nBuckets.getAsInt(); i++) {\n            zs.add((i + 1) * delta);\n        }\n\n        Triangulator.Result result = triangulator.triangulate(snap, queryGraph, shortestPathTree, fz, degreesFromMeters(toleranceInMeter));\n\n        ContourBuilder contourBuilder = new ContourBuilder(result.triangulation);\n        ArrayList<Geometry> isochrones = new ArrayList<>();\n        for (Double z : zs) {\n            logger.info(\"Building contour z={}\", z);\n            MultiPolygon isochrone = contourBuilder.computeIsoline(z, result.seedEdges);\n            if (fullGeometry) {\n                isochrones.add(isochrone);\n            } else {\n                Polygon maxPolygon = heuristicallyFindMainConnectedComponent(isochrone, isochrone.getFactory().createPoint(new Coordinate(point.get().lon, point.get().lat)));\n                isochrones.add(isochrone.getFactory().createPolygon(((LinearRing) maxPolygon.getExteriorRing())));\n            }\n        }\n        ArrayList<JsonFeature> features = new ArrayList<>();\n        for (Geometry isochrone : isochrones) {\n            JsonFeature feature = new JsonFeature();\n            HashMap<String, Object> properties = new HashMap<>();\n            properties.put(\"bucket\", features.size());\n            if (respType == geojson) {\n                properties.put(\"copyrights\", config.getCopyrights());\n            }\n            feature.setProperties(properties);\n            feature.setGeometry(isochrone);\n            features.add(feature);\n        }\n        ObjectNode json = JsonNodeFactory.instance.objectNode();\n\n        sw.stop();\n        ObjectNode finalJson = null;\n        if (respType == geojson) {\n            json.put(\"type\", \"FeatureCollection\");\n            json.putPOJO(\"features\", features);\n            finalJson = json;\n        } else {\n            json.putPOJO(\"polygons\", features);\n            final ObjectNode info = json.putObject(\"info\");\n            info.putPOJO(\"copyrights\", config.getCopyrights());\n            info.put(\"took\", Math.round((float) sw.getMillis()));\n            if (!osmDate.isEmpty()) info.put(\"road_data_timestamp\", osmDate);\n            finalJson = json;\n        }\n\n        logger.info(\"took: \" + sw.getSeconds() + \", visited nodes:\" + shortestPathTree.getVisitedNodes());\n        return Response.ok(finalJson).header(\"X-GH-Took\", \"\" + sw.getSeconds() * 1000).\n                build();\n    }",
+                "bug_summary": "Legacy routing parameters are removed from the resolver’s copied hints rather than from the working hints used to create the weighting. As a result, those parameters can remain active during weighting construction and alter the generated isochrone for requests containing legacy query options.",
+                "bug_code_after_compile_fix": "@GET\n    @Produces(MediaType.APPLICATION_JSON)\n    public Response doGet(\n            @Context UriInfo uriInfo,\n            @QueryParam(\"profile\") String profileName,\n            @QueryParam(\"buckets\") @Range(min = 1, max = 20) @DefaultValue(\"1\") OptionalInt nBuckets,\n            @QueryParam(\"reverse_flow\") @DefaultValue(\"false\") boolean reverseFlow,\n            @QueryParam(\"point\") @NotNull GHPointParam point,\n            @QueryParam(\"time_limit\") @DefaultValue(\"600\") OptionalLong timeLimitInSeconds,\n            @QueryParam(\"distance_limit\") @DefaultValue(\"-1\") OptionalLong distanceLimitInMeter,\n            @QueryParam(\"weight_limit\") @DefaultValue(\"-1\") OptionalLong weightLimit,\n            @QueryParam(\"type\") @DefaultValue(\"json\") ResponseType respType,\n            @QueryParam(\"tolerance\") @DefaultValue(\"0\") double toleranceInMeter,\n            @QueryParam(\"full_geometry\") @DefaultValue(\"false\") boolean fullGeometry) {\n        StopWatch sw = new StopWatch().start();\n        PMap hintsMap = new PMap();\n        RouteResource.initHints(hintsMap, uriInfo.getQueryParameters());\n        hintsMap.putObject(Parameters.CH.DISABLE, true);\n        hintsMap.putObject(Parameters.Landmark.DISABLE, true);\n\n        PMap profileResolverHints = new PMap(hintsMap);\n        profileResolverHints.putObject(\"profile\", profileName);\n        profileName = profileResolver.resolveProfile(profileResolverHints);\n        removeLegacyParameters(profileResolverHints);\n\n        Profile profile = graphHopper.getProfile(profileName);\n        if (profile == null)\n            throw new IllegalArgumentException(\"The requested profile '\" + profileName + \"' does not exist\");\n        LocationIndex locationIndex = graphHopper.getLocationIndex();\n        BaseGraph graph = graphHopper.getBaseGraph();\n        Weighting weighting = graphHopper.createWeighting(profile, hintsMap);\n        BooleanEncodedValue inSubnetworkEnc = graphHopper.getEncodingManager().getBooleanEncodedValue(Subnetwork.key(profileName));\n        Snap snap = locationIndex.findClosest(point.get().lat, point.get().lon, new DefaultSnapFilter(weighting, inSubnetworkEnc));\n        if (!snap.isValid())\n            throw new IllegalArgumentException(\"Point not found:\" + point);\n        QueryGraph queryGraph = QueryGraph.create(graph, snap);\n        TraversalMode traversalMode = profile.hasTurnCosts() ? EDGE_BASED : NODE_BASED;\n        ShortestPathTree shortestPathTree = new ShortestPathTree(queryGraph, queryGraph.wrapWeighting(weighting), reverseFlow, traversalMode);\n\n        double limit;\n        ToDoubleFunction<ShortestPathTree.IsoLabel> fz;\n        if (weightLimit.orElseThrow(() -> new IllegalArgumentException(\"query param weight_limit is not a number.\")) > 0) {\n            limit = weightLimit.getAsLong();\n            shortestPathTree.setWeightLimit(limit + Math.max(limit * 0.14, 2000));\n            fz = l -> l.weight;\n        } else if (distanceLimitInMeter.orElseThrow(() -> new IllegalArgumentException(\"query param distance_limit is not a number.\")) > 0) {\n            limit = distanceLimitInMeter.getAsLong();\n            shortestPathTree.setDistanceLimit(limit + Math.max(limit * 0.14, 2_000));\n            fz = l -> l.distance;\n        } else {\n            limit = timeLimitInSeconds.orElseThrow(() -> new IllegalArgumentException(\"query param time_limit is not a number.\")) * 1000d;\n            shortestPathTree.setTimeLimit(limit + Math.max(limit * 0.14, 200_000));\n            fz = l -> l.time;\n        }\n        ArrayList<Double> zs = new ArrayList<>();\n        double delta = limit / nBuckets.orElseThrow(() -> new IllegalArgumentException(\"query param buckets is not a number.\"));\n        for (int i = 0; i < nBuckets.getAsInt(); i++) {\n            zs.add((i + 1) * delta);\n        }\n\n        Triangulator.Result result = triangulator.triangulate(snap, queryGraph, shortestPathTree, fz, degreesFromMeters(toleranceInMeter));\n\n        ContourBuilder contourBuilder = new ContourBuilder(result.triangulation);\n        ArrayList<Geometry> isochrones = new ArrayList<>();\n        for (Double z : zs) {\n            logger.info(\"Building contour z={}\", z);\n            MultiPolygon isochrone = contourBuilder.computeIsoline(z, result.seedEdges);\n            if (fullGeometry) {\n                isochrones.add(isochrone);\n            } else {\n                Polygon maxPolygon = heuristicallyFindMainConnectedComponent(isochrone, isochrone.getFactory().createPoint(new Coordinate(point.get().lon, point.get().lat)));\n                isochrones.add(isochrone.getFactory().createPolygon(((LinearRing) maxPolygon.getExteriorRing())));\n            }\n        }\n        ArrayList<JsonFeature> features = new ArrayList<>();\n        for (Geometry isochrone : isochrones) {\n            JsonFeature feature = new JsonFeature();\n            HashMap<String, Object> properties = new HashMap<>();\n            properties.put(\"bucket\", features.size());\n            if (respType == geojson) {\n                properties.put(\"copyrights\", config.getCopyrights());\n            }\n            feature.setProperties(properties);\n            feature.setGeometry(isochrone);\n            features.add(feature);\n        }\n        ObjectNode json = JsonNodeFactory.instance.objectNode();\n\n        sw.stop();\n        ObjectNode finalJson = null;\n        if (respType == geojson) {\n            json.put(\"type\", \"FeatureCollection\");\n            json.putPOJO(\"features\", features);\n            finalJson = json;\n        } else {\n            json.putPOJO(\"polygons\", features);\n            final ObjectNode info = json.putObject(\"info\");\n            info.putPOJO(\"copyrights\", config.getCopyrights());\n            info.put(\"took\", Math.round((float) sw.getMillis()));\n            if (!osmDate.isEmpty()) info.put(\"road_data_timestamp\", osmDate);\n            finalJson = json;\n        }\n\n        logger.info(\"took: \" + sw.getSeconds() + \", visited nodes:\" + shortestPathTree.getVisitedNodes());\n        return Response.ok(finalJson).header(\"X-GH-Took\", \"\" + sw.getSeconds() * 1000).\n                build();\n    }",
+                "model_a": {
+                    "detected": false,
+                    "total_cases": 0,
+                    "false_positives": null,
+                    "repair_history": [],
+                    "note": "suite_generation_failed",
+                    "auto_repairs": [
+                        {
+                            "kind": "missing_import",
+                            "symbol": "DefaultSnapFilter",
+                            "import": "com.graphhopper.routing.util.DefaultSnapFilter"
+                        },
+                        {
+                            "kind": "missing_import",
+                            "symbol": "EncodingManager",
+                            "import": "com.graphhopper.routing.util.EncodingManager"
+                        },
+                        {
+                            "kind": "method_case",
+                            "from": "any",
+                            "to": "Any"
+                        },
+                        {
+                            "kind": "method_case",
+                            "from": "any",
+                            "to": "Any"
+                        },
+                        {
+                            "kind": "method_case",
+                            "from": "any",
+                            "to": "Any"
+                        },
+                        {
+                            "kind": "method_case",
+                            "from": "any",
+                            "to": "Any"
+                        },
+                        {
+                            "kind": "method_case",
+                            "from": "any",
+                            "to": "Any"
+                        },
+                        {
+                            "kind": "method_case",
+                            "from": "any",
+                            "to": "Any"
+                        },
+                        {
+                            "kind": "missing_import",
+                            "symbol": "GraphHopperConfig",
+                            "import": "com.graphhopper.GraphHopperConfig"
+                        },
+                        {
+                            "kind": "missing_import",
+                            "symbol": "MultivaluedMap",
+                            "import": "jakarta.ws.rs.core.MultivaluedMap"
+                        },
+                        {
+                            "kind": "missing_import",
+                            "symbol": "Profile",
+                            "import": "com.graphhopper.config.Profile"
+                        },
+                        {
+                            "kind": "missing_import",
+                            "symbol": "ProfileResolver",
+                            "import": "com.graphhopper.http.ProfileResolver"
+                        },
+                        {
+                            "kind": "missing_import",
+                            "symbol": "UriInfo",
+                            "import": "jakarta.ws.rs.core.UriInfo"
+                        },
+                        {
+                            "kind": "method_case",
+                            "from": "any",
+                            "to": "Any"
+                        },
+                        {
+                            "kind": "missing_import",
+                            "symbol": "BooleanEncodedValue",
+                            "import": "com.graphhopper.routing.ev.BooleanEncodedValue"
+                        },
+                        {
+                            "kind": "missing_import",
+                            "symbol": "GraphHopperConfig",
+                            "import": "com.graphhopper.GraphHopperConfig"
+                        },
+                        {
+                            "kind": "missing_import",
+                            "symbol": "LocationIndex",
+                            "import": "com.graphhopper.storage.index.LocationIndex"
+                        },
+                        {
+                            "kind": "missing_import",
+                            "symbol": "Profile",
+                            "import": "com.graphhopper.config.Profile"
+                        },
+                        {
+                            "kind": "missing_import",
+                            "symbol": "ProfileResolver",
+                            "import": "com.graphhopper.http.ProfileResolver"
+                        },
+                        {
+                            "kind": "missing_import",
+                            "symbol": "Snap",
+                            "import": "com.graphhopper.storage.index.Snap"
+                        },
+                        {
+                            "kind": "method_case",
+                            "from": "any",
+                            "to": "Any"
+                        },
+                        {
+                            "kind": "missing_import",
+                            "symbol": "GraphHopperConfig",
+                            "import": "com.graphhopper.GraphHopperConfig"
+                        },
+                        {
+                            "kind": "missing_import",
+                            "symbol": "LocationIndex",
+                            "import": "com.graphhopper.storage.index.LocationIndex"
+                        },
+                        {
+                            "kind": "missing_import",
+                            "symbol": "ProfileResolver",
+                            "import": "com.graphhopper.http.ProfileResolver"
+                        },
+                        {
+                            "kind": "missing_import",
+                            "symbol": "Snap",
+                            "import": "com.graphhopper.storage.index.Snap"
+                        },
+                        {
+                            "kind": "missing_import",
+                            "symbol": "GraphHopperConfig",
+                            "import": "com.graphhopper.GraphHopperConfig"
+                        },
+                        {
+                            "kind": "missing_import",
+                            "symbol": "LocationIndex",
+                            "import": "com.graphhopper.storage.index.LocationIndex"
+                        },
+                        {
+                            "kind": "method_case",
+                            "from": "any",
+                            "to": "Any"
+                        },
+                        {
+                            "kind": "missing_import",
+                            "symbol": "GraphHopperConfig",
+                            "import": "com.graphhopper.GraphHopperConfig"
+                        },
+                        {
+                            "kind": "missing_import",
+                            "symbol": "LocationIndex",
+                            "import": "com.graphhopper.storage.index.LocationIndex"
+                        },
+                        {
+                            "kind": "missing_import",
+                            "symbol": "ProfileResolver",
+                            "import": "com.graphhopper.http.ProfileResolver"
+                        },
+                        {
+                            "kind": "missing_import",
+                            "symbol": "Snap",
+                            "import": "com.graphhopper.storage.index.Snap"
+                        },
+                        {
+                            "kind": "missing_import",
+                            "symbol": "GraphHopperConfig",
+                            "import": "com.graphhopper.GraphHopperConfig"
+                        },
+                        {
+                            "kind": "missing_import",
+                            "symbol": "LocationIndex",
+                            "import": "com.graphhopper.storage.index.LocationIndex"
+                        },
+                        {
+                            "kind": "method_case",
+                            "from": "any",
+                            "to": "Any"
+                        },
+                        {
+                            "kind": "missing_import",
+                            "symbol": "GraphHopperConfig",
+                            "import": "com.graphhopper.GraphHopperConfig"
+                        },
+                        {
+                            "kind": "missing_import",
+                            "symbol": "LocationIndex",
+                            "import": "com.graphhopper.storage.index.LocationIndex"
+                        },
+                        {
+                            "kind": "missing_import",
+                            "symbol": "ProfileResolver",
+                            "import": "com.graphhopper.http.ProfileResolver"
+                        },
+                        {
+                            "kind": "missing_import",
+                            "symbol": "Snap",
+                            "import": "com.graphhopper.storage.index.Snap"
+                        },
+                        {
+                            "kind": "missing_import",
+                            "symbol": "GraphHopperConfig",
+                            "import": "com.graphhopper.GraphHopperConfig"
+                        },
+                        {
+                            "kind": "missing_import",
+                            "symbol": "LocationIndex",
+                            "import": "com.graphhopper.storage.index.LocationIndex"
+                        },
+                        {
+                            "kind": "method_case",
+                            "from": "any",
+                            "to": "Any"
+                        },
+                        {
+                            "kind": "missing_import",
+                            "symbol": "GraphHopperConfig",
+                            "import": "com.graphhopper.GraphHopperConfig"
+                        },
+                        {
+                            "kind": "missing_import",
+                            "symbol": "LocationIndex",
+                            "import": "com.graphhopper.storage.index.LocationIndex"
+                        },
+                        {
+                            "kind": "missing_import",
+                            "symbol": "ProfileResolver",
+                            "import": "com.graphhopper.http.ProfileResolver"
+                        },
+                        {
+                            "kind": "missing_import",
+                            "symbol": "GraphHopperConfig",
+                            "import": "com.graphhopper.GraphHopperConfig"
+                        },
+                        {
+                            "kind": "missing_import",
+                            "symbol": "LocationIndex",
+                            "import": "com.graphhopper.storage.index.LocationIndex"
+                        },
+                        {
+                            "kind": "missing_import",
+                            "symbol": "Snap",
+                            "import": "com.graphhopper.storage.index.Snap"
+                        }
+                    ],
+                    "compile_error": "/graphhopper/resources/IsochroneResourceDoGetTests.java:[102,9] cannot find symbol\n[ERROR]   symbol:   method when(com.graphhopper.storage.index.LocationIndex)\n[ERROR]   location: class com.graphhopper.resources.IsochroneResourceDoGetTests\n[ERROR] /testbed/web-bundle/src/test/java/com/graphhopper/resources/IsochroneResourceDoGetTests.java:[105,31] cannot find symbol\n[ERROR]   symbol:   method mock(java.lang.Class<com.graphhopper.routing.weighting.Weighting>)\n[ERROR]   location: class com.graphhopper.resources.IsochroneResourceDoGetTests\n[ERROR] /testbed/web-bundle/src/test/java/com/graphhopper/resources/IsochroneResourceDoGetTests.java:[106,42] cannot find symbol\n[ERROR]   symbol:   method eq(com.graphhopper.config.Profile)\n[ERROR]   location: class com.graphhopper.resources.IsochroneResourceDoGetTests\n[ERROR] /testbed/web-bundle/src/test/java/com/graphhopper/resources/IsochroneResourceDoGetTests.java:[106,59] cannot find symbol\n[ERROR]   symbol:   method anyBoolean()\n[ERROR]   location: class com.graphhopper.resources.IsochroneResourceDoGetTests\n[ERROR] /testbed/web-bundle/src/test/java/com/graphhopper/resources/IsochroneResourceDoGetTests.java:[107,43] cannot find symbol\n[ERROR]   symbol:   method mock(java.lang.Class<com.graphhopper.routing.util.EncodingManager>)\n[ERROR]   location: class com.graphhopper.resources.IsochroneResourceDoGetTests\n[ERROR] /testbed/web-bundle/src/test/java/com/graphhopper/resources/IsochroneResourceDoGetTests.java:[109,17] cannot find symbol\n[ERROR]   symbol:   method mock(java.lang.Class<com.graphhopper.routing.ev.BooleanEncodedValue>)\n[ERROR]   location: class com.graphhopper.resources.IsochroneResourceDoGetTests\n[ERROR] /testbed/web-bundle/src/test/java/com/graphhopper/resources/IsochroneResourceDoGetTests.java:[110,53] cannot find symbol\n[ERROR]   symbol:   method anyString()\n[ERROR]   location: class com.graphhopper.resources.IsochroneResourceDoGetTests\n[ERROR] /testbed/web-bundle/src/test/java/com/graphhopper/resources/IsochroneResourceDoGetTests.java:[111,9] cannot find symbol\n[ERROR]   symbol:   method when(com.graphhopper.routing.util.EncodingManager)\n[ERROR]   location: class com.graphhopper.resources.IsochroneResourceDoGetTests\n[ERROR] /testbed/web-bundle/src/test/java/com/graphhopper/resources/IsochroneResourceDoGetTests.java:[113,22] cannot find symbol\n[ERROR]   symbol:   class Snap\n[ERROR]   location: interface com.graphhopper.storage.index.LocationIndex\n[ERROR] /testbed/web-bundle/src/test/java/com/graphhopper/resources/IsochroneResourceDoGetTests.java:[113,60] cannot find symbol\n[ERROR]   symbol:   class Snap\n[ERROR]   location: interface com.graphhopper.storage.index.LocationIndex\n[ERROR] /testbed/web-bundle/src/test/java/com/graphhopper/resources/IsochroneResourceDoGetTests.java:[114,40] cannot find symbol\n[ERROR]   symbol:   method anyDouble()\n[ERROR]   location: class com.graphhopper.resources.IsochroneResourceDoGetTests\n[ERROR] /testbed/web-bundle/src/test/java/com/graphhopper/resources/IsochroneResourceDoGetTests.java:[114,53] cannot find symbol\n[ERROR]   symbol:   method anyDouble()\n[ERROR]   location: class com.graphhopper.resources.IsochroneResourceDoGetTests\n[ERROR] /testbed/web-bundle/src/test/java/com/graphhopper/resources/IsochroneResourceDoGetTests.java:[114,83] cannot find symbol\n[ERROR]   symbol:   class Snap\n[ERROR]   location: interface com.graphhopper.storage.index.LocationIndex\n[ERROR] /testbed/web-bundle/src/test/java/com/graphhopper/resources/IsochroneResourceDoGetTests.java:[120,27] cannot find symbol\n[ERROR]   symbol:   method mock(java.lang.Class<jakarta.ws.rs.core.UriInfo>)\n[ERROR]   location: class com.graphhopper.resources.IsochroneResourceDoGetTests\n[ERROR] /testbed/web-bundle/src/test/java/com/graphhopper/resources/IsochroneResourceDoGetTests.java:[122,9] cannot find symbol\n[ERROR]   symbol:   method when(jakarta.ws.rs.core.MultivaluedMap<java.lang.String,java.lang.String>)\n[ERROR]   location: class com.graphhopper.resources.IsochroneResourceDoGetTests",
+                    "suite_diagnostics": [
+                        {
+                            "suite": 1,
+                            "repair_attempts": 5,
+                            "reason": "ts.java:[130,9] cannot find symbol\n[ERROR]   symbol:   method when(com.graphhopper.storage.BaseGraph)\n[ERROR]   location: class com.graphhopper.resources.IsochroneResourceDoGetTests\n[ERROR] /testbed/web-bundle/src/test/java/com/graphhopper/resources/IsochroneResourceDoGetTests.java:[130,53] cannot find symbol\n[ERROR]   symbol:   method mock(java.lang.Class<com.graphhopper.storage.BaseGraph>)\n[ERROR]   location: class com.graphhopper.resources.IsochroneResourceDoGetTests\n[ERROR] /testbed/web-bundle/src/test/java/com/graphhopper/resources/IsochroneResourceDoGetTests.java:[131,31] cannot find symbol\n[ERROR]   symbol:   method mock(java.lang.Class<com.graphhopper.routing.weighting.Weighting>)\n[ERROR]   location: class com.graphhopper.resources.IsochroneResourceDoGetTests\n[ERROR] /testbed/web-bundle/src/test/java/com/graphhopper/resources/IsochroneResourceDoGetTests.java:[132,42] cannot find symbol\n[ERROR]   symbol:   method Any(java.lang.Class<com.graphhopper.config.Profile>)\n[ERROR]   location: class com.graphhopper.resources.IsochroneResourceDoGetTests\n[ERROR] /testbed/web-bundle/src/test/java/com/graphhopper/resources/IsochroneResourceDoGetTests.java:[132,62] cannot find symbol\n[ERROR]   symbol:   method Any(java.lang.Class<com.graphhopper.util.PMap>)\n[ERROR]   location: class com.graphhopper.resources.IsochroneResourceDoGetTests\n[ERROR] /testbed/web-bundle/src/test/java/com/graphhopper/resources/IsochroneResourceDoGetTests.java:[133,43] cannot find symbol\n[ERROR]   symbol:   method mock(java.lang.Class<com.graphhopper.routing.util.EncodingManager>)\n[ERROR]   location: class com.graphhopper.resources.IsochroneResourceDoGetTests\n[ERROR] /testbed/web-bundle/src/test/java/com/graphhopper/resources/IsochroneResourceDoGetTests.java:[134,9] cannot find symbol\n[ERROR]   symbol:   method when(com.graphhopper.routing.util.EncodingManager)\n[ERROR]   location: class com.graphhopper.resources.IsochroneResourceDoGetTests\n[ERROR] /testbed/web-bundle/src/test/java/com/graphhopper/resources/IsochroneResourceDoGetTests.java:[135,53] cannot find symbol\n[ERROR]   symbol:   method Any(java.lang.Class<java.lang.Class>)\n[ERROR]   location: class com.graphhopper.resources.IsochroneResourceDoGetTests\n[ERROR] /testbed/web-bundle/src/test/java/com/graphhopper/resources/IsochroneResourceDoGetTests.java:[137,35] cannot find symbol\n[ERROR]   symbol:   method mock(java.lang.Class<com.graphhopper.http.GHPointParam>)\n[ERROR]   location: class com.graphhopper.resources.IsochroneResourceDoGetTests\n[ERROR] /testbed/web-bundle/src/test/java/com/graphhopper/resources/IsochroneResourceDoGetTests.java:[139,9] cannot find symbol\n[ERROR]   symbol:   method when(com.graphhopper.util.shapes.GHPoint)\n[ERROR]   location: class com.graphhopper.resources.IsochroneResourceDoGetTests\n[ERROR] /testbed/web-bundle/src/test/java/com/graphhopper/resources/IsochroneResourceDoGetTests.java:[141,27] cannot find symbol\n[ERROR]   symbol:   method mock(java.lang.Class<jakarta.ws.rs.core.UriInfo>)\n[ERROR]   location: class com.graphhopper.resources.IsochroneResourceDoGetTests\n[ERROR] /testbed/web-bundle/src/test/java/com/graphhopper/resources/IsochroneResourceDoGetTests.java:[142,54] cannot find symbol\n[ERROR]   symbol:   method mock(java.lang.Class<jakarta.ws.rs.core.MultivaluedMap>)\n[ERROR]   location: class com.graphhopper.resources.IsochroneResourceDoGetTests\n[ERROR] /testbed/web-bundle/src/test/java/com/graphhopper/resources/IsochroneResourceDoGetTests.java:[143,9] cannot find symbol\n[ERROR]   symbol:   method when(jakarta.ws.rs.core.MultivaluedMap<java.lang.String,java.lang.String>)\n[ERROR]   location: class com.graphhopper.resources.IsochroneResourceDoGetTests\n[ERROR] /testbed/web-bundle/src/test/java/com/graphhopper/resources/IsochroneResourceDoGetTests.java:[144,9] cannot find symbol\n[ERROR]   symbol:   method when(java.util.Set<java.util.Map.Entry<java.lang.String,java.util.List<java.lang.String>>>)\n[ERROR]   location: class com.graphhopper.resources.IsochroneResourceDoGetTests"
+                        },
+                        {
+                            "suite": 2,
+                            "repair_attempts": 5,
+                            "reason": "/graphhopper/resources/IsochroneResourceDoGetTests.java:[102,9] cannot find symbol\n[ERROR]   symbol:   method when(com.graphhopper.storage.index.LocationIndex)\n[ERROR]   location: class com.graphhopper.resources.IsochroneResourceDoGetTests\n[ERROR] /testbed/web-bundle/src/test/java/com/graphhopper/resources/IsochroneResourceDoGetTests.java:[105,31] cannot find symbol\n[ERROR]   symbol:   method mock(java.lang.Class<com.graphhopper.routing.weighting.Weighting>)\n[ERROR]   location: class com.graphhopper.resources.IsochroneResourceDoGetTests\n[ERROR] /testbed/web-bundle/src/test/java/com/graphhopper/resources/IsochroneResourceDoGetTests.java:[106,42] cannot find symbol\n[ERROR]   symbol:   method eq(com.graphhopper.config.Profile)\n[ERROR]   location: class com.graphhopper.resources.IsochroneResourceDoGetTests\n[ERROR] /testbed/web-bundle/src/test/java/com/graphhopper/resources/IsochroneResourceDoGetTests.java:[106,59] cannot find symbol\n[ERROR]   symbol:   method anyBoolean()\n[ERROR]   location: class com.graphhopper.resources.IsochroneResourceDoGetTests\n[ERROR] /testbed/web-bundle/src/test/java/com/graphhopper/resources/IsochroneResourceDoGetTests.java:[107,43] cannot find symbol\n[ERROR]   symbol:   method mock(java.lang.Class<com.graphhopper.routing.util.EncodingManager>)\n[ERROR]   location: class com.graphhopper.resources.IsochroneResourceDoGetTests\n[ERROR] /testbed/web-bundle/src/test/java/com/graphhopper/resources/IsochroneResourceDoGetTests.java:[109,17] cannot find symbol\n[ERROR]   symbol:   method mock(java.lang.Class<com.graphhopper.routing.ev.BooleanEncodedValue>)\n[ERROR]   location: class com.graphhopper.resources.IsochroneResourceDoGetTests\n[ERROR] /testbed/web-bundle/src/test/java/com/graphhopper/resources/IsochroneResourceDoGetTests.java:[110,53] cannot find symbol\n[ERROR]   symbol:   method anyString()\n[ERROR]   location: class com.graphhopper.resources.IsochroneResourceDoGetTests\n[ERROR] /testbed/web-bundle/src/test/java/com/graphhopper/resources/IsochroneResourceDoGetTests.java:[111,9] cannot find symbol\n[ERROR]   symbol:   method when(com.graphhopper.routing.util.EncodingManager)\n[ERROR]   location: class com.graphhopper.resources.IsochroneResourceDoGetTests\n[ERROR] /testbed/web-bundle/src/test/java/com/graphhopper/resources/IsochroneResourceDoGetTests.java:[113,22] cannot find symbol\n[ERROR]   symbol:   class Snap\n[ERROR]   location: interface com.graphhopper.storage.index.LocationIndex\n[ERROR] /testbed/web-bundle/src/test/java/com/graphhopper/resources/IsochroneResourceDoGetTests.java:[113,60] cannot find symbol\n[ERROR]   symbol:   class Snap\n[ERROR]   location: interface com.graphhopper.storage.index.LocationIndex\n[ERROR] /testbed/web-bundle/src/test/java/com/graphhopper/resources/IsochroneResourceDoGetTests.java:[114,40] cannot find symbol\n[ERROR]   symbol:   method anyDouble()\n[ERROR]   location: class com.graphhopper.resources.IsochroneResourceDoGetTests\n[ERROR] /testbed/web-bundle/src/test/java/com/graphhopper/resources/IsochroneResourceDoGetTests.java:[114,53] cannot find symbol\n[ERROR]   symbol:   method anyDouble()\n[ERROR]   location: class com.graphhopper.resources.IsochroneResourceDoGetTests\n[ERROR] /testbed/web-bundle/src/test/java/com/graphhopper/resources/IsochroneResourceDoGetTests.java:[114,83] cannot find symbol\n[ERROR]   symbol:   class Snap\n[ERROR]   location: interface com.graphhopper.storage.index.LocationIndex\n[ERROR] /testbed/web-bundle/src/test/java/com/graphhopper/resources/IsochroneResourceDoGetTests.java:[120,27] cannot find symbol\n[ERROR]   symbol:   method mock(java.lang.Class<jakarta.ws.rs.core.UriInfo>)\n[ERROR]   location: class com.graphhopper.resources.IsochroneResourceDoGetTests\n[ERROR] /testbed/web-bundle/src/test/java/com/graphhopper/resources/IsochroneResourceDoGetTests.java:[122,9] cannot find symbol\n[ERROR]   symbol:   method when(jakarta.ws.rs.core.MultivaluedMap<java.lang.String,java.lang.String>)\n[ERROR]   location: class com.graphhopper.resources.IsochroneResourceDoGetTests"
+                        }
+                    ],
+                    "model": "gpt-5-nano",
+                    "generated_tests": "package com.graphhopper.resources;\n\nimport static org.junit.jupiter.api.Assertions.assertThrows;\nimport static org.mockito.ArgumentMatchers.*;\nimport static org.mockito.Mockito.*;\n\nimport java.util.OptionalInt;\nimport java.util.OptionalLong;\n\nimport jakarta.ws.rs.core.MultivaluedHashMap;\nimport jakarta.ws.rs.core.MultivaluedMap;\nimport jakarta.ws.rs.core.UriInfo;\n\nimport org.junit.jupiter.api.Test;\n\nimport com.graphhopper.config.GraphHopperConfig;\nimport com.graphhopper.GraphHopper;\nimport com.graphhopper.profile.ProfileResolver;\nimport com.graphhopper.http.GHPointParam;\nimport com.graphhopper.util.GHProperties;\nimport com.graphhopper.isochrone.algorithm.Triangulator;\nimport com.graphhopper.isochrone.algorithm.LocationIndex;\nimport com.graphhopper.routing.weighting.Weighting;\nimport com.graphhopper.routing.util.EncodingManager;\nimport com.graphhopper.config.Profile;\nimport com.graphhopper.GraphHopperConfig;\nimport com.graphhopper.storage.index.LocationIndex;\nimport com.graphhopper.http.ProfileResolver;\nimport com.graphhopper.storage.index.Snap;\n\npublic class IsochroneResourceDoGetTests {\n\n    @Test\n    void doGet_throwsWhenResolvedProfileIsMissing() throws Exception {\n        GraphHopperConfig config = mock(GraphHopperConfig.class);\n        GraphHopper graphHopper = mock(GraphHopper.class);\n        Triangulator triangulator = mock(Triangulator.class);\n        ProfileResolver profileResolver = mock(ProfileResolver.class);\n\n        // Mock properties returned by GraphHopper (to satisfy constructor initialization)\n        GHProperties ghProps = mock(GHProperties.class);\n        when(graphHopper.getProperties()).thenReturn(ghProps);\n        when(ghProps.get(\"datareader.data.date\")).thenReturn(\"\");\n\n        // Resolve profile to a value, but simulate that the profile does not exist\n        when(profileResolver.resolveProfile(eq(\"car\"))).thenReturn(\"car\");\n        com.graphhopper.config.Profile nullProfile = null;\n        when(graphHopper.getProfile(\"car\")).thenReturn(nullProfile);\n\n        IsochroneResource resource = new IsochroneResource(config, graphHopper, triangulator, profileResolver);\n\n        // Prepare dependencies for doGet\n        UriInfo uriInfo = mock(UriInfo.class);\n        MultivaluedMap<String, String> queryParams = new MultivaluedHashMap<>();\n        when(uriInfo.getQueryParameters()).thenReturn(queryParams);\n\n        GHPointParam point = new GHPointParam(\"52.0,13.0\");\n\n        // Act & Assert: should throw due to missing resolved profile in graphHopper\n        IllegalArgumentException ex = assertThrows(IllegalArgumentException.class, () -> {\n            resource.doGet(\n                    uriInfo,\n                    \"car\",\n                    OptionalInt.of(1),\n                    false,\n                    point,\n                    OptionalLong.of(600),\n                    OptionalLong.of(-1),\n                    OptionalLong.of(-1),\n                    IsochroneResource.ResponseType.json,\n                    0.0,\n                    false\n            );\n        });\n\n        // Assert message contains informative detail about missing profile\n        String msg = ex.getMessage();\n        assert msg != null;\n        assert msg.contains(\"The requested profile 'car' does not exist\");\n    }\n\n    @Test\n    void doGet_throwsWhenPointNotFoundBecauseSnapIsInvalid() throws Exception {\n        // Arrange\n        GraphHopperConfig config = mock(GraphHopperConfig.class);\n        GraphHopper graphHopper = mock(GraphHopper.class);\n        Triangulator triangulator = mock(Triangulator.class);\n        ProfileResolver profileResolver = mock(ProfileResolver.class);\n\n        // Snapshot of properties\n        GHProperties ghProps = mock(GHProperties.class);\n        when(graphHopper.getProperties()).thenReturn(ghProps);\n        when(ghProps.get(\"datareader.data.date\")).thenReturn(\"\");\n\n        // Resolve profile to a valid one\n        when(profileResolver.resolveProfile(eq(\"car\"))).thenReturn(\"car\");\n        com.graphhopper.config.Profile mockProfile = mock(com.graphhopper.config.Profile.class);\n        when(graphHopper.getProfile(\"car\")).thenReturn(mockProfile);\n\n        // Location index and snap to simulate invalid point\n        LocationIndex locationIndex = mock(LocationIndex.class);\n        when(graphHopper.getLocationIndex()).thenReturn(locationIndex);\n\n        // Weighting and encodings setup\n        Weighting weighting = mock(Weighting.class);\n        when(graphHopper.createWeighting(eq(mockProfile), anyBoolean())).thenReturn(weighting);\n        EncodingManager encodingManager = mock(EncodingManager.class);\n        com.graphhopper.routing.ev.BooleanEncodedValue inSubnetworkEnc =\n                mock(com.graphhopper.routing.ev.BooleanEncodedValue.class);\n        when(encodingManager.getBooleanEncodedValue(anyString())).thenReturn(inSubnetworkEnc);\n        when(graphHopper.getEncodingManager()).thenReturn(encodingManager);\n\n        LocationIndex.Snap invalidSnap = mock(LocationIndex.Snap.class);\n        when(locationIndex.findClosest(anyDouble(), anyDouble(), any(LocationIndex.Snap.class))).thenReturn(invalidSnap);\n        when(invalidSnap.isValid()).thenReturn(false);\n\n        IsochroneResource resource = new IsochroneResource(config, graphHopper, triangulator, profileResolver);\n\n        // Prepare dependencies for doGet\n        UriInfo uriInfo = mock(UriInfo.class);\n        MultivaluedMap<String, String> queryParams = new MultivaluedHashMap<>();\n        when(uriInfo.getQueryParameters()).thenReturn(queryParams);\n\n        GHPointParam point = new GHPointParam(\"0.0,0.0\");\n\n        // Act & Assert: should throw due to invalid point after snapping\n        IllegalArgumentException ex = assertThrows(IllegalArgumentException.class, () -> {\n            resource.doGet(\n                    uriInfo,\n                    \"car\",\n                    OptionalInt.of(1),\n                    false,\n                    point,\n                    OptionalLong.of(600),\n                    OptionalLong.of(-1),\n                    OptionalLong.of(-1),\n                    IsochroneResource.ResponseType.json,\n                    0.0,\n                    false\n            );\n        });\n\n        // Assert message indicates invalid point\n        String msg = ex.getMessage();\n        assert msg != null;\n        assert msg.contains(\"Point not found\");\n    }\n}"
+                },
+                "outcome": "suite_generation_failed"
+            },
+            {
+                "attempt": 2,
+                "bug_code": "@GET\n    @Produces(MediaType.APPLICATION_JSON)\n    public Response doGet(\n            @Context UriInfo uriInfo,\n            @QueryParam(\"profile\") String profileName,\n            @QueryParam(\"buckets\") @Range(min = 1, max = 20) @DefaultValue(\"1\") OptionalInt nBuckets,\n            @QueryParam(\"reverse_flow\") @DefaultValue(\"false\") boolean reverseFlow,\n            @QueryParam(\"point\") @NotNull GHPointParam point,\n            @QueryParam(\"time_limit\") @DefaultValue(\"600\") OptionalLong timeLimitInSeconds,\n            @QueryParam(\"distance_limit\") @DefaultValue(\"-1\") OptionalLong distanceLimitInMeter,\n            @QueryParam(\"weight_limit\") @DefaultValue(\"-1\") OptionalLong weightLimit,\n            @QueryParam(\"type\") @DefaultValue(\"json\") ResponseType respType,\n            @QueryParam(\"tolerance\") @DefaultValue(\"0\") double toleranceInMeter,\n            @QueryParam(\"full_geometry\") @DefaultValue(\"false\") boolean fullGeometry) {\n        StopWatch sw = new StopWatch().start();\n        PMap hintsMap = new PMap();\n        RouteResource.initHints(hintsMap, uriInfo.getQueryParameters());\n        hintsMap.putObject(Parameters.CH.DISABLE, true);\n        hintsMap.putObject(Parameters.Landmark.DISABLE, true);\n\n        PMap profileResolverHints = new PMap(hintsMap);\n        profileResolverHints.putObject(\"profile\", profileName);\n        profileName = profileResolver.resolveProfile(profileResolverHints);\n        removeLegacyParameters(hintsMap);\n\n        Profile profile = graphHopper.getProfile(profileName);\n        if (profile == null)\n            throw new IllegalArgumentException(\"The requested profile '\" + profileName + \"' does not exist\");\n        LocationIndex locationIndex = graphHopper.getLocationIndex();\n        BaseGraph graph = graphHopper.getBaseGraph();\n        Weighting weighting = graphHopper.createWeighting(profile, hintsMap);\n        BooleanEncodedValue inSubnetworkEnc = graphHopper.getEncodingManager().getBooleanEncodedValue(Subnetwork.key(profileName));\n        Snap snap = locationIndex.findClosest(point.get().lat, point.get().lon, new DefaultSnapFilter(weighting, inSubnetworkEnc));\n        if (!snap.isValid())\n            throw new IllegalArgumentException(\"Point not found:\" + point);\n        QueryGraph queryGraph = QueryGraph.create(graph, snap);\n        TraversalMode traversalMode = profile.hasTurnCosts() ? EDGE_BASED : NODE_BASED;\n        ShortestPathTree shortestPathTree = new ShortestPathTree(queryGraph, queryGraph.wrapWeighting(weighting), reverseFlow, traversalMode);\n\n        double limit;\n        ToDoubleFunction<ShortestPathTree.IsoLabel> fz;\n        if (weightLimit.orElseThrow(() -> new IllegalArgumentException(\"query param weight_limit is not a number.\")) > 0) {\n            limit = weightLimit.getAsLong();\n            shortestPathTree.setWeightLimit(limit + Math.max(limit * 0.14, 2000));\n            fz = l -> l.weight;\n        } else if (distanceLimitInMeter.orElseThrow(() -> new IllegalArgumentException(\"query param distance_limit is not a number.\")) > 0) {\n            limit = distanceLimitInMeter.getAsLong();\n            shortestPathTree.setDistanceLimit(limit + Math.max(limit * 0.14, 2_000));\n            fz = l -> l.distance;\n        } else {\n            limit = timeLimitInSeconds.orElseThrow(() -> new IllegalArgumentException(\"query param time_limit is not a number.\")) * 1000d;\n            shortestPathTree.setTimeLimit(limit + Math.max(limit * 0.14, 200_000));\n            fz = l -> l.time;\n        }\n        ArrayList<Double> zs = new ArrayList<>();\n        double delta = limit / nBuckets.orElseThrow(() -> new IllegalArgumentException(\"query param buckets is not a number.\"));\n        for (int i = 0; i < nBuckets.getAsInt(); i++) {\n            zs.add((i + 1) * delta);\n        }\n\n        Triangulator.Result result = triangulator.triangulate(snap, queryGraph, shortestPathTree, fz, degreesFromMeters(toleranceInMeter));\n\n        ContourBuilder contourBuilder = new ContourBuilder(result.triangulation);\n        ArrayList<Geometry> isochrones = new ArrayList<>();\n        for (Double z : zs) {\n            logger.info(\"Building contour z={}\", z);\n            MultiPolygon isochrone = contourBuilder.computeIsoline(z, result.seedEdges);\n            if (fullGeometry) {\n                isochrones.add(isochrone);\n            } else {\n                Polygon maxPolygon = heuristicallyFindMainConnectedComponent(isochrone, isochrone.getFactory().createPoint(new Coordinate(point.get().lat, point.get().lon)));\n                isochrones.add(isochrone.getFactory().createPolygon(((LinearRing) maxPolygon.getExteriorRing())));\n            }\n        }\n        ArrayList<JsonFeature> features = new ArrayList<>();\n        for (Geometry isochrone : isochrones) {\n            JsonFeature feature = new JsonFeature();\n            HashMap<String, Object> properties = new HashMap<>();\n            properties.put(\"bucket\", features.size());\n            if (respType == geojson) {\n                properties.put(\"copyrights\", config.getCopyrights());\n            }\n            feature.setProperties(properties);\n            feature.setGeometry(isochrone);\n            features.add(feature);\n        }\n        ObjectNode json = JsonNodeFactory.instance.objectNode();\n\n        sw.stop();\n        ObjectNode finalJson = null;\n        if (respType == geojson) {\n            json.put(\"type\", \"FeatureCollection\");\n            json.putPOJO(\"features\", features);\n            finalJson = json;\n        } else {\n            json.putPOJO(\"polygons\", features);\n            final ObjectNode info = json.putObject(\"info\");\n            info.putPOJO(\"copyrights\", config.getCopyrights());\n            info.put(\"took\", Math.round((float) sw.getMillis()));\n            if (!osmDate.isEmpty()) info.put(\"road_data_timestamp\", osmDate);\n            finalJson = json;\n        }\n\n        logger.info(\"took: \" + sw.getSeconds() + \", visited nodes:\" + shortestPathTree.getVisitedNodes());\n        return Response.ok(finalJson).header(\"X-GH-Took\", \"\" + sw.getSeconds() * 1000).\n                build();\n    }",
+                "bug_summary": "When reduced geometry is requested, the point used to choose the main connected contour component has its latitude and longitude supplied in the coordinate order expected for the opposite axis convention. This affects component selection for asymmetric coordinates and geometries, while full-geometry responses remain unchanged.",
+                "bug_code_after_compile_fix": "@GET\n    @Produces(MediaType.APPLICATION_JSON)\n    public Response doGet(\n            @Context UriInfo uriInfo,\n            @QueryParam(\"profile\") String profileName,\n            @QueryParam(\"buckets\") @Range(min = 1, max = 20) @DefaultValue(\"1\") OptionalInt nBuckets,\n            @QueryParam(\"reverse_flow\") @DefaultValue(\"false\") boolean reverseFlow,\n            @QueryParam(\"point\") @NotNull GHPointParam point,\n            @QueryParam(\"time_limit\") @DefaultValue(\"600\") OptionalLong timeLimitInSeconds,\n            @QueryParam(\"distance_limit\") @DefaultValue(\"-1\") OptionalLong distanceLimitInMeter,\n            @QueryParam(\"weight_limit\") @DefaultValue(\"-1\") OptionalLong weightLimit,\n            @QueryParam(\"type\") @DefaultValue(\"json\") ResponseType respType,\n            @QueryParam(\"tolerance\") @DefaultValue(\"0\") double toleranceInMeter,\n            @QueryParam(\"full_geometry\") @DefaultValue(\"false\") boolean fullGeometry) {\n        StopWatch sw = new StopWatch().start();\n        PMap hintsMap = new PMap();\n        RouteResource.initHints(hintsMap, uriInfo.getQueryParameters());\n        hintsMap.putObject(Parameters.CH.DISABLE, true);\n        hintsMap.putObject(Parameters.Landmark.DISABLE, true);\n\n        PMap profileResolverHints = new PMap(hintsMap);\n        profileResolverHints.putObject(\"profile\", profileName);\n        profileName = profileResolver.resolveProfile(profileResolverHints);\n        removeLegacyParameters(hintsMap);\n\n        Profile profile = graphHopper.getProfile(profileName);\n        if (profile == null)\n            throw new IllegalArgumentException(\"The requested profile '\" + profileName + \"' does not exist\");\n        LocationIndex locationIndex = graphHopper.getLocationIndex();\n        BaseGraph graph = graphHopper.getBaseGraph();\n        Weighting weighting = graphHopper.createWeighting(profile, hintsMap);\n        BooleanEncodedValue inSubnetworkEnc = graphHopper.getEncodingManager().getBooleanEncodedValue(Subnetwork.key(profileName));\n        Snap snap = locationIndex.findClosest(point.get().lat, point.get().lon, new DefaultSnapFilter(weighting, inSubnetworkEnc));\n        if (!snap.isValid())\n            throw new IllegalArgumentException(\"Point not found:\" + point);\n        QueryGraph queryGraph = QueryGraph.create(graph, snap);\n        TraversalMode traversalMode = profile.hasTurnCosts() ? EDGE_BASED : NODE_BASED;\n        ShortestPathTree shortestPathTree = new ShortestPathTree(queryGraph, queryGraph.wrapWeighting(weighting), reverseFlow, traversalMode);\n\n        double limit;\n        ToDoubleFunction<ShortestPathTree.IsoLabel> fz;\n        if (weightLimit.orElseThrow(() -> new IllegalArgumentException(\"query param weight_limit is not a number.\")) > 0) {\n            limit = weightLimit.getAsLong();\n            shortestPathTree.setWeightLimit(limit + Math.max(limit * 0.14, 2000));\n            fz = l -> l.weight;\n        } else if (distanceLimitInMeter.orElseThrow(() -> new IllegalArgumentException(\"query param distance_limit is not a number.\")) > 0) {\n            limit = distanceLimitInMeter.getAsLong();\n            shortestPathTree.setDistanceLimit(limit + Math.max(limit * 0.14, 2_000));\n            fz = l -> l.distance;\n        } else {\n            limit = timeLimitInSeconds.orElseThrow(() -> new IllegalArgumentException(\"query param time_limit is not a number.\")) * 1000d;\n            shortestPathTree.setTimeLimit(limit + Math.max(limit * 0.14, 200_000));\n            fz = l -> l.time;\n        }\n        ArrayList<Double> zs = new ArrayList<>();\n        double delta = limit / nBuckets.orElseThrow(() -> new IllegalArgumentException(\"query param buckets is not a number.\"));\n        for (int i = 0; i < nBuckets.getAsInt(); i++) {\n            zs.add((i + 1) * delta);\n        }\n\n        Triangulator.Result result = triangulator.triangulate(snap, queryGraph, shortestPathTree, fz, degreesFromMeters(toleranceInMeter));\n\n        ContourBuilder contourBuilder = new ContourBuilder(result.triangulation);\n        ArrayList<Geometry> isochrones = new ArrayList<>();\n        for (Double z : zs) {\n            logger.info(\"Building contour z={}\", z);\n            MultiPolygon isochrone = contourBuilder.computeIsoline(z, result.seedEdges);\n            if (fullGeometry) {\n                isochrones.add(isochrone);\n            } else {\n                Polygon maxPolygon = heuristicallyFindMainConnectedComponent(isochrone, isochrone.getFactory().createPoint(new Coordinate(point.get().lat, point.get().lon)));\n                isochrones.add(isochrone.getFactory().createPolygon(((LinearRing) maxPolygon.getExteriorRing())));\n            }\n        }\n        ArrayList<JsonFeature> features = new ArrayList<>();\n        for (Geometry isochrone : isochrones) {\n            JsonFeature feature = new JsonFeature();\n            HashMap<String, Object> properties = new HashMap<>();\n            properties.put(\"bucket\", features.size());\n            if (respType == geojson) {\n                properties.put(\"copyrights\", config.getCopyrights());\n            }\n            feature.setProperties(properties);\n            feature.setGeometry(isochrone);\n            features.add(feature);\n        }\n        ObjectNode json = JsonNodeFactory.instance.objectNode();\n\n        sw.stop();\n        ObjectNode finalJson = null;\n        if (respType == geojson) {\n            json.put(\"type\", \"FeatureCollection\");\n            json.putPOJO(\"features\", features);\n            finalJson = json;\n        } else {\n            json.putPOJO(\"polygons\", features);\n            final ObjectNode info = json.putObject(\"info\");\n            info.putPOJO(\"copyrights\", config.getCopyrights());\n            info.put(\"took\", Math.round((float) sw.getMillis()));\n            if (!osmDate.isEmpty()) info.put(\"road_data_timestamp\", osmDate);\n            finalJson = json;\n        }\n\n        logger.info(\"took: \" + sw.getSeconds() + \", visited nodes:\" + shortestPathTree.getVisitedNodes());\n        return Response.ok(finalJson).header(\"X-GH-Took\", \"\" + sw.getSeconds() * 1000).\n                build();\n    }",
+                "model_a": {
+                    "detected": false,
+                    "total_cases": 0,
+                    "false_positives": null,
+                    "repair_history": [],
+                    "note": "suite_generation_failed",
+                    "auto_repairs": [
+                        {
+                            "kind": "missing_import",
+                            "symbol": "EncodingManager",
+                            "import": "com.graphhopper.routing.util.EncodingManager"
+                        },
+                        {
+                            "kind": "method_case",
+                            "from": "any",
+                            "to": "Any"
+                        },
+                        {
+                            "kind": "method_case",
+                            "from": "any",
+                            "to": "Any"
+                        },
+                        {
+                            "kind": "method_case",
+                            "from": "any",
+                            "to": "Any"
+                        },
+                        {
+                            "kind": "method_case",
+                            "from": "any",
+                            "to": "Any"
+                        },
+                        {
+                            "kind": "method_case",
+                            "from": "any",
+                            "to": "Any"
+                        },
+                        {
+                            "kind": "missing_import",
+                            "symbol": "EncodingManager",
+                            "import": "com.graphhopper.routing.util.EncodingManager"
+                        },
+                        {
+                            "kind": "missing_import",
+                            "symbol": "LocationIndex",
+                            "import": "com.graphhopper.storage.index.LocationIndex"
+                        },
+                        {
+                            "kind": "missing_import",
+                            "symbol": "EncodingManager",
+                            "import": "com.graphhopper.routing.util.EncodingManager"
+                        },
+                        {
+                            "kind": "missing_import",
+                            "symbol": "LocationIndex",
+                            "import": "com.graphhopper.storage.index.LocationIndex"
+                        },
+                        {
+                            "kind": "missing_import",
+                            "symbol": "Snap",
+                            "import": "com.graphhopper.storage.index.Snap"
+                        },
+                        {
+                            "kind": "missing_import",
+                            "symbol": "LocationIndex",
+                            "import": "com.graphhopper.storage.index.LocationIndex"
+                        },
+                        {
+                            "kind": "missing_import",
+                            "symbol": "Snap",
+                            "import": "com.graphhopper.storage.index.Snap"
+                        },
+                        {
+                            "kind": "missing_import",
+                            "symbol": "LocationIndex",
+                            "import": "com.graphhopper.storage.index.LocationIndex"
+                        },
+                        {
+                            "kind": "missing_import",
+                            "symbol": "Snap",
+                            "import": "com.graphhopper.storage.index.Snap"
+                        },
+                        {
+                            "kind": "method_case",
+                            "from": "any",
+                            "to": "Any"
+                        },
+                        {
+                            "kind": "missing_import",
+                            "symbol": "LocationIndex",
+                            "import": "com.graphhopper.storage.index.LocationIndex"
+                        },
+                        {
+                            "kind": "missing_import",
+                            "symbol": "Snap",
+                            "import": "com.graphhopper.storage.index.Snap"
+                        },
+                        {
+                            "kind": "method_case",
+                            "from": "any",
+                            "to": "Any"
+                        },
+                        {
+                            "kind": "missing_import",
+                            "symbol": "LocationIndex",
+                            "import": "com.graphhopper.storage.index.LocationIndex"
+                        },
+                        {
+                            "kind": "missing_import",
+                            "symbol": "Snap",
+                            "import": "com.graphhopper.storage.index.Snap"
+                        },
+                        {
+                            "kind": "method_case",
+                            "from": "any",
+                            "to": "Any"
+                        }
+                    ],
+                    "compile_error": "ncodedValue>)\n[ERROR]   location: class com.graphhopper.resources.IsochroneResourceDoGetTests\n[ERROR] /testbed/web-bundle/src/test/java/com/graphhopper/resources/IsochroneResourceDoGetTests.java:[121,31] cannot find symbol\n[ERROR]   symbol:   method mock(java.lang.Class<com.graphhopper.routing.weighting.Weighting>)\n[ERROR]   location: class com.graphhopper.resources.IsochroneResourceDoGetTests\n[ERROR] /testbed/web-bundle/src/test/java/com/graphhopper/resources/IsochroneResourceDoGetTests.java:[122,42] cannot find symbol\n[ERROR]   symbol:   method eq(com.graphhopper.config.Profile)\n[ERROR]   location: class com.graphhopper.resources.IsochroneResourceDoGetTests\n[ERROR] /testbed/web-bundle/src/test/java/com/graphhopper/resources/IsochroneResourceDoGetTests.java:[122,55] cannot find symbol\n[ERROR]   symbol:   method Any(java.lang.Class<com.graphhopper.routing.weighting.Weighting>)\n[ERROR]   location: class com.graphhopper.resources.IsochroneResourceDoGetTests\n[ERROR] /testbed/web-bundle/src/test/java/com/graphhopper/resources/IsochroneResourceDoGetTests.java:[123,31] cannot find symbol\n[ERROR]   symbol:   method mock(java.lang.Class<com.graphhopper.storage.BaseGraph>)\n[ERROR]   location: class com.graphhopper.resources.IsochroneResourceDoGetTests\n[ERROR] /testbed/web-bundle/src/test/java/com/graphhopper/resources/IsochroneResourceDoGetTests.java:[124,9] cannot find symbol\n[ERROR]   symbol:   method when(com.graphhopper.storage.BaseGraph)\n[ERROR]   location: class com.graphhopper.resources.IsochroneResourceDoGetTests\n[ERROR] /testbed/web-bundle/src/test/java/com/graphhopper/resources/IsochroneResourceDoGetTests.java:[127,21] cannot find symbol\n[ERROR]   symbol:   method mock(java.lang.Class<com.graphhopper.storage.index.Snap>)\n[ERROR]   location: class com.graphhopper.resources.IsochroneResourceDoGetTests\n[ERROR] /testbed/web-bundle/src/test/java/com/graphhopper/resources/IsochroneResourceDoGetTests.java:[128,9] cannot find symbol\n[ERROR]   symbol:   method when(boolean)\n[ERROR]   location: class com.graphhopper.resources.IsochroneResourceDoGetTests\n[ERROR] /testbed/web-bundle/src/test/java/com/graphhopper/resources/IsochroneResourceDoGetTests.java:[129,40] cannot find symbol\n[ERROR]   symbol:   method anyDouble()\n[ERROR]   location: class com.graphhopper.resources.IsochroneResourceDoGetTests\n[ERROR] /testbed/web-bundle/src/test/java/com/graphhopper/resources/IsochroneResourceDoGetTests.java:[129,53] cannot find symbol\n[ERROR]   symbol:   method anyDouble()\n[ERROR]   location: class com.graphhopper.resources.IsochroneResourceDoGetTests\n[ERROR] /testbed/web-bundle/src/test/java/com/graphhopper/resources/IsochroneResourceDoGetTests.java:[129,66] cannot find symbol\n[ERROR]   symbol:   method Any()\n[ERROR]   location: class com.graphhopper.resources.IsochroneResourceDoGetTests\n[ERROR] /testbed/web-bundle/src/test/java/com/graphhopper/resources/IsochroneResourceDoGetTests.java:[132,41] cannot find symbol\n[ERROR]   symbol:   method mock(java.lang.Class<com.graphhopper.storage.StorableProperties>)\n[ERROR]   location: class com.graphhopper.resources.IsochroneResourceDoGetTests\n[ERROR] /testbed/web-bundle/src/test/java/com/graphhopper/resources/IsochroneResourceDoGetTests.java:[133,9] cannot find symbol\n[ERROR]   symbol:   method when(com.graphhopper.storage.StorableProperties)\n[ERROR]   location: class com.graphhopper.resources.IsochroneResourceDoGetTests\n[ERROR] /testbed/web-bundle/src/test/java/com/graphhopper/resources/IsochroneResourceDoGetTests.java:[137,27] cannot find symbol\n[ERROR]   symbol:   method mock(java.lang.Class<jakarta.ws.rs.core.UriInfo>)\n[ERROR]   location: class com.graphhopper.resources.IsochroneResourceDoGetTests\n[ERROR] /testbed/web-bundle/src/test/java/com/graphhopper/resources/IsochroneResourceDoGetTests.java:[139,9] cannot find symbol\n[ERROR]   symbol:   method when(jakarta.ws.rs.core.MultivaluedMap<java.lang.String,java.lang.String>)\n[ERROR]   location: class com.graphhopper.resources.IsochroneResourceDoGetTests",
+                    "suite_diagnostics": [
+                        {
+                            "suite": 1,
+                            "repair_attempts": 5,
+                            "reason": "src/test/java/com/graphhopper/resources/IsochroneResourceDoGetTests.java:[88,45] cannot find symbol\n[ERROR]   symbol:   variable Mockito\n[ERROR]   location: class com.graphhopper.resources.IsochroneResourceDoGetTests\n[ERROR] /testbed/web-bundle/src/test/java/com/graphhopper/resources/IsochroneResourceDoGetTests.java:[90,9] cannot find symbol\n[ERROR]   symbol:   method when(com.graphhopper.config.Profile)\n[ERROR]   location: class com.graphhopper.resources.IsochroneResourceDoGetTests\n[ERROR] /testbed/web-bundle/src/test/java/com/graphhopper/resources/IsochroneResourceDoGetTests.java:[121,38] package org.mockito does not exist\n[ERROR] /testbed/web-bundle/src/test/java/com/graphhopper/resources/IsochroneResourceDoGetTests.java:[122,65] package org.mockito does not exist\n[ERROR] /testbed/web-bundle/src/test/java/com/graphhopper/resources/IsochroneResourceDoGetTests.java:[123,9] cannot find symbol\n[ERROR]   symbol:   method when(jakarta.ws.rs.core.MultivaluedMap<java.lang.String,java.lang.String>)\n[ERROR]   location: class com.graphhopper.resources.IsochroneResourceDoGetTests\n[ERROR] /testbed/web-bundle/src/test/java/com/graphhopper/resources/IsochroneResourceDoGetTests.java:[124,9] cannot find symbol\n[ERROR]   symbol:   method when(java.util.Set<java.util.Map.Entry<java.lang.String,java.util.List<java.lang.String>>>)\n[ERROR]   location: class com.graphhopper.resources.IsochroneResourceDoGetTests\n[ERROR] /testbed/web-bundle/src/test/java/com/graphhopper/resources/IsochroneResourceDoGetTests.java:[130,45] cannot find symbol\n[ERROR]   symbol:   variable Mockito\n[ERROR]   location: class com.graphhopper.resources.IsochroneResourceDoGetTests\n[ERROR] /testbed/web-bundle/src/test/java/com/graphhopper/resources/IsochroneResourceDoGetTests.java:[131,9] cannot find symbol\n[ERROR]   symbol:   method when(com.graphhopper.config.Profile)\n[ERROR]   location: class com.graphhopper.resources.IsochroneResourceDoGetTests\n[ERROR] /testbed/web-bundle/src/test/java/com/graphhopper/resources/IsochroneResourceDoGetTests.java:[134,9] cannot find symbol\n[ERROR]   symbol:   method when(com.graphhopper.storage.index.LocationIndex)\n[ERROR]   location: class com.graphhopper.resources.IsochroneResourceDoGetTests\n[ERROR] /testbed/web-bundle/src/test/java/com/graphhopper/resources/IsochroneResourceDoGetTests.java:[136,9] cannot find symbol\n[ERROR]   symbol:   method when(com.graphhopper.storage.BaseGraph)\n[ERROR]   location: class com.graphhopper.resources.IsochroneResourceDoGetTests\n[ERROR] /testbed/web-bundle/src/test/java/com/graphhopper/resources/IsochroneResourceDoGetTests.java:[140,42] cannot find symbol\n[ERROR]   symbol:   method eq(com.graphhopper.config.Profile)\n[ERROR]   location: class com.graphhopper.resources.IsochroneResourceDoGetTests\n[ERROR] /testbed/web-bundle/src/test/java/com/graphhopper/resources/IsochroneResourceDoGetTests.java:[140,63] cannot find symbol\n[ERROR]   symbol:   variable Mockito\n[ERROR]   location: class com.graphhopper.resources.IsochroneResourceDoGetTests\n[ERROR] /testbed/web-bundle/src/test/java/com/graphhopper/resources/IsochroneResourceDoGetTests.java:[143,40] cannot find symbol\n[ERROR]   symbol:   method anyDouble()\n[ERROR]   location: class com.graphhopper.resources.IsochroneResourceDoGetTests\n[ERROR] /testbed/web-bundle/src/test/java/com/graphhopper/resources/IsochroneResourceDoGetTests.java:[143,53] cannot find symbol\n[ERROR]   symbol:   method anyDouble()\n[ERROR]   location: class com.graphhopper.resources.IsochroneResourceDoGetTests\n[ERROR] /testbed/web-bundle/src/test/java/com/graphhopper/resources/IsochroneResourceDoGetTests.java:[143,66] cannot find symbol\n[ERROR]   symbol:   variable Mockito\n[ERROR]   location: class com.graphhopper.resources.IsochroneResourceDoGetTests\n[ERROR] /testbed/web-bundle/src/test/java/com/graphhopper/resources/IsochroneResourceDoGetTests.java:[144,9] cannot find symbol\n[ERROR]   symbol:   method when(boolean)\n[ERROR]   location: class com.graphhopper.resources.IsochroneResourceDoGetTests"
+                        },
+                        {
+                            "suite": 2,
+                            "repair_attempts": 5,
+                            "reason": "ncodedValue>)\n[ERROR]   location: class com.graphhopper.resources.IsochroneResourceDoGetTests\n[ERROR] /testbed/web-bundle/src/test/java/com/graphhopper/resources/IsochroneResourceDoGetTests.java:[121,31] cannot find symbol\n[ERROR]   symbol:   method mock(java.lang.Class<com.graphhopper.routing.weighting.Weighting>)\n[ERROR]   location: class com.graphhopper.resources.IsochroneResourceDoGetTests\n[ERROR] /testbed/web-bundle/src/test/java/com/graphhopper/resources/IsochroneResourceDoGetTests.java:[122,42] cannot find symbol\n[ERROR]   symbol:   method eq(com.graphhopper.config.Profile)\n[ERROR]   location: class com.graphhopper.resources.IsochroneResourceDoGetTests\n[ERROR] /testbed/web-bundle/src/test/java/com/graphhopper/resources/IsochroneResourceDoGetTests.java:[122,55] cannot find symbol\n[ERROR]   symbol:   method Any(java.lang.Class<com.graphhopper.routing.weighting.Weighting>)\n[ERROR]   location: class com.graphhopper.resources.IsochroneResourceDoGetTests\n[ERROR] /testbed/web-bundle/src/test/java/com/graphhopper/resources/IsochroneResourceDoGetTests.java:[123,31] cannot find symbol\n[ERROR]   symbol:   method mock(java.lang.Class<com.graphhopper.storage.BaseGraph>)\n[ERROR]   location: class com.graphhopper.resources.IsochroneResourceDoGetTests\n[ERROR] /testbed/web-bundle/src/test/java/com/graphhopper/resources/IsochroneResourceDoGetTests.java:[124,9] cannot find symbol\n[ERROR]   symbol:   method when(com.graphhopper.storage.BaseGraph)\n[ERROR]   location: class com.graphhopper.resources.IsochroneResourceDoGetTests\n[ERROR] /testbed/web-bundle/src/test/java/com/graphhopper/resources/IsochroneResourceDoGetTests.java:[127,21] cannot find symbol\n[ERROR]   symbol:   method mock(java.lang.Class<com.graphhopper.storage.index.Snap>)\n[ERROR]   location: class com.graphhopper.resources.IsochroneResourceDoGetTests\n[ERROR] /testbed/web-bundle/src/test/java/com/graphhopper/resources/IsochroneResourceDoGetTests.java:[128,9] cannot find symbol\n[ERROR]   symbol:   method when(boolean)\n[ERROR]   location: class com.graphhopper.resources.IsochroneResourceDoGetTests\n[ERROR] /testbed/web-bundle/src/test/java/com/graphhopper/resources/IsochroneResourceDoGetTests.java:[129,40] cannot find symbol\n[ERROR]   symbol:   method anyDouble()\n[ERROR]   location: class com.graphhopper.resources.IsochroneResourceDoGetTests\n[ERROR] /testbed/web-bundle/src/test/java/com/graphhopper/resources/IsochroneResourceDoGetTests.java:[129,53] cannot find symbol\n[ERROR]   symbol:   method anyDouble()\n[ERROR]   location: class com.graphhopper.resources.IsochroneResourceDoGetTests\n[ERROR] /testbed/web-bundle/src/test/java/com/graphhopper/resources/IsochroneResourceDoGetTests.java:[129,66] cannot find symbol\n[ERROR]   symbol:   method Any()\n[ERROR]   location: class com.graphhopper.resources.IsochroneResourceDoGetTests\n[ERROR] /testbed/web-bundle/src/test/java/com/graphhopper/resources/IsochroneResourceDoGetTests.java:[132,41] cannot find symbol\n[ERROR]   symbol:   method mock(java.lang.Class<com.graphhopper.storage.StorableProperties>)\n[ERROR]   location: class com.graphhopper.resources.IsochroneResourceDoGetTests\n[ERROR] /testbed/web-bundle/src/test/java/com/graphhopper/resources/IsochroneResourceDoGetTests.java:[133,9] cannot find symbol\n[ERROR]   symbol:   method when(com.graphhopper.storage.StorableProperties)\n[ERROR]   location: class com.graphhopper.resources.IsochroneResourceDoGetTests\n[ERROR] /testbed/web-bundle/src/test/java/com/graphhopper/resources/IsochroneResourceDoGetTests.java:[137,27] cannot find symbol\n[ERROR]   symbol:   method mock(java.lang.Class<jakarta.ws.rs.core.UriInfo>)\n[ERROR]   location: class com.graphhopper.resources.IsochroneResourceDoGetTests\n[ERROR] /testbed/web-bundle/src/test/java/com/graphhopper/resources/IsochroneResourceDoGetTests.java:[139,9] cannot find symbol\n[ERROR]   symbol:   method when(jakarta.ws.rs.core.MultivaluedMap<java.lang.String,java.lang.String>)\n[ERROR]   location: class com.graphhopper.resources.IsochroneResourceDoGetTests"
+                        }
+                    ],
+                    "model": "gpt-5-nano",
+                    "generated_tests": "package com.graphhopper.resources;\n\nimport static org.junit.jupiter.api.Assertions.assertThrows;\nimport static org.mockito.ArgumentMatchers.any;\nimport static org.mockito.ArgumentMatchers.anyDouble;\nimport static org.mockito.ArgumentMatchers.anyInt;\nimport static org.mockito.ArgumentMatchers.notNull;\nimport static org.mockito.ArgumentMatchers.anyString;\nimport static org.mockito.Mockito.mock;\nimport static org.mockito.Mockito.when;\nimport static org.mockito.ArgumentMatchers.eq;\n\nimport com.graphhopper.GraphHopper;\nimport com.graphhopper.GraphHopperConfig;\nimport com.graphhopper.config.Profile;\nimport com.graphhopper.http.GHPointParam;\nimport com.graphhopper.http.ProfileResolver;\nimport com.graphhopper.isochrone.algorithm.Triangulator;\nimport jakarta.ws.rs.core.MultivaluedMap;\nimport jakarta.ws.rs.core.MultivaluedHashMap;\nimport jakarta.ws.rs.core.UriInfo;\nimport org.junit.jupiter.api.BeforeEach;\nimport org.junit.jupiter.api.Test;\n\nimport java.util.OptionalInt;\nimport java.util.OptionalLong;\n\nimport com.graphhopper.location.LocationIndex;\nimport com.graphhopper.location.Snap;\nimport com.graphhopper.routing.ev.BooleanEncodedValue;\nimport com.graphhopper.routing.weighting.Weighting;\nimport com.graphhopper.storage.BaseGraph;\nimport com.graphhopper.routing.util.EncodingManager;\nimport com.graphhopper.storage.StorableProperties;\nimport com.graphhopper.storage.index.LocationIndex;\nimport com.graphhopper.storage.index.Snap;\n\n/**\n * Unit tests for IsochroneResource.doGet using a mocked environment to exercise error paths.\n * These tests focus on observable behavior described in the specification (e.g., IllegalArgumentException\n * when the resolved profile does not exist or when the snapped point is invalid).\n */\npublic class IsochroneResourceDoGetTests {\n\n    @BeforeEach\n    void setUp() {\n        // No global setup required; each test configures its own mocks.\n    }\n\n    @Test\n    void doGetThrowsWhenResolvedProfileDoesNotExist() throws Exception {\n        // Arrange\n        GraphHopperConfig config = mock(GraphHopperConfig.class);\n        GraphHopper graphHopper = mock(GraphHopper.class);\n        Triangulator triangulator = mock(Triangulator.class);\n        ProfileResolver profileResolver = mock(ProfileResolver.class);\n\n        // Resolve profile to a name that does exist as a name, but GraphHopper reports null\n        when(profileResolver.resolveProfile(Any())).thenReturn(\"car\");\n\n        // GraphHopper reports no such profile\n        when(graphHopper.getProfile(\"car\")).thenReturn(null);\n\n        // Minimal properties to satisfy constructor (mock the properties type to avoid type mismatch)\n        StorableProperties properties = mock(StorableProperties.class);\n        when(graphHopper.getProperties()).thenReturn(properties);\n\n        // LocationIndex / other dependencies (not reached due to early exception)\n        when(graphHopper.getLocationIndex()).thenReturn(mock(LocationIndex.class)); // dummy\n\n        IsochroneResource resource = new IsochroneResource(config, graphHopper, triangulator, profileResolver);\n\n        UriInfo uriInfo = mock(UriInfo.class);\n        MultivaluedMap<String, String> params = new MultivaluedHashMap<>();\n        when(uriInfo.getQueryParameters()).thenReturn(params);\n\n        GHPointParam point = new GHPointParam(\"0,0\");\n\n        // Act & Assert: should throw due to missing profile after resolution\n        assertThrows(IllegalArgumentException.class, () -> resource.doGet(\n                uriInfo,\n                \"car\", // profileName\n                OptionalInt.of(1),\n                false,\n                point,\n                OptionalLong.of(600),\n                OptionalLong.of(-1),\n                OptionalLong.of(-1),\n                IsochroneResource.ResponseType.json,\n                0.0,\n                false\n        ));\n    }\n\n    @Test\n    void doGetThrowsWhenPointNotFoundAfterSnap() throws Exception {\n        // Arrange\n        GraphHopperConfig config = mock(GraphHopperConfig.class);\n        GraphHopper graphHopper = mock(GraphHopper.class);\n        Triangulator triangulator = mock(Triangulator.class);\n        ProfileResolver profileResolver = mock(ProfileResolver.class);\n\n        // Resolve to an existing profile\n        when(profileResolver.resolveProfile(Any())).thenReturn(\"car\");\n\n        // Create mocks for a valid profile and traversal setup\n        Profile profile = mock(Profile.class);\n        when(graphHopper.getProfile(\"car\")).thenReturn(profile);\n        when(profile.hasTurnCosts()).thenReturn(false);\n\n        // LocationIndex and snapping behavior\n        LocationIndex locationIndex = mock(LocationIndex.class);\n        when(graphHopper.getLocationIndex()).thenReturn(locationIndex);\n\n        // Encoding manager and weighting\n        EncodingManager encodingManager = mock(EncodingManager.class);\n        when(graphHopper.getEncodingManager()).thenReturn(encodingManager);\n        when(encodingManager.getBooleanEncodedValue(anyString())).thenReturn(mock(BooleanEncodedValue.class));\n\n        // Weighting/graph components\n        Weighting weighting = mock(Weighting.class);\n        when(graphHopper.createWeighting(eq(profile), Any(Weighting.class))).thenReturn(weighting);\n        BaseGraph baseGraph = mock(BaseGraph.class);\n        when(graphHopper.getBaseGraph()).thenReturn(baseGraph);\n\n        // Snap that is invalid\n        Snap snap = mock(Snap.class);\n        when(snap.isValid()).thenReturn(false);\n        when(locationIndex.findClosest(anyDouble(), anyDouble(), Any())).thenReturn(snap);\n\n        // Properties used in constructor\n        StorableProperties properties = mock(StorableProperties.class);\n        when(graphHopper.getProperties()).thenReturn(properties);\n\n        IsochroneResource resource = new IsochroneResource(config, graphHopper, triangulator, profileResolver);\n\n        UriInfo uriInfo = mock(UriInfo.class);\n        MultivaluedMap<String, String> params = new MultivaluedHashMap<>();\n        when(uriInfo.getQueryParameters()).thenReturn(params);\n\n        GHPointParam point = new GHPointParam(\"0,0\");\n\n        // Act & Assert: should throw due to invalid snapped point\n        assertThrows(IllegalArgumentException.class, () -> resource.doGet(\n                uriInfo,\n                \"car\", // profileName\n                OptionalInt.of(1),\n                false,\n                point,\n                OptionalLong.of(600),\n                OptionalLong.of(-1),\n                OptionalLong.of(-1),\n                IsochroneResource.ResponseType.json,\n                0.0,\n                false\n        ));\n    }\n}"
+                },
+                "outcome": "suite_generation_failed"
+            },
+            {
+                "attempt": 3,
+                "bug_code": "@GET\n    @Produces(MediaType.APPLICATION_JSON)\n    public Response doGet(\n            @Context UriInfo uriInfo,\n            @QueryParam(\"profile\") String profileName,\n            @QueryParam(\"buckets\") @Range(min = 1, max = 20) @DefaultValue(\"1\") OptionalInt nBuckets,\n            @QueryParam(\"reverse_flow\") @DefaultValue(\"false\") boolean reverseFlow,\n            @QueryParam(\"point\") @NotNull GHPointParam point,\n            @QueryParam(\"time_limit\") @DefaultValue(\"600\") OptionalLong timeLimitInSeconds,\n            @QueryParam(\"distance_limit\") @DefaultValue(\"-1\") OptionalLong distanceLimitInMeter,\n            @QueryParam(\"weight_limit\") @DefaultValue(\"-1\") OptionalLong weightLimit,\n            @QueryParam(\"type\") @DefaultValue(\"json\") ResponseType respType,\n            @QueryParam(\"tolerance\") @DefaultValue(\"0\") double toleranceInMeter,\n            @QueryParam(\"full_geometry\") @DefaultValue(\"false\") boolean fullGeometry) {\n        StopWatch sw = new StopWatch().start();\n        PMap hintsMap = new PMap();\n        RouteResource.initHints(hintsMap, uriInfo.getQueryParameters());\n        hintsMap.putObject(Parameters.CH.DISABLE, true);\n        hintsMap.putObject(Parameters.Landmark.DISABLE, true);\n\n        PMap profileResolverHints = new PMap(hintsMap);\n        profileResolverHints.putObject(\"profile\", profileName);\n        profileName = profileResolver.resolveProfile(profileResolverHints);\n        removeLegacyParameters(hintsMap);\n\n        Profile profile = graphHopper.getProfile(profileName);\n        if (profile == null)\n            throw new IllegalArgumentException(\"The requested profile '\" + profileName + \"' does not exist\");\n        LocationIndex locationIndex = graphHopper.getLocationIndex();\n        BaseGraph graph = graphHopper.getBaseGraph();\n        Weighting weighting = graphHopper.createWeighting(profile, hintsMap);\n        BooleanEncodedValue inSubnetworkEnc = graphHopper.getEncodingManager().getBooleanEncodedValue(Subnetwork.key(profileName));\n        Snap snap = locationIndex.findClosest(point.get().lat, point.get().lon, new DefaultSnapFilter(weighting, inSubnetworkEnc));\n        if (!snap.isValid())\n            throw new IllegalArgumentException(\"Point not found:\" + point);\n        QueryGraph queryGraph = QueryGraph.create(graph, snap);\n        TraversalMode traversalMode = profile.hasTurnCosts() ? EDGE_BASED : NODE_BASED;\n        ShortestPathTree shortestPathTree = new ShortestPathTree(queryGraph, queryGraph.wrapWeighting(weighting), reverseFlow, traversalMode);\n\n        double limit;\n        ToDoubleFunction<ShortestPathTree.IsoLabel> fz;\n        if (weightLimit.orElseThrow(() -> new IllegalArgumentException(\"query param weight_limit is not a number.\")) > 0) {\n            limit = weightLimit.getAsLong();\n            shortestPathTree.setWeightLimit(limit + Math.max(limit * 0.14, 2000));\n            if (distanceLimitInMeter.orElse(-1) > 0)\n                fz = l -> l.distance;\n            else\n                fz = l -> l.weight;\n        } else if (distanceLimitInMeter.orElseThrow(() -> new IllegalArgumentException(\"query param distance_limit is not a number.\")) > 0) {\n            limit = distanceLimitInMeter.getAsLong();\n            shortestPathTree.setDistanceLimit(limit + Math.max(limit * 0.14, 2_000));\n            fz = l -> l.distance;\n        } else {\n            limit = timeLimitInSeconds.orElseThrow(() -> new IllegalArgumentException(\"query param time_limit is not a number.\")) * 1000d;\n            shortestPathTree.setTimeLimit(limit + Math.max(limit * 0.14, 200_000));\n            fz = l -> l.time;\n        }\n        ArrayList<Double> zs = new ArrayList<>();\n        double delta = limit / nBuckets.orElseThrow(() -> new IllegalArgumentException(\"query param buckets is not a number.\"));\n        for (int i = 0; i < nBuckets.getAsInt(); i++) {\n            zs.add((i + 1) * delta);\n        }\n\n        Triangulator.Result result = triangulator.triangulate(snap, queryGraph, shortestPathTree, fz, degreesFromMeters(toleranceInMeter));\n\n        ContourBuilder contourBuilder = new ContourBuilder(result.triangulation);\n        ArrayList<Geometry> isochrones = new ArrayList<>();\n        for (Double z : zs) {\n            logger.info(\"Building contour z={}\", z);\n            MultiPolygon isochrone = contourBuilder.computeIsoline(z, result.seedEdges);\n            if (fullGeometry) {\n                isochrones.add(isochrone);\n            } else {\n                Polygon maxPolygon = heuristicallyFindMainConnectedComponent(isochrone, isochrone.getFactory().createPoint(new Coordinate(point.get().lon, point.get().lat)));\n                isochrones.add(isochrone.getFactory().createPolygon(((LinearRing) maxPolygon.getExteriorRing())));\n            }\n        }\n        ArrayList<JsonFeature> features = new ArrayList<>();\n        for (Geometry isochrone : isochrones) {\n            JsonFeature feature = new JsonFeature();\n            HashMap<String, Object> properties = new HashMap<>();\n            properties.put(\"bucket\", features.size());\n            if (respType == geojson) {\n                properties.put(\"copyrights\", config.getCopyrights());\n            }\n            feature.setProperties(properties);\n            feature.setGeometry(isochrone);\n            features.add(feature);\n        }\n        ObjectNode json = JsonNodeFactory.instance.objectNode();\n\n        sw.stop();\n        ObjectNode finalJson = null;\n        if (respType == geojson) {\n            json.put(\"type\", \"FeatureCollection\");\n            json.putPOJO(\"features\", features);\n            finalJson = json;\n        } else {\n            json.putPOJO(\"polygons\", features);\n            final ObjectNode info = json.putObject(\"info\");\n            info.putPOJO(\"copyrights\", config.getCopyrights());\n            info.put(\"took\", Math.round((float) sw.getMillis()));\n            if (!osmDate.isEmpty()) info.put(\"road_data_timestamp\", osmDate);\n            finalJson = json;\n        }\n\n        logger.info(\"took: \" + sw.getSeconds() + \", visited nodes:\" + shortestPathTree.getVisitedNodes());\n        return Response.ok(finalJson).header(\"X-GH-Took\", \"\" + sw.getSeconds() * 1000).\n                build();\n    }",
+                "bug_summary": "When both weight and distance limits are positive, the search still receives the weight-based limit and margin, but contour levels are evaluated using distance values. This mixed limit basis can produce contours at unintended thresholds despite weight taking precedence.",
+                "bug_code_after_compile_fix": "@GET\n    @Produces(MediaType.APPLICATION_JSON)\n    public Response doGet(\n            @Context UriInfo uriInfo,\n            @QueryParam(\"profile\") String profileName,\n            @QueryParam(\"buckets\") @Range(min = 1, max = 20) @DefaultValue(\"1\") OptionalInt nBuckets,\n            @QueryParam(\"reverse_flow\") @DefaultValue(\"false\") boolean reverseFlow,\n            @QueryParam(\"point\") @NotNull GHPointParam point,\n            @QueryParam(\"time_limit\") @DefaultValue(\"600\") OptionalLong timeLimitInSeconds,\n            @QueryParam(\"distance_limit\") @DefaultValue(\"-1\") OptionalLong distanceLimitInMeter,\n            @QueryParam(\"weight_limit\") @DefaultValue(\"-1\") OptionalLong weightLimit,\n            @QueryParam(\"type\") @DefaultValue(\"json\") ResponseType respType,\n            @QueryParam(\"tolerance\") @DefaultValue(\"0\") double toleranceInMeter,\n            @QueryParam(\"full_geometry\") @DefaultValue(\"false\") boolean fullGeometry) {\n        StopWatch sw = new StopWatch().start();\n        PMap hintsMap = new PMap();\n        RouteResource.initHints(hintsMap, uriInfo.getQueryParameters());\n        hintsMap.putObject(Parameters.CH.DISABLE, true);\n        hintsMap.putObject(Parameters.Landmark.DISABLE, true);\n\n        PMap profileResolverHints = new PMap(hintsMap);\n        profileResolverHints.putObject(\"profile\", profileName);\n        profileName = profileResolver.resolveProfile(profileResolverHints);\n        removeLegacyParameters(hintsMap);\n\n        Profile profile = graphHopper.getProfile(profileName);\n        if (profile == null)\n            throw new IllegalArgumentException(\"The requested profile '\" + profileName + \"' does not exist\");\n        LocationIndex locationIndex = graphHopper.getLocationIndex();\n        BaseGraph graph = graphHopper.getBaseGraph();\n        Weighting weighting = graphHopper.createWeighting(profile, hintsMap);\n        BooleanEncodedValue inSubnetworkEnc = graphHopper.getEncodingManager().getBooleanEncodedValue(Subnetwork.key(profileName));\n        Snap snap = locationIndex.findClosest(point.get().lat, point.get().lon, new DefaultSnapFilter(weighting, inSubnetworkEnc));\n        if (!snap.isValid())\n            throw new IllegalArgumentException(\"Point not found:\" + point);\n        QueryGraph queryGraph = QueryGraph.create(graph, snap);\n        TraversalMode traversalMode = profile.hasTurnCosts() ? EDGE_BASED : NODE_BASED;\n        ShortestPathTree shortestPathTree = new ShortestPathTree(queryGraph, queryGraph.wrapWeighting(weighting), reverseFlow, traversalMode);\n\n        double limit;\n        ToDoubleFunction<ShortestPathTree.IsoLabel> fz;\n        if (weightLimit.orElseThrow(() -> new IllegalArgumentException(\"query param weight_limit is not a number.\")) > 0) {\n            limit = weightLimit.getAsLong();\n            shortestPathTree.setWeightLimit(limit + Math.max(limit * 0.14, 2000));\n            if (distanceLimitInMeter.orElse(-1) > 0)\n                fz = l -> l.distance;\n            else\n                fz = l -> l.weight;\n        } else if (distanceLimitInMeter.orElseThrow(() -> new IllegalArgumentException(\"query param distance_limit is not a number.\")) > 0) {\n            limit = distanceLimitInMeter.getAsLong();\n            shortestPathTree.setDistanceLimit(limit + Math.max(limit * 0.14, 2_000));\n            fz = l -> l.distance;\n        } else {\n            limit = timeLimitInSeconds.orElseThrow(() -> new IllegalArgumentException(\"query param time_limit is not a number.\")) * 1000d;\n            shortestPathTree.setTimeLimit(limit + Math.max(limit * 0.14, 200_000));\n            fz = l -> l.time;\n        }\n        ArrayList<Double> zs = new ArrayList<>();\n        double delta = limit / nBuckets.orElseThrow(() -> new IllegalArgumentException(\"query param buckets is not a number.\"));\n        for (int i = 0; i < nBuckets.getAsInt(); i++) {\n            zs.add((i + 1) * delta);\n        }\n\n        Triangulator.Result result = triangulator.triangulate(snap, queryGraph, shortestPathTree, fz, degreesFromMeters(toleranceInMeter));\n\n        ContourBuilder contourBuilder = new ContourBuilder(result.triangulation);\n        ArrayList<Geometry> isochrones = new ArrayList<>();\n        for (Double z : zs) {\n            logger.info(\"Building contour z={}\", z);\n            MultiPolygon isochrone = contourBuilder.computeIsoline(z, result.seedEdges);\n            if (fullGeometry) {\n                isochrones.add(isochrone);\n            } else {\n                Polygon maxPolygon = heuristicallyFindMainConnectedComponent(isochrone, isochrone.getFactory().createPoint(new Coordinate(point.get().lon, point.get().lat)));\n                isochrones.add(isochrone.getFactory().createPolygon(((LinearRing) maxPolygon.getExteriorRing())));\n            }\n        }\n        ArrayList<JsonFeature> features = new ArrayList<>();\n        for (Geometry isochrone : isochrones) {\n            JsonFeature feature = new JsonFeature();\n            HashMap<String, Object> properties = new HashMap<>();\n            properties.put(\"bucket\", features.size());\n            if (respType == geojson) {\n                properties.put(\"copyrights\", config.getCopyrights());\n            }\n            feature.setProperties(properties);\n            feature.setGeometry(isochrone);\n            features.add(feature);\n        }\n        ObjectNode json = JsonNodeFactory.instance.objectNode();\n\n        sw.stop();\n        ObjectNode finalJson = null;\n        if (respType == geojson) {\n            json.put(\"type\", \"FeatureCollection\");\n            json.putPOJO(\"features\", features);\n            finalJson = json;\n        } else {\n            json.putPOJO(\"polygons\", features);\n            final ObjectNode info = json.putObject(\"info\");\n            info.putPOJO(\"copyrights\", config.getCopyrights());\n            info.put(\"took\", Math.round((float) sw.getMillis()));\n            if (!osmDate.isEmpty()) info.put(\"road_data_timestamp\", osmDate);\n            finalJson = json;\n        }\n\n        logger.info(\"took: \" + sw.getSeconds() + \", visited nodes:\" + shortestPathTree.getVisitedNodes());\n        return Response.ok(finalJson).header(\"X-GH-Took\", \"\" + sw.getSeconds() * 1000).\n                build();\n    }",
+                "model_a": {
+                    "detected": false,
+                    "total_cases": 0,
+                    "false_positives": null,
+                    "repair_history": [],
+                    "note": "suite_generation_failed",
+                    "auto_repairs": [
+                        {
+                            "kind": "missing_import",
+                            "symbol": "GraphHopperConfig",
+                            "import": "com.graphhopper.GraphHopperConfig"
+                        },
+                        {
+                            "kind": "missing_import",
+                            "symbol": "MultivaluedMap",
+                            "import": "jakarta.ws.rs.core.MultivaluedMap"
+                        },
+                        {
+                            "kind": "missing_import",
+                            "symbol": "ProfileResolver",
+                            "import": "com.graphhopper.http.ProfileResolver"
+                        },
+                        {
+                            "kind": "missing_import",
+                            "symbol": "Triangulator",
+                            "import": "com.graphhopper.isochrone.algorithm.Triangulator"
+                        },
+                        {
+                            "kind": "missing_import",
+                            "symbol": "UriInfo",
+                            "import": "jakarta.ws.rs.core.UriInfo"
+                        },
+                        {
+                            "kind": "method_case",
+                            "from": "any",
+                            "to": "Any"
+                        },
+                        {
+                            "kind": "missing_import",
+                            "symbol": "GraphHopperConfig",
+                            "import": "com.graphhopper.GraphHopperConfig"
+                        },
+                        {
+                            "kind": "missing_import",
+                            "symbol": "ProfileResolver",
+                            "import": "com.graphhopper.http.ProfileResolver"
+                        },
+                        {
+                            "kind": "missing_import",
+                            "symbol": "Triangulator",
+                            "import": "com.graphhopper.isochrone.algorithm.Triangulator"
+                        },
+                        {
+                            "kind": "method_case",
+                            "from": "any",
+                            "to": "Any"
+                        },
+                        {
+                            "kind": "missing_import",
+                            "symbol": "GraphHopperConfig",
+                            "import": "com.graphhopper.GraphHopperConfig"
+                        },
+                        {
+                            "kind": "missing_import",
+                            "symbol": "ProfileResolver",
+                            "import": "com.graphhopper.http.ProfileResolver"
+                        },
+                        {
+                            "kind": "method_case",
+                            "from": "any",
+                            "to": "Any"
+                        },
+                        {
+                            "kind": "missing_import",
+                            "symbol": "GraphHopperConfig",
+                            "import": "com.graphhopper.GraphHopperConfig"
+                        },
+                        {
+                            "kind": "missing_import",
+                            "symbol": "ProfileResolver",
+                            "import": "com.graphhopper.http.ProfileResolver"
+                        },
+                        {
+                            "kind": "method_case",
+                            "from": "any",
+                            "to": "Any"
+                        },
+                        {
+                            "kind": "missing_import",
+                            "symbol": "GraphHopperConfig",
+                            "import": "com.graphhopper.GraphHopperConfig"
+                        },
+                        {
+                            "kind": "missing_import",
+                            "symbol": "ProfileResolver",
+                            "import": "com.graphhopper.http.ProfileResolver"
+                        },
+                        {
+                            "kind": "method_case",
+                            "from": "any",
+                            "to": "Any"
+                        },
+                        {
+                            "kind": "missing_import",
+                            "symbol": "GraphHopperConfig",
+                            "import": "com.graphhopper.GraphHopperConfig"
+                        },
+                        {
+                            "kind": "missing_import",
+                            "symbol": "ProfileResolver",
+                            "import": "com.graphhopper.http.ProfileResolver"
+                        },
+                        {
+                            "kind": "method_case",
+                            "from": "any",
+                            "to": "Any"
+                        },
+                        {
+                            "kind": "method_case",
+                            "from": "any",
+                            "to": "Any"
+                        },
+                        {
+                            "kind": "method_case",
+                            "from": "any",
+                            "to": "Any"
+                        },
+                        {
+                            "kind": "method_case",
+                            "from": "any",
+                            "to": "Any"
+                        },
+                        {
+                            "kind": "method_case",
+                            "from": "any",
+                            "to": "Any"
+                        }
+                    ],
+                    "compile_error": ".graphhopper.resources.IsochroneResourceDoGetTests\n[ERROR] /testbed/web-bundle/src/test/java/com/graphhopper/resources/IsochroneResourceDoGetTests.java:[34,9] cannot find symbol\n[ERROR]   symbol:   variable Mockito\n[ERROR]   location: class com.graphhopper.resources.IsochroneResourceDoGetTests\n[ERROR] /testbed/web-bundle/src/test/java/com/graphhopper/resources/IsochroneResourceDoGetTests.java:[37,9] cannot find symbol\n[ERROR]   symbol:   variable Mockito\n[ERROR]   location: class com.graphhopper.resources.IsochroneResourceDoGetTests\n[ERROR] /testbed/web-bundle/src/test/java/com/graphhopper/resources/IsochroneResourceDoGetTests.java:[37,53] cannot find symbol\n[ERROR]   symbol:   variable ArgumentMatchers\n[ERROR]   location: class com.graphhopper.resources.IsochroneResourceDoGetTests\n[ERROR] /testbed/web-bundle/src/test/java/com/graphhopper/resources/IsochroneResourceDoGetTests.java:[40,9] cannot find symbol\n[ERROR]   symbol:   variable Mockito\n[ERROR]   location: class com.graphhopper.resources.IsochroneResourceDoGetTests\n[ERROR] /testbed/web-bundle/src/test/java/com/graphhopper/resources/IsochroneResourceDoGetTests.java:[40,45] cannot find symbol\n[ERROR]   symbol:   variable ArgumentMatchers\n[ERROR]   location: class com.graphhopper.resources.IsochroneResourceDoGetTests\n[ERROR] /testbed/web-bundle/src/test/java/com/graphhopper/resources/IsochroneResourceDoGetTests.java:[68,36] cannot find symbol\n[ERROR]   symbol:   variable Mockito\n[ERROR]   location: class com.graphhopper.resources.IsochroneResourceDoGetTests\n[ERROR] /testbed/web-bundle/src/test/java/com/graphhopper/resources/IsochroneResourceDoGetTests.java:[69,35] cannot find symbol\n[ERROR]   symbol:   variable Mockito\n[ERROR]   location: class com.graphhopper.resources.IsochroneResourceDoGetTests\n[ERROR] /testbed/web-bundle/src/test/java/com/graphhopper/resources/IsochroneResourceDoGetTests.java:[70,37] cannot find symbol\n[ERROR]   symbol:   variable Mockito\n[ERROR]   location: class com.graphhopper.resources.IsochroneResourceDoGetTests\n[ERROR] /testbed/web-bundle/src/test/java/com/graphhopper/resources/IsochroneResourceDoGetTests.java:[71,43] cannot find symbol\n[ERROR]   symbol:   variable Mockito\n[ERROR]   location: class com.graphhopper.resources.IsochroneResourceDoGetTests\n[ERROR] /testbed/web-bundle/src/test/java/com/graphhopper/resources/IsochroneResourceDoGetTests.java:[73,27] cannot find symbol\n[ERROR]   symbol:   variable Mockito\n[ERROR]   location: class com.graphhopper.resources.IsochroneResourceDoGetTests\n[ERROR] /testbed/web-bundle/src/test/java/com/graphhopper/resources/IsochroneResourceDoGetTests.java:[74,54] cannot find symbol\n[ERROR]   symbol:   variable Mockito\n[ERROR]   location: class com.graphhopper.resources.IsochroneResourceDoGetTests\n[ERROR] /testbed/web-bundle/src/test/java/com/graphhopper/resources/IsochroneResourceDoGetTests.java:[75,9] cannot find symbol\n[ERROR]   symbol:   variable Mockito\n[ERROR]   location: class com.graphhopper.resources.IsochroneResourceDoGetTests\n[ERROR] /testbed/web-bundle/src/test/java/com/graphhopper/resources/IsochroneResourceDoGetTests.java:[78,9] cannot find symbol\n[ERROR]   symbol:   variable Mockito\n[ERROR]   location: class com.graphhopper.resources.IsochroneResourceDoGetTests\n[ERROR] /testbed/web-bundle/src/test/java/com/graphhopper/resources/IsochroneResourceDoGetTests.java:[78,53] cannot find symbol\n[ERROR]   symbol:   variable ArgumentMatchers\n[ERROR]   location: class com.graphhopper.resources.IsochroneResourceDoGetTests\n[ERROR] /testbed/web-bundle/src/test/java/com/graphhopper/resources/IsochroneResourceDoGetTests.java:[79,9] cannot find symbol\n[ERROR]   symbol:   variable Mockito\n[ERROR]   location: class com.graphhopper.resources.IsochroneResourceDoGetTests\n[ERROR] /testbed/web-bundle/src/test/java/com/graphhopper/resources/IsochroneResourceDoGetTests.java:[79,45] cannot find symbol\n[ERROR]   symbol:   variable ArgumentMatchers\n[ERROR]   location: class com.graphhopper.resources.IsochroneResourceDoGetTests",
+                    "suite_diagnostics": [
+                        {
+                            "suite": 1,
+                            "repair_attempts": 5,
+                            "reason": "s.java:[7,1] static import only from classes and interfaces\n[ERROR] /testbed/web-bundle/src/test/java/com/graphhopper/resources/IsochroneResourceDoGetTests.java:[18,30] cannot find symbol\n[ERROR]   symbol:   class GraphHopperConfig\n[ERROR]   location: package com.graphhopper.config\n[ERROR] /testbed/web-bundle/src/test/java/com/graphhopper/resources/IsochroneResourceDoGetTests.java:[19,33] package com.graphhopper.isochrone does not exist\n[ERROR] /testbed/web-bundle/src/test/java/com/graphhopper/resources/IsochroneResourceDoGetTests.java:[21,51] package com.graphhopper.isochrone.IsochroneResource does not exist\n[ERROR] /testbed/web-bundle/src/test/java/com/graphhopper/resources/IsochroneResourceDoGetTests.java:[22,31] cannot find symbol\n[ERROR]   symbol:   class ProfileResolver\n[ERROR]   location: package com.graphhopper.routing\n[ERROR] /testbed/web-bundle/src/test/java/com/graphhopper/resources/IsochroneResourceDoGetTests.java:[33,36] cannot find symbol\n[ERROR]   symbol:   method mock(java.lang.Class<com.graphhopper.GraphHopperConfig>)\n[ERROR]   location: class com.graphhopper.resources.IsochroneResourceDoGetTests\n[ERROR] /testbed/web-bundle/src/test/java/com/graphhopper/resources/IsochroneResourceDoGetTests.java:[34,35] cannot find symbol\n[ERROR]   symbol:   method mock(java.lang.Class<com.graphhopper.GraphHopper>)\n[ERROR]   location: class com.graphhopper.resources.IsochroneResourceDoGetTests\n[ERROR] /testbed/web-bundle/src/test/java/com/graphhopper/resources/IsochroneResourceDoGetTests.java:[35,37] cannot find symbol\n[ERROR]   symbol:   method mock(java.lang.Class<com.graphhopper.isochrone.algorithm.Triangulator>)\n[ERROR]   location: class com.graphhopper.resources.IsochroneResourceDoGetTests\n[ERROR] /testbed/web-bundle/src/test/java/com/graphhopper/resources/IsochroneResourceDoGetTests.java:[36,43] cannot find symbol\n[ERROR]   symbol:   method mock(java.lang.Class<com.graphhopper.http.ProfileResolver>)\n[ERROR]   location: class com.graphhopper.resources.IsochroneResourceDoGetTests\n[ERROR] /testbed/web-bundle/src/test/java/com/graphhopper/resources/IsochroneResourceDoGetTests.java:[41,27] cannot find symbol\n[ERROR]   symbol:   method mock(java.lang.Class<jakarta.ws.rs.core.UriInfo>)\n[ERROR]   location: class com.graphhopper.resources.IsochroneResourceDoGetTests\n[ERROR] /testbed/web-bundle/src/test/java/com/graphhopper/resources/IsochroneResourceDoGetTests.java:[42,54] cannot find symbol\n[ERROR]   symbol:   method mock(java.lang.Class<jakarta.ws.rs.core.MultivaluedMap>)\n[ERROR]   location: class com.graphhopper.resources.IsochroneResourceDoGetTests\n[ERROR] /testbed/web-bundle/src/test/java/com/graphhopper/resources/IsochroneResourceDoGetTests.java:[43,9] cannot find symbol\n[ERROR]   symbol:   method when(jakarta.ws.rs.core.MultivaluedMap<java.lang.String,java.lang.String>)\n[ERROR]   location: class com.graphhopper.resources.IsochroneResourceDoGetTests\n[ERROR] /testbed/web-bundle/src/test/java/com/graphhopper/resources/IsochroneResourceDoGetTests.java:[46,45] cannot find symbol\n[ERROR]   symbol:   method Any(java.lang.Class<com.graphhopper.util.PMap>)\n[ERROR]   location: class com.graphhopper.resources.IsochroneResourceDoGetTests\n[ERROR] /testbed/web-bundle/src/test/java/com/graphhopper/resources/IsochroneResourceDoGetTests.java:[47,9] cannot find symbol\n[ERROR]   symbol:   method when(com.graphhopper.config.Profile)\n[ERROR]   location: class com.graphhopper.resources.IsochroneResourceDoGetTests\n[ERROR] /testbed/web-bundle/src/test/java/com/graphhopper/resources/IsochroneResourceDoGetTests.java:[50,30] cannot find symbol\n[ERROR]   symbol:   method mock(java.lang.Class<com.graphhopper.http.GHPointParam>)\n[ERROR]   location: class com.graphhopper.resources.IsochroneResourceDoGetTests\n[ERROR] /testbed/web-bundle/src/test/java/com/graphhopper/resources/IsochroneResourceDoGetTests.java:[63,21] cannot find symbol\n[ERROR]   symbol:   variable ResponseType\n[ERROR]   location: class com.graphhopper.resources.IsochroneResourceDoGetTests"
+                        },
+                        {
+                            "suite": 2,
+                            "repair_attempts": 5,
+                            "reason": ".graphhopper.resources.IsochroneResourceDoGetTests\n[ERROR] /testbed/web-bundle/src/test/java/com/graphhopper/resources/IsochroneResourceDoGetTests.java:[34,9] cannot find symbol\n[ERROR]   symbol:   variable Mockito\n[ERROR]   location: class com.graphhopper.resources.IsochroneResourceDoGetTests\n[ERROR] /testbed/web-bundle/src/test/java/com/graphhopper/resources/IsochroneResourceDoGetTests.java:[37,9] cannot find symbol\n[ERROR]   symbol:   variable Mockito\n[ERROR]   location: class com.graphhopper.resources.IsochroneResourceDoGetTests\n[ERROR] /testbed/web-bundle/src/test/java/com/graphhopper/resources/IsochroneResourceDoGetTests.java:[37,53] cannot find symbol\n[ERROR]   symbol:   variable ArgumentMatchers\n[ERROR]   location: class com.graphhopper.resources.IsochroneResourceDoGetTests\n[ERROR] /testbed/web-bundle/src/test/java/com/graphhopper/resources/IsochroneResourceDoGetTests.java:[40,9] cannot find symbol\n[ERROR]   symbol:   variable Mockito\n[ERROR]   location: class com.graphhopper.resources.IsochroneResourceDoGetTests\n[ERROR] /testbed/web-bundle/src/test/java/com/graphhopper/resources/IsochroneResourceDoGetTests.java:[40,45] cannot find symbol\n[ERROR]   symbol:   variable ArgumentMatchers\n[ERROR]   location: class com.graphhopper.resources.IsochroneResourceDoGetTests\n[ERROR] /testbed/web-bundle/src/test/java/com/graphhopper/resources/IsochroneResourceDoGetTests.java:[68,36] cannot find symbol\n[ERROR]   symbol:   variable Mockito\n[ERROR]   location: class com.graphhopper.resources.IsochroneResourceDoGetTests\n[ERROR] /testbed/web-bundle/src/test/java/com/graphhopper/resources/IsochroneResourceDoGetTests.java:[69,35] cannot find symbol\n[ERROR]   symbol:   variable Mockito\n[ERROR]   location: class com.graphhopper.resources.IsochroneResourceDoGetTests\n[ERROR] /testbed/web-bundle/src/test/java/com/graphhopper/resources/IsochroneResourceDoGetTests.java:[70,37] cannot find symbol\n[ERROR]   symbol:   variable Mockito\n[ERROR]   location: class com.graphhopper.resources.IsochroneResourceDoGetTests\n[ERROR] /testbed/web-bundle/src/test/java/com/graphhopper/resources/IsochroneResourceDoGetTests.java:[71,43] cannot find symbol\n[ERROR]   symbol:   variable Mockito\n[ERROR]   location: class com.graphhopper.resources.IsochroneResourceDoGetTests\n[ERROR] /testbed/web-bundle/src/test/java/com/graphhopper/resources/IsochroneResourceDoGetTests.java:[73,27] cannot find symbol\n[ERROR]   symbol:   variable Mockito\n[ERROR]   location: class com.graphhopper.resources.IsochroneResourceDoGetTests\n[ERROR] /testbed/web-bundle/src/test/java/com/graphhopper/resources/IsochroneResourceDoGetTests.java:[74,54] cannot find symbol\n[ERROR]   symbol:   variable Mockito\n[ERROR]   location: class com.graphhopper.resources.IsochroneResourceDoGetTests\n[ERROR] /testbed/web-bundle/src/test/java/com/graphhopper/resources/IsochroneResourceDoGetTests.java:[75,9] cannot find symbol\n[ERROR]   symbol:   variable Mockito\n[ERROR]   location: class com.graphhopper.resources.IsochroneResourceDoGetTests\n[ERROR] /testbed/web-bundle/src/test/java/com/graphhopper/resources/IsochroneResourceDoGetTests.java:[78,9] cannot find symbol\n[ERROR]   symbol:   variable Mockito\n[ERROR]   location: class com.graphhopper.resources.IsochroneResourceDoGetTests\n[ERROR] /testbed/web-bundle/src/test/java/com/graphhopper/resources/IsochroneResourceDoGetTests.java:[78,53] cannot find symbol\n[ERROR]   symbol:   variable ArgumentMatchers\n[ERROR]   location: class com.graphhopper.resources.IsochroneResourceDoGetTests\n[ERROR] /testbed/web-bundle/src/test/java/com/graphhopper/resources/IsochroneResourceDoGetTests.java:[79,9] cannot find symbol\n[ERROR]   symbol:   variable Mockito\n[ERROR]   location: class com.graphhopper.resources.IsochroneResourceDoGetTests\n[ERROR] /testbed/web-bundle/src/test/java/com/graphhopper/resources/IsochroneResourceDoGetTests.java:[79,45] cannot find symbol\n[ERROR]   symbol:   variable ArgumentMatchers\n[ERROR]   location: class com.graphhopper.resources.IsochroneResourceDoGetTests"
+                        }
+                    ],
+                    "model": "gpt-5-nano",
+                    "generated_tests": "package com.graphhopper.resources;\n\nimport com.graphhopper.GraphHopper;\nimport com.graphhopper.GraphHopperConfig;\nimport com.graphhopper.http.GHPointParam;\nimport com.graphhopper.http.ProfileResolver;\nimport com.graphhopper.isochrone.algorithm.Triangulator;\nimport com.graphhopper.util.PMap;\nimport jakarta.ws.rs.core.MultivaluedMap;\nimport jakarta.ws.rs.core.UriInfo;\nimport jakarta.ws.rs.core.Response;\nimport org.junit.jupiter.api.Test;\n\nimport java.util.OptionalInt;\nimport java.util.OptionalLong;\n\nimport static org.junit.jupiter.api.Assertions.assertThrows;\n\nimport org.mockito.ArgumentMatchers;\nimport org.mockito.Mockito;\n\npublic class IsochroneResourceDoGetTests {\n\n    @Test\n    void doGet_throwsIfProfileCannotBeResolved() {\n        // Arrange\n        GraphHopperConfig config = Mockito.mock(GraphHopperConfig.class);\n        GraphHopper graphHopper = Mockito.mock(GraphHopper.class);\n        Triangulator triangulator = Mockito.mock(Triangulator.class);\n        ProfileResolver profileResolver = Mockito.mock(ProfileResolver.class);\n\n        UriInfo uriInfo = Mockito.mock(UriInfo.class);\n        MultivaluedMap<String, String> queryParams = Mockito.mock(MultivaluedMap.class);\n        Mockito.when(uriInfo.getQueryParameters()).thenReturn(queryParams);\n\n        // Simulate profile resolution failing\n        Mockito.when(profileResolver.resolveProfile(ArgumentMatchers.any(PMap.class))).thenReturn(null);\n        // If resolution returns null, the code will query the graphHopper with a null/profile name.\n        // Ensure the graphHopper also returns null to trigger the first IllegalArgumentException.\n        Mockito.when(graphHopper.getProfile(ArgumentMatchers.any(String.class))).thenReturn(null);\n\n        IsochroneResource resource = new IsochroneResource(config, graphHopper, triangulator, profileResolver);\n\n        GHPointParam point = new GHPointParam(\"0,0\");\n\n        // Act & Assert\n        IllegalArgumentException ex = assertThrows(IllegalArgumentException.class, () ->\n                resource.doGet(\n                        uriInfo,\n                        \"profileName\",\n                        OptionalInt.of(1),\n                        false,\n                        point,\n                        OptionalLong.of(600),\n                        OptionalLong.of(-1),\n                        OptionalLong.of(-1),\n                        IsochroneResource.ResponseType.json,\n                        0.0,\n                        false\n                )\n        );\n        assert ex.getMessage().contains(\"The requested profile\");\n    }\n\n    @Test\n    void doGet_throwsIfResolvedProfileDoesNotExistAfterResolution() {\n        // Arrange\n        GraphHopperConfig config = Mockito.mock(GraphHopperConfig.class);\n        GraphHopper graphHopper = Mockito.mock(GraphHopper.class);\n        Triangulator triangulator = Mockito.mock(Triangulator.class);\n        ProfileResolver profileResolver = Mockito.mock(ProfileResolver.class);\n\n        UriInfo uriInfo = Mockito.mock(UriInfo.class);\n        MultivaluedMap<String, String> queryParams = Mockito.mock(MultivaluedMap.class);\n        Mockito.when(uriInfo.getQueryParameters()).thenReturn(queryParams);\n\n        // Simulate profile resolved to a valid name, but the profile does not exist in graphHopper\n        Mockito.when(profileResolver.resolveProfile(ArgumentMatchers.any(PMap.class))).thenReturn(\"car\");\n        Mockito.when(graphHopper.getProfile(ArgumentMatchers.any(String.class))).thenReturn(null);\n\n        IsochroneResource resource = new IsochroneResource(config, graphHopper, triangulator, profileResolver);\n\n        GHPointParam point = new GHPointParam(\"0,0\");\n\n        // Act & Assert\n        IllegalArgumentException ex = assertThrows(IllegalArgumentException.class, () ->\n                resource.doGet(\n                        uriInfo,\n                        \"car\",\n                        OptionalInt.of(1),\n                        false,\n                        point,\n                        OptionalLong.of(600),\n                        OptionalLong.of(-1),\n                        OptionalLong.of(-1),\n                        IsochroneResource.ResponseType.json,\n                        0.0,\n                        false\n                )\n        );\n        assert ex.getMessage().contains(\"does not exist\");\n        assert ex.getMessage().contains(\"car\");\n    }\n}"
+                },
+                "outcome": "suite_generation_failed"
+            }
+        ]
+    }
+]
