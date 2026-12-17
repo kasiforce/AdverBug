@@ -1,0 +1,835 @@
+[
+  {
+    "project_root": "/data/home/cjy/Adver_bug/projects/sqlglot",
+    "name": "create_sql",
+    "src_file": "sqlglot/generator.py",
+    "test_file": "tests/sqlglot/Testgenerator/test_create_sql.py",
+    "code": "def create_sql(self, expression: exp.Create) -> str:\n    kind = self.sql(expression, \"kind\")\n    kind = self.dialect.INVERSE_CREATABLE_KIND_MAPPING.get(kind) or kind\n\n    properties = expression.args.get(\"properties\")\n\n    if (\n        kind == \"TRIGGER\"\n        and properties\n        and properties.expressions\n        and isinstance(properties.expressions[0], exp.TriggerProperties)\n        and properties.expressions[0].args.get(\"constraint\")\n    ):\n        kind = f\"CONSTRAINT {kind}\"\n\n    properties_locs = self.locate_properties(properties) if properties else defaultdict()\n\n    this = self.createable_sql(expression, properties_locs)\n\n    properties_sql = \"\"\n    if properties_locs.get(exp.Properties.Location.POST_SCHEMA) or properties_locs.get(\n        exp.Properties.Location.POST_WITH\n    ):\n        props_ast = exp.Properties(\n            expressions=[\n                *properties_locs[exp.Properties.Location.POST_SCHEMA],\n                *properties_locs[exp.Properties.Location.POST_WITH],\n            ]\n        )\n        props_ast.parent = expression\n        properties_sql = self.sql(props_ast)\n\n        if properties_locs.get(exp.Properties.Location.POST_SCHEMA):\n            properties_sql = self.sep() + properties_sql\n        elif not self.pretty:\n            # Standalone POST_WITH properties need a leading whitespace in non-pretty mode\n            properties_sql = f\" {properties_sql}\"\n\n    begin = \" BEGIN\" if expression.args.get(\"begin\") else \"\"\n\n    expression_sql = self.sql(expression, \"expression\")\n    if expression_sql:\n        expression_sql = f\"{begin}{self.sep()}{expression_sql}\"\n\n        if not isinstance(expression.expression, exp.MacroOverloads) and (\n            self.CREATE_FUNCTION_RETURN_AS or not isinstance(expression.expression, exp.Return)\n        ):\n            postalias_props_sql = \"\"\n            if properties_locs.get(exp.Properties.Location.POST_ALIAS):\n                postalias_props_sql = self.properties(\n                    exp.Properties(\n                        expressions=properties_locs[exp.Properties.Location.POST_ALIAS]\n                    ),\n                    wrapped=False,\n                )\n            postalias_props_sql = f\" {postalias_props_sql}\" if postalias_props_sql else \"\"\n            expression_sql = f\" AS{postalias_props_sql}{expression_sql}\"\n\n    postindex_props_sql = \"\"\n    if properties_locs.get(exp.Properties.Location.POST_INDEX):\n        postindex_props_sql = self.properties(\n            exp.Properties(expressions=properties_locs[exp.Properties.Location.POST_INDEX]),\n            wrapped=False,\n            prefix=\" \",\n        )\n\n    indexes = self.expressions(expression, key=\"indexes\", indent=False, sep=\" \")\n    indexes = f\" {indexes}\" if indexes else \"\"\n    index_sql = indexes + postindex_props_sql\n\n    replace = \" OR REPLACE\" if expression.args.get(\"replace\") else \"\"\n    refresh = \" OR REFRESH\" if expression.args.get(\"refresh\") else \"\"\n    unique = \" UNIQUE\" if expression.args.get(\"unique\") else \"\"\n\n    clustered = expression.args.get(\"clustered\")\n    if clustered is None:\n        clustered_sql = \"\"\n    elif clustered:\n        clustered_sql = \" CLUSTERED COLUMNSTORE\"\n    else:\n        clustered_sql = \" NONCLUSTERED COLUMNSTORE\"\n\n    postcreate_props_sql = \"\"\n    if properties_locs.get(exp.Properties.Location.POST_CREATE):\n        postcreate_props_sql = self.properties(\n            exp.Properties(expressions=properties_locs[exp.Properties.Location.POST_CREATE]),\n            sep=\" \",\n            prefix=\" \",\n            wrapped=False,\n        )\n\n    modifiers = \"\".join((clustered_sql, replace, refresh, unique, postcreate_props_sql))\n\n    postexpression_props_sql = \"\"\n    if properties_locs.get(exp.Properties.Location.POST_EXPRESSION):\n        postexpression_props_sql = self.properties(\n            exp.Properties(\n                expressions=properties_locs[exp.Properties.Location.POST_EXPRESSION]\n            ),\n            sep=\" \",\n            prefix=\" \",\n            wrapped=False,\n        )\n\n    concurrently = \" CONCURRENTLY\" if expression.args.get(\"concurrently\") else \"\"\n    exists_sql = \" IF NOT EXISTS\" if expression.args.get(\"exists\") else \"\"\n    no_schema_binding = (\n        \" WITH NO SCHEMA BINDING\" if expression.args.get(\"no_schema_binding\") else \"\"\n    )\n\n    clone = self.sql(expression, \"clone\")\n    clone = f\" {clone}\" if clone else \"\"\n\n    if kind in self.EXPRESSION_PRECEDES_PROPERTIES_CREATABLES:\n        properties_expression = f\"{expression_sql}{properties_sql}\"\n    else:\n        properties_expression = f\"{properties_sql}{expression_sql}\"\n\n    expression_sql = f\"CREATE{modifiers} {kind}{concurrently}{exists_sql} {this}{properties_expression}{postexpression_props_sql}{index_sql}{no_schema_binding}{clone}\"\n    return self.prepend_ctes(expression, expression_sql)",
+    "is_async": false,
+    "type": "method",
+    "lloc": 58,
+    "lloc_metric_version": "1.2-ts",
+    "complexity": 33,
+    "complexity_metrics_source": "tree_sitter_inclusive",
+    "cc_metric_version": "inclusive-1.1-ts",
+    "structural_metric_version": "inclusive-1.1-ts",
+    "mnd": 3,
+    "max_bpc": 5,
+    "outgoing_degree": 15,
+    "unique_callee_count": 15,
+    "param_count": 2,
+    "has_variadic_params": false,
+    "start_line": 1360,
+    "end_line": 1479,
+    "imports": [
+      "from __future__ import annotations",
+      "import logging",
+      "import re",
+      "import typing as t",
+      "from collections import defaultdict",
+      "from decimal import Decimal",
+      "from functools import reduce, wraps",
+      "from sqlglot import exp",
+      "from sqlglot.errors import ErrorLevel, UnsupportedError, concat_messages",
+      "from sqlglot.expressions import apply_index_offset",
+      "from sqlglot.expressions.core import maybe_parse",
+      "from sqlglot.helper import csv, name_sequence, seq_get",
+      "from sqlglot.jsonpath import ALL_JSON_PATH_PARTS, JSON_PATH_PART_TRANSFORMS",
+      "from sqlglot.time import format_time",
+      "from sqlglot.tokens import TokenType",
+      "from sqlglot._typing import E",
+      "from sqlglot.dialects.dialect import DialectType",
+      "import sqlglot",
+      "import sqlglot.dialects.dialect",
+      "import sqlglot.transforms",
+      "import sqlglot.optimizer.annotate_types",
+      "import sqlglot.dialects.tsql",
+      "import sqlglot.optimizer.simplify",
+      "from sqlglot.optimizer.scope import find_all_in_scope"
+    ],
+    "class_name": "Generator",
+    "full_class_name": "Generator",
+    "class_hierarchy": [
+      "Generator"
+    ],
+    "class_constructor": [
+      "def __init__(\n    self,\n    pretty: bool | int | None = None,\n    identify: str | bool = False,\n    normalize: bool = False,\n    pad: int = 2,\n    indent: int = 2,\n    normalize_functions: str | bool | None = None,\n    unsupported_level: ErrorLevel = ErrorLevel.WARN,\n    max_unsupported: int = 3,\n    leading_comma: bool = False,\n    max_text_width: int = 80,\n    comments: bool = True,\n    dialect: DialectType = None,\n):\n    import sqlglot\n    import sqlglot.dialects.dialect\n\n    self.pretty = pretty if pretty is not None else sqlglot.pretty\n    self.identify = identify\n    self.normalize = normalize\n    self.pad = pad\n    self._indent = indent\n    self.unsupported_level = unsupported_level\n    self.max_unsupported = max_unsupported\n    self.leading_comma = leading_comma\n    self.max_text_width = max_text_width\n    self.comments = comments\n    self.dialect = sqlglot.dialects.dialect.Dialect.get_or_raise(dialect)\n\n    # This is both a Dialect property and a Generator argument, so we prioritize the latter\n    self.normalize_functions = (\n        self.dialect.NORMALIZE_FUNCTIONS if normalize_functions is None else normalize_functions\n    )\n\n    self.unsupported_messages: list[str] = []\n    self._escaped_quote_end: str = (\n        self.dialect.tokenizer_class.STRING_ESCAPES[0] + self.dialect.QUOTE_END\n    )\n    self._escaped_byte_quote_end: str = (\n        self.dialect.tokenizer_class.STRING_ESCAPES[0] + self.dialect.BYTE_END\n        if self.dialect.BYTE_END\n        else \"\"\n    )\n    self._escaped_identifier_end = self.dialect.IDENTIFIER_END * 2\n    self._identifier_escaped_sequences = self.dialect.IDENTIFIER_ESCAPED_SEQUENCES\n\n    self._next_name = name_sequence(\"_t\")\n\n    self._identifier_start = self.dialect.IDENTIFIER_START\n    self._identifier_end = self.dialect.IDENTIFIER_END\n\n    self._quote_json_path_key_using_brackets = True\n\n    cls = type(self)\n    dispatch = _DISPATCH_CACHE.get(cls)\n    if dispatch is None:\n        dispatch = _build_dispatch(cls)\n        _DISPATCH_CACHE[cls] = dispatch\n    self._dispatch = dispatch"
+    ],
+    "class_fields": [
+      "self.pretty = pretty if pretty is not None else sqlglot.pretty",
+      "self.identify = identify",
+      "self.normalize = normalize",
+      "self.pad = pad",
+      "self._indent = indent",
+      "self.unsupported_level = unsupported_level",
+      "self.max_unsupported = max_unsupported",
+      "self.leading_comma = leading_comma",
+      "self.max_text_width = max_text_width",
+      "self.comments = comments",
+      "self.dialect = sqlglot.dialects.dialect.Dialect.get_or_raise(dialect)",
+      "self.normalize_functions = (\n            self.dialect.NORMALIZE_FUNCTIONS if normalize_functions is None else normalize_functions\n        )",
+      "self.unsupported_messages: list[str] = []",
+      "self._escaped_quote_end: str = (\n            self.dialect.tokenizer_class.STRING_ESCAPES[0] + self.dialect.QUOTE_END\n        )",
+      "self._escaped_byte_quote_end: str = (\n            self.dialect.tokenizer_class.STRING_ESCAPES[0] + self.dialect.BYTE_END\n            if self.dialect.BYTE_END\n            else \"\"\n        )",
+      "self._escaped_identifier_end = self.dialect.IDENTIFIER_END * 2",
+      "self._identifier_escaped_sequences = self.dialect.IDENTIFIER_ESCAPED_SEQUENCES",
+      "self._next_name = name_sequence(\"_t\")",
+      "self._identifier_start = self.dialect.IDENTIFIER_START",
+      "self._identifier_end = self.dialect.IDENTIFIER_END",
+      "self._quote_json_path_key_using_brackets = True",
+      "self._dispatch = dispatch"
+    ],
+    "class_variables": [
+      "TRANSFORMS: t.ClassVar[dict[type[exp.Expr], t.Callable[..., str]]] = {\n        **JSON_PATH_PART_TRANSFORMS,\n        exp.Adjacent: lambda self, e: self.binary(e, \"-|-\"),\n        exp.AllowedValuesProperty: lambda self, e: (\n            f\"ALLOWED_VALUES {self.expressions(e, flat=True)}\"\n        ),\n        exp.AnalyzeColumns: lambda self, e: self.sql(e, \"this\"),\n        exp.AnalyzeWith: lambda self, e: self.expressions(e, prefix=\"WITH \", sep=\" \"),\n        exp.ArrayContainedBy: lambda self, e: self.binary(e, \"<@\"),\n        exp.ArrayContainsAll: lambda self, e: self.binary(e, \"@>\"),\n        exp.ArrayOverlaps: lambda self, e: self.binary(e, \"&&\"),\n        exp.AssumeColumnConstraint: lambda self, e: f\"ASSUME ({self.sql(e, 'this')})\",\n        exp.AutoRefreshProperty: lambda self, e: f\"AUTO REFRESH {self.sql(e, 'this')}\",\n        exp.BackupProperty: lambda self, e: f\"BACKUP {self.sql(e, 'this')}\",\n        exp.BinaryColumnConstraint: lambda *_: \"BINARY\",\n        exp.CaseSpecificColumnConstraint: lambda _, e: (\n            f\"{'NOT ' if e.args.get('not_') else ''}CASESPECIFIC\"\n        ),\n        exp.CalledOnNullInputProperty: lambda *_: \"CALLED ON NULL INPUT\",\n        exp.Ceil: lambda self, e: self.ceil_floor(e),\n        exp.CharacterSetColumnConstraint: lambda self, e: f\"CHARACTER SET {self.sql(e, 'this')}\",\n        exp.CharacterSetProperty: lambda self, e: (\n            f\"{'DEFAULT ' if e.args.get('default') else ''}CHARACTER SET={self.sql(e, 'this')}\"\n        ),\n        exp.ClusteredColumnConstraint: lambda self, e: (\n            f\"CLUSTERED ({self.expressions(e, 'this', indent=False)})\"\n        ),\n        exp.CollateColumnConstraint: lambda self, e: f\"COLLATE {self.sql(e, 'this')}\",\n        exp.CommentColumnConstraint: lambda self, e: f\"COMMENT {self.sql(e, 'this')}\",\n        exp.ConnectByRoot: lambda self, e: f\"CONNECT_BY_ROOT {self.sql(e, 'this')}\",\n        exp.ConvertToCharset: lambda self, e: self.func(\n            \"CONVERT\", e.this, e.args[\"dest\"], e.args.get(\"source\")\n        ),\n        exp.CopyGrantsProperty: lambda *_: \"COPY GRANTS\",\n        exp.CredentialsProperty: lambda self, e: (\n            f\"CREDENTIALS=({self.expressions(e, 'expressions', sep=' ')})\"\n        ),\n        exp.CurrentCatalog: lambda *_: \"CURRENT_CATALOG\",\n        exp.SessionUser: lambda *_: \"SESSION_USER\",\n        exp.DateFormatColumnConstraint: lambda self, e: f\"FORMAT {self.sql(e, 'this')}\",\n        exp.DefaultColumnConstraint: lambda self, e: f\"DEFAULT {self.sql(e, 'this')}\",\n        exp.ApiProperty: lambda *_: \"API\",\n        exp.ApplicationProperty: lambda *_: \"APPLICATION\",\n        exp.CatalogProperty: lambda *_: \"CATALOG\",\n        exp.ComputeProperty: lambda *_: \"COMPUTE\",\n        exp.DatabaseProperty: lambda *_: \"DATABASE\",\n        exp.DynamicProperty: lambda *_: \"DYNAMIC\",\n        exp.EmptyProperty: lambda *_: \"EMPTY\",\n        exp.EncodeColumnConstraint: lambda self, e: f\"ENCODE {self.sql(e, 'this')}\",\n        exp.EndStatement: lambda *_: \"END\",\n        exp.EnviromentProperty: lambda self, e: f\"ENVIRONMENT ({self.expressions(e, flat=True)})\",\n        exp.HandlerProperty: lambda self, e: f\"HANDLER {self.sql(e, 'this')}\",\n        exp.ParameterStyleProperty: lambda self, e: f\"PARAMETER STYLE {self.sql(e, 'this')}\",\n        exp.EphemeralColumnConstraint: lambda self, e: (\n            f\"EPHEMERAL{(' ' + self.sql(e, 'this')) if e.this else ''}\"\n        ),\n        exp.ExcludeColumnConstraint: lambda self, e: f\"EXCLUDE {self.sql(e, 'this').lstrip()}\",\n        exp.ExecuteAsProperty: lambda self, e: self.naked_property(e),\n        exp.Except: lambda self, e: self.set_operations(e),\n        exp.ExternalProperty: lambda *_: \"EXTERNAL\",\n        exp.Floor: lambda self, e: self.ceil_floor(e),\n        exp.Get: lambda self, e: self.get_put_sql(e),\n        exp.GlobalProperty: lambda *_: \"GLOBAL\",\n        exp.HeapProperty: lambda *_: \"HEAP\",\n        exp.HybridProperty: lambda *_: \"HYBRID\",\n        exp.IcebergProperty: lambda *_: \"ICEBERG\",\n        exp.InheritsProperty: lambda self, e: f\"INHERITS ({self.expressions(e, flat=True)})\",\n        exp.InlineLengthColumnConstraint: lambda self, e: f\"INLINE LENGTH {self.sql(e, 'this')}\",\n        exp.InputModelProperty: lambda self, e: f\"INPUT{self.sql(e, 'this')}\",\n        exp.Intersect: lambda self, e: self.set_operations(e),\n        exp.IntervalSpan: lambda self, e: f\"{self.sql(e, 'this')} TO {self.sql(e, 'expression')}\",\n        exp.Int64: lambda self, e: self.sql(exp.cast(e.this, exp.DType.BIGINT)),\n        exp.JSONBContainsAnyTopKeys: lambda self, e: self.binary(e, \"?|\"),\n        exp.JSONBContainsAllTopKeys: lambda self, e: self.binary(e, \"?&\"),\n        exp.JSONBContainsTopKey: lambda self, e: self.binary(e, \"?\"),\n        exp.JSONBDeleteAtPath: lambda self, e: self.binary(e, \"#-\"),\n        exp.JSONBPathExists: lambda self, e: self.binary(e, \"@?\"),\n        exp.JSONObject: lambda self, e: self._jsonobject_sql(e),\n        exp.JSONObjectAgg: lambda self, e: self._jsonobject_sql(e),\n        exp.LanguageProperty: lambda self, e: self.naked_property(e),\n        exp.LocationProperty: lambda self, e: self.naked_property(e),\n        exp.LogProperty: lambda _, e: f\"{'NO ' if e.args.get('no') else ''}LOG\",\n        exp.MaskingProperty: lambda *_: \"MASKING\",\n        exp.MaterializedProperty: lambda *_: \"MATERIALIZED\",\n        exp.NetFunc: lambda self, e: f\"NET.{self.sql(e, 'this')}\",\n        exp.NetworkProperty: lambda *_: \"NETWORK\",\n        exp.NonClusteredColumnConstraint: lambda self, e: (\n            f\"NONCLUSTERED ({self.expressions(e, 'this', indent=False)})\"\n        ),\n        exp.NoPrimaryIndexProperty: lambda *_: \"NO PRIMARY INDEX\",\n        exp.NotForReplicationColumnConstraint: lambda *_: \"NOT FOR REPLICATION\",\n        exp.OnCommitProperty: lambda _, e: (\n            f\"ON COMMIT {'DELETE' if e.args.get('delete') else 'PRESERVE'} ROWS\"\n        ),\n        exp.OnProperty: lambda self, e: f\"ON {self.sql(e, 'this')}\",\n        exp.OnUpdateColumnConstraint: lambda self, e: f\"ON UPDATE {self.sql(e, 'this')}\",\n        exp.Operator: lambda self, e: self.binary(e, \"\"),  # The operator is produced in `binary`\n        exp.OutputModelProperty: lambda self, e: f\"OUTPUT{self.sql(e, 'this')}\",\n        exp.ExtendsLeft: lambda self, e: self.binary(e, \"&<\"),\n        exp.ExtendsRight: lambda self, e: self.binary(e, \"&>\"),\n        exp.PathColumnConstraint: lambda self, e: f\"PATH {self.sql(e, 'this')}\",\n        exp.PartitionedByBucket: lambda self, e: self.func(\"BUCKET\", e.this, e.expression),\n        exp.PartitionByTruncate: lambda self, e: self.func(\"TRUNCATE\", e.this, e.expression),\n        exp.PivotAny: lambda self, e: f\"ANY{self.sql(e, 'this')}\",\n        exp.PositionalColumn: lambda self, e: f\"#{self.sql(e, 'this')}\",\n        exp.ProjectionPolicyColumnConstraint: lambda self, e: (\n            f\"PROJECTION POLICY {self.sql(e, 'this')}\"\n        ),\n        exp.InvisibleColumnConstraint: lambda self, e: \"INVISIBLE\",\n        exp.ZeroFillColumnConstraint: lambda self, e: \"ZEROFILL\",\n        exp.Put: lambda self, e: self.get_put_sql(e),\n        exp.RemoteWithConnectionModelProperty: lambda self, e: (\n            f\"REMOTE WITH CONNECTION {self.sql(e, 'this')}\"\n        ),\n        exp.ReturnsProperty: lambda self, e: (\n            \"RETURNS NULL ON NULL INPUT\" if e.args.get(\"null\") else self.naked_property(e)\n        ),\n        exp.RowAccessProperty: lambda *_: \"ROW ACCESS\",\n        exp.SafeFunc: lambda self, e: f\"SAFE.{self.sql(e, 'this')}\",\n        exp.SampleProperty: lambda self, e: f\"SAMPLE BY {self.sql(e, 'this')}\",\n        exp.SecureProperty: lambda *_: \"SECURE\",\n        exp.SecurityIntegrationProperty: lambda *_: \"SECURITY\",\n        exp.SetConfigProperty: lambda self, e: self.sql(e, \"this\"),\n        exp.SetProperty: lambda _, e: f\"{'MULTI' if e.args.get('multi') else ''}SET\",\n        exp.SettingsProperty: lambda self, e: f\"SETTINGS{self.seg('')}{(self.expressions(e))}\",\n        exp.SharingProperty: lambda self, e: f\"SHARING={self.sql(e, 'this')}\",\n        exp.SqlReadWriteProperty: lambda _, e: e.name,\n        exp.SqlSecurityProperty: lambda self, e: f\"SQL SECURITY {self.sql(e, 'this')}\",\n        exp.StabilityProperty: lambda _, e: e.name,\n        exp.Stream: lambda self, e: f\"STREAM {self.sql(e, 'this')}\",\n        exp.StreamingTableProperty: lambda *_: \"STREAMING\",\n        exp.StrictProperty: lambda *_: \"STRICT\",\n        exp.SwapTable: lambda self, e: f\"SWAP WITH {self.sql(e, 'this')}\",\n        exp.TableColumn: lambda self, e: self.sql(e.this),\n        exp.Tags: lambda self, e: f\"TAG ({self.expressions(e, flat=True)})\",\n        exp.TemporaryProperty: lambda *_: \"TEMPORARY\",\n        exp.TitleColumnConstraint: lambda self, e: f\"TITLE {self.sql(e, 'this')}\",\n        exp.ToMap: lambda self, e: f\"MAP {self.sql(e, 'this')}\",\n        exp.ToTableProperty: lambda self, e: f\"TO {self.sql(e.this)}\",\n        exp.TransformModelProperty: lambda self, e: self.func(\"TRANSFORM\", *e.expressions),\n        exp.TransientProperty: lambda *_: \"TRANSIENT\",\n        exp.VirtualProperty: lambda *_: \"VIRTUAL\",\n        exp.TriggerExecute: lambda self, e: f\"EXECUTE FUNCTION {self.sql(e, 'this')}\",\n        exp.Union: lambda self, e: self.set_operations(e),\n        exp.UnloggedProperty: lambda *_: \"UNLOGGED\",\n        exp.UsingTemplateProperty: lambda self, e: f\"USING TEMPLATE {self.sql(e, 'this')}\",\n        exp.UsingData: lambda self, e: f\"USING DATA {self.sql(e, 'this')}\",\n        exp.UppercaseColumnConstraint: lambda *_: \"UPPERCASE\",\n        exp.UtcDate: lambda self, e: self.sql(exp.CurrentDate(this=exp.Literal.string(\"UTC\"))),\n        exp.UtcTime: lambda self, e: self.sql(exp.CurrentTime(this=exp.Literal.string(\"UTC\"))),\n        exp.UtcTimestamp: lambda self, e: self.sql(\n            exp.CurrentTimestamp(this=exp.Literal.string(\"UTC\"))\n        ),\n        exp.Variadic: lambda self, e: f\"VARIADIC {self.sql(e, 'this')}\",\n        exp.VarMap: lambda self, e: self.func(\"MAP\", e.args[\"keys\"], e.args[\"values\"]),\n        exp.ViewAttributeProperty: lambda self, e: f\"WITH {self.sql(e, 'this')}\",\n        exp.VolatileProperty: lambda *_: \"VOLATILE\",\n        exp.WithJournalTableProperty: lambda self, e: f\"WITH JOURNAL TABLE={self.sql(e, 'this')}\",\n        exp.WithProcedureOptions: lambda self, e: f\"WITH {self.expressions(e, flat=True)}\",\n        exp.WithSchemaBindingProperty: lambda self, e: f\"WITH SCHEMA {self.sql(e, 'this')}\",\n        exp.WithOperator: lambda self, e: f\"{self.sql(e, 'this')} WITH {self.sql(e, 'op')}\",\n        exp.ForceProperty: lambda *_: \"FORCE\",\n    }",
+      "NULL_ORDERING_SUPPORTED: bool | None = True",
+      "WINDOW_FUNCS_WITH_NULL_ORDERING: t.ClassVar[tuple[type[exp.Expression], ...]] = ()",
+      "IGNORE_NULLS_IN_FUNC = False",
+      "IGNORE_NULLS_BEFORE_ORDER = True",
+      "LOCKING_READS_SUPPORTED = False",
+      "EXCEPT_INTERSECT_SUPPORT_ALL_CLAUSE = True",
+      "WRAP_DERIVED_VALUES = True",
+      "CREATE_FUNCTION_RETURN_AS = True",
+      "MATCHED_BY_SOURCE = True",
+      "SUPPORTS_MERGE_WHERE = False",
+      "SINGLE_STRING_INTERVAL = False",
+      "INTERVAL_ALLOWS_PLURAL_FORM = True",
+      "AUTO_REFRESH_BARE_INTERVALS = False",
+      "LIMIT_FETCH = \"ALL\"",
+      "LIMIT_ONLY_LITERALS = False",
+      "RENAME_TABLE_WITH_DB = True",
+      "GROUPINGS_SEP = \",\"",
+      "SUPPORTS_GROUPING_SETS_AS_SUFFIX = False",
+      "INDEX_ON = \"ON\"",
+      "INOUT_SEPARATOR = \" \"",
+      "JOIN_HINTS = True",
+      "DIRECTED_JOINS = False",
+      "TABLE_HINTS = True",
+      "QUERY_HINTS = True",
+      "QUERY_HINT_SEP = \", \"",
+      "IS_BOOL_ALLOWED = True",
+      "CAST_TO_INT_ROUNDS = False",
+      "SAFE_INT_DIVISION = False",
+      "DUPLICATE_KEY_UPDATE_WITH_SET = True",
+      "LIMIT_IS_TOP = False",
+      "RETURNING_END = True",
+      "EXTRACT_ALLOWS_QUOTES = True",
+      "TZ_TO_WITH_TIME_ZONE = False",
+      "NVL2_SUPPORTED = True",
+      "SELECT_KINDS: tuple[str, ...] = (\"STRUCT\", \"VALUE\")",
+      "VALUES_AS_TABLE = True",
+      "ALTER_TABLE_INCLUDE_COLUMN_KEYWORD = True",
+      "UNNEST_WITH_ORDINALITY = True",
+      "SEMI_ANTI_JOIN_WITH_SIDE = True",
+      "COMPUTED_COLUMN_WITH_TYPE = True",
+      "SUPPORTS_TABLE_COPY = True",
+      "TABLESAMPLE_REQUIRES_PARENS = True",
+      "TABLESAMPLE_SIZE_IS_ROWS = True",
+      "TABLESAMPLE_KEYWORDS = \"TABLESAMPLE\"",
+      "TABLESAMPLE_WITH_METHOD = True",
+      "TABLESAMPLE_SEED_KEYWORD = \"SEED\"",
+      "HISTORICAL_DATA_POST_ALIAS = False",
+      "COLLATE_IS_FUNC = False",
+      "DATA_TYPE_SPECIFIERS_ALLOWED = False",
+      "ENSURE_BOOLS = False",
+      "CTE_RECURSIVE_KEYWORD_REQUIRED = True",
+      "SUPPORTS_SINGLE_ARG_CONCAT = True",
+      "LAST_DAY_SUPPORTS_DATE_PART = True",
+      "SUPPORTS_TABLE_ALIAS_COLUMNS = True",
+      "SUPPORTS_NAMED_CTE_COLUMNS = True",
+      "UNPIVOT_ALIASES_ARE_IDENTIFIERS = True",
+      "PIVOT_ALIAS_WITH_AS = True",
+      "JSON_KEY_VALUE_PAIR_SEP = \":\"",
+      "INSERT_OVERWRITE = \" OVERWRITE TABLE\"",
+      "SUPPORTS_SELECT_INTO = False",
+      "SUPPORTS_UNLOGGED_TABLES = False",
+      "SUPPORTS_CREATE_TABLE_LIKE = True",
+      "SUPPORTS_MODIFY_COLUMN = False",
+      "SUPPORTS_CHANGE_COLUMN = False",
+      "SUPPORTS_ALTER_COLUMN_NULLABILITY = False",
+      "SUPPORTS_ALTER_COLUMN_IF_EXISTS = False",
+      "LIKE_PROPERTY_INSIDE_SCHEMA = False",
+      "MULTI_ARG_DISTINCT = True",
+      "JSON_TYPE_REQUIRED_FOR_EXTRACTION = False",
+      "JSON_PATH_BRACKETED_KEY_SUPPORTED = True",
+      "JSON_PATH_SINGLE_QUOTE_ESCAPE = False",
+      "JSON_PATH_KEY_QUOTED_FORCES_BRACKETS = False",
+      "SUPPORTED_JSON_PATH_PARTS: t.ClassVar = ALL_JSON_PATH_PARTS.copy()",
+      "CAN_IMPLEMENT_ARRAY_ANY = False",
+      "SUPPORTS_TO_NUMBER = True",
+      "SUPPORTS_WINDOW_EXCLUDE = False",
+      "SET_OP_MODIFIERS = True",
+      "SET_OP_LIMITS = False",
+      "SET_OP_PARENTHESIZED_OPERANDS = True",
+      "COPY_PARAMS_ARE_WRAPPED = True",
+      "COPY_PARAMS_EQ_REQUIRED = False",
+      "COPY_HAS_INTO_KEYWORD = True",
+      "TRY_SUPPORTED = True",
+      "SUPPORTS_UESCAPE = True",
+      "UNICODE_SUBSTITUTE: t.ClassVar[t.Any] = None",
+      "STAR_EXCEPT = \"EXCEPT\"",
+      "HEX_FUNC = \"HEX\"",
+      "BYTE_STRING_FUNCTION = \"\"",
+      "WITH_PROPERTIES_PREFIX = \"WITH\"",
+      "QUOTE_JSON_PATH = True",
+      "PAD_FILL_PATTERN_IS_REQUIRED = False",
+      "SUPPORTS_EXPLODING_PROJECTIONS = True",
+      "ARRAY_CONCAT_IS_VAR_LEN = True",
+      "SUPPORTS_CONVERT_TIMEZONE = False",
+      "SUPPORTS_MEDIAN = True",
+      "SUPPORTS_UNIX_SECONDS = False",
+      "ALTER_SET_WRAPPED = False",
+      "NORMALIZE_EXTRACT_DATE_PARTS = False",
+      "PARSE_JSON_NAME: str | None = \"PARSE_JSON\"",
+      "ARRAY_SIZE_NAME: str = \"ARRAY_LENGTH\"",
+      "ALTER_SET_TYPE = \"SET DATA TYPE\"",
+      "ARRAY_SIZE_DIM_REQUIRED: bool | None = None",
+      "SUPPORTS_DECODE_CASE = True",
+      "SUPPORTS_BETWEEN_FLAGS = False",
+      "SUPPORTS_LIKE_QUANTIFIERS = True",
+      "MATCH_AGAINST_TABLE_PREFIX: str | None = None",
+      "SET_ASSIGNMENT_REQUIRES_VARIABLE_KEYWORD = False",
+      "DECLARE_DEFAULT_ASSIGNMENT = \"=\"",
+      "UPDATE_STATEMENT_SUPPORTS_FROM = True",
+      "STAR_EXCLUDE_REQUIRES_DERIVED_TABLE = True",
+      "SUPPORTS_DROP_ALTER_ICEBERG_PROPERTY = True",
+      "TYPE_MAPPING: t.ClassVar = {\n        exp.DType.DATETIME2: \"TIMESTAMP\",\n        exp.DType.NCHAR: \"CHAR\",\n        exp.DType.NVARCHAR: \"VARCHAR\",\n        exp.DType.MEDIUMTEXT: \"TEXT\",\n        exp.DType.LONGTEXT: \"TEXT\",\n        exp.DType.TINYTEXT: \"TEXT\",\n        exp.DType.BLOB: \"VARBINARY\",\n        exp.DType.MEDIUMBLOB: \"BLOB\",\n        exp.DType.LONGBLOB: \"BLOB\",\n        exp.DType.TINYBLOB: \"BLOB\",\n        exp.DType.INET: \"INET\",\n        exp.DType.ROWVERSION: \"VARBINARY\",\n        exp.DType.SMALLDATETIME: \"TIMESTAMP\",\n    }",
+      "UNSUPPORTED_TYPES: t.ClassVar[set[exp.DType]] = set()",
+      "TYPE_PARAM_SETTINGS: t.ClassVar[\n        dict[exp.DType, tuple[tuple[int, ...], tuple[int | None, ...]]]\n    ] = {}",
+      "TIME_PART_SINGULARS: t.ClassVar = {\n        \"MICROSECONDS\": \"MICROSECOND\",\n        \"SECONDS\": \"SECOND\",\n        \"MINUTES\": \"MINUTE\",\n        \"HOURS\": \"HOUR\",\n        \"DAYS\": \"DAY\",\n        \"WEEKS\": \"WEEK\",\n        \"MONTHS\": \"MONTH\",\n        \"QUARTERS\": \"QUARTER\",\n        \"YEARS\": \"YEAR\",\n    }",
+      "AFTER_HAVING_MODIFIER_TRANSFORMS: t.ClassVar = {\n        \"cluster\": lambda self, e: self.sql(e, \"cluster\"),\n        \"distribute\": lambda self, e: self.sql(e, \"distribute\"),\n        \"sort\": lambda self, e: self.sql(e, \"sort\"),\n        **AFTER_HAVING_MODIFIER_TRANSFORMS,\n    }",
+      "TOKEN_MAPPING: t.ClassVar[dict[TokenType, str]] = {}",
+      "STRUCT_DELIMITER: t.ClassVar = (\"<\", \">\")",
+      "PARAMETER_TOKEN = \"@\"",
+      "NAMED_PLACEHOLDER_TOKEN = \":\"",
+      "EXPRESSION_PRECEDES_PROPERTIES_CREATABLES: t.ClassVar[set[str]] = set()",
+      "PROPERTIES_LOCATION: t.ClassVar = {\n        exp.AggregateKeyProperty: exp.Properties.Location.POST_SCHEMA,\n        exp.AllowedValuesProperty: exp.Properties.Location.POST_SCHEMA,\n        exp.AlgorithmProperty: exp.Properties.Location.POST_CREATE,\n        exp.ApiProperty: exp.Properties.Location.POST_CREATE,\n        exp.ApplicationProperty: exp.Properties.Location.POST_CREATE,\n        exp.AutoIncrementProperty: exp.Properties.Location.POST_SCHEMA,\n        exp.AutoRefreshProperty: exp.Properties.Location.POST_SCHEMA,\n        exp.BackupProperty: exp.Properties.Location.POST_SCHEMA,\n        exp.BlockCompressionProperty: exp.Properties.Location.POST_NAME,\n        exp.CalledOnNullInputProperty: exp.Properties.Location.POST_SCHEMA,\n        exp.CatalogProperty: exp.Properties.Location.POST_CREATE,\n        exp.CharacterSetProperty: exp.Properties.Location.POST_SCHEMA,\n        exp.ChecksumProperty: exp.Properties.Location.POST_NAME,\n        exp.CollateProperty: exp.Properties.Location.POST_SCHEMA,\n        exp.ComputeProperty: exp.Properties.Location.POST_CREATE,\n        exp.CopyGrantsProperty: exp.Properties.Location.POST_SCHEMA,\n        exp.Cluster: exp.Properties.Location.POST_SCHEMA,\n        exp.ClusteredByProperty: exp.Properties.Location.POST_SCHEMA,\n        exp.ClusterProperty: exp.Properties.Location.POST_SCHEMA,\n        exp.DistributedByProperty: exp.Properties.Location.POST_SCHEMA,\n        exp.DuplicateKeyProperty: exp.Properties.Location.POST_SCHEMA,\n        exp.DataBlocksizeProperty: exp.Properties.Location.POST_NAME,\n        exp.DatabaseProperty: exp.Properties.Location.POST_CREATE,\n        exp.DataDeletionProperty: exp.Properties.Location.POST_SCHEMA,\n        exp.DefinerProperty: exp.Properties.Location.POST_CREATE,\n        exp.DictRange: exp.Properties.Location.POST_SCHEMA,\n        exp.DictProperty: exp.Properties.Location.POST_SCHEMA,\n        exp.DynamicProperty: exp.Properties.Location.POST_CREATE,\n        exp.DistKeyProperty: exp.Properties.Location.POST_SCHEMA,\n        exp.DistStyleProperty: exp.Properties.Location.POST_SCHEMA,\n        exp.EmptyProperty: exp.Properties.Location.POST_SCHEMA,\n        exp.EncodeProperty: exp.Properties.Location.POST_EXPRESSION,\n        exp.EngineProperty: exp.Properties.Location.POST_SCHEMA,\n        exp.EnviromentProperty: exp.Properties.Location.POST_SCHEMA,\n        exp.HandlerProperty: exp.Properties.Location.POST_SCHEMA,\n        exp.ParameterStyleProperty: exp.Properties.Location.POST_SCHEMA,\n        exp.ExecuteAsProperty: exp.Properties.Location.POST_SCHEMA,\n        exp.ExternalProperty: exp.Properties.Location.POST_CREATE,\n        exp.FallbackProperty: exp.Properties.Location.POST_NAME,\n        exp.FileFormatProperty: exp.Properties.Location.POST_WITH,\n        exp.FreespaceProperty: exp.Properties.Location.POST_NAME,\n        exp.GlobalProperty: exp.Properties.Location.POST_CREATE,\n        exp.HeapProperty: exp.Properties.Location.POST_WITH,\n        exp.HybridProperty: exp.Properties.Location.POST_CREATE,\n        exp.InheritsProperty: exp.Properties.Location.POST_SCHEMA,\n        exp.IcebergProperty: exp.Properties.Location.POST_CREATE,\n        exp.IncludeProperty: exp.Properties.Location.POST_SCHEMA,\n        exp.InputModelProperty: exp.Properties.Location.POST_SCHEMA,\n        exp.IsolatedLoadingProperty: exp.Properties.Location.POST_NAME,\n        exp.JournalProperty: exp.Properties.Location.POST_NAME,\n        exp.LanguageProperty: exp.Properties.Location.POST_SCHEMA,\n        exp.LikeProperty: exp.Properties.Location.POST_SCHEMA,\n        exp.LocationProperty: exp.Properties.Location.POST_SCHEMA,\n        exp.LockProperty: exp.Properties.Location.POST_SCHEMA,\n        exp.LockingProperty: exp.Properties.Location.POST_ALIAS,\n        exp.LogProperty: exp.Properties.Location.POST_NAME,\n        exp.MaskingProperty: exp.Properties.Location.POST_CREATE,\n        exp.MaterializedProperty: exp.Properties.Location.POST_CREATE,\n        exp.MergeBlockRatioProperty: exp.Properties.Location.POST_NAME,\n        exp.ModuleProperty: exp.Properties.Location.POST_SCHEMA,\n        exp.NetworkProperty: exp.Properties.Location.POST_CREATE,\n        exp.NoPrimaryIndexProperty: exp.Properties.Location.POST_EXPRESSION,\n        exp.OnProperty: exp.Properties.Location.POST_SCHEMA,\n        exp.OnCommitProperty: exp.Properties.Location.POST_EXPRESSION,\n        exp.Order: exp.Properties.Location.POST_SCHEMA,\n        exp.OutputModelProperty: exp.Properties.Location.POST_SCHEMA,\n        exp.PartitionedByProperty: exp.Properties.Location.POST_WITH,\n        exp.PartitionedOfProperty: exp.Properties.Location.POST_SCHEMA,\n        exp.PhysicalProperty: exp.Properties.Location.UNSUPPORTED,\n        exp.PrimaryKey: exp.Properties.Location.POST_SCHEMA,\n        exp.Property: exp.Properties.Location.POST_WITH,\n        exp.RefreshTriggerProperty: exp.Properties.Location.POST_SCHEMA,\n        exp.RemoteWithConnectionModelProperty: exp.Properties.Location.POST_SCHEMA,\n        exp.ReturnsProperty: exp.Properties.Location.POST_SCHEMA,\n        exp.RollupProperty: exp.Properties.Location.UNSUPPORTED,\n        exp.RowAccessProperty: exp.Properties.Location.UNSUPPORTED,\n        exp.RowFormatProperty: exp.Properties.Location.POST_SCHEMA,\n        exp.RowFormatDelimitedProperty: exp.Properties.Location.POST_SCHEMA,\n        exp.RowFormatSerdeProperty: exp.Properties.Location.POST_SCHEMA,\n        exp.SampleProperty: exp.Properties.Location.POST_SCHEMA,\n        exp.SchemaCommentProperty: exp.Properties.Location.POST_SCHEMA,\n        exp.SecureProperty: exp.Properties.Location.POST_CREATE,\n        exp.SecurityIntegrationProperty: exp.Properties.Location.POST_CREATE,\n        exp.SerdeProperties: exp.Properties.Location.POST_SCHEMA,\n        exp.Set: exp.Properties.Location.POST_SCHEMA,\n        exp.SettingsProperty: exp.Properties.Location.POST_SCHEMA,\n        exp.SetProperty: exp.Properties.Location.POST_CREATE,\n        exp.SetConfigProperty: exp.Properties.Location.POST_SCHEMA,\n        exp.SharingProperty: exp.Properties.Location.POST_EXPRESSION,\n        exp.SequenceProperties: exp.Properties.Location.POST_EXPRESSION,\n        exp.TriggerProperties: exp.Properties.Location.POST_EXPRESSION,\n        exp.SortKeyProperty: exp.Properties.Location.POST_SCHEMA,\n        exp.SqlReadWriteProperty: exp.Properties.Location.POST_SCHEMA,\n        exp.SqlSecurityProperty: exp.Properties.Location.POST_SCHEMA,\n        exp.StabilityProperty: exp.Properties.Location.POST_SCHEMA,\n        exp.StorageHandlerProperty: exp.Properties.Location.POST_SCHEMA,\n        exp.StorageProperty: exp.Properties.Location.UNSUPPORTED,\n        exp.StreamingTableProperty: exp.Properties.Location.POST_CREATE,\n        exp.StrictProperty: exp.Properties.Location.POST_SCHEMA,\n        exp.Tags: exp.Properties.Location.POST_WITH,\n        exp.TableSpaceProperty: exp.Properties.Location.UNSUPPORTED,\n        exp.TemporaryProperty: exp.Properties.Location.POST_CREATE,\n        exp.ToTableProperty: exp.Properties.Location.POST_SCHEMA,\n        exp.TransientProperty: exp.Properties.Location.POST_CREATE,\n        exp.TransformModelProperty: exp.Properties.Location.POST_SCHEMA,\n        exp.MergeTreeTTL: exp.Properties.Location.POST_SCHEMA,\n        exp.UnloggedProperty: exp.Properties.Location.POST_CREATE,\n        exp.UsingProperty: exp.Properties.Location.POST_EXPRESSION,\n        exp.UsingTemplateProperty: exp.Properties.Location.POST_SCHEMA,\n        exp.ViewAttributeProperty: exp.Properties.Location.POST_SCHEMA,\n        exp.VirtualProperty: exp.Properties.Location.POST_CREATE,\n        exp.VolatileProperty: exp.Properties.Location.POST_CREATE,\n        exp.WithDataProperty: exp.Properties.Location.POST_EXPRESSION,\n        exp.WithJournalTableProperty: exp.Properties.Location.POST_NAME,\n        exp.WithProcedureOptions: exp.Properties.Location.POST_SCHEMA,\n        exp.WithSchemaBindingProperty: exp.Properties.Location.POST_SCHEMA,\n        exp.WithSystemVersioningProperty: exp.Properties.Location.POST_SCHEMA,\n        exp.ForceProperty: exp.Properties.Location.POST_CREATE,\n    }",
+      "RESERVED_KEYWORDS: t.ClassVar[set[str]] = set()",
+      "WITH_SEPARATED_COMMENTS: t.ClassVar[tuple[type[exp.Expr], ...]] = (\n        exp.Command,\n        exp.Create,\n        exp.Describe,\n        exp.Delete,\n        exp.Drop,\n        exp.From,\n        exp.Insert,\n        exp.Join,\n        exp.MultitableInserts,\n        exp.Order,\n        exp.Group,\n        exp.Having,\n        exp.Select,\n        exp.SetOperation,\n        exp.Update,\n        exp.Where,\n        exp.With,\n    )",
+      "EXCLUDE_COMMENTS: t.ClassVar[tuple[type[exp.Expr], ...]] = (\n        exp.Binary,\n        exp.SetOperation,\n    )",
+      "UNWRAPPED_INTERVAL_VALUES: t.ClassVar[tuple[type[exp.Expr], ...]] = (\n        exp.Column,\n        exp.Literal,\n        exp.Neg,\n        exp.Paren,\n    )",
+      "PARAMETERIZABLE_TEXT_TYPES: t.ClassVar = {\n        exp.DType.NVARCHAR,\n        exp.DType.VARCHAR,\n        exp.DType.CHAR,\n        exp.DType.NCHAR,\n    }",
+      "EXPRESSIONS_WITHOUT_NESTED_CTES: t.ClassVar[set[type[exp.Expr]]] = set()",
+      "RESPECT_IGNORE_NULLS_UNSUPPORTED_EXPRESSIONS: t.ClassVar[tuple[type[exp.Expr], ...]] = ()",
+      "MOD_OPERATOR = \"%\"",
+      "MOD_PAREN_PARENT_TYPES: t.ClassVar[tuple[type[exp.Expr], ...]] = (\n        exp.Mul,\n        exp.Div,\n        exp.IntDiv,\n        exp.Mod,\n    )",
+      "ALTER_PARTITION_OPTIONS: t.ClassVar[tuple[type[exp.Expr], ...]] = ()",
+      "SAFE_JSON_PATH_KEY_RE: t.ClassVar = exp.SAFE_IDENTIFIER_RE",
+      "SENTINEL_LINE_BREAK = \"__SQLGLOT__LB__\"",
+      "__slots__ = (\n        \"pretty\",\n        \"identify\",\n        \"normalize\",\n        \"pad\",\n        \"_indent\",\n        \"normalize_functions\",\n        \"unsupported_level\",\n        \"max_unsupported\",\n        \"leading_comma\",\n        \"max_text_width\",\n        \"comments\",\n        \"dialect\",\n        \"unsupported_messages\",\n        \"_escaped_quote_end\",\n        \"_escaped_byte_quote_end\",\n        \"_escaped_identifier_end\",\n        \"_identifier_escaped_sequences\",\n        \"_next_name\",\n        \"_identifier_start\",\n        \"_identifier_end\",\n        \"_quote_json_path_key_using_brackets\",\n        \"_dispatch\",\n    )"
+    ],
+    "resolved_project_callee_count": 7,
+    "loose_project_outgoing_degree": 7,
+    "broad_project_outgoing_degree": 12,
+    "unresolved_project_candidate_call_sites": 19,
+    "unresolved_supported_target_count": 0,
+    "unresolved_name_only_target_count": 5,
+    "legacy_like_project_outgoing_degree": 26,
+    "fanout_metric_version": "2.3-inclusive",
+    "project_outgoing_degree": 7,
+    "call_metrics_status": "ok",
+    "cc_percentile": 0.3,
+    "fanout_percentile": 0.6,
+    "mnd_percentile": 0.15,
+    "max_bpc_percentile": 0.9,
+    "complexity_score": 0.4875,
+    "complexity_tier": "medium",
+    "direct_callers": [],
+    "dependencies": [
+      {
+        "file": "sqlglot/generator.py",
+        "code": "def sep(self, sep: str = \" \") -> str:\n        return f\"{sep.strip()}\\n\" if self.pretty else sep"
+      },
+      {
+        "file": "sqlglot/generator.py",
+        "code": "def sql(\n        self,\n        expression: str | exp.Expr | None,\n        key: str | None = None,\n        comment: bool = True,\n    ) -> str:\n        if not expression:\n            return \"\"\n\n        if isinstance(expression, str):\n            return expression\n\n        if key:\n            value = expression.args.get(key)\n            if value:\n                return self.sql(value)\n            return \"\"\n\n        handler = self._dispatch.get(expression.__class__)\n\n        if handler:\n            sql = handler(self, expression)\n        elif isinstance(expression, exp.Func):\n            sql = self.function_fallback_sql(expression)\n        elif isinstance(expression, exp.Property):\n            sql = self.property_sql(expression)\n        else:\n            raise ValueError(f\"Unsupported expression type {expression.__class__.__name__}\")\n\n        return self.maybe_comment(sql, expression) if self.comments and comment else sql"
+      },
+      {
+        "file": "sqlglot/generator.py",
+        "code": "def createable_sql(self, expression: exp.Create, locations: defaultdict) -> str:\n        return self.sql(expression, \"this\")"
+      },
+      {
+        "file": "sqlglot/generator.py",
+        "code": "def prepend_ctes(self, expression: exp.Expr, sql: str) -> str:\n        with_ = self.sql(expression, \"with_\")\n        if with_:\n            sql = f\"{with_}{self.sep()}{sql}\"\n        return sql"
+      },
+      {
+        "file": "sqlglot/generator.py",
+        "code": "def properties(\n        self,\n        properties: exp.Properties,\n        prefix: str = \"\",\n        sep: str = \", \",\n        suffix: str = \"\",\n        wrapped: bool = True,\n    ) -> str:\n        if properties.expressions:\n            expressions = self.expressions(properties, sep=sep, indent=False)\n            if expressions:\n                expressions = self.wrap(expressions) if wrapped else expressions\n                return f\"{prefix}{' ' if prefix.strip() else ''}{expressions}{suffix}\"\n        return \"\""
+      },
+      {
+        "file": "sqlglot/generator.py",
+        "code": "def locate_properties(self, properties: exp.Properties) -> defaultdict:\n        properties_locs = defaultdict(list)\n        for p in properties.expressions:\n            p_loc = self.PROPERTIES_LOCATION[p.__class__]\n            if p_loc != exp.Properties.Location.UNSUPPORTED:\n                properties_locs[p_loc].append(p)\n            else:\n                self.unsupported(f\"Unsupported property {p.key}\")\n\n        return properties_locs"
+      },
+      {
+        "file": "sqlglot/generator.py",
+        "code": "def expressions(\n        self,\n        expression: exp.Expr | None = None,\n        key: str | None = None,\n        sqls: t.Collection[str | exp.Expr] | None = None,\n        flat: bool = False,\n        indent: bool = True,\n        skip_first: bool = False,\n        skip_last: bool = False,\n        sep: str = \", \",\n        prefix: str = \"\",\n        dynamic: bool = False,\n        new_line: bool = False,\n    ) -> str:\n        expressions = expression.args.get(key or \"expressions\") if expression else sqls\n\n        if not expressions:\n            return \"\"\n\n        if flat:\n            return sep.join(sql for sql in (self.sql(e) for e in expressions) if sql)\n\n        num_sqls = len(expressions)\n        result_sqls = []\n\n        for i, e in enumerate(expressions):\n            sql = self.sql(e, comment=False)\n            if not sql:\n                continue\n\n            comments = self.maybe_comment(\"\", e) if isinstance(e, exp.Expr) else \"\"\n\n            if self.pretty:\n                if self.leading_comma:\n                    result_sqls.append(f\"{sep if i > 0 else ''}{prefix}{sql}{comments}\")\n                else:\n                    result_sqls.append(\n                        f\"{prefix}{sql}{(sep.rstrip() if comments else sep) if i + 1 < num_sqls else ''}{comments}\"\n                    )\n            else:\n                result_sqls.append(f\"{prefix}{sql}{comments}{sep if i + 1 < num_sqls else ''}\")\n\n        if self.pretty and (not dynamic or self.too_wide(result_sqls)):\n            if new_line:\n                result_sqls.insert(0, \"\")\n                result_sqls.append(\"\")\n            result_sql = \"\\n\".join(s.rstrip() for s in result_sqls)\n        else:\n            result_sql = \"\".join(result_sqls)\n\n        return (\n            self.indent(result_sql, skip_first=skip_first, skip_last=skip_last)\n            if indent\n            else result_sql\n        )"
+      }
+    ],
+    "related_tests": [],
+    "related_types": [
+      {
+        "name": "Create",
+        "qualified_name": "Create",
+        "language": "python",
+        "file": "sqlglot/expressions/ddl.py",
+        "kind": "class_definition",
+        "start_line": 39,
+        "end_line": 61,
+        "code": "class Create(Expression, DDL):\n    arg_types = {\n        \"with_\": False,\n        \"this\": True,\n        \"kind\": True,\n        \"expression\": False,\n        \"exists\": False,\n        \"properties\": False,\n        \"replace\": False,\n        \"refresh\": False,\n        \"unique\": False,\n        \"indexes\": False,\n        \"no_schema_binding\": False,\n        \"begin\": False,\n        \"clone\": False,\n        \"concurrently\": False,\n        \"clustered\": False,\n    }\n\n    @property\n    def kind(self) -> str | None:\n        kind = self.args.get(\"kind\")\n        return kind and kind.upper()",
+        "relation_evidence": "type appears explicitly in target parameter/return annotations"
+      }
+    ],
+    "class_context": [
+      {
+        "file": "sqlglot/generator.py",
+        "code": "def __init__(\n        self,\n        pretty: bool | int | None = None,\n        identify: str | bool = False,\n        normalize: bool = False,\n        pad: int = 2,\n        indent: int = 2,\n        normalize_functions: str | bool | None = None,\n        unsupported_level: ErrorLevel = ErrorLevel.WARN,\n        max_unsupported: int = 3,\n        leading_comma: bool = False,\n        max_text_width: int = 80,\n        comments: bool = True,\n        dialect: DialectType = None,\n    ):\n        import sqlglot\n        import sqlglot.dialects.dialect\n\n        self.pretty = pretty if pretty is not None else sqlglot.pretty\n        self.identify = identify\n        self.normalize = normalize\n        self.pad = pad\n        self._indent = indent\n        self.unsupported_level = unsupported_level\n        self.max_unsupported = max_unsupported\n        self.leading_comma = leading_comma\n        self.max_text_width = max_text_width\n        self.comments = comments\n        self.dialect = sqlglot.dialects.dialect.Dialect.get_or_raise(dialect)\n\n        # This is both a Dialect property and a Generator argument, so we prioritize the latter\n        self.normalize_functions = (\n            self.dialect.NORMALIZE_FUNCTIONS if normalize_functions is None else normalize_functions\n        )\n\n        self.unsupported_messages: list[str] = []\n        self._escaped_quote_end: str = (\n            self.dialect.tokenizer_class.STRING_ESCAPES[0] + self.dialect.QUOTE_END\n        )\n        self._escaped_byte_quote_end: str = (\n            self.dialect.tokenizer_class.STRING_ESCAPES[0] + self.dialect.BYTE_END\n            if self.dialect.BYTE_END\n            else \"\"\n        )\n        self._escaped_identifier_end = self.dialect.IDENTIFIER_END * 2\n        self._identifier_escaped_sequences = self.dialect.IDENTIFIER_ESCAPED_SEQUENCES\n\n        self._next_name = name_sequence(\"_t\")\n\n        self._identifier_start = self.dialect.IDENTIFIER_START\n        self._identifier_end = self.dialect.IDENTIFIER_END\n\n        self._quote_json_path_key_using_brackets = True\n\n        cls = type(self)\n        dispatch = _DISPATCH_CACHE.get(cls)\n        if dispatch is None:\n            dispatch = _build_dispatch(cls)\n            _DISPATCH_CACHE[cls] = dispatch\n        self._dispatch = dispatch"
+      },
+      {
+        "file": "sqlglot/generator.py",
+        "code": "TRANSFORMS: t.ClassVar[dict[type[exp.Expr], t.Callable[..., str]]] = {\n        **JSON_PATH_PART_TRANSFORMS,\n        exp.Adjacent: lambda self, e: self.binary(e, \"-|-\"),\n        exp.AllowedValuesProperty: lambda self, e: (\n            f\"ALLOWED_VALUES {self.expressions(e, flat=True)}\"\n        ),\n        exp.AnalyzeColumns: lambda self, e: self.sql(e, \"this\"),\n        exp.AnalyzeWith: lambda self, e: self.expressions(e, prefix=\"WITH \", sep=\" \"),\n        exp.ArrayContainedBy: lambda self, e: self.binary(e, \"<@\"),\n        exp.ArrayContainsAll: lambda self, e: self.binary(e, \"@>\"),\n        exp.ArrayOverlaps: lambda self, e: self.binary(e, \"&&\"),\n        exp.AssumeColumnConstraint: lambda self, e: f\"ASSUME ({self.sql(e, 'this')})\",\n        exp.AutoRefreshProperty: lambda self, e: f\"AUTO REFRESH {self.sql(e, 'this')}\",\n        exp.BackupProperty: lambda self, e: f\"BACKUP {self.sql(e, 'this')}\",\n        exp.BinaryColumnConstraint: lambda *_: \"BINARY\",\n        exp.CaseSpecificColumnConstraint: lambda _, e: (\n            f\"{'NOT ' if e.args.get('not_') else ''}CASESPECIFIC\"\n        ),\n        exp.CalledOnNullInputProperty: lambda *_: \"CALLED ON NULL INPUT\",\n        exp.Ceil: lambda self, e: self.ceil_floor(e),\n        exp.CharacterSetColumnConstraint: lambda self, e: f\"CHARACTER SET {self.sql(e, 'this')}\",\n        exp.CharacterSetProperty: lambda self, e: (\n            f\"{'DEFAULT ' if e.args.get('default') else ''}CHARACTER SET={self.sql(e, 'this')}\"\n        ),\n        exp.ClusteredColumnConstraint: lambda self, e: (\n            f\"CLUSTERED ({self.expressions(e, 'this', indent=False)})\"\n        ),\n        exp.CollateColumnConstraint: lambda self, e: f\"COLLATE {self.sql(e, 'this')}\",\n        exp.CommentColumnConstraint: lambda self, e: f\"COMMENT {self.sql(e, 'this')}\",\n        exp.ConnectByRoot: lambda self, e: f\"CONNECT_BY_ROOT {self.sql(e, 'this')}\",\n        exp.ConvertToCharset: lambda self, e: self.func(\n            \"CONVERT\", e.this, e.args[\"dest\"], e.args.get(\"source\")\n        ),\n        exp.CopyGrantsProperty: lambda *_: \"COPY GRANTS\",\n        exp.CredentialsProperty: lambda self, e: (\n            f\"CREDENTIALS=({self.expressions(e, 'expressions', sep=' ')})\"\n        ),\n        exp.CurrentCatalog: lambda *_: \"CURRENT_CATALOG\",\n        exp.SessionUser: lambda *_: \"SESSION_USER\",\n        exp.DateFormatColumnConstraint: lambda self, e: f\"FORMAT {self.sql(e, 'this')}\",\n        exp.DefaultColumnConstraint: lambda self, e: f\"DEFAULT {self.sql(e, 'this')}\",\n        exp.ApiProperty: lambda *_: \"API\",\n        exp.ApplicationProperty: lambda *_: \"APPLICATION\",\n        exp.CatalogProperty: lambda *_: \"CATALOG\",\n        exp.ComputeProperty: lambda *_: \"COMPUTE\",\n        exp.DatabaseProperty: lambda *_: \"DATABASE\",\n        exp.DynamicProperty: lambda *_: \"DYNAMIC\",\n        exp.EmptyProperty: lambda *_: \"EMPTY\",\n        exp.EncodeColumnConstraint: lambda self, e: f\"ENCODE {self.sql(e, 'this')}\",\n        exp.EndStatement: lambda *_: \"END\",\n        exp.EnviromentProperty: lambda self, e: f\"ENVIRONMENT ({self.expressions(e, flat=True)})\",\n        exp.HandlerProperty: lambda self, e: f\"HANDLER {self.sql(e, 'this')}\",\n        exp.ParameterStyleProperty: lambda self, e: f\"PARAMETER STYLE {self.sql(e, 'this')}\",\n        exp.EphemeralColumnConstraint: lambda self, e: (\n            f\"EPHEMERAL{(' ' + self.sql(e, 'this')) if e.this else ''}\"\n        ),\n        exp.ExcludeColumnConstraint: lambda self, e: f\"EXCLUDE {self.sql(e, 'this').lstrip()}\",\n        exp.ExecuteAsProperty: lambda self, e: self.naked_property(e),\n        exp.Except: lambda self, e: self.set_operations(e),\n        exp.ExternalProperty: lambda *_: \"EXTERNAL\",\n        exp.Floor: lambda self, e: self.ceil_floor(e),\n        exp.Get: lambda self, e: self.get_put_sql(e),\n        exp.GlobalProperty: lambda *_: \"GLOBAL\",\n        exp.HeapProperty: lambda *_: \"HEAP\",\n        exp.HybridProperty: lambda *_: \"HYBRID\",\n        exp.IcebergProperty: lambda *_: \"ICEBERG\",\n        exp.InheritsProperty: lambda self, e: f\"INHERITS ({self.expressions(e, flat=True)})\",\n        exp.InlineLengthColumnConstraint: lambda self, e: f\"INLINE LENGTH {self.sql(e, 'this')}\",\n        exp.InputModelProperty: lambda self, e: f\"INPUT{self.sql(e, 'this')}\",\n        exp.Intersect: lambda self, e: self.set_operations(e),\n        exp.IntervalSpan: lambda self, e: f\"{self.sql(e, 'this')} TO {self.sql(e, 'expression')}\",\n        exp.Int64: lambda self, e: self.sql(exp.cast(e.this, exp.DType.BIGINT)),\n        exp.JSONBContainsAnyTopKeys: lambda self, e: self.binary(e, \"?|\"),\n        exp.JSONBContainsAllTopKeys: lambda self, e: self.binary(e, \"?&\"),\n        exp.JSONBContainsTopKey: lambda self, e: self.binary(e, \"?\"),\n        exp.JSONBDeleteAtPath: lambda self, e: self.binary(e, \"#-\"),\n        exp.JSONBPathExists: lambda self, e: self.binary(e, \"@?\"),\n        exp.JSONObject: lambda self, e: self._jsonobject_sql(e),\n        exp.JSONObjectAgg: lambda self, e: self._jsonobject_sql(e),\n        exp.LanguageProperty: lambda self, e: self.naked_property(e),\n        exp.LocationProperty: lambda self, e: self.naked_property(e),\n        exp.LogProperty: lambda _, e: f\"{'NO ' if e.args.get('no') else ''}LOG\",\n        exp.MaskingProperty: lambda *_: \"MASKING\",\n        exp.MaterializedProperty: lambda *_: \"MATERIALIZED\",\n        exp.NetFunc: lambda self, e: f\"NET.{self.sql(e, 'this')}\",\n        exp.NetworkProperty: lambda *_: \"NETWORK\",\n        exp.NonClusteredColumnConstraint: lambda self, e: (\n            f\"NONCLUSTERED ({self.expressions(e, 'this', indent=False)})\"\n        ),\n        exp.NoPrimaryIndexProperty: lambda *_: \"NO PRIMARY INDEX\",\n        exp.NotForReplicationColumnConstraint: lambda *_: \"NOT FOR REPLICATION\",\n        exp.OnCommitProperty: lambda _, e: (\n            f\"ON COMMIT {'DELETE' if e.args.get('delete') else 'PRESERVE'} ROWS\"\n        ),\n        exp.OnProperty: lambda self, e: f\"ON {self.sql(e, 'this')}\",\n        exp.OnUpdateColumnConstraint: lambda self, e: f\"ON UPDATE {self.sql(e, 'this')}\",\n        exp.Operator: lambda self, e: self.binary(e, \"\"),  # The operator is produced in `binary`\n        exp.OutputModelProperty: lambda self, e: f\"OUTPUT{self.sql(e, 'this')}\",\n        exp.ExtendsLeft: lambda self, e: self.binary(e, \"&<\"),\n        exp.ExtendsRight: lambda self, e: self.binary(e, \"&>\"),\n        exp.PathColumnConstraint: lambda self, e: f\"PATH {self.sql(e, 'this')}\",\n        exp.PartitionedByBucket: lambda self, e: self.func(\"BUCKET\", e.this, e.expression),\n        exp.PartitionByTruncate: lambda self, e: self.func(\"TRUNCATE\", e.this, e.expression),\n        exp.PivotAny: lambda self, e: f\"ANY{self.sql(e, 'this')}\",\n        exp.PositionalColumn: lambda self, e: f\"#{self.sql(e, 'this')}\",\n        exp.ProjectionPolicyColumnConstraint: lambda self, e: (\n            f\"PROJECTION POLICY {self.sql(e, 'this')}\"\n        ),\n        exp.InvisibleColumnConstraint: lambda self, e: \"INVISIBLE\",\n        exp.ZeroFillColumnConstraint: lambda self, e: \"ZEROFILL\",\n        exp.Put: lambda self, e: self.get_put_sql(e),\n        exp.RemoteWithConnectionModelProperty: lambda self, e: (\n            f\"REMOTE WITH CONNECTION {self.sql(e, 'this')}\"\n        ),\n        exp.ReturnsProperty: lambda self, e: (\n            \"RETURNS NULL ON NULL INPUT\" if e.args.get(\"null\") else self.naked_property(e)\n        ),\n        exp.RowAccessProperty: lambda *_: \"ROW ACCESS\",\n        exp.SafeFunc: lambda self, e: f\"SAFE.{self.sql(e, 'this')}\",\n        exp.SampleProperty: lambda self, e: f\"SAMPLE BY {self.sql(e, 'this')}\",\n        exp.SecureProperty: lambda *_: \"SECURE\",\n        exp.SecurityIntegrationProperty: lambda *_: \"SECURITY\",\n        exp.SetConfigProperty: lambda self, e: self.sql(e, \"this\"),\n        exp.SetProperty: lambda _, e: f\"{'MULTI' if e.args.get('multi') else ''}SET\",\n        exp.SettingsProperty: lambda self, e: f\"SETTINGS{self.seg('')}{(self.expressions(e))}\",\n        exp.SharingProperty: lambda self, e: f\"SHARING={self.sql(e, 'this')}\",\n        exp.SqlReadWriteProperty: lambda _, e: e.name,\n        exp.SqlSecurityProperty: lambda self, e: f\"SQL SECURITY {self.sql(e, 'this')}\",\n        exp.StabilityProperty: lambda _, e: e.name,\n        exp.Stream: lambda self, e: f\"STREAM {self.sql(e, 'this')}\",\n        exp.StreamingTableProperty: lambda *_: \"STREAMING\",\n        exp.StrictProperty: lambda *_: \"STRICT\",\n        exp.SwapTable: lambda self, e: f\"SWAP WITH {self.sql(e, 'this')}\",\n        exp.TableColumn: lambda self, e: self.sql(e.this),\n        exp.Tags: lambda self, e: f\"TAG ({self.expressions(e, flat=True)})\",\n        exp.TemporaryProperty: lambda *_: \"TEMPORARY\",\n        exp.TitleColumnConstraint: lambda self, e: f\"TITLE {self.sql(e, 'this')}\",\n        exp.ToMap: lambda self, e: f\"MAP {self.sql(e, 'this')}\",\n        exp.ToTableProperty: lambda self, e: f\"TO {self.sql(e.this)}\",\n        exp.TransformModelProperty: lambda self, e: self.func(\"TRANSFORM\", *e.expressions),\n        exp.TransientProperty: lambda *_: \"TRANSIENT\",\n        exp.VirtualProperty: lambda *_: \"VIRTUAL\",\n        exp.TriggerExecute: lambda self, e: f\"EXECUTE FUNCTION {self.sql(e, 'this')}\",\n        exp.Union: lambda self, e: self.set_operations(e),\n        exp.UnloggedProperty: lambda *_: \"UNLOGGED\",\n        exp.UsingTemplateProperty: lambda self, e: f\"USING TEMPLATE {self.sql(e, 'this')}\",\n        exp.UsingData: lambda self, e: f\"USING DATA {self.sql(e, 'this')}\",\n        exp.UppercaseColumnConstraint: lambda *_: \"UPPERCASE\",\n        exp.UtcDate: lambda self, e: self.sql(exp.CurrentDate(this=exp.Literal.string(\"UTC\"))),\n        exp.UtcTime: lambda self, e: self.sql(exp.CurrentTime(this=exp.Literal.string(\"UTC\"))),\n        exp.UtcTimestamp: lambda self, e: self.sql(\n            exp.CurrentTimestamp(this=exp.Literal.string(\"UTC\"))\n        ),\n        exp.Variadic: lambda self, e: f\"VARIADIC {self.sql(e, 'this')}\",\n        exp.VarMap: lambda self, e: self.func(\"MAP\", e.args[\"keys\"], e.args[\"values\"]),\n        exp.ViewAttributeProperty: lambda self, e: f\"WITH {self.sql(e, 'this')}\",\n        exp.VolatileProperty: lambda *_: \"VOLATILE\",\n        exp.WithJournalTableProperty: lambda self, e: f\"WITH JOURNAL TABLE={self.sql(e, 'this')}\",\n        exp.WithProcedureOptions: lambda self, e: f\"WITH {self.expressions(e, flat=True)}\",\n        exp.WithSchemaBindingProperty: lambda self, e: f\"WITH SCHEMA {self.sql(e, 'this')}\",\n        exp.WithOperator: lambda self, e: f\"{self.sql(e, 'this')} WITH {self.sql(e, 'op')}\",\n        exp.ForceProperty: lambda *_: \"FORCE\",\n    }"
+      },
+      {
+        "file": "sqlglot/generator.py",
+        "code": "NULL_ORDERING_SUPPORTED: bool | None = True"
+      },
+      {
+        "file": "sqlglot/generator.py",
+        "code": "WINDOW_FUNCS_WITH_NULL_ORDERING: t.ClassVar[tuple[type[exp.Expression], ...]] = ()"
+      },
+      {
+        "file": "sqlglot/generator.py",
+        "code": "IGNORE_NULLS_IN_FUNC = False"
+      },
+      {
+        "file": "sqlglot/generator.py",
+        "code": "IGNORE_NULLS_BEFORE_ORDER = True"
+      },
+      {
+        "file": "sqlglot/generator.py",
+        "code": "LOCKING_READS_SUPPORTED = False"
+      },
+      {
+        "file": "sqlglot/generator.py",
+        "code": "EXCEPT_INTERSECT_SUPPORT_ALL_CLAUSE = True"
+      },
+      {
+        "file": "sqlglot/generator.py",
+        "code": "WRAP_DERIVED_VALUES = True"
+      },
+      {
+        "file": "sqlglot/generator.py",
+        "code": "CREATE_FUNCTION_RETURN_AS = True"
+      },
+      {
+        "file": "sqlglot/generator.py",
+        "code": "MATCHED_BY_SOURCE = True"
+      },
+      {
+        "file": "sqlglot/generator.py",
+        "code": "SUPPORTS_MERGE_WHERE = False"
+      },
+      {
+        "file": "sqlglot/generator.py",
+        "code": "SINGLE_STRING_INTERVAL = False"
+      },
+      {
+        "file": "sqlglot/generator.py",
+        "code": "INTERVAL_ALLOWS_PLURAL_FORM = True"
+      },
+      {
+        "file": "sqlglot/generator.py",
+        "code": "AUTO_REFRESH_BARE_INTERVALS = False"
+      },
+      {
+        "file": "sqlglot/generator.py",
+        "code": "LIMIT_FETCH = \"ALL\""
+      },
+      {
+        "file": "sqlglot/generator.py",
+        "code": "LIMIT_ONLY_LITERALS = False"
+      },
+      {
+        "file": "sqlglot/generator.py",
+        "code": "RENAME_TABLE_WITH_DB = True"
+      },
+      {
+        "file": "sqlglot/generator.py",
+        "code": "GROUPINGS_SEP = \",\""
+      },
+      {
+        "file": "sqlglot/generator.py",
+        "code": "SUPPORTS_GROUPING_SETS_AS_SUFFIX = False"
+      },
+      {
+        "file": "sqlglot/generator.py",
+        "code": "INDEX_ON = \"ON\""
+      },
+      {
+        "file": "sqlglot/generator.py",
+        "code": "INOUT_SEPARATOR = \" \""
+      },
+      {
+        "file": "sqlglot/generator.py",
+        "code": "JOIN_HINTS = True"
+      },
+      {
+        "file": "sqlglot/generator.py",
+        "code": "DIRECTED_JOINS = False"
+      },
+      {
+        "file": "sqlglot/generator.py",
+        "code": "TABLE_HINTS = True"
+      },
+      {
+        "file": "sqlglot/generator.py",
+        "code": "QUERY_HINTS = True"
+      },
+      {
+        "file": "sqlglot/generator.py",
+        "code": "QUERY_HINT_SEP = \", \""
+      },
+      {
+        "file": "sqlglot/generator.py",
+        "code": "IS_BOOL_ALLOWED = True"
+      },
+      {
+        "file": "sqlglot/generator.py",
+        "code": "CAST_TO_INT_ROUNDS = False"
+      },
+      {
+        "file": "sqlglot/generator.py",
+        "code": "SAFE_INT_DIVISION = False"
+      },
+      {
+        "file": "sqlglot/generator.py",
+        "code": "DUPLICATE_KEY_UPDATE_WITH_SET = True"
+      },
+      {
+        "file": "sqlglot/generator.py",
+        "code": "LIMIT_IS_TOP = False"
+      },
+      {
+        "file": "sqlglot/generator.py",
+        "code": "RETURNING_END = True"
+      },
+      {
+        "file": "sqlglot/generator.py",
+        "code": "EXTRACT_ALLOWS_QUOTES = True"
+      },
+      {
+        "file": "sqlglot/generator.py",
+        "code": "TZ_TO_WITH_TIME_ZONE = False"
+      },
+      {
+        "file": "sqlglot/generator.py",
+        "code": "NVL2_SUPPORTED = True"
+      },
+      {
+        "file": "sqlglot/generator.py",
+        "code": "SELECT_KINDS: tuple[str, ...] = (\"STRUCT\", \"VALUE\")"
+      },
+      {
+        "file": "sqlglot/generator.py",
+        "code": "VALUES_AS_TABLE = True"
+      },
+      {
+        "file": "sqlglot/generator.py",
+        "code": "ALTER_TABLE_INCLUDE_COLUMN_KEYWORD = True"
+      },
+      {
+        "file": "sqlglot/generator.py",
+        "code": "UNNEST_WITH_ORDINALITY = True"
+      },
+      {
+        "file": "sqlglot/generator.py",
+        "code": "SEMI_ANTI_JOIN_WITH_SIDE = True"
+      },
+      {
+        "file": "sqlglot/generator.py",
+        "code": "COMPUTED_COLUMN_WITH_TYPE = True"
+      },
+      {
+        "file": "sqlglot/generator.py",
+        "code": "SUPPORTS_TABLE_COPY = True"
+      },
+      {
+        "file": "sqlglot/generator.py",
+        "code": "TABLESAMPLE_REQUIRES_PARENS = True"
+      },
+      {
+        "file": "sqlglot/generator.py",
+        "code": "TABLESAMPLE_SIZE_IS_ROWS = True"
+      },
+      {
+        "file": "sqlglot/generator.py",
+        "code": "TABLESAMPLE_KEYWORDS = \"TABLESAMPLE\""
+      },
+      {
+        "file": "sqlglot/generator.py",
+        "code": "TABLESAMPLE_WITH_METHOD = True"
+      },
+      {
+        "file": "sqlglot/generator.py",
+        "code": "TABLESAMPLE_SEED_KEYWORD = \"SEED\""
+      },
+      {
+        "file": "sqlglot/generator.py",
+        "code": "HISTORICAL_DATA_POST_ALIAS = False"
+      },
+      {
+        "file": "sqlglot/generator.py",
+        "code": "COLLATE_IS_FUNC = False"
+      },
+      {
+        "file": "sqlglot/generator.py",
+        "code": "DATA_TYPE_SPECIFIERS_ALLOWED = False"
+      },
+      {
+        "file": "sqlglot/generator.py",
+        "code": "ENSURE_BOOLS = False"
+      },
+      {
+        "file": "sqlglot/generator.py",
+        "code": "CTE_RECURSIVE_KEYWORD_REQUIRED = True"
+      },
+      {
+        "file": "sqlglot/generator.py",
+        "code": "SUPPORTS_SINGLE_ARG_CONCAT = True"
+      },
+      {
+        "file": "sqlglot/generator.py",
+        "code": "LAST_DAY_SUPPORTS_DATE_PART = True"
+      },
+      {
+        "file": "sqlglot/generator.py",
+        "code": "SUPPORTS_TABLE_ALIAS_COLUMNS = True"
+      },
+      {
+        "file": "sqlglot/generator.py",
+        "code": "SUPPORTS_NAMED_CTE_COLUMNS = True"
+      },
+      {
+        "file": "sqlglot/generator.py",
+        "code": "UNPIVOT_ALIASES_ARE_IDENTIFIERS = True"
+      },
+      {
+        "file": "sqlglot/generator.py",
+        "code": "PIVOT_ALIAS_WITH_AS = True"
+      },
+      {
+        "file": "sqlglot/generator.py",
+        "code": "JSON_KEY_VALUE_PAIR_SEP = \":\""
+      },
+      {
+        "file": "sqlglot/generator.py",
+        "code": "INSERT_OVERWRITE = \" OVERWRITE TABLE\""
+      },
+      {
+        "file": "sqlglot/generator.py",
+        "code": "SUPPORTS_SELECT_INTO = False"
+      },
+      {
+        "file": "sqlglot/generator.py",
+        "code": "SUPPORTS_UNLOGGED_TABLES = False"
+      },
+      {
+        "file": "sqlglot/generator.py",
+        "code": "SUPPORTS_CREATE_TABLE_LIKE = True"
+      },
+      {
+        "file": "sqlglot/generator.py",
+        "code": "SUPPORTS_MODIFY_COLUMN = False"
+      },
+      {
+        "file": "sqlglot/generator.py",
+        "code": "SUPPORTS_CHANGE_COLUMN = False"
+      },
+      {
+        "file": "sqlglot/generator.py",
+        "code": "SUPPORTS_ALTER_COLUMN_NULLABILITY = False"
+      },
+      {
+        "file": "sqlglot/generator.py",
+        "code": "SUPPORTS_ALTER_COLUMN_IF_EXISTS = False"
+      },
+      {
+        "file": "sqlglot/generator.py",
+        "code": "LIKE_PROPERTY_INSIDE_SCHEMA = False"
+      },
+      {
+        "file": "sqlglot/generator.py",
+        "code": "MULTI_ARG_DISTINCT = True"
+      },
+      {
+        "file": "sqlglot/generator.py",
+        "code": "JSON_TYPE_REQUIRED_FOR_EXTRACTION = False"
+      },
+      {
+        "file": "sqlglot/generator.py",
+        "code": "JSON_PATH_BRACKETED_KEY_SUPPORTED = True"
+      },
+      {
+        "file": "sqlglot/generator.py",
+        "code": "JSON_PATH_SINGLE_QUOTE_ESCAPE = False"
+      },
+      {
+        "file": "sqlglot/generator.py",
+        "code": "JSON_PATH_KEY_QUOTED_FORCES_BRACKETS = False"
+      },
+      {
+        "file": "sqlglot/generator.py",
+        "code": "SUPPORTED_JSON_PATH_PARTS: t.ClassVar = ALL_JSON_PATH_PARTS.copy()"
+      },
+      {
+        "file": "sqlglot/generator.py",
+        "code": "CAN_IMPLEMENT_ARRAY_ANY = False"
+      },
+      {
+        "file": "sqlglot/generator.py",
+        "code": "SUPPORTS_TO_NUMBER = True"
+      },
+      {
+        "file": "sqlglot/generator.py",
+        "code": "SUPPORTS_WINDOW_EXCLUDE = False"
+      },
+      {
+        "file": "sqlglot/generator.py",
+        "code": "SET_OP_MODIFIERS = True"
+      },
+      {
+        "file": "sqlglot/generator.py",
+        "code": "SET_OP_LIMITS = False"
+      },
+      {
+        "file": "sqlglot/generator.py",
+        "code": "SET_OP_PARENTHESIZED_OPERANDS = True"
+      },
+      {
+        "file": "sqlglot/generator.py",
+        "code": "COPY_PARAMS_ARE_WRAPPED = True"
+      },
+      {
+        "file": "sqlglot/generator.py",
+        "code": "COPY_PARAMS_EQ_REQUIRED = False"
+      },
+      {
+        "file": "sqlglot/generator.py",
+        "code": "COPY_HAS_INTO_KEYWORD = True"
+      },
+      {
+        "file": "sqlglot/generator.py",
+        "code": "TRY_SUPPORTED = True"
+      },
+      {
+        "file": "sqlglot/generator.py",
+        "code": "SUPPORTS_UESCAPE = True"
+      },
+      {
+        "file": "sqlglot/generator.py",
+        "code": "UNICODE_SUBSTITUTE: t.ClassVar[t.Any] = None"
+      },
+      {
+        "file": "sqlglot/generator.py",
+        "code": "STAR_EXCEPT = \"EXCEPT\""
+      },
+      {
+        "file": "sqlglot/generator.py",
+        "code": "HEX_FUNC = \"HEX\""
+      },
+      {
+        "file": "sqlglot/generator.py",
+        "code": "BYTE_STRING_FUNCTION = \"\""
+      },
+      {
+        "file": "sqlglot/generator.py",
+        "code": "WITH_PROPERTIES_PREFIX = \"WITH\""
+      },
+      {
+        "file": "sqlglot/generator.py",
+        "code": "QUOTE_JSON_PATH = True"
+      },
+      {
+        "file": "sqlglot/generator.py",
+        "code": "PAD_FILL_PATTERN_IS_REQUIRED = False"
+      },
+      {
+        "file": "sqlglot/generator.py",
+        "code": "SUPPORTS_EXPLODING_PROJECTIONS = True"
+      },
+      {
+        "file": "sqlglot/generator.py",
+        "code": "ARRAY_CONCAT_IS_VAR_LEN = True"
+      },
+      {
+        "file": "sqlglot/generator.py",
+        "code": "SUPPORTS_CONVERT_TIMEZONE = False"
+      },
+      {
+        "file": "sqlglot/generator.py",
+        "code": "SUPPORTS_MEDIAN = True"
+      },
+      {
+        "file": "sqlglot/generator.py",
+        "code": "SUPPORTS_UNIX_SECONDS = False"
+      },
+      {
+        "file": "sqlglot/generator.py",
+        "code": "ALTER_SET_WRAPPED = False"
+      },
+      {
+        "file": "sqlglot/generator.py",
+        "code": "NORMALIZE_EXTRACT_DATE_PARTS = False"
+      },
+      {
+        "file": "sqlglot/generator.py",
+        "code": "PARSE_JSON_NAME: str | None = \"PARSE_JSON\""
+      },
+      {
+        "file": "sqlglot/generator.py",
+        "code": "ARRAY_SIZE_NAME: str = \"ARRAY_LENGTH\""
+      },
+      {
+        "file": "sqlglot/generator.py",
+        "code": "ALTER_SET_TYPE = \"SET DATA TYPE\""
+      },
+      {
+        "file": "sqlglot/generator.py",
+        "code": "ARRAY_SIZE_DIM_REQUIRED: bool | None = None"
+      },
+      {
+        "file": "sqlglot/generator.py",
+        "code": "SUPPORTS_DECODE_CASE = True"
+      },
+      {
+        "file": "sqlglot/generator.py",
+        "code": "SUPPORTS_BETWEEN_FLAGS = False"
+      },
+      {
+        "file": "sqlglot/generator.py",
+        "code": "SUPPORTS_LIKE_QUANTIFIERS = True"
+      },
+      {
+        "file": "sqlglot/generator.py",
+        "code": "MATCH_AGAINST_TABLE_PREFIX: str | None = None"
+      },
+      {
+        "file": "sqlglot/generator.py",
+        "code": "SET_ASSIGNMENT_REQUIRES_VARIABLE_KEYWORD = False"
+      },
+      {
+        "file": "sqlglot/generator.py",
+        "code": "DECLARE_DEFAULT_ASSIGNMENT = \"=\""
+      },
+      {
+        "file": "sqlglot/generator.py",
+        "code": "UPDATE_STATEMENT_SUPPORTS_FROM = True"
+      },
+      {
+        "file": "sqlglot/generator.py",
+        "code": "STAR_EXCLUDE_REQUIRES_DERIVED_TABLE = True"
+      },
+      {
+        "file": "sqlglot/generator.py",
+        "code": "SUPPORTS_DROP_ALTER_ICEBERG_PROPERTY = True"
+      },
+      {
+        "file": "sqlglot/generator.py",
+        "code": "TYPE_MAPPING: t.ClassVar = {\n        exp.DType.DATETIME2: \"TIMESTAMP\",\n        exp.DType.NCHAR: \"CHAR\",\n        exp.DType.NVARCHAR: \"VARCHAR\",\n        exp.DType.MEDIUMTEXT: \"TEXT\",\n        exp.DType.LONGTEXT: \"TEXT\",\n        exp.DType.TINYTEXT: \"TEXT\",\n        exp.DType.BLOB: \"VARBINARY\",\n        exp.DType.MEDIUMBLOB: \"BLOB\",\n        exp.DType.LONGBLOB: \"BLOB\",\n        exp.DType.TINYBLOB: \"BLOB\",\n        exp.DType.INET: \"INET\",\n        exp.DType.ROWVERSION: \"VARBINARY\",\n        exp.DType.SMALLDATETIME: \"TIMESTAMP\",\n    }"
+      },
+      {
+        "file": "sqlglot/generator.py",
+        "code": "UNSUPPORTED_TYPES: t.ClassVar[set[exp.DType]] = set()"
+      },
+      {
+        "file": "sqlglot/generator.py",
+        "code": "TYPE_PARAM_SETTINGS: t.ClassVar[\n        dict[exp.DType, tuple[tuple[int, ...], tuple[int | None, ...]]]\n    ] = {}"
+      },
+      {
+        "file": "sqlglot/generator.py",
+        "code": "TIME_PART_SINGULARS: t.ClassVar = {\n        \"MICROSECONDS\": \"MICROSECOND\",\n        \"SECONDS\": \"SECOND\",\n        \"MINUTES\": \"MINUTE\",\n        \"HOURS\": \"HOUR\",\n        \"DAYS\": \"DAY\",\n        \"WEEKS\": \"WEEK\",\n        \"MONTHS\": \"MONTH\",\n        \"QUARTERS\": \"QUARTER\",\n        \"YEARS\": \"YEAR\",\n    }"
+      },
+      {
+        "file": "sqlglot/generator.py",
+        "code": "AFTER_HAVING_MODIFIER_TRANSFORMS: t.ClassVar = {\n        \"cluster\": lambda self, e: self.sql(e, \"cluster\"),\n        \"distribute\": lambda self, e: self.sql(e, \"distribute\"),\n        \"sort\": lambda self, e: self.sql(e, \"sort\"),\n        **AFTER_HAVING_MODIFIER_TRANSFORMS,\n    }"
+      },
+      {
+        "file": "sqlglot/generator.py",
+        "code": "TOKEN_MAPPING: t.ClassVar[dict[TokenType, str]] = {}"
+      },
+      {
+        "file": "sqlglot/generator.py",
+        "code": "STRUCT_DELIMITER: t.ClassVar = (\"<\", \">\")"
+      },
+      {
+        "file": "sqlglot/generator.py",
+        "code": "PARAMETER_TOKEN = \"@\""
+      },
+      {
+        "file": "sqlglot/generator.py",
+        "code": "NAMED_PLACEHOLDER_TOKEN = \":\""
+      },
+      {
+        "file": "sqlglot/generator.py",
+        "code": "EXPRESSION_PRECEDES_PROPERTIES_CREATABLES: t.ClassVar[set[str]] = set()"
+      },
+      {
+        "file": "sqlglot/generator.py",
+        "code": "PROPERTIES_LOCATION: t.ClassVar = {\n        exp.AggregateKeyProperty: exp.Properties.Location.POST_SCHEMA,\n        exp.AllowedValuesProperty: exp.Properties.Location.POST_SCHEMA,\n        exp.AlgorithmProperty: exp.Properties.Location.POST_CREATE,\n        exp.ApiProperty: exp.Properties.Location.POST_CREATE,\n        exp.ApplicationProperty: exp.Properties.Location.POST_CREATE,\n        exp.AutoIncrementProperty: exp.Properties.Location.POST_SCHEMA,\n        exp.AutoRefreshProperty: exp.Properties.Location.POST_SCHEMA,\n        exp.BackupProperty: exp.Properties.Location.POST_SCHEMA,\n        exp.BlockCompressionProperty: exp.Properties.Location.POST_NAME,\n        exp.CalledOnNullInputProperty: exp.Properties.Location.POST_SCHEMA,\n        exp.CatalogProperty: exp.Properties.Location.POST_CREATE,\n        exp.CharacterSetProperty: exp.Properties.Location.POST_SCHEMA,\n        exp.ChecksumProperty: exp.Properties.Location.POST_NAME,\n        exp.CollateProperty: exp.Properties.Location.POST_SCHEMA,\n        exp.ComputeProperty: exp.Properties.Location.POST_CREATE,\n        exp.CopyGrantsProperty: exp.Properties.Location.POST_SCHEMA,\n        exp.Cluster: exp.Properties.Location.POST_SCHEMA,\n        exp.ClusteredByProperty: exp.Properties.Location.POST_SCHEMA,\n        exp.ClusterProperty: exp.Properties.Location.POST_SCHEMA,\n        exp.DistributedByProperty: exp.Properties.Location.POST_SCHEMA,\n        exp.DuplicateKeyProperty: exp.Properties.Location.POST_SCHEMA,\n        exp.DataBlocksizeProperty: exp.Properties.Location.POST_NAME,\n        exp.DatabaseProperty: exp.Properties.Location.POST_CREATE,\n        exp.DataDeletionProperty: exp.Properties.Location.POST_SCHEMA,\n        exp.DefinerProperty: exp.Properties.Location.POST_CREATE,\n        exp.DictRange: exp.Properties.Location.POST_SCHEMA,\n        exp.DictProperty: exp.Properties.Location.POST_SCHEMA,\n        exp.DynamicProperty: exp.Properties.Location.POST_CREATE,\n        exp.DistKeyProperty: exp.Properties.Location.POST_SCHEMA,\n        exp.DistStyleProperty: exp.Properties.Location.POST_SCHEMA,\n        exp.EmptyProperty: exp.Properties.Location.POST_SCHEMA,\n        exp.EncodeProperty: exp.Properties.Location.POST_EXPRESSION,\n        exp.EngineProperty: exp.Properties.Location.POST_SCHEMA,\n        exp.EnviromentProperty: exp.Properties.Location.POST_SCHEMA,\n        exp.HandlerProperty: exp.Properties.Location.POST_SCHEMA,\n        exp.ParameterStyleProperty: exp.Properties.Location.POST_SCHEMA,\n        exp.ExecuteAsProperty: exp.Properties.Location.POST_SCHEMA,\n        exp.ExternalProperty: exp.Properties.Location.POST_CREATE,\n        exp.FallbackProperty: exp.Properties.Location.POST_NAME,\n        exp.FileFormatProperty: exp.Properties.Location.POST_WITH,\n        exp.FreespaceProperty: exp.Properties.Location.POST_NAME,\n        exp.GlobalProperty: exp.Properties.Location.POST_CREATE,\n        exp.HeapProperty: exp.Properties.Location.POST_WITH,\n        exp.HybridProperty: exp.Properties.Location.POST_CREATE,\n        exp.InheritsProperty: exp.Properties.Location.POST_SCHEMA,\n        exp.IcebergProperty: exp.Properties.Location.POST_CREATE,\n        exp.IncludeProperty: exp.Properties.Location.POST_SCHEMA,\n        exp.InputModelProperty: exp.Properties.Location.POST_SCHEMA,\n        exp.IsolatedLoadingProperty: exp.Properties.Location.POST_NAME,\n        exp.JournalProperty: exp.Properties.Location.POST_NAME,\n        exp.LanguageProperty: exp.Properties.Location.POST_SCHEMA,\n        exp.LikeProperty: exp.Properties.Location.POST_SCHEMA,\n        exp.LocationProperty: exp.Properties.Location.POST_SCHEMA,\n        exp.LockProperty: exp.Properties.Location.POST_SCHEMA,\n        exp.LockingProperty: exp.Properties.Location.POST_ALIAS,\n        exp.LogProperty: exp.Properties.Location.POST_NAME,\n        exp.MaskingProperty: exp.Properties.Location.POST_CREATE,\n        exp.MaterializedProperty: exp.Properties.Location.POST_CREATE,\n        exp.MergeBlockRatioProperty: exp.Properties.Location.POST_NAME,\n        exp.ModuleProperty: exp.Properties.Location.POST_SCHEMA,\n        exp.NetworkProperty: exp.Properties.Location.POST_CREATE,\n        exp.NoPrimaryIndexProperty: exp.Properties.Location.POST_EXPRESSION,\n        exp.OnProperty: exp.Properties.Location.POST_SCHEMA,\n        exp.OnCommitProperty: exp.Properties.Location.POST_EXPRESSION,\n        exp.Order: exp.Properties.Location.POST_SCHEMA,\n        exp.OutputModelProperty: exp.Properties.Location.POST_SCHEMA,\n        exp.PartitionedByProperty: exp.Properties.Location.POST_WITH,\n        exp.PartitionedOfProperty: exp.Properties.Location.POST_SCHEMA,\n        exp.PhysicalProperty: exp.Properties.Location.UNSUPPORTED,\n        exp.PrimaryKey: exp.Properties.Location.POST_SCHEMA,\n        exp.Property: exp.Properties.Location.POST_WITH,\n        exp.RefreshTriggerProperty: exp.Properties.Location.POST_SCHEMA,\n        exp.RemoteWithConnectionModelProperty: exp.Properties.Location.POST_SCHEMA,\n        exp.ReturnsProperty: exp.Properties.Location.POST_SCHEMA,\n        exp.RollupProperty: exp.Properties.Location.UNSUPPORTED,\n        exp.RowAccessProperty: exp.Properties.Location.UNSUPPORTED,\n        exp.RowFormatProperty: exp.Properties.Location.POST_SCHEMA,\n        exp.RowFormatDelimitedProperty: exp.Properties.Location.POST_SCHEMA,\n        exp.RowFormatSerdeProperty: exp.Properties.Location.POST_SCHEMA,\n        exp.SampleProperty: exp.Properties.Location.POST_SCHEMA,\n        exp.SchemaCommentProperty: exp.Properties.Location.POST_SCHEMA,\n        exp.SecureProperty: exp.Properties.Location.POST_CREATE,\n        exp.SecurityIntegrationProperty: exp.Properties.Location.POST_CREATE,\n        exp.SerdeProperties: exp.Properties.Location.POST_SCHEMA,\n        exp.Set: exp.Properties.Location.POST_SCHEMA,\n        exp.SettingsProperty: exp.Properties.Location.POST_SCHEMA,\n        exp.SetProperty: exp.Properties.Location.POST_CREATE,\n        exp.SetConfigProperty: exp.Properties.Location.POST_SCHEMA,\n        exp.SharingProperty: exp.Properties.Location.POST_EXPRESSION,\n        exp.SequenceProperties: exp.Properties.Location.POST_EXPRESSION,\n        exp.TriggerProperties: exp.Properties.Location.POST_EXPRESSION,\n        exp.SortKeyProperty: exp.Properties.Location.POST_SCHEMA,\n        exp.SqlReadWriteProperty: exp.Properties.Location.POST_SCHEMA,\n        exp.SqlSecurityProperty: exp.Properties.Location.POST_SCHEMA,\n        exp.StabilityProperty: exp.Properties.Location.POST_SCHEMA,\n        exp.StorageHandlerProperty: exp.Properties.Location.POST_SCHEMA,\n        exp.StorageProperty: exp.Properties.Location.UNSUPPORTED,\n        exp.StreamingTableProperty: exp.Properties.Location.POST_CREATE,\n        exp.StrictProperty: exp.Properties.Location.POST_SCHEMA,\n        exp.Tags: exp.Properties.Location.POST_WITH,\n        exp.TableSpaceProperty: exp.Properties.Location.UNSUPPORTED,\n        exp.TemporaryProperty: exp.Properties.Location.POST_CREATE,\n        exp.ToTableProperty: exp.Properties.Location.POST_SCHEMA,\n        exp.TransientProperty: exp.Properties.Location.POST_CREATE,\n        exp.TransformModelProperty: exp.Properties.Location.POST_SCHEMA,\n        exp.MergeTreeTTL: exp.Properties.Location.POST_SCHEMA,\n        exp.UnloggedProperty: exp.Properties.Location.POST_CREATE,\n        exp.UsingProperty: exp.Properties.Location.POST_EXPRESSION,\n        exp.UsingTemplateProperty: exp.Properties.Location.POST_SCHEMA,\n        exp.ViewAttributeProperty: exp.Properties.Location.POST_SCHEMA,\n        exp.VirtualProperty: exp.Properties.Location.POST_CREATE,\n        exp.VolatileProperty: exp.Properties.Location.POST_CREATE,\n        exp.WithDataProperty: exp.Properties.Location.POST_EXPRESSION,\n        exp.WithJournalTableProperty: exp.Properties.Location.POST_NAME,\n        exp.WithProcedureOptions: exp.Properties.Location.POST_SCHEMA,\n        exp.WithSchemaBindingProperty: exp.Properties.Location.POST_SCHEMA,\n        exp.WithSystemVersioningProperty: exp.Properties.Location.POST_SCHEMA,\n        exp.ForceProperty: exp.Properties.Location.POST_CREATE,\n    }"
+      },
+      {
+        "file": "sqlglot/generator.py",
+        "code": "RESERVED_KEYWORDS: t.ClassVar[set[str]] = set()"
+      },
+      {
+        "file": "sqlglot/generator.py",
+        "code": "WITH_SEPARATED_COMMENTS: t.ClassVar[tuple[type[exp.Expr], ...]] = (\n        exp.Command,\n        exp.Create,\n        exp.Describe,\n        exp.Delete,\n        exp.Drop,\n        exp.From,\n        exp.Insert,\n        exp.Join,\n        exp.MultitableInserts,\n        exp.Order,\n        exp.Group,\n        exp.Having,\n        exp.Select,\n        exp.SetOperation,\n        exp.Update,\n        exp.Where,\n        exp.With,\n    )"
+      },
+      {
+        "file": "sqlglot/generator.py",
+        "code": "EXCLUDE_COMMENTS: t.ClassVar[tuple[type[exp.Expr], ...]] = (\n        exp.Binary,\n        exp.SetOperation,\n    )"
+      },
+      {
+        "file": "sqlglot/generator.py",
+        "code": "UNWRAPPED_INTERVAL_VALUES: t.ClassVar[tuple[type[exp.Expr], ...]] = (\n        exp.Column,\n        exp.Literal,\n        exp.Neg,\n        exp.Paren,\n    )"
+      },
+      {
+        "file": "sqlglot/generator.py",
+        "code": "PARAMETERIZABLE_TEXT_TYPES: t.ClassVar = {\n        exp.DType.NVARCHAR,\n        exp.DType.VARCHAR,\n        exp.DType.CHAR,\n        exp.DType.NCHAR,\n    }"
+      },
+      {
+        "file": "sqlglot/generator.py",
+        "code": "EXPRESSIONS_WITHOUT_NESTED_CTES: t.ClassVar[set[type[exp.Expr]]] = set()"
+      },
+      {
+        "file": "sqlglot/generator.py",
+        "code": "RESPECT_IGNORE_NULLS_UNSUPPORTED_EXPRESSIONS: t.ClassVar[tuple[type[exp.Expr], ...]] = ()"
+      },
+      {
+        "file": "sqlglot/generator.py",
+        "code": "MOD_OPERATOR = \"%\""
+      },
+      {
+        "file": "sqlglot/generator.py",
+        "code": "MOD_PAREN_PARENT_TYPES: t.ClassVar[tuple[type[exp.Expr], ...]] = (\n        exp.Mul,\n        exp.Div,\n        exp.IntDiv,\n        exp.Mod,\n    )"
+      },
+      {
+        "file": "sqlglot/generator.py",
+        "code": "ALTER_PARTITION_OPTIONS: t.ClassVar[tuple[type[exp.Expr], ...]] = ()"
+      },
+      {
+        "file": "sqlglot/generator.py",
+        "code": "SAFE_JSON_PATH_KEY_RE: t.ClassVar = exp.SAFE_IDENTIFIER_RE"
+      },
+      {
+        "file": "sqlglot/generator.py",
+        "code": "SENTINEL_LINE_BREAK = \"__SQLGLOT__LB__\""
+      },
+      {
+        "file": "sqlglot/generator.py",
+        "code": "__slots__ = (\n        \"pretty\",\n        \"identify\",\n        \"normalize\",\n        \"pad\",\n        \"_indent\",\n        \"normalize_functions\",\n        \"unsupported_level\",\n        \"max_unsupported\",\n        \"leading_comma\",\n        \"max_text_width\",\n        \"comments\",\n        \"dialect\",\n        \"unsupported_messages\",\n        \"_escaped_quote_end\",\n        \"_escaped_byte_quote_end\",\n        \"_escaped_identifier_end\",\n        \"_identifier_escaped_sequences\",\n        \"_next_name\",\n        \"_identifier_start\",\n        \"_identifier_end\",\n        \"_quote_json_path_key_using_brackets\",\n        \"_dispatch\",\n    )"
+      }
+    ],
+    "context_status": "ok",
+    "specification": "Functional Description:\nGenerates a `CREATE` statement from an `exp.Create` expression, assembling its kind, target, properties, expression, indexes, and enabled modifiers with formatting influenced by the generator and dialect. It places properties according to their located positions and passes the completed SQL through `prepend_ctes` before returning it.\nArgs:\n- `expression` (`exp.Create`): The create expression whose arguments and nested expressions are used to build the SQL. The method reads its kind, properties, target, expression, indexes, and modifier arguments.\nReturns:\n- `str`: The generated `CREATE` SQL. It includes a `WITH` clause when `prepend_ctes` produces one; otherwise it is the assembled statement. Optional clauses and property placement depend on the expression, and formatting also uses generator settings.\nPreconditions:\nNone\nPostconditions:\n- On normal completion, the assembled core statement starts with `CREATE`; the returned string may begin with a prepended `WITH` clause and includes the assembled kind and target; enabled modifiers, located properties, expression, indexes, schema-binding clause, and clone text are included according to their respective conditions.\n- If the expression has a `with_` value that produces SQL, `prepend_ctes` places it before the assembled statement, separated using `self.sep()`.\nInvariants:\nNone\nException:\n- `KeyError` escapes if the method reaches `locate_properties(properties)` with truthy `properties` and an item in `properties.expressions` has a class absent from `self.PROPERTIES_LOCATION`. The lookup occurs before that item can be classified as unsupported.\n- `ValueError` escapes if a reached `self.sql` call (including a recursive call it makes) dispatches a truthy, non-string expression with no registered handler and which is neither an `exp.Func` nor an `exp.Property`; the SQL helper raises this error, and `create_sql` does not catch it.",
+    "specification_status": "ok"
+  }
+]

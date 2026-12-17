@@ -1,0 +1,87 @@
+[
+  {
+    "project_root": "/data/home/cjy/Adver_bug/projects/jc",
+    "name": "parse",
+    "src_file": "jc/parsers/host.py",
+    "test_file": "tests/jc/parsers/Testhost/test_parse.py",
+    "code": "def parse(data: str, raw: bool = False, quiet: bool = False):\n    \"\"\"\n    Main text parsing function\n\n    Parameters:\n\n        data:        (string)  text data to parse\n        raw:         (boolean) unprocessed output if True\n        quiet:       (boolean) suppress warning messages if True\n\n    Returns:\n\n        List of Dictionaries. Raw or processed structured data.\n    \"\"\"\n    jc.utils.compatibility(__name__, info.compatible, quiet)\n    jc.utils.input_type_check(data)\n\n    raw_output: List[Dict] = []\n\n    warned = False\n\n    if jc.utils.has_data(data):\n\n        addresses = []\n        v6addresses = []\n        mail = []\n        text = []\n        rrdata = {}\n        soaparse = False\n\n        for line in filter(None, data.splitlines()):\n            line = line.strip()\n\n            # default\n            if ' has address ' in line:\n                linedata = line.split(' ', maxsplit=3)\n                hostname = linedata[0]\n                address = linedata[3]\n                addresses.append(address)\n                rrdata.update({'hostname': hostname})\n                rrdata.update({'address': addresses})\n                continue\n\n            if ' has IPv6 address ' in line:\n                linedata = line.split(' ', maxsplit=4)\n                hostname = linedata[0]\n                v6address = linedata[4]\n                v6addresses.append(v6address)\n                rrdata.update({'hostname': hostname})\n                rrdata.update({'v6-address': v6addresses})\n                continue\n\n            if ' mail is handled by ' in line:\n                linedata = line.split(' ', maxsplit=6)\n                hostname = linedata[0]\n                mx = linedata[6]\n                mail.append(mx)\n                rrdata.update({'hostname': hostname})\n                rrdata.update({'mail': mail})\n                continue\n\n\n            # TXT parsing\n            if ' descriptive text ' in line:\n                linedata = line.split('descriptive text \"', maxsplit=1)\n                hostname = linedata[0]\n                txt = linedata[1].strip('\"')\n                text.append(txt)\n                rrdata.update({'hostname': hostname})\n                rrdata.update({'text': text})\n                continue\n\n\n            # -C / SOA parsing\n            if line.startswith('Nameserver '):\n                soaparse = True\n                rrdata = {}\n                linedata = line.split(' ', maxsplit=1)\n                nameserverip = linedata[1].rstrip(':')\n                rrdata.update({'nameserver': nameserverip})\n                continue\n\n            if ' has SOA record ' in line:\n                linedata = line.split(' ', maxsplit=10)\n\n                zone = linedata[0]\n                mname = linedata[4]\n                rname = linedata[5]\n                serial = linedata[6]\n                refresh = linedata[7]\n                retry = linedata[8]\n                expire = linedata[9]\n                minimum = linedata[10]\n\n                try:\n                    rrdata.update(\n                        {\n                            'zone': zone,\n                            'mname': mname,\n                            'rname': rname,\n                            'serial': serial,\n                            'refresh': refresh,\n                            'retry': retry,\n                            'expire': expire,\n                            'minimum': minimum \n                        },\n                    )\n                    raw_output.append(rrdata)\n\n                except IndexError:\n                    if not warned:\n                        jc.utils.warning_message(['Unknown format detected.'])\n                        warned = True\n\n        if not soaparse:\n            raw_output.append(rrdata)\n\n    return raw_output if raw else _process(raw_output)",
+    "is_async": false,
+    "type": "function",
+    "lloc": 71,
+    "lloc_metric_version": "1.2-ts",
+    "complexity": 13,
+    "complexity_metrics_source": "tree_sitter_inclusive",
+    "cc_metric_version": "inclusive-1.1-ts",
+    "structural_metric_version": "inclusive-1.1-ts",
+    "mnd": 5,
+    "max_bpc": 1,
+    "outgoing_degree": 18,
+    "unique_callee_count": 18,
+    "param_count": 3,
+    "has_variadic_params": false,
+    "start_line": 126,
+    "end_line": 243,
+    "imports": [
+      "from typing import Dict, List",
+      "import jc.utils"
+    ],
+    "resolved_project_callee_count": 5,
+    "loose_project_outgoing_degree": 5,
+    "broad_project_outgoing_degree": 10,
+    "unresolved_project_candidate_call_sites": 6,
+    "unresolved_supported_target_count": 0,
+    "unresolved_name_only_target_count": 5,
+    "legacy_like_project_outgoing_degree": 11,
+    "fanout_metric_version": "2.3-inclusive",
+    "project_outgoing_degree": 5,
+    "call_metrics_status": "ok",
+    "cc_percentile": 0.05128205128205128,
+    "fanout_percentile": 0.6282051282051282,
+    "mnd_percentile": 0.6794871794871795,
+    "max_bpc_percentile": 0.21794871794871795,
+    "complexity_score": 0.3942307692307692,
+    "complexity_tier": "low",
+    "direct_callers": [],
+    "dependencies": [
+      {
+        "file": "jc/parsers/host.py",
+        "code": "def _process(proc_data):\n    \"\"\"\n    Final processing to conform to the schema.\n\n    Parameters:\n\n        proc_data:   (List of Dictionaries) raw structured data to process\n\n    Returns:\n\n        List of Dictionaries. Structured to conform to the schema.\n    \"\"\"\n\n    int_list = {'serial', 'refresh', 'retry', 'expire', 'minimum'}\n\n    for entry in proc_data:\n        for key in entry:\n            if key in int_list:\n                entry[key] = jc.utils.convert_to_int(entry[key])\n\n    return proc_data"
+      },
+      {
+        "file": "jc/utils.py",
+        "code": "def warning_message(message_lines: List[str]) -> None:\n    \"\"\"\n    Prints warning message to `STDERR` for non-fatal issues. The first line\n    is prepended with 'jc:  Warning - ' and subsequent lines are indented.\n    Wraps text as needed based on the terminal width.\n\n    Parameters:\n\n        message:   (list) list of string lines\n\n    Returns:\n\n        None - just prints output to STDERR\n    \"\"\"\n    if CLI_QUIET:\n        return\n\n    # this is for backwards compatibility with existing custom parsers\n    if isinstance(message_lines, str):\n        message_lines = [message_lines]\n\n    columns = shutil.get_terminal_size().columns\n\n    first_wrapper = TextWrapper(width=columns, subsequent_indent=' ' * 15)\n    next_wrapper = TextWrapper(width=columns, initial_indent=' ' * 15,\n                               subsequent_indent=' ' * 19)\n\n    first_line = message_lines.pop(0)\n    first_str = f'jc:  Warning - {first_line}'\n    first_str = first_wrapper.fill(first_str)\n    _safe_print(first_str, file=sys.stderr)\n\n    for line in message_lines:\n        if line == '':\n            continue\n        message = next_wrapper.fill(line)\n        _safe_print(message, file=sys.stderr)"
+      },
+      {
+        "file": "jc/utils.py",
+        "code": "def compatibility(mod_name: str, compatible: List[str], quiet: bool = False) -> None:\n    \"\"\"\n    Checks for the parser's compatibility with the running OS platform and\n    prints a warning message to `STDERR` if not compatible and\n    `quiet=False.`\n\n    Parameters:\n\n        mod_name:     (string) __name__ of the calling module\n\n        compatible:   (list) sys.platform name(s) compatible with\n                      the parser. compatible options:\n                      linux, darwin, cygwin, win32, aix, freebsd\n\n        quiet:        (bool) suppress compatibility message if `True`\n\n    Returns:\n\n        None - just prints output to STDERR\n    \"\"\"\n    if not quiet and not is_compatible(compatible):\n        mod = mod_name.split('.')[-1]\n        compat_list = ', '.join(compatible)\n        warning_message([\n            f'`{mod}` command output from this OS ({sys.platform}) is not supported.',\n            f'`{mod}` command output from the following platforms is supported: {compat_list}',\n            'Disregard this warning if you are processing output that came from a supported platform. (Use the -q option to suppress this warning)'\n        ])"
+      },
+      {
+        "file": "jc/utils.py",
+        "code": "def has_data(data: Union[str, bytes]) -> bool:\n    \"\"\"\n    Checks if the string input contains data. If there are any\n    non-whitespace characters then return `True`, else return `False`.\n\n    For bytes, returns `True` if there is any data.\n\n    Parameters:\n\n        data:        (string, bytes) input to check whether it contains data\n\n    Returns:\n\n        Boolean      `True` if input string (data) contains non-whitespace\n                     characters, otherwise `False`. For bytes data, returns\n                     `True` if there is any data, otherwise `False`.\n    \"\"\"\n    if isinstance(data, str):\n        return bool(data and not data.isspace())\n\n    return bool(data)"
+      },
+      {
+        "file": "jc/utils.py",
+        "code": "def input_type_check(data: object) -> None:\n    \"\"\"Ensure input data is a string. Raises `TypeError` if not.\"\"\"\n    if not isinstance(data, str):\n        raise TypeError(\"Input data must be a 'str' object.\")"
+      }
+    ],
+    "related_tests": [
+      {
+        "file": "tests/test_host.py",
+        "code": "# host cannot run without input (will only display help)\ndef test_host_nodata(self):\n       \"\"\"\n       Test 'host' with no data\n       \"\"\"\n       self.assertEqual(parse('', quiet=True), [])"
+      },
+      {
+        "file": "tests/test_host.py",
+        "code": "def test_host_google(self):\n        \"\"\"\n        Test 'host google'\n        \"\"\"\n        self.assertEqual(\n            parse(self.f_in['google'], quiet=True),\n            self.f_json['google']\n        )"
+      },
+      {
+        "file": "tests/test_host.py",
+        "code": "def test_host_sunet(self):\n        \"\"\"\n        Test 'host sunet'\n        \"\"\"\n        self.assertEqual(\n            parse(self.f_in['sunet'], quiet=True),\n            self.f_json['sunet']\n        )"
+      }
+    ],
+    "related_types": [],
+    "class_context": [],
+    "context_status": "ok",
+    "specification": "Functional Description:\n`parse` checks platform compatibility, validates that `data` is a string, and parses non-whitespace input line by line into dictionaries for recognized address, IPv6, mail, TXT, nameserver, and SOA records. It returns those dictionaries directly when `raw` is truthy; otherwise it passes them to `_process` for further processing.\nArgs:\n- `data` (`str`): Text to parse. An explicit type check raises `TypeError` if it is not a string.\n- `raw` (`bool`): Its truthiness selects whether the collected dictionaries are returned directly or passed to `_process`.\n- `quiet` (`bool`): Passed to the compatibility check.\nReturns:\n- Returns a list. If `raw` is truthy, the list contains the collected raw dictionaries. Otherwise, the list returned by `_process` is returned; that helper converts values for selected SOA fields.\nPreconditions:\n- `data` must be a string; the function checks this and raises `TypeError` otherwise.\nPostconditions:\n- If `data` has no non-whitespace content, no records are collected; the function returns an empty list through the selected return path.\n- For nonempty input, recognized lines update the current dictionary with their parsed fields. Address, IPv6, mail, and TXT values are accumulated in lists; a nameserver line starts a new dictionary.\n- Each SOA line appends the current dictionary to `raw_output`. If no nameserver line occurred, the current dictionary is appended once after the loop, even if no line was recognized.\n- When `raw` is false, `_process` replaces values for `serial`, `refresh`, `retry`, `expire`, and `minimum` keys in the dictionaries it processes.\nInvariants:\n- None\nException:\n- `TypeError` escapes if the compatibility call completes and `data` is not a string.\n- `IndexError` escapes if parsing reaches a mail line (containing `' mail is handled by '`, with earlier line checks not matching) whose split result lacks index 6.\n- `IndexError` escapes if parsing reaches a TXT line (containing `' descriptive text '`, with earlier line checks not matching) whose split on `'descriptive text \"'` has no second element.\n- `IndexError` escapes if parsing reaches an SOA line (containing `' has SOA record '`, with earlier line checks not matching) whose split on spaces with `maxsplit=10` has fewer than 11 elements. The indexed field reads occur before the `try` block.",
+    "specification_status": "ok"
+  }
+]

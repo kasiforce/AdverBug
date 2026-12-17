@@ -1,0 +1,96 @@
+[
+  {
+    "project_root": "/data/home/cjy/Adver_bug/projects/sktime",
+    "name": "forward",
+    "src_file": "sktime/libs/mira/modeling_mira.py",
+    "test_file": "tests/sktime/libs/mira/Testmodeling_mira/test_forward.py",
+    "code": "def forward(\n    self,\n    input_ids: torch.FloatTensor = None,\n    time_values: Optional[torch.FloatTensor] = None,\n    attention_mask: Optional[torch.Tensor] = None,\n    position_ids: Optional[torch.LongTensor] = None,\n    past_key_values: Optional[List[torch.FloatTensor]] = None,\n    inputs_embeds: Optional[torch.FloatTensor] = None,\n    use_cache: Optional[bool] = None,\n    output_attentions: Optional[bool] = None,\n    output_hidden_states: Optional[bool] = None,\n    return_dict: Optional[bool] = None,\n) -> Union[Tuple, MoeModelOutputWithPast]:\n    # input_ids is the input of time series, its shape is [batch_size, seq_len, input_size]\n    output_attentions = (\n        output_attentions\n        if output_attentions is not None\n        else self.config.output_attentions\n    )\n    output_hidden_states = (\n        output_hidden_states\n        if output_hidden_states is not None\n        else self.config.output_hidden_states\n    )\n    use_cache = use_cache if use_cache is not None else self.config.use_cache\n    return_dict = (\n        return_dict if return_dict is not None else self.config.use_return_dict\n    )\n\n    # retrieve input_ids and inputs_embeds\n    if input_ids is not None and inputs_embeds is not None:\n        raise ValueError(\n            \"You cannot specify both decoder_input_ids and decoder_inputs_embeds at the same time\"\n        )\n    elif input_ids is not None:\n        if len(input_ids.shape) == 2:\n            input_ids.unsqueeze_(dim=-1)\n        batch_size, seq_length, _ = input_ids.shape\n    elif inputs_embeds is not None:\n        batch_size, seq_length, _ = inputs_embeds.shape\n    else:\n        raise ValueError(\n            \"You have to specify either decoder_input_ids or decoder_inputs_embeds\"\n        )\n\n    if self.gradient_checkpointing and self.training:\n        if use_cache:\n            logger.warning_once(\n                \"`use_cache=True` is incompatible with gradient checkpointing. Setting `use_cache=False`...\"\n            )\n            use_cache = False\n\n    past_key_values_length = 0\n\n    if use_cache:\n        use_legacy_cache = not isinstance(past_key_values, Cache)\n        if use_legacy_cache:\n            past_key_values = DynamicCache.from_legacy_cache(past_key_values)\n        past_key_values_length = past_key_values.get_usable_length(seq_length)\n\n    if position_ids is None:\n        device = input_ids.device if input_ids is not None else inputs_embeds.device\n        position_ids = torch.arange(\n            past_key_values_length,\n            seq_length + past_key_values_length,\n            dtype=torch.long,\n            device=device,\n        )\n        # position_ids = position_ids.unsqueeze(0).view(-1, seq_length)\n        position_ids = position_ids.view(-1, seq_length)\n    else:\n        position_ids = position_ids.view(-1, seq_length).long()\n\n    if time_values is not None and getattr(self.config, \"time_aware_rotary\", False):\n        alpha = getattr(self.config, \"time_scale\", 1.0)\n        time_values, t_min, t_max = normalize_time_for_ctrope(\n            time_values=time_values,\n            attention_mask=attention_mask,\n            seq_length=seq_length,\n            alpha=alpha,\n        )\n\n    if inputs_embeds is None:\n        inputs_embeds = self.embed_layer(input_ids)\n\n    # --- Attention Mask ---\n    # Uses HF utility to create 4D causal mask. Mask includes past length.\n    # Note: time_values is not used here, mask is based on sequence structure/padding\n    attention_mask = _prepare_4d_causal_attention_mask(\n        attention_mask,\n        (batch_size, seq_length),\n        inputs_embeds,\n        past_key_values_length,\n        sliding_window=None,\n    )\n\n    hidden_states = inputs_embeds\n\n    # decoder layers\n    all_hidden_states = () if output_hidden_states else None\n    all_self_attns = () if output_attentions else None\n    all_router_logits = ()\n    next_decoder_cache = None\n\n    for decoder_layer in self.layers:\n        if output_hidden_states:\n            all_hidden_states += (hidden_states,)\n\n        if self.gradient_checkpointing and self.training:\n            layer_outputs = self._gradient_checkpointing_func(\n                decoder_layer.__call__,\n                hidden_states,\n                time_values,\n                attention_mask,\n                position_ids,\n                past_key_values,\n                output_attentions,\n                use_cache,\n            )\n        else:\n            layer_outputs = decoder_layer(\n                hidden_states,\n                time_values=time_values,\n                attention_mask=attention_mask,\n                position_ids=position_ids,\n                past_key_value=past_key_values,\n                output_attentions=output_attentions,\n                use_cache=use_cache,\n            )\n\n        hidden_states = layer_outputs[0]\n        all_router_logits += (layer_outputs[-1],)\n\n        if output_attentions:\n            all_self_attns += (layer_outputs[1],)\n\n        if use_cache:\n            next_decoder_cache = layer_outputs[2]\n\n    hidden_states = self.norm(hidden_states)\n\n    # add hidden states from the last decoder layer\n    if output_hidden_states:\n        all_hidden_states += (hidden_states,)\n\n    next_cache = None\n    if use_cache:\n        next_cache = (\n            next_decoder_cache.to_legacy_cache()\n            if use_legacy_cache\n            else next_decoder_cache\n        )\n\n    if not return_dict:\n        return tuple(\n            v\n            for v in [\n                hidden_states,\n                next_cache,\n                all_hidden_states,\n                all_self_attns,\n                all_router_logits,\n            ]\n            if v is not None\n        )\n    return MoeModelOutputWithPast(\n        last_hidden_state=hidden_states,\n        past_key_values=next_cache,\n        hidden_states=all_hidden_states,\n        attentions=all_self_attns,\n        router_logits=all_router_logits,\n    )",
+    "is_async": false,
+    "type": "method",
+    "lloc": 60,
+    "lloc_metric_version": "1.2-ts",
+    "complexity": 34,
+    "complexity_metrics_source": "tree_sitter_inclusive",
+    "cc_metric_version": "inclusive-1.1-ts",
+    "structural_metric_version": "inclusive-1.1-ts",
+    "mnd": 3,
+    "max_bpc": 2,
+    "outgoing_degree": 20,
+    "unique_callee_count": 20,
+    "param_count": 11,
+    "has_variadic_params": false,
+    "start_line": 1078,
+    "end_line": 1249,
+    "imports": [
+      "import math",
+      "from typing import Optional, Tuple, List, Union",
+      "import warnings",
+      "from sktime.utils.dependencies import _safe_import",
+      "from .configuration_mira import MIRAConfig",
+      "from .ts_generation_mixin import MIRAGenerationMixin",
+      "from .utils_time_normalization import normalize_time_for_ctrope",
+      "from typing import Dict, Any, Optional, List, Union",
+      "from flash_attn import flash_attn_func, flash_attn_varlen_func",
+      "from flash_attn.bert_padding import index_first_axis, pad_input, unpad_input",
+      "from torchdiffeq import odeint_adjoint as odeint"
+    ],
+    "class_name": "MIRAModel",
+    "full_class_name": "MIRAModel",
+    "class_hierarchy": [
+      "MIRAModel"
+    ],
+    "class_constructor": [
+      "def __init__(self, config: MIRAConfig):\n    super().__init__(config)\n    self.embed_layer = MIRAInputEmbedding(config)\n    self.layers = nn.ModuleList(\n        [\n            MIRADecoderLayer(config, layer_idx)\n            for layer_idx in range(config.num_hidden_layers)\n        ]\n    )\n    # Force eager implementation if CT-RoPE is used, as Flash Attention adaptation is complex.\n    self._attn_implementation = config._attn_implementation\n    if (\n        config.time_aware_rotary\n        and self._attn_implementation == \"flash_attention_2\"\n    ):\n        logger.warning(\n            \"CT-RoPE requires specific adaptations for Flash Attention. Falling back to 'eager'.\"\n        )\n        self._attn_implementation = \"eager\"  # Force eager for CT-RoPE\n\n    self.norm = MIRARMSNorm(config.hidden_size, eps=config.rms_norm_eps)\n\n    self.gradient_checkpointing = False\n    # Initialize weights and apply final processing\n\n    self.post_init()"
+    ],
+    "class_fields": [
+      "self.embed_layer = MIRAInputEmbedding(config)",
+      "self.layers = nn.ModuleList(\n            [\n                MIRADecoderLayer(config, layer_idx)\n                for layer_idx in range(config.num_hidden_layers)\n            ]\n        )",
+      "self._attn_implementation = config._attn_implementation",
+      "self._attn_implementation = \"eager\"",
+      "self.norm = MIRARMSNorm(config.hidden_size, eps=config.rms_norm_eps)",
+      "self.gradient_checkpointing = False"
+    ],
+    "class_variables": [],
+    "resolved_project_callee_count": 0,
+    "loose_project_outgoing_degree": 0,
+    "broad_project_outgoing_degree": 2,
+    "unresolved_project_candidate_call_sites": 3,
+    "unresolved_supported_target_count": 0,
+    "unresolved_name_only_target_count": 2,
+    "legacy_like_project_outgoing_degree": 3,
+    "fanout_metric_version": "2.3-inclusive",
+    "project_outgoing_degree": 0,
+    "call_metrics_status": "ok",
+    "cc_percentile": 0.8333333333333334,
+    "fanout_percentile": 0.10416666666666667,
+    "mnd_percentile": 0.4375,
+    "max_bpc_percentile": 0.4791666666666667,
+    "complexity_score": 0.4635416666666667,
+    "complexity_tier": "medium",
+    "direct_callers": [],
+    "dependencies": [],
+    "related_tests": [],
+    "related_types": [
+      {
+        "name": "MoeModelOutputWithPast",
+        "qualified_name": "MoeModelOutputWithPast",
+        "language": "python",
+        "file": "sktime/libs/timer_s1/modeling_TimerS1.py",
+        "kind": "class_definition",
+        "start_line": 56,
+        "end_line": 59,
+        "code": "class MoeModelOutputWithPast:\n        \"\"\"Empty placeholder for MoeModelOutputWithPast when import fails.\"\"\"\n\n        pass",
+        "relation_evidence": "type appears explicitly in target parameter/return annotations"
+      }
+    ],
+    "class_context": [
+      {
+        "file": "sktime/libs/mira/modeling_mira.py",
+        "code": "def __init__(self, config: MIRAConfig):\n        super().__init__(config)\n        self.embed_layer = MIRAInputEmbedding(config)\n        self.layers = nn.ModuleList(\n            [\n                MIRADecoderLayer(config, layer_idx)\n                for layer_idx in range(config.num_hidden_layers)\n            ]\n        )\n        # Force eager implementation if CT-RoPE is used, as Flash Attention adaptation is complex.\n        self._attn_implementation = config._attn_implementation\n        if (\n            config.time_aware_rotary\n            and self._attn_implementation == \"flash_attention_2\"\n        ):\n            logger.warning(\n                \"CT-RoPE requires specific adaptations for Flash Attention. Falling back to 'eager'.\"\n            )\n            self._attn_implementation = \"eager\"  # Force eager for CT-RoPE\n\n        self.norm = MIRARMSNorm(config.hidden_size, eps=config.rms_norm_eps)\n\n        self.gradient_checkpointing = False\n        # Initialize weights and apply final processing\n\n        self.post_init()"
+      }
+    ],
+    "context_status": "ok",
+    "specification": "Functional Description:\nThe `forward` method processes input data through a series of decoder layers in a neural network model, specifically designed for time series data. It manages input embeddings, attention masks, and various configurations to produce hidden states and other outputs, while also handling caching and gradient checkpointing.\n\nArgs:\n- `input_ids` (torch.FloatTensor, optional): The input tensor representing time series data with shape [batch_size, seq_len, input_size]\n- `time_values` (Optional[torch.FloatTensor], optional): A tensor representing time values associated with the input data. Its role is to provide temporal context if the model is configured for time-aware processing.\n- `attention_mask` (Optional[torch.Tensor], optional): A mask to prevent attention to certain positions in the input. Its shape is expected to be compatible with the input dimensions.\n- `position_ids` (Optional[torch.LongTensor], optional): A tensor specifying the position of each input token. If None, it will be generated based on the input shape.\n- `past_key_values` (Optional[List[torch.FloatTensor]], optional): Cache input; when caching remains enabled a non-Cache value is converted via DynamicCache.from_legacy_cache, and its usable length informs positions.\n- `inputs_embeds` (Optional[torch.FloatTensor], optional): Pre-computed input embeddings\n- `use_cache` (Optional[bool], optional): A flag indicating whether to cache the outputs of the decoder layers for future use. Defaults to the model's configuration if not specified.\n- `output_attentions` (Optional[bool], optional): A flag indicating whether to return attention weights. Defaults to the model's configuration if not specified.\n- `output_hidden_states` (Optional[bool], optional): A flag indicating whether to return all hidden states from the decoder layers. Defaults to the model's configuration if not specified.\n- `return_dict` (Optional[bool], optional): A flag indicating whether to return outputs as a dictionary or a tuple. Defaults to the model's configuration if not specified.\nReturns:\nUnion[Tuple, MoeModelOutputWithPast] - The method returns either a tuple of outputs (hidden states, next cache, hidden states from all layers, attention weights, router logits) or an instance of `MoeModelOutputWithPast`, depending on the value of `return_dict`. The outputs are related to the processed inputs and the model's internal state.\n\nPreconditions:\n- At least one of `input_ids` or `inputs_embeds` must be provided; otherwise, a ValueError is raised.\n- If both `input_ids` and `inputs_embeds` are provided, a ValueError is raised.\n\nPostconditions:\n- The method produces hidden states from the last decoder layer, which are normalized.\n- If `output_hidden_states` is True, all hidden states from each layer are collected.\n- If `output_attentions` is True, attention weights from each layer are collected.\n- If `use_cache` is True, the next cache of key and value tensors is prepared for future use.\n- The output format (tuple or dictionary) is determined by the `return_dict` parameter.\n- Rank-2 input_ids is mutated in place by unsqueeze_(dim=-1). Position generation uses cached length when applicable. Time values are normalized only when supplied and config.time_aware_rotary is true. Training with gradient checkpointing disables caching. The tuple return omits None values; router logits are collected from each decoder layer's final output element.\n\nInvariants:\nNone\nException:\n- ValueError is raised if both `input_ids` and `inputs_embeds` are provided simultaneously.\n- ValueError is raised if neither `input_ids` nor `inputs_embeds` is provided.\n",
+    "specification_status": "ok"
+  }
+]

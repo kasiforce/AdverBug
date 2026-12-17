@@ -1,0 +1,58 @@
+[
+  {
+    "project_root": "/data/home/cjy/Adver_bug/projects/dowhy",
+    "name": "beam_search",
+    "src_file": "dowhy/causal_refuters/overrule/BCS/beam_search.py",
+    "test_file": "tests/dowhy/causal_refuters/overrule/BCS/Testbeam_search/test_beam_search.py",
+    "code": "def beam_search(\n    r,\n    X,\n    lambda0: float,\n    lambda1: float,\n    K: int = 1,\n    UB: float = 0,\n    D: int = 10,\n    B: int = 5,\n    wLB: float = 0.5,\n    eps: float = 1e-6,\n):\n    \"\"\"\n    Beam search to generate solutions to pricing problem.\n\n    :param r: Cost vector (residuals)\n    :param X: Binary features in a DataFrame\n    :param lambda0: Fixed cost of a term\n    :type lambda0: float\n    :param lambda1: Cost per literal\n    :type lambda1: float\n    :param K: Maximum number of solutions returned, defaults to 1\n    :type K: int, optional\n    :param UB: Initial upper bound on value of solutions, defaults to 0\n    :type UB: float, optional\n    :param D: Maximum Degree, defaults to 10\n    :type D: int, optional\n    :param B: Beam width, defaults to 5\n    :type B: int, optional\n    :param wLB: Weight on lower bound in evaluating nodes, defaults to 0.5\n    :type wLB: float, optional\n    :param eps: Numerical tolerance on comparisons, defaults to 1e-6\n    :type eps: float, optional\n    \"\"\"\n\n    # Initialize output\n    vOut = np.array([])\n    zOut = pd.DataFrame(index=X.columns)\n\n    # Remove redundant rows by grouping by unique feature combinations and summing residual\n    X2 = X.copy()\n    r2 = r\n\n    # Initialize queue with root instance\n    # Separate data according to positive and negative residuals\n    rp = r2[r2 > 0]\n    rn = r2[r2 < 0]\n    Xp = 1 - X2.loc[r2 > 0]\n    Xn = 1 - X2.loc[r2 < 0]\n    instCurr = [PricingInstance(rp, rn, Xp, Xn, r2.sum() + lambda0, pd.Series(0, index=zOut.index))]\n\n    # Iterate over increasing degree while queue is non-empty\n    deg = 0\n    while len(instCurr) and deg < D:\n        deg += 1\n\n        # Initialize list of children to process\n        vNext = np.array([])\n        vNextMax = np.inf\n        zNext = pd.DataFrame([], index=X2.columns)\n        instNext = []\n\n        # Process instances in queue\n        for inst in instCurr:\n            # inst = instCurr[0]\n\n            # Evaluate all singleton solutions\n            inst.eval_singletons(lambda1)\n\n            # Best solutions that also improve on current output (allow for duplicate removal)\n            vCand = inst.v1[inst.v1 < UB - eps].sort_values()[: K + B]\n            if len(vCand):\n                zCand = pd.DataFrame(zOut.index.values[:, np.newaxis] == vCand.index.values, index=zOut.index).astype(\n                    int\n                )\n                zCand = zCand.add(inst.z0, axis=0)\n                # Append to current output\n                vOut = np.append(vOut, vCand.values)\n                zOut = pd.concat([zOut, zCand], axis=1, ignore_index=True)\n                # Remove duplicates\n                _, idxUniq = np.unique(zOut, return_index=True, axis=1)\n                vOut = vOut[idxUniq]\n                zOut = zOut.iloc[:, idxUniq]\n                # Update output\n                indBest = np.argsort(vOut)[:K]\n                vOut = vOut[indBest]\n                UB = vOut.max()\n                zOut = zOut.iloc[:, indBest]\n                zOut.columns = range(zOut.shape[1])\n\n            # Compute lower bounds on higher-degree solutions\n            inst.compute_LB(lambda1)\n\n            # Evaluate children using weighted average of their costs and LBs\n            vChild = (1 - wLB) * inst.v1 + wLB * inst.LB1\n            # Best children with potential to improve on current output and current candidates (allow for duplicate removal)\n            vChild = vChild[(inst.LB1 < UB - eps) & (vChild < vNextMax - eps)].sort_values()[: 2 * B]\n            # Iterate through best children\n            numAdded = 0\n            for i in vChild.index:\n                # New \"zero\" solution\n                z0 = inst.z0.copy()\n                z0[i] = 1\n                # Check if duplicate\n                if zNext.eq(z0, axis=0).all().any():\n                    continue\n                # Add to candidates for further processing\n                vNext = np.append(vNext, vChild[i])\n                zNext = pd.concat([zNext, z0], axis=1, ignore_index=True)\n                # Create pricing instance\n                # Remove covered rows\n                rowKeep = inst.Xp[i] == 0\n                rp = inst.rp[rowKeep]\n                Xp = inst.Xp.loc[rowKeep]\n                rowKeep = inst.Xn[i] == 0\n                rn = inst.rn[rowKeep]\n                Xn = inst.Xn.loc[rowKeep]\n                # Remove redundant features\n                colKeep = pd.Series(Xp.columns.get_level_values(0) != i[0], index=Xp.columns)\n                if i[1] == \"<=\":\n                    thresh = Xp[i[0]].columns.get_level_values(1).to_series().replace(\"NaN\", np.nan)\n                    colKeep[i[0]] = (Xp[i[0]].columns.get_level_values(0) == \">\") & (thresh < i[2])\n                elif i[1] == \">\":\n                    thresh = Xp[i[0]].columns.get_level_values(1).to_series().replace(\"NaN\", np.nan)\n                    colKeep[i[0]] = (Xp[i[0]].columns.get_level_values(0) == \"<=\") & (thresh > i[2])\n                elif i[1] == \"!=\":\n                    colKeep[i[0]] = (Xp[i[0]].columns.get_level_values(0) == \"!=\") & (\n                        Xp[i[0]].columns.get_level_values(1) != i[2]\n                    )\n                Xp = Xp.loc[:, colKeep]\n                Xn = Xn.loc[:, colKeep]\n                instNext.append(PricingInstance(rp, rn, Xp, Xn, inst.v1[i], z0))\n                # Track number of candidates added\n                numAdded += 1\n                if numAdded == B:\n                    break\n\n            # Update candidates\n            indBest = np.argsort(vNext)[:B]\n            vNext = vNext[indBest]\n            if len(vNext):\n                vNextMax = vNext[-1]\n            instNext = [instNext[i] for i in indBest]\n\n        # Instances to process in next iteration\n        instCurr = instNext\n\n    # Conjunctions corresponding to solutions\n    aOut = 1 - (np.dot(1 - X, zOut) > 0)\n\n    return vOut, zOut, aOut",
+    "is_async": false,
+    "type": "function",
+    "lloc": 72,
+    "lloc_metric_version": "1.2-ts",
+    "complexity": 13,
+    "complexity_metrics_source": "tree_sitter_inclusive",
+    "cc_metric_version": "inclusive-1.1-ts",
+    "structural_metric_version": "inclusive-1.1-ts",
+    "mnd": 4,
+    "max_bpc": 2,
+    "outgoing_degree": 29,
+    "unique_callee_count": 29,
+    "param_count": 10,
+    "has_variadic_params": false,
+    "start_line": 56,
+    "end_line": 206,
+    "imports": [
+      "import numpy as np",
+      "import pandas as pd"
+    ],
+    "resolved_project_callee_count": 1,
+    "loose_project_outgoing_degree": 1,
+    "broad_project_outgoing_degree": 4,
+    "unresolved_project_candidate_call_sites": 3,
+    "unresolved_supported_target_count": 0,
+    "unresolved_name_only_target_count": 3,
+    "legacy_like_project_outgoing_degree": 4,
+    "fanout_metric_version": "2.3-inclusive",
+    "project_outgoing_degree": 1,
+    "call_metrics_status": "ok",
+    "cc_percentile": 0.19230769230769232,
+    "fanout_percentile": 0.15384615384615385,
+    "mnd_percentile": 0.7692307692307693,
+    "max_bpc_percentile": 0.6538461538461539,
+    "complexity_score": 0.44230769230769235,
+    "complexity_tier": "medium",
+    "direct_callers": [],
+    "dependencies": [
+      {
+        "file": "dowhy/causal_refuters/overrule/BCS/beam_search.py",
+        "code": "def __init__(self, rp, rn, Xp, Xn, v0, z0):\n        self.rp = rp\n        self.rn = rn\n        self.Xp = Xp\n        self.Xn = Xn\n        self.v0 = v0\n        self.z0 = z0"
+      }
+    ],
+    "related_tests": [],
+    "related_types": [],
+    "class_context": [],
+    "context_status": "ok",
+    "specification": "Functional Description:\n`beam_search` initializes an empty solution set and a root `PricingInstance` from positive and negative residuals and complemented feature data. It expands queued instances by degree, calling `eval_singletons` and `compute_LB` to obtain candidate values, filtering and ranking candidates, and constructing child instances. It returns the retained values and feature-indicator columns together with a matrix computed from `X` and those columns.\nArgs:\n- `r` (`UNSPECIFIED`): Residual data; used to select positive and negative entries, compute a sum, and index corresponding rows of `X`. No explicit validation is performed.\n- `X` (`UNSPECIFIED`): Feature data used to construct the root and child instances and to compute the final result. No explicit validation is performed.\n- `lambda0` (`float`): Added to `r.sum()` when initializing the root `PricingInstance`.\n- `lambda1` (`float`): Passed to `eval_singletons` and `compute_LB` for each processed instance.\n- `K` (`UNSPECIFIED`, default `1`): Used in candidate and output slicing.\n- `UB` (`UNSPECIFIED`, default `0`): Used as a strict candidate threshold (`UB - eps`); when candidate values are appended, it is reassigned to the maximum retained value.\n- `D` (`UNSPECIFIED`, default `10`): Used as the degree-loop limit; the loop runs only while `deg < D`.\n- `B` (`UNSPECIFIED`, default `5`): Used in candidate and child slicing and in the child-addition break check.\n- `wLB` (`UNSPECIFIED`, default `0.5`): Weights the instance values and lower bounds in the child score `(1 - wLB) * inst.v1 + wLB * inst.LB1`.\n- `eps` (`UNSPECIFIED`, default `1e-6`): Used in strict comparisons against `UB` and the current child-score cutoff.\nReturns:\nA tuple `(vOut, zOut, aOut)`:\n- `vOut` is a NumPy array of retained candidate values.\n- `zOut` is a pandas DataFrame of corresponding indicator columns, indexed by `X.columns`.\n- `aOut` is computed as `1 - (np.dot(1 - X, zOut) > 0)`.\nPreconditions:\nNone\nPostconditions:\n- On normal completion, the returned `aOut` is calculated from the final `X` and `zOut` using the expression shown in Returns.\n- Candidate values are considered for addition to the outputs only when they satisfy `inst.v1 < UB - eps`; accepted candidates are deduplicated by their `zOut` columns and the outputs are sliced according to `np.argsort(vOut)[:K]`.\nInvariants:\nNone\nException:\nNone",
+    "specification_status": "ok"
+  }
+]

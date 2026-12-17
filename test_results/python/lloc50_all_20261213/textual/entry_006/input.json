@@ -1,0 +1,123 @@
+[
+  {
+    "project_root": "/data/home/cjy/Adver_bug/projects/textual",
+    "name": "parse",
+    "src_file": "src/textual/_xterm_parser.py",
+    "test_file": "test/textual/Test_xterm_parser/test_parse.py",
+    "code": "def parse(\n    self, token_callback: TokenCallback\n) -> Generator[Read1 | Peek1, str, None]:\n    ESC = \"\\x1b\"\n    read1 = self.read1\n    sequence_to_key_events = self._sequence_to_key_events\n    paste_buffer: list[str] = []\n    bracketed_paste = False\n\n    def on_token(token: Message) -> None:\n        \"\"\"Hook to log events.\"\"\"\n        self.debug_log(str(token))\n        if isinstance(token, events.Resize):\n            self.terminal_size = token.size\n            self.terminal_pixel_size = token.pixel_size\n        token_callback(token)\n\n    def on_key_token(event: events.Key) -> None:\n        \"\"\"Token callback wrapper for handling keys.\n\n        Args:\n            event: The key event to send to the callback.\n\n        This wrapper looks for keys that should be ignored, and filters\n        them out, logging the ignored sequence when it does.\n        \"\"\"\n        if event.key == Keys.Ignore:\n            self.debug_log(f\"ignored={event.character!r}\")\n        else:\n            on_token(event)\n\n    def reissue_sequence_as_keys(\n        reissue_sequence: str, process_alt: bool = False\n    ) -> None:\n        \"\"\"Called when an escape sequence hasn't been understood.\n\n        Args:\n            reissue_sequence: Key sequence to report to the app.\n        \"\"\"\n\n        alt = False\n\n        if reissue_sequence:\n            self.debug_log(\"REISSUE\", repr(reissue_sequence))\n            for character in reissue_sequence:\n                if process_alt and character == ESC:\n                    alt = True\n                    continue\n                key_events = sequence_to_key_events(character, alt=alt)\n                for event in key_events:\n                    if event.key == \"escape\" and not process_alt:\n                        event = events.Key(\"circumflex_accent\", \"^\")\n                    on_token(event)\n                alt = False\n\n    while not self.is_eof:\n        if not bracketed_paste and paste_buffer:\n            # We're at the end of the bracketed paste.\n            # The paste buffer has content, but the bracketed paste has finished,\n            # so we flush the paste buffer. We have to remove the final character\n            # since if bracketed paste has come to an end, we'll have added the\n            # ESC from the closing bracket, since at that point we didn't know what\n            # the full escape code was.\n            pasted_text = \"\".join(paste_buffer[:-1])\n            # Note the removal of NUL characters: https://github.com/Textualize/textual/issues/1661\n            on_token(events.Paste(pasted_text.replace(\"\\x00\", \"\")))\n            paste_buffer.clear()\n\n        try:\n            character = yield read1()\n        except ParseEOF:\n            return\n\n        if bracketed_paste:\n            paste_buffer.append(character)\n\n        self.debug_log(f\"character={character!r}\")\n        if character != ESC:\n            if not bracketed_paste:\n                for event in sequence_to_key_events(character):\n                    on_key_token(event)\n            if not character:\n                return\n            continue\n\n        # # Could be the escape key was pressed OR the start of an escape sequence\n        sequence: str = ESC\n\n        def send_sequence(process_alt: bool = True) -> None:\n            \"\"\"Send escape key and reissue sequence.\"\"\"\n            if sequence == ESC:\n                on_token(events.Key(\"escape\", \"\\x1b\"))\n            else:\n                reissue_sequence_as_keys(sequence, process_alt=process_alt)\n\n        while True:\n            try:\n                new_character = yield read1(constants.ESCAPE_DELAY)\n            except ParseTimeout:\n                send_sequence()\n                break\n            except ParseEOF:\n                send_sequence()\n                return\n\n            if new_character == ESC:\n                send_sequence(process_alt=False)\n                sequence = character\n                continue\n            else:\n                sequence += new_character\n                if len(sequence) > _MAX_SEQUENCE_SEARCH_THRESHOLD:\n                    reissue_sequence_as_keys(sequence)\n                    break\n\n            self.debug_log(f\"sequence={sequence!r}\")\n            if sequence in SPECIAL_SEQUENCES:\n                if sequence == FOCUSIN:\n                    on_token(events.AppFocus())\n                elif sequence == FOCUSOUT:\n                    on_token(events.AppBlur())\n                elif sequence == BRACKETED_PASTE_START:\n                    bracketed_paste = True\n                elif sequence == BRACKETED_PASTE_END:\n                    bracketed_paste = False\n                break\n            if match := _re_in_band_window_resize.fullmatch(sequence):\n                height, width, pixel_height, pixel_width = [\n                    group.partition(\":\")[0] for group in match.groups()\n                ]\n                resize_event = events.Resize.from_dimensions(\n                    (int(width), int(height)),\n                    (int(pixel_width), int(pixel_height)),\n                )\n\n                self.terminal_size = resize_event.size\n                self.terminal_pixel_size = resize_event.pixel_size\n                self.mouse_pixels = True\n                on_token(resize_event)\n                break\n\n            if not bracketed_paste:\n                # Check cursor position report\n                cursor_position_match = _re_cursor_position.match(sequence)\n                if cursor_position_match is not None:\n                    row, column = map(int, cursor_position_match.groups())\n                    x = int(column) - 1\n                    y = int(row) - 1\n                    on_token(events.CursorPosition(x, y))\n                    break\n\n                # Was it a pressed key event that we received?\n                key_events = list(sequence_to_key_events(sequence))\n                for key_event in key_events:\n                    on_key_token(key_event)\n                if key_events:\n                    break\n                # Or a mouse event?\n                mouse_match = _re_mouse_event.match(sequence)\n                if mouse_match is not None:\n                    mouse_code = mouse_match.group(0)\n                    mouse_event = self.parse_mouse_code(mouse_code)\n                    if mouse_event is not None:\n                        on_token(mouse_event)\n                    break\n\n                # Or a mode report?\n                # (i.e. the terminal saying it supports a mode we requested)\n                mode_report_match = _re_terminal_mode_response.match(sequence)\n                if mode_report_match is not None:\n                    mode_id = mode_report_match[\"mode_id\"]\n                    setting_parameter = int(mode_report_match[\"setting_parameter\"])\n                    if mode_id == \"2026\" and setting_parameter > 0:\n                        on_token(messages.TerminalSupportsSynchronizedOutput())\n                    elif (\n                        mode_id == \"2048\"\n                        and constants.SMOOTH_SCROLL\n                        and not IS_ITERM\n                    ):\n                        # TODO: iTerm is buggy in one or more of the protocols required here\n                        in_band_event = (\n                            messages.InBandWindowResize.from_setting_parameter(\n                                setting_parameter\n                            )\n                        )\n                        on_token(in_band_event)\n                    break\n\n    if self._debug_log_file is not None:\n        self._debug_log_file.close()\n        self._debug_log_file = None",
+    "is_async": false,
+    "type": "method",
+    "lloc": 115,
+    "lloc_metric_version": "1.2-ts",
+    "complexity": 45,
+    "complexity_metrics_source": "tree_sitter_inclusive",
+    "cc_metric_version": "inclusive-1.1-ts",
+    "structural_metric_version": "inclusive-1.1-ts",
+    "mnd": 5,
+    "max_bpc": 3,
+    "outgoing_degree": 37,
+    "unique_callee_count": 37,
+    "param_count": 2,
+    "has_variadic_params": false,
+    "start_line": 145,
+    "end_line": 335,
+    "imports": [
+      "from __future__ import annotations",
+      "import os",
+      "import re",
+      "from functools import lru_cache",
+      "from typing import Any, Generator, Iterable",
+      "from typing_extensions import Final",
+      "from textual import constants, events, messages",
+      "from textual._ansi_sequences import ANSI_SEQUENCES_KEYS, IGNORE_SEQUENCE",
+      "from textual._keyboard_protocol import FUNCTIONAL_KEYS, MODIFIER_FUNCTIONAL_KEYS",
+      "from textual._parser import ParseEOF, Parser, ParseTimeout, Peek1, Read1, TokenCallback",
+      "from textual.keys import KEY_NAME_REPLACEMENTS, Keys, _character_to_key",
+      "from textual.message import Message"
+    ],
+    "class_name": "XTermParser",
+    "full_class_name": "XTermParser",
+    "class_hierarchy": [
+      "XTermParser"
+    ],
+    "class_constructor": [
+      "def __init__(self, debug: bool = False) -> None:\n    self.last_x = 0.0\n    self.last_y = 0.0\n    self.mouse_pixels = False\n    self.terminal_size: tuple[int, int] | None = None\n    self.terminal_pixel_size: tuple[int, int] | None = None\n    self._debug_log_file = open(\"keys.log\", \"at\") if debug else None\n    super().__init__()\n    self.debug_log(\"---\")"
+    ],
+    "class_fields": [
+      "self.last_x = 0.0",
+      "self.last_y = 0.0",
+      "self.mouse_pixels = False",
+      "self.terminal_size: tuple[int, int] | None = None",
+      "self.terminal_pixel_size: tuple[int, int] | None = None",
+      "self._debug_log_file = open(\"keys.log\", \"at\") if debug else None"
+    ],
+    "class_variables": [
+      "_re_sgr_mouse = re.compile(r\"\\x1b\\[<(\\d+);(-?\\d+);(-?\\d+)([Mm])\")"
+    ],
+    "resolved_project_callee_count": 2,
+    "loose_project_outgoing_degree": 2,
+    "broad_project_outgoing_degree": 24,
+    "unresolved_project_candidate_call_sites": 32,
+    "unresolved_supported_target_count": 0,
+    "unresolved_name_only_target_count": 22,
+    "legacy_like_project_outgoing_degree": 34,
+    "fanout_metric_version": "2.3-inclusive",
+    "project_outgoing_degree": 2,
+    "call_metrics_status": "ok",
+    "cc_percentile": 0.7,
+    "fanout_percentile": 0.1,
+    "mnd_percentile": 0.65,
+    "max_bpc_percentile": 0.9,
+    "complexity_score": 0.5875,
+    "complexity_tier": "medium",
+    "direct_callers": [],
+    "dependencies": [
+      {
+        "file": "src/textual/_xterm_parser.py",
+        "code": "def debug_log(self, *args: Any) -> None:  # pragma: no cover\n        if self._debug_log_file is not None:\n            self._debug_log_file.write(\" \".join(args) + \"\\n\")\n            self._debug_log_file.flush()"
+      },
+      {
+        "file": "src/textual/_xterm_parser.py",
+        "code": "def parse_mouse_code(self, code: str) -> Message | None:\n        sgr_match = self._re_sgr_mouse.match(code)\n        if sgr_match:\n            _buttons, _x, _y, state = sgr_match.groups()\n            buttons = int(_buttons)\n            x = float(int(_x) - 1)\n            y = float(int(_y) - 1)\n            if x < 0 or y < 0:\n                # TODO: Workaround for Ghostty erroneous negative coordinate bug\n                return None\n            if (\n                self.mouse_pixels\n                and self.terminal_pixel_size is not None\n                and self.terminal_size is not None\n            ):\n                pixel_width, pixel_height = self.terminal_pixel_size\n                width, height = self.terminal_size\n                x_ratio = pixel_width / width\n                y_ratio = pixel_height / height\n                x /= x_ratio\n                y /= y_ratio\n\n            delta_x = int(x) - int(self.last_x)\n            delta_y = int(y) - int(self.last_y)\n            self.last_x = x\n            self.last_y = y\n            event_class: type[events.MouseEvent]\n\n            if buttons & 64:\n                event_class = [\n                    events.MouseScrollUp,\n                    events.MouseScrollDown,\n                    events.MouseScrollLeft,\n                    events.MouseScrollRight,\n                ][buttons & 3]\n                button = 0\n            else:\n                button = (buttons + 1) & 3\n                # XTerm events for mouse movement can look like mouse button down events. But if there is no key pressed,\n                # it's a mouse move event.\n                if buttons & 32 or button == 0:\n                    event_class = events.MouseMove\n                else:\n                    event_class = events.MouseDown if state == \"M\" else events.MouseUp\n\n            event = event_class(\n                None,\n                x,\n                y,\n                delta_x,\n                delta_y,\n                button,\n                bool(buttons & 4),\n                bool(buttons & 8),\n                bool(buttons & 16),\n                screen_x=x,\n                screen_y=y,\n            )\n            return event\n        return None"
+      }
+    ],
+    "related_tests": [],
+    "related_types": [
+      {
+        "name": "Peek1",
+        "qualified_name": "Peek1",
+        "language": "python",
+        "file": "src/textual/_parser.py",
+        "kind": "class_definition",
+        "start_line": 28,
+        "end_line": 32,
+        "code": "class Peek1(NamedTuple):\n    \"\"\"Reads a single character, but does not advance the parser position.\"\"\"\n\n    timeout: float | None = None\n    \"\"\"Optional timeout in seconds.\"\"\"",
+        "relation_evidence": "type appears explicitly in target parameter/return annotations"
+      },
+      {
+        "name": "Read1",
+        "qualified_name": "Read1",
+        "language": "python",
+        "file": "src/textual/_parser.py",
+        "kind": "class_definition",
+        "start_line": 21,
+        "end_line": 25,
+        "code": "class Read1(NamedTuple):\n    \"\"\"Reads a single character.\"\"\"\n\n    timeout: float | None = None\n    \"\"\"Optional timeout in seconds.\"\"\"",
+        "relation_evidence": "type appears explicitly in target parameter/return annotations"
+      }
+    ],
+    "class_context": [
+      {
+        "file": "src/textual/_xterm_parser.py",
+        "code": "def __init__(self, debug: bool = False) -> None:\n        self.last_x = 0.0\n        self.last_y = 0.0\n        self.mouse_pixels = False\n        self.terminal_size: tuple[int, int] | None = None\n        self.terminal_pixel_size: tuple[int, int] | None = None\n        self._debug_log_file = open(\"keys.log\", \"at\") if debug else None\n        super().__init__()\n        self.debug_log(\"---\")"
+      },
+      {
+        "file": "src/textual/_xterm_parser.py",
+        "code": "_re_sgr_mouse = re.compile(r\"\\x1b\\[<(\\d+);(-?\\d+);(-?\\d+)([Mm])\")"
+      }
+    ],
+    "context_status": "ok",
+    "specification": "Functional Description:\n`parse` is a generator that reads characters through the parser’s `read1` interface and interprets them as key input, escape sequences, paste content, resize reports, cursor reports, mouse reports, or terminal mode reports. It sends recognized tokens to `token_callback`, with some key events filtered, and updates terminal-size state for resize events.\nArgs:\n- `self` (`XTermParser`): Parser instance used to read input, interpret sequences, log activity, and maintain parser state.\n- `token_callback` (`TokenCallback`): Callback invoked with tokens emitted by the parser, except key events filtered by `on_key_token`.\nReturns:\n`Generator[Read1 | Peek1, str, None]`. The generator yields read requests and receives characters from its caller. It completes with `None` when input ends; a `ParseEOF` during an escape sequence first causes that sequence to be sent before completion, while a `ParseEOF` during the outer read causes immediate completion.\nPreconditions:\nNone\nPostconditions:\n- Tokens sent through `on_token` are logged via `debug_log`; if a token is an `events.Resize`, its `size` and `pixel_size` are assigned to `self.terminal_size` and `self.terminal_pixel_size` before the callback is invoked.\n- When a matched in-band resize report is processed, the method sets `self.mouse_pixels` to `True` and sends the resulting resize event through `on_token`.\n- Key events routed through `on_key_token` with `event.key == Keys.Ignore` are logged as ignored and are not passed to `token_callback`; other such key events are passed through `on_token`.\n- When buffered paste content is flushed, the method sends an `events.Paste` containing the buffered text without its final character and with NUL characters removed, then clears the buffer.\n- If the `while not self.is_eof` loop ends normally and `self._debug_log_file` is not `None`, the method closes that file and sets the field to `None`.\nInvariants:\nNone\nException:\nNone",
+    "specification_status": "ok"
+  }
+]

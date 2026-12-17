@@ -1,0 +1,94 @@
+[
+  {
+    "project_root": "/data/home/cjy/Adver_bug/projects/dowhy",
+    "name": "fit",
+    "src_file": "dowhy/causal_refuters/overrule/BCS/overlap_boolean_rule.py",
+    "test_file": "tests/dowhy/causal_refuters/overrule/BCS/Testoverlap_boolean_rule/test_fit.py",
+    "code": "def fit(self, X: pd.DataFrame, y: Union[np.ndarray, pd.DataFrame]):\n    \"\"\"\n    Fit model to training data.\n\n    :param X: Pandas DataFrame containing covariates\n    :param y: +1 for Overlap/Support (depending on rules being learned), 0 for\n        non-overlap, and -1 for background samples.  Should only contain (+1/0) for\n        overlap rules, or (+1/-1) for learning support rules.\n    \"\"\"\n    if not self.silent:\n        self.logger.info(\"Learning Boolean rule set on DNF form with hamming loss\")\n\n    # Overlap / Support (y = +1), non-overlap (y = 0), and uniform background (y = -1) samples\n    O = np.where(y > 0)[0]\n    N = np.where(y == 0)[0]\n    U = np.where(y < 0)[0]\n    nO = len(O)\n    nN = len(N)\n    nU = len(U)\n\n    # We should always have overlap samples, and either background or non-overlap samples\n    # This will throw an error if, for example, all samples are considered to\n    # be in the overlap region\n    if not (nO > 0 and (nU > 0 or nN > 0)):\n        raise ValueError(\"Received positive samples, but no negative samples for learning Boolean Rules\")\n    if not (nU == 0 or nN == 0):\n        raise ValueError(\"Expected samples to be either background or non-overlap, but received both.\")\n\n    # Initialize with empty and singleton conjunctions, i.e. X plus all-ones feature\n    # Feature indicator and conjunction matrices\n    z = pd.DataFrame(np.eye(X.shape[1], X.shape[1] + 1, 1, dtype=int), index=X.columns)\n    A = np.hstack((np.ones((X.shape[0], 1), dtype=int), X))\n    # Iteration counter\n    self.it = 0\n    # Formulate master LP\n    # Variables\n    w = cvx.Variable(A.shape[1], nonneg=True)\n    xiO = cvx.Variable(nO, nonneg=True)\n    # Objective function (no penalty on empty conjunction)\n    lambdas = self.lambda0 + self.lambda1 * z.sum().values\n    lambdas[0] = 0\n    if nU:\n        obj = cvx.Minimize(cvx.sum(A[U, :] @ w) / nU + lambdas @ w)\n    elif nN:\n        obj = cvx.Minimize(cvx.sum(A[N, :] @ w) / nN + lambdas @ w)\n    # Constraints\n    # This gets activated for DNF\n    constraints = [cvx.sum(xiO) <= (1 - self.alpha) * nO, xiO + A[O, :] @ w >= 1]\n\n    # Solve problem\n    prob = cvx.Problem(obj, constraints)\n    prob.solve(verbose=self.verbose, solver=self.solver)\n\n    # Extract dual variables\n    r = np.zeros_like(y, dtype=float)\n    r[O] = -constraints[1].dual_value\n    if nU:\n        r[U] = 1.0 / nU\n    elif nN:\n        r[N] = 1.0 / nN\n\n    if not self.silent:\n        self.logger.info(\"Initial solve completed\")\n\n    # Beam search for conjunctions with negative reduced cost\n    # Most negative reduced cost among current variables\n    UB = np.dot(r, A) + lambdas\n    UB = min(UB.min(), 0)\n    v, zNew, Anew = beam_search(r, X, self.lambda0, self.lambda1, K=self.K, UB=UB, eps=self.eps, B=self.B, D=self.D)\n\n    while (v < -self.eps).any() and (self.it < self.iterMax):\n        # Negative reduced costs found\n        self.it += 1\n\n        if not self.silent:\n            self.logger.info(\"Iteration: %d, Objective: %.4f\" % (self.it, prob.value))\n\n        # Add to existing conjunctions\n        z = pd.concat([z, zNew], axis=1, ignore_index=True)\n        A = np.concatenate((A, Anew), axis=1)\n\n        # Reformulate master LP\n        # Variables\n        w = cvx.Variable(A.shape[1], nonneg=True)\n        # Objective function\n        lambdas = np.concatenate((lambdas, self.lambda0 + self.lambda1 * zNew.sum().values))\n        if nU:\n            obj = cvx.Minimize(cvx.sum(A[U, :] @ w) / nU + lambdas @ w)\n        elif nN:\n            obj = cvx.Minimize(cvx.sum(A[N, :] @ w) / nN + lambdas @ w)\n        # Constraints\n        constraints = [cvx.sum(xiO) <= (1 - self.alpha) * nO, xiO + A[O, :] @ w >= 1]\n        # Solve problem\n        prob = cvx.Problem(obj, constraints)\n        prob.solve(verbose=self.verbose, solver=self.solver)\n\n        # Extract dual variables\n        r = np.zeros_like(y, dtype=float)\n        r[O] = -constraints[1].dual_value\n        if nU:\n            r[U] = 1.0 / nU\n        elif nN:\n            r[N] = 1.0 / nN\n\n        # Beam search for conjunctions with negative reduced cost\n        # Most negative reduced cost among current variables\n        UB = np.dot(r, A) + lambdas\n        # print('UB.min():', UB.min())\n        UB = min(UB.min(), 0)\n        v, zNew, Anew = beam_search(\n            r, X, self.lambda0, self.lambda1, K=self.K, UB=UB, eps=self.eps, B=self.B, D=self.D\n        )\n\n    # Save generated conjunctions and coefficients\n    self.z = z\n    w = w.value\n\n    self.w_raw = w\n    self.lp_obj_value = prob.value\n\n    self.round_(X, y, scoring=self.rounding)",
+    "is_async": false,
+    "type": "method",
+    "lloc": 66,
+    "lloc_metric_version": "1.2-ts",
+    "complexity": 19,
+    "complexity_metrics_source": "tree_sitter_inclusive",
+    "cc_metric_version": "inclusive-1.1-ts",
+    "structural_metric_version": "inclusive-1.1-ts",
+    "mnd": 2,
+    "max_bpc": 3,
+    "outgoing_degree": 24,
+    "unique_callee_count": 24,
+    "param_count": 3,
+    "has_variadic_params": false,
+    "start_line": 106,
+    "end_line": 226,
+    "imports": [
+      "import logging",
+      "from typing import Union",
+      "import cvxpy as cvx",
+      "import numpy as np",
+      "import pandas as pd",
+      "from sklearn.metrics import roc_auc_score",
+      "from .beam_search import beam_search"
+    ],
+    "class_name": "OverlapBooleanRule",
+    "full_class_name": "OverlapBooleanRule",
+    "class_hierarchy": [
+      "OverlapBooleanRule"
+    ],
+    "class_constructor": [
+      "def __init__(\n    self,\n    alpha=0.95,\n    lambda0=1e-2,\n    lambda1=1e-2,\n    K=20,\n    D=20,\n    B=10,\n    iterMax=10,\n    eps=1e-6,\n    silent=False,\n    verbose=False,\n    solver=\"CLARABEL\",\n    rounding=\"greedy_sweep\",\n):\n    \"\"\"\n    Learn Boolean Rules in Disjuntive Normal Form to describe the positive class.\n\n    :param alpha: Fraction of the positive samples to ensure are included in the rules, defaults to 0.95\n    :type alpha: float, optional\n    :param lambda0: Regularization on the # of rules, defaults to 1e-2\n    :type lambda0: float, optional\n    :param lambda1: Regularization on the # of literals, defaults to 1e-2\n    :type lambda1: float, optional\n    :param K: Maximum results returned during beam search, defaults to 20\n    :type K: int, optional\n    :param D: Maximum extra rules per beam seach iteration, defaults to 20\n    :type D: int, optional\n    :param B: Width of beam search, defaults to 10\n    :type B: int, optional\n    :param iterMax: Maximum number of iterations of column generation, defaults to 10\n    :type iterMax: int, optional\n    :param eps: Numerical tolerance on comparisons, defaults to 1e-6\n    :type eps: float, optional\n    :param silent: Silence non-optimizer output, defaults to False\n    :type silent: bool\n    :param verbose: Verbose optimizer output, defaults to False\n    :type verbose: bool, optional\n    :param solver: Linear programming solver used by CVXPY to solve the LP relaxation, defaults to 'CLARABEL'\n    :type solver: str, optional\n    :param rounding: Strategy to perform rounding, either 'greedy' or 'greedy_sweep', defaults to 'greedy_sweep'\n    :type rounding: str, optional\n    \"\"\"\n    self.alpha = alpha\n    self.lambda0 = lambda0\n    self.lambda1 = lambda1\n    self.K = K\n    self.D = D\n    self.B = B\n    self.iterMax = iterMax\n    self.eps = eps\n    self.silent = silent\n    self.verbose = verbose\n    self.solver = solver\n    self.rounding = rounding\n\n    self.logger = logging.getLogger(__name__)\n    self.lp_obj_value = None\n\n    # For get_params / set_params\n    self.valid_params = [\n        \"alpha\",\n        \"lambda0\",\n        \"lambda1\",\n        \"K\",\n        \"D\",\n        \"B\",\n        \"iterMax\",\n        \"silent\",\n        \"eps\",\n    ]"
+    ],
+    "class_fields": [
+      "self.alpha = alpha",
+      "self.lambda0 = lambda0",
+      "self.lambda1 = lambda1",
+      "self.K = K",
+      "self.D = D",
+      "self.B = B",
+      "self.iterMax = iterMax",
+      "self.eps = eps",
+      "self.silent = silent",
+      "self.verbose = verbose",
+      "self.solver = solver",
+      "self.rounding = rounding",
+      "self.logger = logging.getLogger(__name__)",
+      "self.lp_obj_value = None",
+      "self.valid_params = [\n            \"alpha\",\n            \"lambda0\",\n            \"lambda1\",\n            \"K\",\n            \"D\",\n            \"B\",\n            \"iterMax\",\n            \"silent\",\n            \"eps\",\n        ]"
+    ],
+    "class_variables": [],
+    "resolved_project_callee_count": 1,
+    "loose_project_outgoing_degree": 1,
+    "broad_project_outgoing_degree": 2,
+    "unresolved_project_candidate_call_sites": 2,
+    "unresolved_supported_target_count": 0,
+    "unresolved_name_only_target_count": 1,
+    "legacy_like_project_outgoing_degree": 3,
+    "fanout_metric_version": "2.3-inclusive",
+    "project_outgoing_degree": 1,
+    "call_metrics_status": "ok",
+    "cc_percentile": 0.4230769230769231,
+    "fanout_percentile": 0.15384615384615385,
+    "mnd_percentile": 0.07692307692307693,
+    "max_bpc_percentile": 1.0,
+    "complexity_score": 0.41346153846153844,
+    "complexity_tier": "medium",
+    "direct_callers": [],
+    "dependencies": [
+      {
+        "file": "dowhy/causal_refuters/overrule/BCS/overlap_boolean_rule.py",
+        "code": "def round_(\n        self,\n        X: pd.DataFrame,\n        y: Union[np.ndarray, pd.DataFrame],\n        scoring: str = \"greedy\",\n        xi=None,\n        use_lp: bool = True,\n    ):\n        \"\"\"\n        Round the rule coefficients to integer values via a greedy approach, either using a fixed reward\n        (`scoring=\"greedy\"`) or optimizing the reward for including positive examples according\n        to balanced accuracy on classifying positive vs negative samples (`scoring=\"greedy_sweep`).\n\n        :param X: Pandas DataFrame containing covariates\n        :param y: +1 for Overlap/Support (depending on rules being learned), 0 for\n            non-overlap, and -1 for background samples.  Should only contain (+1/0) for\n            overlap rules, or (+1/-1) for learning support rules.\n        :param xi: Reward for including positive samples, relative to cost (1) for including negative samples. For\n            `scoring=\"greedy\"`, should be a single value, or an array of values for `scoring=\"greedy_sweep\"`.  For the\n            latter, will default to `np.logspace(np.log10(0.01), 0.5, 20)`.\n        :param use_lp: Restrict to those conjuctions where the LP coefficients are positive.  Note that the LP makes a\n            difference regardless, as we only consider the rules generated by column generation here.\n        \"\"\"\n        if scoring == \"greedy\":\n            if xi is None:\n                xi = 0.5\n            self.greedy_round_(X, y, xi=xi, use_lp=use_lp)\n\n        elif scoring == \"greedy_sweep\":\n            if xi is None:\n                xi = np.logspace(np.log10(0.01), 0.5, 20)\n            xis = np.array([xi]).ravel()\n            best_xi = xis[0]\n            if len(xis) > 1:\n                best_xi = None\n                best_auc = 0\n                for xii in xis:\n                    self.greedy_round_(X, y, xi=xii, use_lp=use_lp)\n                    auc = roc_auc_score(y, self.predict(X))\n                    # Small tolerance on comparisons\n                    # This can be useful to break ties and favor larger values of xi\n                    if auc > best_auc - 0.001:\n                        best_xi = xii\n                    if auc > best_auc:\n                        best_auc = auc\n            self.greedy_round_(X, y, xi=best_xi, use_lp=use_lp)"
+      }
+    ],
+    "related_tests": [],
+    "related_types": [],
+    "class_context": [
+      {
+        "file": "dowhy/causal_refuters/overrule/BCS/overlap_boolean_rule.py",
+        "code": "def __init__(\n        self,\n        alpha=0.95,\n        lambda0=1e-2,\n        lambda1=1e-2,\n        K=20,\n        D=20,\n        B=10,\n        iterMax=10,\n        eps=1e-6,\n        silent=False,\n        verbose=False,\n        solver=\"CLARABEL\",\n        rounding=\"greedy_sweep\",\n    ):\n        \"\"\"\n        Learn Boolean Rules in Disjuntive Normal Form to describe the positive class.\n\n        :param alpha: Fraction of the positive samples to ensure are included in the rules, defaults to 0.95\n        :type alpha: float, optional\n        :param lambda0: Regularization on the # of rules, defaults to 1e-2\n        :type lambda0: float, optional\n        :param lambda1: Regularization on the # of literals, defaults to 1e-2\n        :type lambda1: float, optional\n        :param K: Maximum results returned during beam search, defaults to 20\n        :type K: int, optional\n        :param D: Maximum extra rules per beam seach iteration, defaults to 20\n        :type D: int, optional\n        :param B: Width of beam search, defaults to 10\n        :type B: int, optional\n        :param iterMax: Maximum number of iterations of column generation, defaults to 10\n        :type iterMax: int, optional\n        :param eps: Numerical tolerance on comparisons, defaults to 1e-6\n        :type eps: float, optional\n        :param silent: Silence non-optimizer output, defaults to False\n        :type silent: bool\n        :param verbose: Verbose optimizer output, defaults to False\n        :type verbose: bool, optional\n        :param solver: Linear programming solver used by CVXPY to solve the LP relaxation, defaults to 'CLARABEL'\n        :type solver: str, optional\n        :param rounding: Strategy to perform rounding, either 'greedy' or 'greedy_sweep', defaults to 'greedy_sweep'\n        :type rounding: str, optional\n        \"\"\"\n        self.alpha = alpha\n        self.lambda0 = lambda0\n        self.lambda1 = lambda1\n        self.K = K\n        self.D = D\n        self.B = B\n        self.iterMax = iterMax\n        self.eps = eps\n        self.silent = silent\n        self.verbose = verbose\n        self.solver = solver\n        self.rounding = rounding\n\n        self.logger = logging.getLogger(__name__)\n        self.lp_obj_value = None\n\n        # For get_params / set_params\n        self.valid_params = [\n            \"alpha\",\n            \"lambda0\",\n            \"lambda1\",\n            \"K\",\n            \"D\",\n            \"B\",\n            \"iterMax\",\n            \"silent\",\n            \"eps\",\n        ]"
+      }
+    ],
+    "context_status": "ok",
+    "specification": "Functional Description:\n`fit` builds and solves a linear program using positive samples and either background or non-overlap samples, then searches for additional conjunctions and resolves the program while the search finds qualifying candidates and the iteration limit is not reached. It saves the resulting conjunctions, coefficients, and objective value on `self`, then calls `self.round_` with `X`, `y`, and the configured rounding strategy.\nArgs:\n- `self` (`OverlapBooleanRule`; annotation UNSPECIFIED): Supplies configuration and receives the fitted state.\n- `X` (`pd.DataFrame`): Covariates used to build the initial feature/conjunction matrices, by `beam_search`, and in the final rounding call. Additional constraints: UNSPECIFIED.\n- `y` (`Union[np.ndarray, pd.DataFrame]`): Values greater than zero define positive-sample indices; values equal to zero define non-overlap indices; values less than zero define background indices. The method explicitly validates the counts of these groups as stated under Preconditions.\nReturns:\nNone - The function does not return a value.\nPreconditions:\n- The explicit validation requires at least one positive sample and at least one sample from either the background or non-overlap group, with the two groups not both present: `nO > 0`, `(nU > 0 or nN > 0)`, and not `(nU > 0 and nN > 0)`.\nPostconditions:\n- After the validations pass, `self.it` is set to `0` and incremented once for each column-generation loop iteration.\n- On normal completion, `self.z` is assigned the conjunction matrix, `self.w_raw` the final LP variable value, and `self.lp_obj_value` the final problem’s value.\n- Calls `self.round_(X, y, scoring=self.rounding)` after those assignments.\n- If `self.silent` is false, logs the initial learning message, an initial-solve completion message, and an iteration message for each column-generation loop iteration.\nInvariants:\nNone\nException:\n- Raises `ValueError(\"Received positive samples, but no negative samples for learning Boolean Rules\")` when `nO > 0` is false or both `nU > 0` and `nN > 0` are false. This check occurs before the second validation.\n- Raises `ValueError(\"Expected samples to be either background or non-overlap, but received both.\")` if the first validation passes and both `nU > 0` and `nN > 0`.",
+    "specification_status": "ok"
+  }
+]

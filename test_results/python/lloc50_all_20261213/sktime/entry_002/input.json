@@ -1,0 +1,89 @@
+[
+  {
+    "project_root": "/data/home/cjy/Adver_bug/projects/sktime",
+    "name": "forward",
+    "src_file": "sktime/libs/timer_s1/modeling_TimerS1.py",
+    "test_file": "tests/sktime/libs/timer_s1/Testmodeling_TimerS1/test_forward.py",
+    "code": "def forward(\n    self,\n    input_ids: torch.FloatTensor = None,\n    attention_mask: torch.Tensor | None = None,\n    position_ids: torch.LongTensor | None = None,\n    past_key_values: Cache | tuple[tuple[torch.Tensor, torch.Tensor]] | None = None,\n    inputs_embeds: torch.FloatTensor | None = None,\n    full_input_ids: torch.FloatTensor | None = None,\n    full_hidden_states: torch.FloatTensor | None = None,\n    use_cache: bool | None = None,\n    output_attentions: bool | None = None,\n    output_hidden_states: bool | None = None,\n    return_dict: bool | None = None,\n    max_output_length: int | None = None,\n    revin: bool | None = False,\n) -> tuple | TimerS1CausalLMOutput:\n    \"\"\"Run TimerS1 forecasting prediction.\"\"\"\n    output_attentions = (\n        output_attentions\n        if output_attentions is not None\n        else self.config.output_attentions\n    )\n    output_hidden_states = (\n        output_hidden_states\n        if output_hidden_states is not None\n        else self.config.output_hidden_states\n    )\n    return_dict = (\n        return_dict if return_dict is not None else self.config.use_return_dict\n    )\n\n    if revin:\n        means = input_ids.mean(1, keepdim=True).detach()\n        stdev = input_ids.std(dim=1, keepdim=True, unbiased=False).detach()\n        stdev = torch.where(\n            stdev > 1e-2, stdev, torch.tensor(1.0, device=input_ids.device)\n        )\n        input_ids = (input_ids - means) / stdev\n        if full_input_ids is not None:\n            fi_means = full_input_ids.mean(1, keepdim=True).detach()\n            fi_stdev = full_input_ids.std(\n                dim=1, keepdim=True, unbiased=False\n            ).detach()\n            fi_stdev = torch.where(\n                fi_stdev > 1e-2,\n                fi_stdev,\n                torch.tensor(1.0, device=full_input_ids.device),\n            )\n            full_input_ids = (full_input_ids - fi_means) / fi_stdev\n    if inputs_embeds is None and input_ids is not None:\n        inputs_embeds = self.model.embed_layer(input_ids)\n    # Embeddings for the complete sequence used by MTP layers without KV cache.\n    if full_input_ids is not None:\n        full_inputs_embeds = self.model.embed_layer(full_input_ids)\n    else:\n        full_inputs_embeds = inputs_embeds\n\n    outputs = self.model(\n        input_ids=None,\n        attention_mask=attention_mask,\n        position_ids=position_ids,\n        past_key_values=past_key_values,\n        inputs_embeds=inputs_embeds,\n        use_cache=use_cache,\n        output_attentions=output_attentions,\n        output_hidden_states=output_hidden_states,\n        return_dict=return_dict,\n    )\n\n    hidden_states = outputs[0] if not return_dict else outputs.last_hidden_state\n\n    # Accumulate full hidden states across generation steps for MTP layers.\n    # When KV cache is enabled, hidden_states only covers new tokens, so prepend\n    # accumulated past hidden states to restore the full MTP sequence picture.\n    # When KV cache is disabled, hidden_states already covers the full sequence\n    # (same length as full_inputs_embeds), so no accumulation is needed.\n    if (\n        full_hidden_states is not None\n        and hidden_states.shape[1] < full_inputs_embeds.shape[1]\n    ):\n        mtp_hidden_states = torch.cat(\n            [full_hidden_states.to(hidden_states.device), hidden_states], dim=1\n        )\n    else:\n        mtp_hidden_states = hidden_states\n\n    bsz, L, _ = hidden_states.shape\n    predictions = None\n    loss = None\n    if max_output_length is None:\n        output_token_len = self.config.output_token_lens[0]\n        max_output_length = output_token_len\n    else:\n        output_token_len = self.config.output_token_lens[0]\n        for h in self.config.output_token_lens[1:]:\n            if h > max_output_length:\n                break\n            output_token_len = h\n\n    predictions = self.output_patch_embedding(hidden_states[:, -1, :]).reshape(\n        bsz, self.num_quantiles, self.config.output_token_lens[-1]\n    )\n\n    if self.config.num_mtp_tokens > 0:\n        output_patch_len = self.config.output_token_lens[-1]\n        full_out_len = (\n            output_patch_len\n            + self.config.input_token_len * self.config.num_mtp_tokens\n        )\n\n        target_len = max(0, min(int(max_output_length), int(full_out_len)))\n\n        out = torch.zeros(\n            bsz, self.num_quantiles, target_len, device=predictions.device\n        )\n        base_fill = min(output_patch_len, target_len)\n        if base_fill > 0:\n            out[:, :, :base_fill] = predictions[:, :, :base_fill]\n\n        if target_len <= output_patch_len:\n            mtp_steps_needed = 0\n        else:\n            remaining = target_len - output_patch_len\n            mtp_steps_needed = min(\n                self.config.num_mtp_tokens,\n                math.ceil(remaining / self.config.input_token_len),\n            )\n\n        for k, mtp_module in enumerate(self.mtp_modules):\n            if k >= mtp_steps_needed:\n                break\n\n            start_pos = (k + 1) * self.config.input_token_len\n            if start_pos >= target_len:\n                break\n\n            mtp_full_len = full_inputs_embeds.shape[1]\n            mtp_attention_mask = (\n                attention_mask[:, -mtp_full_len:]\n                if attention_mask is not None\n                else None\n            )\n            mtp_outputs = mtp_module(\n                hidden_states=mtp_hidden_states,\n                inputs_embeds=full_inputs_embeds,\n                attention_mask=mtp_attention_mask,\n                output_attentions=output_attentions,\n            )\n            mtp_hidden_states = mtp_outputs[0]\n\n            mtp_pred = self.output_patch_embedding(mtp_hidden_states)[:, -1, :]\n            mtp_pred = mtp_pred.reshape(bsz, self.num_quantiles, output_patch_len)\n\n            end_pos = min(start_pos + output_patch_len, target_len)\n            take = end_pos - start_pos\n            if take > 0:\n                out[:, :, start_pos:end_pos] = mtp_pred[:, :, :take]\n\n        predictions = out\n\n    if max_output_length is not None and predictions.shape[-1] > max_output_length:\n        predictions = predictions[:, :, :max_output_length]\n    if revin:\n        predictions = predictions * stdev + means\n    if not return_dict:\n        output = (predictions,) + outputs[1:]\n        return (loss,) + output if loss is not None else output\n\n    return TimerS1CausalLMOutput(\n        loss=loss,\n        logits=predictions,\n        past_key_values=outputs.past_key_values,\n        hidden_states=outputs.hidden_states,\n        attentions=outputs.attentions,\n        router_logits=outputs.router_logits,\n        # Pass main-model hidden states as a proper field so that\n        # _update_model_kwargs_for_generation can reliably accumulate them\n        # for the MTP layers across multi-step generation.\n        hidden_states_for_mtp=hidden_states,\n    )",
+    "is_async": false,
+    "type": "method",
+    "lloc": 72,
+    "lloc_metric_version": "1.2-ts",
+    "complexity": 28,
+    "complexity_metrics_source": "tree_sitter_inclusive",
+    "cc_metric_version": "inclusive-1.1-ts",
+    "structural_metric_version": "inclusive-1.1-ts",
+    "mnd": 3,
+    "max_bpc": 2,
+    "outgoing_degree": 25,
+    "unique_callee_count": 25,
+    "param_count": 14,
+    "has_variadic_params": false,
+    "start_line": 821,
+    "end_line": 1000,
+    "imports": [
+      "import math",
+      "from dataclasses import dataclass",
+      "from skbase.utils.dependencies import _safe_import",
+      "from .configuration_TimerS1 import TimerS1Config",
+      "from .ts_generation_mixin import TSGenerationMixin"
+    ],
+    "class_name": "TimerS1ForPrediction",
+    "full_class_name": "TimerS1ForPrediction",
+    "class_hierarchy": [
+      "TimerS1ForPrediction"
+    ],
+    "class_constructor": [
+      "def __init__(self, config: TimerS1Config):\n    super().__init__(config)\n    self.config = config\n    self.model = TimerS1Model(self.config)\n    self.output_patch_embedding = ResidualBlock(config)\n    self.num_quantiles = len(config.quantiles)\n    if self.config.num_mtp_tokens > 0:\n        self.mtp_modules = nn.ModuleList(\n            [\n                TimerS1MTPLayer(config, layer_idx)\n                for layer_idx in range(self.config.num_mtp_tokens)\n            ]\n        )\n    self.post_init()"
+    ],
+    "class_fields": [
+      "self.config = config",
+      "self.model = TimerS1Model(self.config)",
+      "self.output_patch_embedding = ResidualBlock(config)",
+      "self.num_quantiles = len(config.quantiles)",
+      "self.mtp_modules = nn.ModuleList(\n                [\n                    TimerS1MTPLayer(config, layer_idx)\n                    for layer_idx in range(self.config.num_mtp_tokens)\n                ]\n            )"
+    ],
+    "class_variables": [],
+    "resolved_project_callee_count": 0,
+    "loose_project_outgoing_degree": 0,
+    "broad_project_outgoing_degree": 5,
+    "unresolved_project_candidate_call_sites": 8,
+    "unresolved_supported_target_count": 0,
+    "unresolved_name_only_target_count": 5,
+    "legacy_like_project_outgoing_degree": 8,
+    "fanout_metric_version": "2.3-inclusive",
+    "project_outgoing_degree": 0,
+    "call_metrics_status": "ok",
+    "cc_percentile": 0.6041666666666666,
+    "fanout_percentile": 0.10416666666666667,
+    "mnd_percentile": 0.4375,
+    "max_bpc_percentile": 0.4791666666666667,
+    "complexity_score": 0.40625,
+    "complexity_tier": "low",
+    "direct_callers": [],
+    "dependencies": [],
+    "related_tests": [],
+    "related_types": [
+      {
+        "name": "TimerS1CausalLMOutput",
+        "qualified_name": "TimerS1CausalLMOutput",
+        "language": "python",
+        "file": "sktime/libs/timer_s1/modeling_TimerS1.py",
+        "kind": "class_definition",
+        "start_line": 63,
+        "end_line": 70,
+        "code": "class TimerS1CausalLMOutput(MoeCausalLMOutputWithPast):\n    \"\"\"Causal output with hidden states used by MTP generation.\n\n    This registers hidden_states_for_mtp in the ModelOutput OrderedDict and\n    makes it available through attribute access.\n    \"\"\"\n\n    hidden_states_for_mtp: torch.FloatTensor | None = None",
+        "relation_evidence": "type appears explicitly in target parameter/return annotations"
+      }
+    ],
+    "class_context": [
+      {
+        "file": "sktime/libs/timer_s1/modeling_TimerS1.py",
+        "code": "def __init__(self, config: TimerS1Config):\n        super().__init__(config)\n        self.config = config\n        self.model = TimerS1Model(self.config)\n        self.output_patch_embedding = ResidualBlock(config)\n        self.num_quantiles = len(config.quantiles)\n        if self.config.num_mtp_tokens > 0:\n            self.mtp_modules = nn.ModuleList(\n                [\n                    TimerS1MTPLayer(config, layer_idx)\n                    for layer_idx in range(self.config.num_mtp_tokens)\n                ]\n            )\n        self.post_init()"
+      }
+    ],
+    "context_status": "ok",
+    "specification": "Functional Description:\nThe `forward` method in the `TimerS1ForPrediction` class is designed to perform forecasting predictions using a TimerS1 model. It processes input tensors, applies normalization if specified, and generates predictions based on the model's architecture, including handling attention mechanisms and optional caching of past key values.\n\nArgs:\n- `input_ids` (torch.FloatTensor | None): Floating-point time-series input tensor (not discrete vocabulary IDs); affects the embedding layer and normalization\n- `attention_mask` (torch.Tensor | None): Mask to avoid attending to padding tokens; influences the attention mechanism.\n- `position_ids` (torch.LongTensor | None): Tensor for position encoding; affects the model's positional embeddings.\n- `past_key_values` (Cache | tuple[tuple[torch.Tensor, torch.Tensor]] | None): Cached key and value tensors for attention; optimizes performance by reusing past computations.\n- `inputs_embeds` (torch.FloatTensor | None): Precomputed embeddings for input tokens; used if provided instead of `input_ids`.\n- `full_input_ids` (torch.FloatTensor | None): Complete input tensor for MTP layers; used for generating full sequence embeddings.\n- `full_hidden_states` (torch.FloatTensor | None): Hidden states from previous steps; used to accumulate hidden states across generation steps.\n- `use_cache` (bool | None): Flag to enable caching of key values; affects performance and memory usage.\n- `output_attentions` (bool | None): Flag to return attention weights; influences output structure.\n- `output_hidden_states` (bool | None): Flag to return hidden states; affects output structure.\n- `return_dict` (bool | None): Flag to return output as a dictionary; changes the format of the return value.\n- `max_output_length` (int | None): Maximum length of the output sequence; constrains the prediction length.\n- `revin` (bool | None): Flag to enable reverse normalization; affects the final output predictions.\nReturns:\n- tuple | TimerS1CausalLMOutput: Returns either a tuple containing predictions and other outputs or a `TimerS1CausalLMOutput` object. The predictions are shaped according to the model's output configuration, and the structure of the return depends on the `return_dict` flag.\n\nPreconditions:\nNone\nPostconditions:\n- The method generates predictions based on the processed inputs and model configuration.\n- If `return_dict` is True, a `TimerS1CausalLMOutput` object is returned containing predictions, loss, and other model outputs.\n- If `revin` is True, the predictions are adjusted based on the computed means and standard deviations.\n- return_dict=None is resolved from config.use_return_dict. loss remains None throughout this method. With num_mtp_tokens > 0 the requested output length is clamped to [0, output_patch_len + input_token_len * num_mtp_tokens] before filling; the final length handling follows the reached slicing operations.\n\nInvariants:\nNone\nException:\nNone\n",
+    "specification_status": "ok"
+  }
+]

@@ -1,0 +1,90 @@
+[
+  {
+    "project_root": "/data/home/cjy/Adver_bug/projects/sktime",
+    "name": "prepare_inputs_for_generation",
+    "src_file": "sktime/libs/mira/modeling_mira.py",
+    "test_file": "tests/sktime/libs/mira/Testmodeling_mira/test_prepare_inputs_for_generation.py",
+    "code": "def prepare_inputs_for_generation(\n    self,\n    input_ids: torch.FloatTensor,\n    time_values: Optional[torch.FloatTensor] = None,\n    next_target_time_values: Optional[torch.FloatTensor] = None,\n    past_key_values=None,\n    attention_mask=None,\n    inputs_embeds=None,\n    **kwargs,\n):\n    # Handle KV-cache slicing and alignment with time_values\n    if past_key_values is not None:\n        if isinstance(past_key_values, Cache):\n            cache_length = past_key_values.get_seq_length()\n            if isinstance(past_key_values, DynamicCache):\n                past_length = past_key_values.seen_tokens\n            else:\n                past_length = cache_length\n            max_cache_length = past_key_values.get_max_length()\n        else:\n            cache_length = past_length = past_key_values[0][0].shape[2]\n            max_cache_length = None\n\n        if (\n            attention_mask is not None\n            and attention_mask.shape[1] > input_ids.shape[1]\n        ):\n            keep_len = attention_mask.shape[1] - past_length\n            input_ids = input_ids[:, -keep_len:]\n            # Slice time_values consistently with input_ids\n            if time_values is not None and time_values.shape[1] > keep_len:\n                time_values = time_values[:, -keep_len:]\n\n        elif past_length < input_ids.shape[1]:\n            input_ids = input_ids[:, past_length:]\n            if time_values is not None and time_values.shape[1] > past_length:\n                time_values = time_values[:, past_length:]\n        if (\n            max_cache_length is not None\n            and attention_mask is not None\n            and cache_length + input_ids.shape[1] > max_cache_length\n        ):\n            attention_mask = attention_mask[:, -max_cache_length:]\n\n    # Compute position_ids (for standard RoPE)\n    position_ids = kwargs.get(\"position_ids\", None)\n    if attention_mask is not None and position_ids is None:\n        position_ids = attention_mask.long().cumsum(-1) - 1\n        position_ids.masked_fill_(attention_mask == 0, 1)\n        if past_key_values is not None:\n            position_ids = position_ids[:, -input_ids.shape[1] :]\n\n    if inputs_embeds is not None and past_key_values is None:\n        model_inputs = {\"inputs_embeds\": inputs_embeds}\n    else:\n        model_inputs = {\"input_ids\": input_ids}\n\n    if getattr(self.config, \"time_aware_rotary\", False):\n        if time_values is None:\n            raise ValueError(\n                \"`time_values` is required for CT-RoPE during generation.\"\n            )\n\n        # Ensure time_values and input_ids lengths match\n        if time_values.shape[1] != input_ids.shape[1]:\n            if time_values.shape[1] > input_ids.shape[1]:\n                time_values = time_values[:, -input_ids.shape[1] :]\n            else:\n                raise ValueError(\n                    f\"time_values length ({time_values.shape[1]}) is shorter than \"\n                    f\"input_ids length ({input_ids.shape[1]}).\"\n                )\n\n    model_inputs[\"time_values\"] = time_values\n\n    if next_target_time_values is not None:\n        if next_target_time_values.dim() == 1:\n            next_target_time_values = next_target_time_values.unsqueeze(\n                1\n            )  # [B] -> [B, 1]\n        elif (\n            next_target_time_values.dim() == 2\n            and next_target_time_values.shape[1] != 1\n        ):\n            next_target_time_values = next_target_time_values[:, -1:]\n    else:\n        if time_values is not None and self.use_terminal_ode:\n            time_step = kwargs.get(\"time_step\", None)\n            if time_step is None and time_values.shape[1] > 1:\n                time_diffs = time_values[:, 1:] - time_values[:, :-1]\n                time_step = time_diffs.mean(dim=1, keepdim=True)\n            elif time_step is None:\n                time_step = torch.ones(\n                    time_values.shape[0], 1, device=time_values.device\n                )\n\n            next_target_time_values = time_values[:, -1:] + time_step\n\n    model_inputs[\"next_target_time_values\"] = next_target_time_values\n\n    model_inputs.update(\n        {\n            \"position_ids\": position_ids,\n            \"past_key_values\": past_key_values,\n            \"use_cache\": kwargs.get(\"use_cache\"),\n            \"attention_mask\": attention_mask,\n        }\n    )\n\n    return model_inputs",
+    "is_async": false,
+    "type": "method",
+    "lloc": 53,
+    "lloc_metric_version": "1.2-ts",
+    "complexity": 32,
+    "complexity_metrics_source": "tree_sitter_inclusive",
+    "cc_metric_version": "inclusive-1.1-ts",
+    "structural_metric_version": "inclusive-1.1-ts",
+    "mnd": 3,
+    "max_bpc": 3,
+    "outgoing_degree": 14,
+    "unique_callee_count": 14,
+    "param_count": 8,
+    "has_variadic_params": true,
+    "start_line": 1689,
+    "end_line": 1798,
+    "imports": [
+      "import math",
+      "from typing import Optional, Tuple, List, Union",
+      "import warnings",
+      "from sktime.utils.dependencies import _safe_import",
+      "from .configuration_mira import MIRAConfig",
+      "from .ts_generation_mixin import MIRAGenerationMixin",
+      "from .utils_time_normalization import normalize_time_for_ctrope",
+      "from typing import Dict, Any, Optional, List, Union",
+      "from flash_attn import flash_attn_func, flash_attn_varlen_func",
+      "from flash_attn.bert_padding import index_first_axis, pad_input, unpad_input",
+      "from torchdiffeq import odeint_adjoint as odeint"
+    ],
+    "class_name": "MIRAForPrediction",
+    "full_class_name": "MIRAForPrediction",
+    "class_hierarchy": [
+      "MIRAForPrediction"
+    ],
+    "class_constructor": [
+      "def __init__(self, config: MIRAConfig):\n    config.horizon_lengths = [1]\n    super().__init__(config)\n    self.config = config\n    self.apply_aux_loss = config.apply_aux_loss\n    self.num_experts_per_tok = config.num_experts_per_tok\n    self.router_aux_loss_factor = config.router_aux_loss_factor\n\n    \"\"\"\n    hard code for 1 lm_head\n    \"\"\"\n    self.model = MIRAModel(config)\n\n    self.use_terminal_ode = getattr(config, \"use_terminal_ode\", True)\n    if self.use_terminal_ode:\n        if not is_torchdiffeq_available:\n            logger.error(\n                \"use_terminal_ode=True but torchdiffeq is not installed. ODE block disabled.\"\n            )\n            self.ode_extrapolation_block = None\n            self.use_terminal_ode = False  # Disable flag if lib missing\n        else:\n            self.ode_extrapolation_block = TerminalODEBlock(config)\n    else:\n        self.ode_extrapolation_block = None\n\n    # --- Output Layers ---\n    lm_head_list = []\n    self.horizon_length_map = {}\n    for i, horizon_length in enumerate(config.horizon_lengths):\n        lm_head_list.append(\n            MIRAOutputLayer(\n                hidden_size=self.config.hidden_size,\n                input_size=self.config.input_size,\n                horizon_length=horizon_length,\n            )\n        )\n        self.horizon_length_map[horizon_length] = i\n    self.lm_heads = nn.ModuleList(lm_head_list)\n\n    self.loss_function = torch.nn.HuberLoss(reduction=\"none\", delta=2.0)\n\n    # Initialize weights and apply final processing\n    self.post_init()"
+    ],
+    "class_fields": [
+      "self.config = config",
+      "self.apply_aux_loss = config.apply_aux_loss",
+      "self.num_experts_per_tok = config.num_experts_per_tok",
+      "self.router_aux_loss_factor = config.router_aux_loss_factor",
+      "self.model = MIRAModel(config)",
+      "self.use_terminal_ode = getattr(config, \"use_terminal_ode\", True)",
+      "self.ode_extrapolation_block = None",
+      "self.use_terminal_ode = False",
+      "self.ode_extrapolation_block = TerminalODEBlock(config)",
+      "self.horizon_length_map = {}",
+      "self.lm_heads = nn.ModuleList(lm_head_list)",
+      "self.loss_function = torch.nn.HuberLoss(reduction=\"none\", delta=2.0)"
+    ],
+    "class_variables": [],
+    "resolved_project_callee_count": 0,
+    "loose_project_outgoing_degree": 0,
+    "broad_project_outgoing_degree": 4,
+    "unresolved_project_candidate_call_sites": 6,
+    "unresolved_supported_target_count": 0,
+    "unresolved_name_only_target_count": 4,
+    "legacy_like_project_outgoing_degree": 6,
+    "fanout_metric_version": "2.3-inclusive",
+    "project_outgoing_degree": 0,
+    "call_metrics_status": "ok",
+    "cc_percentile": 0.7708333333333334,
+    "fanout_percentile": 0.10416666666666667,
+    "mnd_percentile": 0.4375,
+    "max_bpc_percentile": 0.8541666666666666,
+    "complexity_score": 0.5416666666666666,
+    "complexity_tier": "high",
+    "direct_callers": [],
+    "dependencies": [],
+    "related_tests": [],
+    "related_types": [],
+    "class_context": [
+      {
+        "file": "sktime/libs/mira/modeling_mira.py",
+        "code": "def __init__(self, config: MIRAConfig):\n        config.horizon_lengths = [1]\n        super().__init__(config)\n        self.config = config\n        self.apply_aux_loss = config.apply_aux_loss\n        self.num_experts_per_tok = config.num_experts_per_tok\n        self.router_aux_loss_factor = config.router_aux_loss_factor\n\n        \"\"\"\n        hard code for 1 lm_head\n        \"\"\"\n        self.model = MIRAModel(config)\n\n        self.use_terminal_ode = getattr(config, \"use_terminal_ode\", True)\n        if self.use_terminal_ode:\n            if not is_torchdiffeq_available:\n                logger.error(\n                    \"use_terminal_ode=True but torchdiffeq is not installed. ODE block disabled.\"\n                )\n                self.ode_extrapolation_block = None\n                self.use_terminal_ode = False  # Disable flag if lib missing\n            else:\n                self.ode_extrapolation_block = TerminalODEBlock(config)\n        else:\n            self.ode_extrapolation_block = None\n\n        # --- Output Layers ---\n        lm_head_list = []\n        self.horizon_length_map = {}\n        for i, horizon_length in enumerate(config.horizon_lengths):\n            lm_head_list.append(\n                MIRAOutputLayer(\n                    hidden_size=self.config.hidden_size,\n                    input_size=self.config.input_size,\n                    horizon_length=horizon_length,\n                )\n            )\n            self.horizon_length_map[horizon_length] = i\n        self.lm_heads = nn.ModuleList(lm_head_list)\n\n        self.loss_function = torch.nn.HuberLoss(reduction=\"none\", delta=2.0)\n\n        # Initialize weights and apply final processing\n        self.post_init()"
+      }
+    ],
+    "context_status": "ok",
+    "specification": "Functional Description:\nThis method prepares a model-input dictionary, first slicing cached-generation inputs and their time values and, when applicable, trimming the attention mask. It uses supplied position IDs or derives them from the attention mask, selects embeddings only when no cache is present, handles time-aware rotary inputs and next-target times, and returns the assembled dictionary.\nArgs:\n- `self` (`MIRAForPrediction`): Receiver; its `config.time_aware_rotary` and `use_terminal_ode` attributes affect processing.\n- `input_ids` (`torch.FloatTensor`): Input IDs; may be sliced according to cache and attention-mask lengths.\n- `time_values` (`Optional[torch.FloatTensor]`): Time values; may be sliced with `input_ids`, checked or trimmed for time-aware rotary, and used to derive next-target times.\n- `next_target_time_values` (`Optional[torch.FloatTensor]`): Optional next-target times; 1-D values are unsqueezed, and 2-D values with more than one column are reduced to their last column.\n- `past_key_values` (UNSPECIFIED): Optional cache; controls input slicing, position-ID slicing, and whether `inputs_embeds` is selected.\n- `attention_mask` (UNSPECIFIED): Optional mask; may control input slicing, be trimmed to the cache limit, and be used to derive position IDs.\n- `inputs_embeds` (UNSPECIFIED): Optional embeddings; selected instead of `input_ids` only when provided and `past_key_values` is `None`.\n- `kwargs` (UNSPECIFIED): Additional keyword arguments; `position_ids` can supply position IDs, `use_cache` is copied into the result, and `time_step` can control derived next-target times.\nReturns:\n- A dictionary containing the selected `input_ids` or `inputs_embeds`, `time_values`, `next_target_time_values`, `position_ids`, `past_key_values`, `use_cache`, and `attention_mask`. Values may be `None` where the method assigns or obtains `None`; cache slicing, time processing, and position-ID derivation depend on the conditions described above.\nPreconditions:\n- If `self.config.time_aware_rotary` is truthy, `time_values` must be non-`None`; otherwise the method raises `ValueError`.\n- If `self.config.time_aware_rotary` is truthy and `time_values` is present, after any trimming performed by the method its sequence length must not be shorter than `input_ids`; a shorter length raises `ValueError`.\nPostconditions:\n- If `past_key_values` is non-`None`, `input_ids` and, when applicable, `time_values` are sliced according to the cache and attention-mask branches; for a cache with a maximum length, the attention mask is also trimmed when the stated cache-length condition holds.\n- If `attention_mask` is non-`None` and no `position_ids` are supplied in `kwargs`, position IDs are computed from the mask; with a non-`None` cache, the computed IDs are sliced to the resulting `input_ids` length.\n- When `inputs_embeds` is non-`None` and `past_key_values` is `None`, the returned dictionary uses `inputs_embeds`; otherwise it uses `input_ids`.\n- If time-aware rotary is enabled and `time_values` is longer than `input_ids`, the returned `time_values` is trimmed to the latter’s length.\n- If `next_target_time_values` is absent, `time_values` is present, and `self.use_terminal_ode` is truthy, the method derives it from the last time value and either the supplied `time_step`, the mean adjacent time difference when there is more than one time value, or a tensor of ones otherwise.\nInvariants:\nNone\nException:\n- `ValueError` is raised if `self.config.time_aware_rotary` is truthy and `time_values` is `None`.\n- `ValueError` is raised if `self.config.time_aware_rotary` is truthy, `time_values` is non-`None`, and its length is shorter than `input_ids` after any trimming performed by the method.",
+    "specification_status": "ok"
+  }
+]

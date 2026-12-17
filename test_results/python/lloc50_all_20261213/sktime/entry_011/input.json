@@ -1,0 +1,102 @@
+[
+  {
+    "project_root": "/data/home/cjy/Adver_bug/projects/sktime",
+    "name": "build_network",
+    "src_file": "sktime/networks/tapnet/_tapnet_tf.py",
+    "test_file": "tests/sktime/networks/tapnet/Test_tapnet_tf/test_build_network.py",
+    "code": "def build_network(self, input_shape, **kwargs):\n    \"\"\"Construct a network and return its input and output layers.\n\n    Arguments\n    --------\n    input_shape: tuple\n        The shape of the data fed into the input layer\n\n    Returns\n    -------\n    input_layer  : a keras layer\n    output_layer : a keras layer\n    \"\"\"\n    from tensorflow import keras\n\n    from sktime.libs._keras_self_attention import SeqSelfAttention\n\n    input_layer = keras.layers.Input(input_shape)\n    n_dims = input_shape[1]\n\n    if self.use_rp:\n        self.rp_dim = math.floor(n_dims * self.rp_alpha / self.rp_group)\n        if self.rp_dim < 1:\n            warnings.warn(\n                \"Disabling random dimension permutation (RDP) because the \"\n                \"computed rp_dim is 0. This can happen for univariate data; \"\n                \"RDP requires multivariate inputs.\",\n                UserWarning,\n            )\n            self.use_rp = False\n            self.rp_dim = 0\n        else:\n            self.rp_dim = min(self.rp_dim, n_dims)\n    else:\n        self.rp_dim = 0\n\n    def _apply_conv_block(x, conv_layer, bn_layer, activation_layer, dropout_layer):\n        x = conv_layer(x)\n        x = bn_layer(x)\n        x = activation_layer(x)\n        if dropout_layer is not None:\n            x = dropout_layer(x)\n        return x\n\n    if self.use_lstm:\n        self.lstm_dim = 128\n\n        x_lstm = keras.layers.LSTM(self.lstm_dim, return_sequences=True)(\n            input_layer\n        )\n        x_lstm = keras.layers.Dropout(self.lstm_dropout)(x_lstm)\n\n        if self.use_att:\n            x_lstm = SeqSelfAttention(\n                self.lstm_dim, attention_type=\"multiplicative\"\n            )(x_lstm)\n        x_lstm = keras.layers.GlobalAveragePooling1D()(x_lstm)\n\n    if self.use_cnn:\n        if self.use_rp:\n            shared_blocks = []\n            for i in range(1, len(self.filter_sizes)):\n                shared_blocks.append(\n                    (\n                        keras.layers.Conv1D(\n                            self.filter_sizes[i],\n                            kernel_size=self.kernel_size[i],\n                            dilation_rate=self.dilation,\n                            strides=1,\n                            padding=self.padding,\n                        ),\n                        keras.layers.BatchNormalization(),\n                        keras.layers.Activation(self.activation_hidden),\n                        (\n                            keras.layers.Dropout(self.dropout)\n                            if self.dropout > 0.0\n                            else None\n                        ),\n                    )\n                )\n\n            rp_outputs = []\n            for i in range(self.rp_group):\n                idx = self._rng.permutation(n_dims)[: self.rp_dim]\n                selection_matrix = np.zeros((n_dims, self.rp_dim), dtype=np.float32)\n                selection_matrix[idx, np.arange(self.rp_dim)] = 1.0\n                channel = keras.layers.Dense(\n                    self.rp_dim,\n                    use_bias=False,\n                    trainable=False,\n                    kernel_initializer=keras.initializers.Constant(\n                        selection_matrix\n                    ),\n                )(input_layer)\n                x_conv = _apply_conv_block(\n                    channel,\n                    keras.layers.Conv1D(\n                        self.filter_sizes[0],\n                        kernel_size=self.kernel_size[0],\n                        dilation_rate=self.dilation,\n                        strides=1,\n                        padding=self.padding,\n                    ),\n                    keras.layers.BatchNormalization(),\n                    keras.layers.Activation(self.activation_hidden),\n                    (\n                        keras.layers.Dropout(self.dropout)\n                        if self.dropout > 0.0\n                        else None\n                    ),\n                )\n\n                for (\n                    conv_layer,\n                    bn_layer,\n                    activation_layer,\n                    dropout_layer,\n                ) in shared_blocks:\n                    x_conv = _apply_conv_block(\n                        x_conv,\n                        conv_layer,\n                        bn_layer,\n                        activation_layer,\n                        dropout_layer,\n                    )\n\n                if self.use_att:\n                    x_conv = SeqSelfAttention(\n                        self.filter_sizes[-1], attention_type=\"multiplicative\"\n                    )(x_conv)\n\n                x_conv = keras.layers.GlobalAveragePooling1D()(x_conv)\n                rp_outputs.append(x_conv)\n\n            x_conv = (\n                rp_outputs[0]\n                if len(rp_outputs) == 1\n                else keras.layers.Concatenate()(rp_outputs)\n            )\n\n        else:\n            x_conv = _apply_conv_block(\n                input_layer,\n                keras.layers.Conv1D(\n                    self.filter_sizes[0],\n                    kernel_size=self.kernel_size[0],\n                    dilation_rate=self.dilation,\n                    strides=1,\n                    padding=self.padding,\n                ),\n                keras.layers.BatchNormalization(),\n                keras.layers.Activation(self.activation_hidden),\n                keras.layers.Dropout(self.dropout) if self.dropout > 0.0 else None,\n            )\n\n            for i in range(1, len(self.filter_sizes)):\n                x_conv = _apply_conv_block(\n                    x_conv,\n                    keras.layers.Conv1D(\n                        self.filter_sizes[i],\n                        kernel_size=self.kernel_size[i],\n                        dilation_rate=self.dilation,\n                        strides=1,\n                        padding=self.padding,\n                    ),\n                    keras.layers.BatchNormalization(),\n                    keras.layers.Activation(self.activation_hidden),\n                    (\n                        keras.layers.Dropout(self.dropout)\n                        if self.dropout > 0.0\n                        else None\n                    ),\n                )\n\n            if self.use_att:\n                x_conv = SeqSelfAttention(self.filter_sizes[-1])(x_conv)\n\n            x_conv = keras.layers.GlobalAveragePooling1D()(x_conv)\n\n    if self.use_lstm and self.use_cnn:\n        x = keras.layers.Concatenate()([x_conv, x_lstm])\n    elif self.use_lstm:\n        x = x_lstm\n    else:\n        x = x_conv\n\n    for i, units in enumerate(self.layers):\n        x = keras.layers.Dense(units)(x)\n        if i < len(self.layers) - 1:\n            x = keras.layers.Activation(self.activation_hidden)(x)\n            x = keras.layers.BatchNormalization()(x)\n\n    if self.fc_dropout > 0.0:\n        x = keras.layers.Dropout(self.fc_dropout)(x)\n\n    return input_layer, x",
+    "is_async": false,
+    "type": "method",
+    "lloc": 63,
+    "lloc_metric_version": "1.2-ts",
+    "complexity": 25,
+    "complexity_metrics_source": "tree_sitter_inclusive",
+    "cc_metric_version": "inclusive-1.1-ts",
+    "structural_metric_version": "inclusive-1.1-ts",
+    "mnd": 4,
+    "max_bpc": 2,
+    "outgoing_degree": 39,
+    "unique_callee_count": 39,
+    "param_count": 3,
+    "has_variadic_params": true,
+    "start_line": 205,
+    "end_line": 400,
+    "imports": [
+      "import math",
+      "import warnings",
+      "import numpy as np",
+      "from sktime.networks.base import BaseDeepNetwork",
+      "import tensorflow as tf",
+      "from tensorflow import keras",
+      "from sktime.libs._keras_self_attention import SeqSelfAttention"
+    ],
+    "class_name": "TapNetNetwork",
+    "full_class_name": "TapNetNetwork",
+    "class_hierarchy": [
+      "TapNetNetwork"
+    ],
+    "class_constructor": [
+      "def __init__(\n    self,\n    dropout=0.5,\n    filter_sizes=(256, 256, 128),\n    kernel_size=(8, 5, 3),\n    dilation=1,\n    layers=(500, 300),\n    use_rp=True,\n    rp_group=3,\n    rp_alpha=2.0,\n    use_att=True,\n    use_lstm=True,\n    use_cnn=True,\n    random_state=None,\n    padding=\"same\",\n    activation_hidden=\"leaky_relu\",\n    lstm_dropout=0.8,\n    fc_dropout=0.0,\n):\n    self.activation_hidden = activation_hidden\n    self.random_state = random_state\n    self.kernel_size = kernel_size\n    self.layers = layers\n    self.filter_sizes = filter_sizes\n    self.use_att = use_att\n    self.dilation = dilation\n    self.padding = padding\n\n    self.dropout = dropout\n    self.lstm_dropout = lstm_dropout\n    self.use_lstm = use_lstm\n    self.use_cnn = use_cnn\n    self.fc_dropout = fc_dropout\n\n    self.use_rp = use_rp\n    self.rp_group = rp_group\n    self.rp_alpha = rp_alpha\n    self._rng = np.random.default_rng(self.random_state)\n\n    if not isinstance(self.kernel_size, tuple) or not all(\n        isinstance(k, int) for k in self.kernel_size\n    ):\n        raise TypeError(\"`kernel_size` must be a tuple of ints.\")\n\n    if not isinstance(self.filter_sizes, tuple) or not all(\n        isinstance(f, int) for f in self.filter_sizes\n    ):\n        raise TypeError(\"`filter_sizes` must be a tuple of ints.\")\n\n    if len(self.kernel_size) != len(self.filter_sizes):\n        raise ValueError(\n            \"`kernel_size` and `filter_sizes` must be of the same length.\"\n        )\n    if len(self.kernel_size) < 1:\n        raise ValueError(\"`kernel_size` and `filter_sizes` must have length >= 1.\")\n\n    if not isinstance(self.layers, tuple) or not all(\n        isinstance(layer, int) for layer in self.layers\n    ):\n        raise TypeError(\"`layers` must be a tuple of ints.\")\n    if len(self.layers) < 1:\n        raise ValueError(\"`layers` must have length >= 1.\")\n\n    if not isinstance(self.rp_group, int) or self.rp_group < 1:\n        raise ValueError(\"`rp_group` must be a positive integer.\")\n    if not isinstance(self.rp_alpha, (int, float)) or self.rp_alpha <= 0:\n        raise ValueError(\"`rp_alpha` must be a positive number.\")\n\n    if not self.use_lstm and not self.use_cnn:\n        raise ValueError(\"At least one of `use_lstm` or `use_cnn` must be True.\")\n\n    super().__init__()"
+    ],
+    "class_fields": [
+      "self.activation_hidden = activation_hidden",
+      "self.random_state = random_state",
+      "self.kernel_size = kernel_size",
+      "self.layers = layers",
+      "self.filter_sizes = filter_sizes",
+      "self.use_att = use_att",
+      "self.dilation = dilation",
+      "self.padding = padding",
+      "self.dropout = dropout",
+      "self.lstm_dropout = lstm_dropout",
+      "self.use_lstm = use_lstm",
+      "self.use_cnn = use_cnn",
+      "self.fc_dropout = fc_dropout",
+      "self.use_rp = use_rp",
+      "self.rp_group = rp_group",
+      "self.rp_alpha = rp_alpha",
+      "self._rng = np.random.default_rng(self.random_state)"
+    ],
+    "class_variables": [
+      "_tags = {\n        \"authors\": [\"jnrusson1\", \"noxthot\", \"srupat\"],\n        \"python_dependencies\": [\"tensorflow\"],\n        \"tests:skip_by_name\": [\"test_get_test_params_coverage\"],\n    }"
+    ],
+    "resolved_project_callee_count": 1,
+    "loose_project_outgoing_degree": 1,
+    "broad_project_outgoing_degree": 4,
+    "unresolved_project_candidate_call_sites": 6,
+    "unresolved_supported_target_count": 0,
+    "unresolved_name_only_target_count": 3,
+    "legacy_like_project_outgoing_degree": 7,
+    "fanout_metric_version": "2.3-inclusive",
+    "project_outgoing_degree": 1,
+    "call_metrics_status": "ok",
+    "cc_percentile": 0.4583333333333333,
+    "fanout_percentile": 0.3541666666666667,
+    "mnd_percentile": 0.7916666666666666,
+    "max_bpc_percentile": 0.4791666666666667,
+    "complexity_score": 0.5208333333333334,
+    "complexity_tier": "medium",
+    "direct_callers": [],
+    "dependencies": [
+      {
+        "file": "sktime/libs/_keras_self_attention/seq_self_attention.py",
+        "code": "def __init__(\n        self,\n        units=32,\n        attention_width=None,\n        attention_type=ATTENTION_TYPE_ADD,\n        return_attention=False,\n        history_only=False,\n        kernel_initializer=\"glorot_normal\",\n        bias_initializer=\"zeros\",\n        kernel_regularizer=None,\n        bias_regularizer=None,\n        kernel_constraint=None,\n        bias_constraint=None,\n        use_additive_bias=True,\n        use_attention_bias=True,\n        attention_activation=None,\n        attention_regularizer_weight=0.0,\n        **kwargs,\n    ):\n        \"\"\"Layer initialization.\"\"\"\n        super().__init__(**kwargs)\n        self.supports_masking = True\n        self.units = units\n        self.attention_width = attention_width\n        self.attention_type = attention_type\n        self.return_attention = return_attention\n        self.history_only = history_only\n        if history_only and attention_width is None:\n            self.attention_width = int(1e9)\n\n        self.use_additive_bias = use_additive_bias\n        self.use_attention_bias = use_attention_bias\n        self.kernel_initializer = keras.initializers.get(kernel_initializer)\n        self.bias_initializer = keras.initializers.get(bias_initializer)\n        self.kernel_regularizer = keras.regularizers.get(kernel_regularizer)\n        self.bias_regularizer = keras.regularizers.get(bias_regularizer)\n        self.kernel_constraint = keras.constraints.get(kernel_constraint)\n        self.bias_constraint = keras.constraints.get(bias_constraint)\n        self.attention_activation = keras.activations.get(attention_activation)\n        self.attention_regularizer_weight = attention_regularizer_weight\n        self._backend = keras.backend.backend()\n\n        if attention_type == SeqSelfAttention.ATTENTION_TYPE_ADD:\n            self.Wx, self.Wt, self.bh = None, None, None\n            self.Wa, self.ba = None, None\n        elif attention_type == SeqSelfAttention.ATTENTION_TYPE_MUL:\n            self.Wa, self.ba = None, None\n        else:\n            raise NotImplementedError(\n                \"No implementation for attention type : \" + attention_type\n            )"
+      }
+    ],
+    "related_tests": [],
+    "related_types": [],
+    "class_context": [
+      {
+        "file": "sktime/networks/tapnet/_tapnet_tf.py",
+        "code": "def __init__(\n        self,\n        dropout=0.5,\n        filter_sizes=(256, 256, 128),\n        kernel_size=(8, 5, 3),\n        dilation=1,\n        layers=(500, 300),\n        use_rp=True,\n        rp_group=3,\n        rp_alpha=2.0,\n        use_att=True,\n        use_lstm=True,\n        use_cnn=True,\n        random_state=None,\n        padding=\"same\",\n        activation_hidden=\"leaky_relu\",\n        lstm_dropout=0.8,\n        fc_dropout=0.0,\n    ):\n        self.activation_hidden = activation_hidden\n        self.random_state = random_state\n        self.kernel_size = kernel_size\n        self.layers = layers\n        self.filter_sizes = filter_sizes\n        self.use_att = use_att\n        self.dilation = dilation\n        self.padding = padding\n\n        self.dropout = dropout\n        self.lstm_dropout = lstm_dropout\n        self.use_lstm = use_lstm\n        self.use_cnn = use_cnn\n        self.fc_dropout = fc_dropout\n\n        self.use_rp = use_rp\n        self.rp_group = rp_group\n        self.rp_alpha = rp_alpha\n        self._rng = np.random.default_rng(self.random_state)\n\n        if not isinstance(self.kernel_size, tuple) or not all(\n            isinstance(k, int) for k in self.kernel_size\n        ):\n            raise TypeError(\"`kernel_size` must be a tuple of ints.\")\n\n        if not isinstance(self.filter_sizes, tuple) or not all(\n            isinstance(f, int) for f in self.filter_sizes\n        ):\n            raise TypeError(\"`filter_sizes` must be a tuple of ints.\")\n\n        if len(self.kernel_size) != len(self.filter_sizes):\n            raise ValueError(\n                \"`kernel_size` and `filter_sizes` must be of the same length.\"\n            )\n        if len(self.kernel_size) < 1:\n            raise ValueError(\"`kernel_size` and `filter_sizes` must have length >= 1.\")\n\n        if not isinstance(self.layers, tuple) or not all(\n            isinstance(layer, int) for layer in self.layers\n        ):\n            raise TypeError(\"`layers` must be a tuple of ints.\")\n        if len(self.layers) < 1:\n            raise ValueError(\"`layers` must have length >= 1.\")\n\n        if not isinstance(self.rp_group, int) or self.rp_group < 1:\n            raise ValueError(\"`rp_group` must be a positive integer.\")\n        if not isinstance(self.rp_alpha, (int, float)) or self.rp_alpha <= 0:\n            raise ValueError(\"`rp_alpha` must be a positive number.\")\n\n        if not self.use_lstm and not self.use_cnn:\n            raise ValueError(\"At least one of `use_lstm` or `use_cnn` must be True.\")\n\n        super().__init__()"
+      },
+      {
+        "file": "sktime/networks/tapnet/_tapnet_tf.py",
+        "code": "_tags = {\n        \"authors\": [\"jnrusson1\", \"noxthot\", \"srupat\"],\n        \"python_dependencies\": [\"tensorflow\"],\n        \"tests:skip_by_name\": [\"test_get_test_params_coverage\"],\n    }"
+      }
+    ],
+    "context_status": "ok",
+    "specification": "Functional Description:\n`build_network` creates a Keras input and assembles a symbolic network using the instance’s CNN and/or LSTM settings, optional attention, and dense layers. When random projection remains enabled, it builds multiple CNN branches from randomly selected input dimensions; it returns the input and final symbolic output.\nArgs:\n- `self` (`TapNetNetwork`): The instance supplying the network configuration and receiving the `rp_dim`, `use_rp`, and, when applicable, `lstm_dim` assignments.\n- `input_shape` (tuple, as documented): Passed to `keras.layers.Input`; its element at index `1` is used as `n_dims`. No explicit validation is performed.\n- `kwargs` (dict of keyword arguments): Accepted through `**kwargs` but not read or used by the method.\nReturns:\nA 2-item tuple `(input_layer, x)`, where `input_layer` is the Keras input created from `input_shape`, and `x` is the final symbolic output after the configured network branches and dense layers.\nPreconditions:\nNone\nPostconditions:\n- `self.rp_dim` is assigned on every normal path: it is set to `0` when `self.use_rp` is false; otherwise it is assigned floor(n_dims * self.rp_alpha / self.rp_group), set to 0 if below 1, or capped at n_dims when at least 1.\n- If `self.use_rp` is true and the computed dimension is below `1`, the method emits a `UserWarning` and sets `self.use_rp` to false. Otherwise, the computed dimension is capped at `n_dims`.\n- If `self.use_lstm` is true, `self.lstm_dim` is set to `128`, and an LSTM branch is included; attention is applied to that branch only when `self.use_att` is true.\n- If `self.use_cnn` is true, a CNN branch is included. When `self.use_rp` is true at the CNN branch, it contains `self.rp_group` branches based on selections from `n_dims`; otherwise it processes `input_layer` directly. CNN attention is applied only when `self.use_att` is true.\n- If both branches are included, their pooled outputs are concatenated; if only one is included, that branch supplies the merged output.\n- Each entry in `self.layers` adds a dense layer. Hidden activation and batch normalization are added after each dense layer except the last; a final dropout layer is added only when `self.fc_dropout > 0.0`.\nInvariants:\nNone\nException:\n- `UnboundLocalError` occurs at the branch merge if both `self.use_lstm` and `self.use_cnn` are false: neither branch assigns its output, and the final `else` attempts to use `x_conv`.",
+    "specification_status": "ok"
+  }
+]

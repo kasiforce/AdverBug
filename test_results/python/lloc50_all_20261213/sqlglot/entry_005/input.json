@@ -1,0 +1,142 @@
+[
+  {
+    "project_root": "/data/home/cjy/Adver_bug/projects/sqlglot",
+    "name": "parse",
+    "src_file": "sqlglot/jsonpath.py",
+    "test_file": "tests/sqlglot/Testjsonpath/test_parse.py",
+    "code": "def parse(path: str, dialect: DialectType = None) -> exp.JSONPath:\n    \"\"\"Takes in a JSON path string and parses it into a JSONPath expression.\"\"\"\n    from sqlglot.dialects import Dialect\n\n    dialect_inst = Dialect.get_or_raise(dialect)\n    jsonpath_tokenizer = dialect_inst.jsonpath_tokenizer()\n    tokens = jsonpath_tokenizer.tokenize(path)\n    size = len(tokens)\n\n    i = 0\n\n    def _curr() -> TokenType | None:\n        return tokens[i].token_type if i < size else None\n\n    def _prev() -> Token:\n        return tokens[i - 1]\n\n    def _advance() -> Token:\n        nonlocal i\n        i += 1\n        return _prev()\n\n    def _error(msg: str) -> str:\n        return f\"{msg} at index {i}: {path}\"\n\n    @t.overload\n    def _match(token_type: TokenType, raise_unmatched: t.Literal[True] = True) -> Token:\n        pass\n\n    @t.overload\n    def _match(token_type: TokenType, raise_unmatched: t.Literal[False] = False) -> Token | None:\n        pass\n\n    def _match(token_type, raise_unmatched=False):\n        if _curr() == token_type:\n            return _advance()\n        if raise_unmatched:\n            raise ParseError(_error(f\"Expected {token_type}\"))\n        return None\n\n    def _match_set(types: Collection[TokenType]) -> Token | None:\n        return _advance() if _curr() in types else None\n\n    def _parse_literal() -> t.Any:\n        token = _match(TokenType.STRING) or _match(TokenType.IDENTIFIER)\n        if token:\n            return token.text\n        if _match(TokenType.STAR):\n            return exp.JSONPathWildcard()\n        if _match(TokenType.PLACEHOLDER) or _match(TokenType.L_PAREN):\n            script = _prev().text == \"(\"\n            start = i\n\n            while True:\n                if _match(TokenType.L_BRACKET):\n                    _parse_bracket()  # nested call which we can throw away\n                if _curr() in (TokenType.R_BRACKET, None):\n                    break\n                _advance()\n\n            expr_type = exp.JSONPathScript if script else exp.JSONPathFilter\n            end = tokens[i].end if i < size else tokens[-1].end\n            return expr_type(this=path[tokens[start].start : end])\n\n        number = \"-\" if _match(TokenType.DASH) else \"\"\n\n        token = _match(TokenType.NUMBER)\n        if token:\n            number += token.text\n\n        if number:\n            return int(number)\n\n        return False\n\n    def _parse_slice() -> t.Any:\n        start = _parse_literal()\n        end = _parse_literal() if _match(TokenType.COLON) else None\n        step = _parse_literal() if _match(TokenType.COLON) else None\n\n        if end is None and step is None:\n            return start\n\n        return exp.JSONPathSlice(start=start, end=end, step=step)\n\n    def _parse_bracket() -> exp.JSONPathPart:\n        literal = _parse_slice()\n\n        if isinstance(literal, str) or literal is not False:\n            indexes = [literal]\n            while _match(TokenType.COMMA):\n                literal = _parse_slice()\n\n                if isinstance(literal, str) or literal is not False:\n                    indexes.append(literal)\n\n            if len(indexes) == 1:\n                if isinstance(indexes[0], str):\n                    node: exp.JSONPathPart = exp.JSONPathKey(this=indexes[0])\n                elif isinstance(indexes[0], exp.JSONPathPart) and isinstance(\n                    indexes[0], (exp.JSONPathScript, exp.JSONPathFilter)\n                ):\n                    node = exp.JSONPathSelector(this=indexes[0])\n                else:\n                    node = exp.JSONPathSubscript(this=indexes[0])\n            else:\n                node = exp.JSONPathUnion(expressions=indexes)\n        else:\n            raise ParseError(_error(\"Cannot have empty segment\"))\n\n        _match(TokenType.R_BRACKET, raise_unmatched=True)\n\n        return node\n\n    def _parse_var_text() -> str:\n        \"\"\"\n        Consumes & returns the text for a var. In BigQuery it's valid to have a key with spaces\n        in it, e.g JSON_QUERY(..., '$. a b c ') should produce a single JSONPathKey(' a b c ').\n        This is done by merging \"consecutive\" vars until a key separator is found (dot, colon etc)\n        or the path string is exhausted.\n        \"\"\"\n        prev_index = i - 2\n\n        while _match_set(jsonpath_tokenizer.VAR_TOKENS):\n            pass\n\n        start = 0 if prev_index < 0 else tokens[prev_index].end + 1\n\n        if i >= len(tokens):\n            # This key is the last token for the path, so it's text is the remaining path\n            text = path[start:]\n        else:\n            text = path[start : tokens[i].start]\n\n        return text\n\n    # We canonicalize the JSON path AST so that it always starts with a\n    # \"root\" element, so paths like \"field\" will be generated as \"$.field\"\n    _match(TokenType.DOLLAR)\n    expressions: list[exp.JSONPathPart] = [exp.JSONPathRoot()]\n\n    while _curr():\n        if _match(TokenType.DOT) or _match(TokenType.COLON):\n            recursive = _prev().text == \"..\"\n\n            if _match_set(jsonpath_tokenizer.VAR_TOKENS):\n                value: str | exp.JSONPathWildcard | None = _parse_var_text()\n            elif _match(TokenType.IDENTIFIER):\n                value = _prev().text\n            elif _match(TokenType.STAR):\n                value = exp.JSONPathWildcard()\n            else:\n                value = None\n\n            if recursive:\n                expressions.append(exp.JSONPathRecursive(this=value))\n            elif value:\n                expressions.append(exp.JSONPathKey(this=value))\n            elif not dialect_inst.JSON_PATH_SINGLE_DOT_IS_WILDCARD:\n                raise ParseError(_error(\"Expected key name or * after DOT\"))\n        elif _match(TokenType.L_BRACKET):\n            expressions.append(_parse_bracket())\n        elif _match_set(jsonpath_tokenizer.VAR_TOKENS):\n            expressions.append(exp.JSONPathKey(this=_parse_var_text()))\n        elif _match(TokenType.IDENTIFIER):\n            expressions.append(exp.JSONPathKey(this=_prev().text))\n        elif _match(TokenType.STAR):\n            expressions.append(exp.JSONPathWildcard())\n        else:\n            raise ParseError(_error(f\"Unexpected {tokens[i].token_type}\"))\n\n    return exp.JSONPath(expressions=expressions)",
+    "is_async": false,
+    "type": "function",
+    "lloc": 100,
+    "lloc_metric_version": "1.2-ts",
+    "complexity": 47,
+    "complexity_metrics_source": "tree_sitter_inclusive",
+    "cc_metric_version": "inclusive-1.1-ts",
+    "structural_metric_version": "inclusive-1.1-ts",
+    "mnd": 3,
+    "max_bpc": 2,
+    "outgoing_degree": 29,
+    "unique_callee_count": 29,
+    "param_count": 2,
+    "has_variadic_params": false,
+    "start_line": 45,
+    "end_line": 216,
+    "imports": [
+      "from __future__ import annotations",
+      "import typing as t",
+      "import sqlglot.expressions as exp",
+      "from sqlglot.errors import ParseError",
+      "from sqlglot.tokens import Token, Tokenizer, TokenType",
+      "from sqlglot.dialects.dialect import DialectType",
+      "from collections.abc import Collection",
+      "from sqlglot.dialects import Dialect"
+    ],
+    "resolved_project_callee_count": 11,
+    "loose_project_outgoing_degree": 15,
+    "broad_project_outgoing_degree": 19,
+    "unresolved_project_candidate_call_sites": 29,
+    "unresolved_supported_target_count": 4,
+    "unresolved_name_only_target_count": 4,
+    "legacy_like_project_outgoing_degree": 40,
+    "fanout_metric_version": "2.3-inclusive",
+    "project_outgoing_degree": 11,
+    "call_metrics_status": "ok",
+    "cc_percentile": 0.4,
+    "fanout_percentile": 1.0,
+    "mnd_percentile": 0.15,
+    "max_bpc_percentile": 0.1,
+    "complexity_score": 0.4125,
+    "complexity_tier": "medium",
+    "direct_callers": [
+      {
+        "file": "sqlglot/dialects/dialect.py",
+        "code": "def to_json_path(self, path: exp.Expr | None) -> exp.Expr | None:\n        if isinstance(path, exp.Literal):\n            path_text = path.name\n            if path.is_number:\n                path_text = f\"[{path_text}]\"\n            try:\n                return parse_json_path(path_text, self)\n            except (ParseError, TokenError) as e:\n                if self.STRICT_JSON_PATH_SYNTAX and not path_text.lstrip().startswith(\n                    (\"lax\", \"strict\")\n                ):\n                    logger.warning(f\"Invalid JSON path syntax. {str(e)}\")\n\n        return path"
+      }
+    ],
+    "dependencies": [
+      {
+        "file": "sqlglot/dialects/dialect.py",
+        "code": "@classmethod\n    def get_or_raise(cls, dialect: DialectType) -> Dialect:\n        \"\"\"\n        Look up a dialect in the global dialect registry and return it if it exists.\n\n        Args:\n            dialect: The target dialect. If this is a string, it can be optionally followed by\n                additional key-value pairs that are separated by commas and are used to specify\n                dialect settings, such as whether the dialect's identifiers are case-sensitive.\n\n        Example:\n            >>> from sqlglot.dialects.dialect import Dialect\n            >>> dialect = Dialect.get_or_raise(\"duckdb\")\n            >>> dialect = Dialect.get_or_raise(\"mysql, normalization_strategy = case_sensitive\")\n\n        Returns:\n            The corresponding Dialect instance.\n        \"\"\"\n\n        if not dialect:\n            return cls()\n        if isinstance(dialect, _Dialect):\n            return dialect()\n        if isinstance(dialect, Dialect):\n            return dialect\n        if isinstance(dialect, str):\n            try:\n                dialect_name, *kv_strings = dialect.split(\",\")\n                kv_pairs = (kv.split(\"=\") for kv in kv_strings)\n                kwargs = {}\n                for pair in kv_pairs:\n                    key = pair[0].strip()\n                    value: bool | str | None = None\n\n                    if len(pair) == 1:\n                        # Default initialize standalone settings to True\n                        value = True\n                    elif len(pair) == 2:\n                        value = pair[1].strip()\n\n                    kwargs[key] = to_bool(value)\n\n            except ValueError:\n                raise ValueError(\n                    f\"Invalid dialect format: '{dialect}'. \"\n                    \"Please use the correct format: 'dialect [, k1 = v2 [, ...]]'.\"\n                )\n\n            result = cls.get(dialect_name.strip())\n            if not result:\n                # Include both built-in dialects and any loaded dialects for better error messages\n                all_dialects = set(DIALECT_MODULE_NAMES) | set(cls._classes.keys())\n                suggest_closest_match_and_fail(\"dialect\", dialect_name, all_dialects)\n\n            assert result is not None\n            return result(**kwargs)\n\n        raise ValueError(f\"Invalid dialect type for '{dialect}': '{type(dialect)}'.\")"
+      },
+      {
+        "file": "sqlglot/errors.py",
+        "code": "def __init__(\n        self,\n        message: str,\n        errors: list[dict[str, t.Any]] | None = None,\n    ):\n        super().__init__(message)\n        self.errors = errors or []"
+      },
+      {
+        "file": "sqlglot/jsonpath.py",
+        "code": "def _curr() -> TokenType | None:\n        return tokens[i].token_type if i < size else None"
+      },
+      {
+        "file": "sqlglot/jsonpath.py",
+        "code": "def _prev() -> Token:\n        return tokens[i - 1]"
+      },
+      {
+        "file": "sqlglot/jsonpath.py",
+        "code": "def _advance() -> Token:\n        nonlocal i\n        i += 1\n        return _prev()"
+      },
+      {
+        "file": "sqlglot/jsonpath.py",
+        "code": "def _error(msg: str) -> str:\n        return f\"{msg} at index {i}: {path}\""
+      },
+      {
+        "file": "sqlglot/jsonpath.py",
+        "code": "def _match_set(types: Collection[TokenType]) -> Token | None:\n        return _advance() if _curr() in types else None"
+      },
+      {
+        "file": "sqlglot/jsonpath.py",
+        "code": "def _parse_literal() -> t.Any:\n        token = _match(TokenType.STRING) or _match(TokenType.IDENTIFIER)\n        if token:\n            return token.text\n        if _match(TokenType.STAR):\n            return exp.JSONPathWildcard()\n        if _match(TokenType.PLACEHOLDER) or _match(TokenType.L_PAREN):\n            script = _prev().text == \"(\"\n            start = i\n\n            while True:\n                if _match(TokenType.L_BRACKET):\n                    _parse_bracket()  # nested call which we can throw away\n                if _curr() in (TokenType.R_BRACKET, None):\n                    break\n                _advance()\n\n            expr_type = exp.JSONPathScript if script else exp.JSONPathFilter\n            end = tokens[i].end if i < size else tokens[-1].end\n            return expr_type(this=path[tokens[start].start : end])\n\n        number = \"-\" if _match(TokenType.DASH) else \"\"\n\n        token = _match(TokenType.NUMBER)\n        if token:\n            number += token.text\n\n        if number:\n            return int(number)\n\n        return False"
+      },
+      {
+        "file": "sqlglot/jsonpath.py",
+        "code": "def _parse_slice() -> t.Any:\n        start = _parse_literal()\n        end = _parse_literal() if _match(TokenType.COLON) else None\n        step = _parse_literal() if _match(TokenType.COLON) else None\n\n        if end is None and step is None:\n            return start\n\n        return exp.JSONPathSlice(start=start, end=end, step=step)"
+      },
+      {
+        "file": "sqlglot/jsonpath.py",
+        "code": "def _parse_bracket() -> exp.JSONPathPart:\n        literal = _parse_slice()\n\n        if isinstance(literal, str) or literal is not False:\n            indexes = [literal]\n            while _match(TokenType.COMMA):\n                literal = _parse_slice()\n\n                if isinstance(literal, str) or literal is not False:\n                    indexes.append(literal)\n\n            if len(indexes) == 1:\n                if isinstance(indexes[0], str):\n                    node: exp.JSONPathPart = exp.JSONPathKey(this=indexes[0])\n                elif isinstance(indexes[0], exp.JSONPathPart) and isinstance(\n                    indexes[0], (exp.JSONPathScript, exp.JSONPathFilter)\n                ):\n                    node = exp.JSONPathSelector(this=indexes[0])\n                else:\n                    node = exp.JSONPathSubscript(this=indexes[0])\n            else:\n                node = exp.JSONPathUnion(expressions=indexes)\n        else:\n            raise ParseError(_error(\"Cannot have empty segment\"))\n\n        _match(TokenType.R_BRACKET, raise_unmatched=True)\n\n        return node"
+      },
+      {
+        "file": "sqlglot/jsonpath.py",
+        "code": "def _parse_var_text() -> str:\n        \"\"\"\n        Consumes & returns the text for a var. In BigQuery it's valid to have a key with spaces\n        in it, e.g JSON_QUERY(..., '$. a b c ') should produce a single JSONPathKey(' a b c ').\n        This is done by merging \"consecutive\" vars until a key separator is found (dot, colon etc)\n        or the path string is exhausted.\n        \"\"\"\n        prev_index = i - 2\n\n        while _match_set(jsonpath_tokenizer.VAR_TOKENS):\n            pass\n\n        start = 0 if prev_index < 0 else tokens[prev_index].end + 1\n\n        if i >= len(tokens):\n            # This key is the last token for the path, so it's text is the remaining path\n            text = path[start:]\n        else:\n            text = path[start : tokens[i].start]\n\n        return text"
+      }
+    ],
+    "related_tests": [
+      {
+        "file": "tests/test_jsonpath.py",
+        "code": "def test_cts_file(self):\n        with open(os.path.join(FIXTURES_DIR, \"jsonpath\", \"cts.json\"), encoding=\"utf-8\") as file:\n            tests = json.load(file)[\"tests\"]\n\n        # sqlglot json path generator rewrites to a normal form\n        overrides = {\n            \"$.☺\": '$[\"☺\"]',\n            \"\"\"$['a',1]\"\"\": \"\"\"$[\"a\",1]\"\"\",\n            \"\"\"$[*,'a']\"\"\": \"\"\"$[*,\"a\"]\"\"\",\n            \"\"\"$..['a','d']\"\"\": \"\"\"$..[\"a\",\"d\"]\"\"\",\n            \"\"\"$[1, ?@.a=='b', 1:]\"\"\": \"\"\"$[1,?@.a=='b', 1:]\"\"\",\n            \"\"\"$[\"a\"]\"\"\": \"\"\"$.a\"\"\",\n            \"\"\"$[\"c\"]\"\"\": \"\"\"$.c\"\"\",\n            \"\"\"$['a']\"\"\": \"\"\"$.a\"\"\",\n            \"\"\"$['c']\"\"\": \"\"\"$.c\"\"\",\n            \"\"\"$[' ']\"\"\": \"\"\"$[\" \"]\"\"\",\n            \"\"\"$['\\\\'']\"\"\": \"\"\"$[\"\\'\"]\"\"\",\n            \"\"\"$['\\\\\\\\']\"\"\": \"\"\"$[\"\\\\\\\\\"]\"\"\",\n            \"\"\"$['\\\\/']\"\"\": \"\"\"$[\"\\\\/\"]\"\"\",\n            \"\"\"$['\\\\b']\"\"\": \"\"\"$[\"\\\\b\"]\"\"\",\n            \"\"\"$['\\\\f']\"\"\": \"\"\"$[\"\\\\f\"]\"\"\",\n            \"\"\"$['\\\\n']\"\"\": \"\"\"$[\"\\\\n\"]\"\"\",\n            \"\"\"$['\\\\r']\"\"\": \"\"\"$[\"\\\\r\"]\"\"\",\n            \"\"\"$['\\\\t']\"\"\": \"\"\"$[\"\\\\t\"]\"\"\",\n            \"\"\"$['\\\\u263A']\"\"\": \"\"\"$[\"\\\\u263A\"]\"\"\",\n            \"\"\"$['\\\\u263a']\"\"\": \"\"\"$[\"\\\\u263a\"]\"\"\",\n            \"\"\"$['\\\\uD834\\\\uDD1E']\"\"\": \"\"\"$[\"\\\\uD834\\\\uDD1E\"]\"\"\",\n            \"\"\"$['\\\\uD83D\\\\uDE00']\"\"\": \"\"\"$[\"\\\\uD83D\\\\uDE00\"]\"\"\",\n            \"\"\"$['']\"\"\": \"\"\"$[\"\"]\"\"\",\n            \"\"\"$[? @.a]\"\"\": \"\"\"$[?@.a]\"\"\",\n            \"\"\"$[?\\n@.a]\"\"\": \"\"\"$[?@.a]\"\"\",\n            \"\"\"$[?\\t@.a]\"\"\": \"\"\"$[?@.a]\"\"\",\n            \"\"\"$[?\\r@.a]\"\"\": \"\"\"$[?@.a]\"\"\",\n            \"\"\"$[? (@.a)]\"\"\": \"\"\"$[?(@.a)]\"\"\",\n            \"\"\"$[?\\n(@.a)]\"\"\": \"\"\"$[?(@.a)]\"\"\",\n            \"\"\"$[?\\t(@.a)]\"\"\": \"\"\"$[?(@.a)]\"\"\",\n            \"\"\"$[?\\r(@.a)]\"\"\": \"\"\"$[?(@.a)]\"\"\",\n            \"\"\"$[ ?@.a]\"\"\": \"\"\"$[?@.a]\"\"\",\n            \"\"\"$[\\n?@.a]\"\"\": \"\"\"$[?@.a]\"\"\",\n            \"\"\"$[\\t?@.a]\"\"\": \"\"\"$[?@.a]\"\"\",\n            \"\"\"$[\\r?@.a]\"\"\": \"\"\"$[?@.a]\"\"\",\n            \"\"\"$ ['a']\"\"\": \"\"\"$.a\"\"\",\n            \"\"\"$\\n['a']\"\"\": \"\"\"$.a\"\"\",\n            \"\"\"$\\t['a']\"\"\": \"\"\"$.a\"\"\",\n            \"\"\"$\\r['a']\"\"\": \"\"\"$.a\"\"\",\n            \"\"\"$['a'] ['b']\"\"\": \"\"\"$.a.b\"\"\",\n            \"\"\"$['a'] \\n['b']\"\"\": \"\"\"$.a.b\"\"\",\n            \"\"\"$['a'] \\t['b']\"\"\": \"\"\"$.a.b\"\"\",\n            \"\"\"$['a'] \\r['b']\"\"\": \"\"\"$.a.b\"\"\",\n            \"\"\"$ .a\"\"\": \"\"\"$.a\"\"\",\n            \"\"\"$\\n.a\"\"\": \"\"\"$.a\"\"\",\n            \"\"\"$\\t.a\"\"\": \"\"\"$.a\"\"\",\n            \"\"\"$\\r.a\"\"\": \"\"\"$.a\"\"\",\n            \"\"\"$[ 'a']\"\"\": \"\"\"$.a\"\"\",\n            \"\"\"$[\\n'a']\"\"\": \"\"\"$.a\"\"\",\n            \"\"\"$[\\t'a']\"\"\": \"\"\"$.a\"\"\",\n            \"\"\"$[\\r'a']\"\"\": \"\"\"$.a\"\"\",\n            \"\"\"$['a' ]\"\"\": \"\"\"$.a\"\"\",\n            \"\"\"$['a'\\n]\"\"\": \"\"\"$.a\"\"\",\n            \"\"\"$['a'\\t]\"\"\": \"\"\"$.a\"\"\",\n            \"\"\"$['a'\\r]\"\"\": \"\"\"$.a\"\"\",\n            \"\"\"$['a' ,'b']\"\"\": \"\"\"$[\"a\",\"b\"]\"\"\",\n            \"\"\"$['a'\\n,'b']\"\"\": \"\"\"$[\"a\",\"b\"]\"\"\",\n            \"\"\"$['a'\\t,'b']\"\"\": \"\"\"$[\"a\",\"b\"]\"\"\",\n            \"\"\"$['a'\\r,'b']\"\"\": \"\"\"$[\"a\",\"b\"]\"\"\",\n            \"\"\"$['a', 'b']\"\"\": \"\"\"$[\"a\",\"b\"]\"\"\",\n            \"\"\"$['a',\\n'b']\"\"\": \"\"\"$[\"a\",\"b\"]\"\"\",\n            \"\"\"$['a',\\t'b']\"\"\": \"\"\"$[\"a\",\"b\"]\"\"\",\n            \"\"\"$['a',\\r'b']\"\"\": \"\"\"$[\"a\",\"b\"]\"\"\",\n            \"\"\"$[1 :5:2]\"\"\": \"\"\"$[1:5:2]\"\"\",\n            \"\"\"$[1\\n:5:2]\"\"\": \"\"\"$[1:5:2]\"\"\",\n            \"\"\"$[1\\t:5:2]\"\"\": \"\"\"$[1:5:2]\"\"\",\n            \"\"\"$[1\\r:5:2]\"\"\": \"\"\"$[1:5:2]\"\"\",\n            \"\"\"$[1: 5:2]\"\"\": \"\"\"$[1:5:2]\"\"\",\n            \"\"\"$[1:\\n5:2]\"\"\": \"\"\"$[1:5:2]\"\"\",\n            \"\"\"$[1:\\t5:2]\"\"\": \"\"\"$[1:5:2]\"\"\",\n            \"\"\"$[1:\\r5:2]\"\"\": \"\"\"$[1:5:2]\"\"\",\n            \"\"\"$[1:5 :2]\"\"\": \"\"\"$[1:5:2]\"\"\",\n            \"\"\"$[1:5\\n:2]\"\"\": \"\"\"$[1:5:2]\"\"\",\n            \"\"\"$[1:5\\t:2]\"\"\": \"\"\"$[1:5:2]\"\"\",\n            \"\"\"$[1:5\\r:2]\"\"\": \"\"\"$[1:5:2]\"\"\",\n            \"\"\"$[1:5: 2]\"\"\": \"\"\"$[1:5:2]\"\"\",\n            \"\"\"$[1:5:\\n2]\"\"\": \"\"\"$[1:5:2]\"\"\",\n            \"\"\"$[1:5:\\t2]\"\"\": \"\"\"$[1:5:2]\"\"\",\n            \"\"\"$[1:5:\\r2]\"\"\": \"\"\"$[1:5:2]\"\"\",\n        }\n\n        for test in tests:\n            selector = test[\"selector\"]\n\n            with self.subTest(f\"{selector.strip()} /* {test['name']} */\"):\n                if test.get(\"invalid_selector\"):\n                    try:\n                        parse(selector)\n                    except (ParseError, TokenError):\n                        pass\n                else:\n                    path = parse(selector)\n                    expected = overrides.get(selector, selector).replace(\"'\", \"''\")\n                    self.assertEqual(path.sql(), f\"'{expected}'\")"
+      },
+      {
+        "file": "tests/test_jsonpath.py",
+        "code": "def test_identity(self):\n        for selector, expected in (\n            (\"$.select\", \"$.select\"),\n            (\"$[(@.length-1)]\", \"$[(@.length-1)]\"),\n            (\"$[((@.length-1))]\", \"$[((@.length-1))]\"),\n        ):\n            with self.subTest(f\"{selector} -> {expected}\"):\n                self.assertEqual(parse(selector).sql(), f\"'{expected}'\")"
+      },
+      {
+        "file": "tests/test_jsonpath.py",
+        "code": "def test_jsonpath(self):\n        expected_expressions = [\n            exp.JSONPathRoot(),\n            exp.JSONPathKey(this=exp.JSONPathWildcard()),\n            exp.JSONPathKey(this=\"a\"),\n            exp.JSONPathSubscript(this=0),\n            exp.JSONPathKey(this=\"x\"),\n            exp.JSONPathUnion(expressions=[exp.JSONPathWildcard(), \"y\", 1]),\n            exp.JSONPathKey(this=\"z\"),\n            exp.JSONPathSelector(this=exp.JSONPathFilter(this=\"(@.a == 'b'), 1:\")),\n            exp.JSONPathSubscript(this=exp.JSONPathSlice(start=1, end=5, step=None)),\n            exp.JSONPathUnion(expressions=[1, exp.JSONPathFilter(this=\"@.a\")]),\n            exp.JSONPathSelector(this=exp.JSONPathScript(this=\"@.x)\")),\n        ]\n        self.assertEqual(\n            parse(\"$.*.a[0]['x'][*, 'y', 1].z[?(@.a == 'b'), 1:][1:5][1,?@.a][(@.x)]\"),\n            exp.JSONPath(expressions=expected_expressions),\n        )"
+      },
+      {
+        "file": "tests/test_jsonpath.py",
+        "code": "def test_unclosed_filter_raises_parse_error(self):\n        # A filter/script that runs off the end of the path without a closing\n        # bracket must raise ParseError, not IndexError.\n        for selector in (\"$[?(@.x\", \"$[(@.x\", \"$[?(1\"):\n            with self.subTest(selector):\n                with self.assertRaises(ParseError):\n                    parse(selector)"
+      },
+      {
+        "file": "tests/test_jsonpath.py",
+        "code": "def test_union_preserves_falsey_members(self):\n        for selector, expected in (\n            (\"$[1,0]\", exp.JSONPathUnion(expressions=[1, 0])),\n            ('$[\"a\",\"\"]', exp.JSONPathUnion(expressions=[\"a\", \"\"])),\n            ('$[\"\",1]', exp.JSONPathUnion(expressions=[\"\", 1])),\n        ):\n            with self.subTest(selector):\n                self.assertEqual(parse(selector).expressions[-1], expected)\n\n        self.assertEqual(parse(\"$[0]\").expressions[-1], exp.JSONPathSubscript(this=0))"
+      }
+    ],
+    "related_types": [
+      {
+        "name": "JSONPath",
+        "qualified_name": "JSONPath",
+        "language": "python",
+        "file": "sqlglot/expressions/query.py",
+        "kind": "class_definition",
+        "start_line": 2039,
+        "end_line": 2045,
+        "code": "class JSONPath(Expression):\n    arg_types = {\"expressions\": True}\n\n    @property\n    def output_name(self) -> str:\n        last_segment = self.expressions[-1].this\n        return last_segment if isinstance(last_segment, str) else \"\"",
+        "relation_evidence": "type appears explicitly in target parameter/return annotations"
+      }
+    ],
+    "class_context": [],
+    "context_status": "ok",
+    "specification": "Functional Description:\nTokenizes `path` with the tokenizer for the dialect returned by `Dialect.get_or_raise`, then walks the tokens to build JSONPath expression parts. It optionally consumes a leading `$`, always initializes the expression list with a root part, and creates key, wildcard, recursive, subscript, union, slice, filter, or script parts according to the tokens encountered.\nArgs:\n- `path` (`str`): JSONPath source text; it is tokenized and also used to extract source text for variable, filter, and script parts. Additional constraints: UNSPECIFIED.\n- `dialect` (`DialectType`, default `None`): Passed to `Dialect.get_or_raise` to obtain the dialect instance and its JSONPath tokenizer and single-dot wildcard setting. `None` is the default value.\nReturns:\n`exp.JSONPath` - On normal completion, contains an `expressions` list beginning with `exp.JSONPathRoot()`, followed by parts produced while parsing the remaining tokens. If no tokens remain after the optional dollar token, the list contains only the root.\nPreconditions:\n- If parsing reaches a bracket segment, its first parsed slice must not be `False`; otherwise the function raises `ParseError`.\n- If parsing reaches a bracket segment, a right-bracket token must be present when the segment’s contents have been parsed; otherwise the function raises `ParseError`.\n- For a nonrecursive dot or colon separator, if no variable token, identifier, or star is matched, the dialect’s `JSON_PATH_SINGLE_DOT_IS_WILDCARD` setting must be true to avoid `ParseError`.\n- While tokens remain in the top-level loop, each next token must be handled as a dot or colon, left bracket, variable token, identifier, or star; otherwise the function raises `ParseError`.\nPostconditions:\n- On normal completion, the returned `exp.JSONPath` contains the root part and any parts appended during token processing.\n- A matched bracket segment becomes a key for one string, a selector for one script or filter, a subscript for another single item, or a union for multiple collected items. Slice syntax produces an `exp.JSONPathSlice`; string and identifier literals use token text, numeric literals are converted to integers, and wildcard literals produce `exp.JSONPathWildcard`.\n- A recursive separator appends an `exp.JSONPathRecursive`, including when its parsed value is `None`. A nonrecursive dot or colon appends an `exp.JSONPathKey` when its value is truthy; when no value is recognized, it appends no part if the dialect setting permits that case.\nInvariants:\nNone\nException:\n- `ParseError` is raised if a bracket segment’s first parsed slice is `False`; if a bracket segment is reached and the required right-bracket match fails; if a nonrecursive dot or colon is followed by no matched variable token, identifier, or star and `JSON_PATH_SINGLE_DOT_IS_WILDCARD` is false; or if tokens remain in the top-level loop and none of its token cases match.\n- `ValueError` from `Dialect.get_or_raise` is raised if `dialect` is truthy and is neither a supported dialect class/instance nor a string. For a string dialect, a `ValueError` raised while parsing its dialect configuration is caught by that dependency and re-raised as a `ValueError` describing an invalid dialect format.",
+    "specification_status": "ok"
+  }
+]

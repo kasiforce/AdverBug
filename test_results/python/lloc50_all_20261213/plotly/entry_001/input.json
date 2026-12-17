@@ -1,0 +1,73 @@
+[
+  {
+    "project_root": "/data/home/cjy/Adver_bug/projects/plotly.py",
+    "name": "from_array",
+    "src_file": "_plotly_utils/png.py",
+    "test_file": "tests/_plotly_utils/Testpng/test_from_array.py",
+    "code": "def from_array(a, mode=None, info={}):\n    \"\"\"\n    Create a PNG :class:`Image` object from a 2-dimensional array.\n    One application of this function is easy PIL-style saving:\n    ``png.from_array(pixels, 'L').save('foo.png')``.\n\n    Unless they are specified using the *info* parameter,\n    the PNG's height and width are taken from the array size.\n    The first axis is the height; the second axis is the\n    ravelled width and channel index.\n    The array is treated is a sequence of rows,\n    each row being a sequence of values (``width*channels`` in number).\n    So an RGB image that is 16 pixels high and 8 wide will\n    occupy a 2-dimensional array that is 16x24\n    (each row will be 8*3 = 24 sample values).\n\n    *mode* is a string that specifies the image colour format in a\n    PIL-style mode.  It can be:\n\n    ``'L'``\n      greyscale (1 channel)\n    ``'LA'``\n      greyscale with alpha (2 channel)\n    ``'RGB'``\n      colour image (3 channel)\n    ``'RGBA'``\n      colour image with alpha (4 channel)\n\n    The mode string can also specify the bit depth\n    (overriding how this function normally derives the bit depth,\n    see below).\n    Appending ``';16'`` to the mode will cause the PNG to be\n    16 bits per channel;\n    any decimal from 1 to 16 can be used to specify the bit depth.\n\n    When a 2-dimensional array is used *mode* determines how many\n    channels the image has, and so allows the width to be derived from\n    the second array dimension.\n\n    The array is expected to be a ``numpy`` array,\n    but it can be any suitable Python sequence.\n    For example, a list of lists can be used:\n    ``png.from_array([[0, 255, 0], [255, 0, 255]], 'L')``.\n    The exact rules are: ``len(a)`` gives the first dimension, height;\n    ``len(a[0])`` gives the second dimension.\n    It's slightly more complicated than that because\n    an iterator of rows can be used, and it all still works.\n    Using an iterator allows data to be streamed efficiently.\n\n    The bit depth of the PNG is normally taken from\n    the array element's datatype\n    (but if *mode* specifies a bitdepth then that is used instead).\n    The array element's datatype is determined in a way which\n    is supposed to work both for ``numpy`` arrays and for Python\n    ``array.array`` objects.\n    A 1 byte datatype will give a bit depth of 8,\n    a 2 byte datatype will give a bit depth of 16.\n    If the datatype does not have an implicit size,\n    like the above example where it is a plain Python list of lists,\n    then a default of 8 is used.\n\n    The *info* parameter is a dictionary that can\n    be used to specify metadata (in the same style as\n    the arguments to the :class:`png.Writer` class).\n    For this function the keys that are useful are:\n\n    height\n      overrides the height derived from the array dimensions and\n      allows *a* to be an iterable.\n    width\n      overrides the width derived from the array dimensions.\n    bitdepth\n      overrides the bit depth derived from the element datatype\n      (but must match *mode* if that also specifies a bit depth).\n\n    Generally anything specified in the *info* dictionary will\n    override any implicit choices that this function would otherwise make,\n    but must match any explicit ones.\n    For example, if the *info* dictionary has a ``greyscale`` key then\n    this must be true when mode is ``'L'`` or ``'LA'`` and\n    false when mode is ``'RGB'`` or ``'RGBA'``.\n    \"\"\"\n\n    # We abuse the *info* parameter by modifying it.  Take a copy here.\n    # (Also typechecks *info* to some extent).\n    info = dict(info)\n\n    # Syntax check mode string.\n    match = RegexModeDecode.match(mode)\n    if not match:\n        raise Error(\"mode string should be 'RGB' or 'L;16' or similar.\")\n\n    mode, bitdepth = match.groups()\n    if bitdepth:\n        bitdepth = int(bitdepth)\n\n    # Colour format.\n    if \"greyscale\" in info:\n        if bool(info[\"greyscale\"]) != (\"L\" in mode):\n            raise ProtocolError(\"info['greyscale'] should match mode.\")\n    info[\"greyscale\"] = \"L\" in mode\n\n    alpha = \"A\" in mode\n    if \"alpha\" in info:\n        if bool(info[\"alpha\"]) != alpha:\n            raise ProtocolError(\"info['alpha'] should match mode.\")\n    info[\"alpha\"] = alpha\n\n    # Get bitdepth from *mode* if possible.\n    if bitdepth:\n        if info.get(\"bitdepth\") and bitdepth != info[\"bitdepth\"]:\n            raise ProtocolError(\n                \"bitdepth (%d) should match bitdepth of info (%d).\"\n                % (bitdepth, info[\"bitdepth\"])\n            )\n        info[\"bitdepth\"] = bitdepth\n\n    # Fill in and/or check entries in *info*.\n    # Dimensions.\n    width, height = check_sizes(info.get(\"size\"), info.get(\"width\"), info.get(\"height\"))\n    if width:\n        info[\"width\"] = width\n    if height:\n        info[\"height\"] = height\n\n    if \"height\" not in info:\n        try:\n            info[\"height\"] = len(a)\n        except TypeError:\n            raise ProtocolError(\"len(a) does not work, supply info['height'] instead.\")\n\n    planes = len(mode)\n    if \"planes\" in info:\n        if info[\"planes\"] != planes:\n            raise Error(\"info['planes'] should match mode.\")\n\n    # In order to work out whether we the array is 2D or 3D we need its\n    # first row, which requires that we take a copy of its iterator.\n    # We may also need the first row to derive width and bitdepth.\n    a, t = itertools.tee(a)\n    row = next(t)\n    del t\n\n    testelement = row\n    if \"width\" not in info:\n        width = len(row) // planes\n        info[\"width\"] = width\n\n    if \"bitdepth\" not in info:\n        try:\n            dtype = testelement.dtype\n            # goto the \"else:\" clause.  Sorry.\n        except AttributeError:\n            try:\n                # Try a Python array.array.\n                bitdepth = 8 * testelement.itemsize\n            except AttributeError:\n                # We can't determine it from the array element's datatype,\n                # use a default of 8.\n                bitdepth = 8\n        else:\n            # If we got here without exception,\n            # we now assume that the array is a numpy array.\n            if dtype.kind == \"b\":\n                bitdepth = 1\n            else:\n                bitdepth = 8 * dtype.itemsize\n        info[\"bitdepth\"] = bitdepth\n\n    for thing in [\"width\", \"height\", \"bitdepth\", \"greyscale\", \"alpha\"]:\n        assert thing in info\n\n    return Image(a, info)",
+    "is_async": false,
+    "type": "function",
+    "lloc": 53,
+    "lloc_metric_version": "1.2-ts",
+    "complexity": 23,
+    "complexity_metrics_source": "tree_sitter_inclusive",
+    "cc_metric_version": "inclusive-1.1-ts",
+    "structural_metric_version": "inclusive-1.1-ts",
+    "mnd": 3,
+    "max_bpc": 2,
+    "outgoing_degree": 13,
+    "unique_callee_count": 13,
+    "param_count": 3,
+    "has_variadic_params": false,
+    "start_line": 1077,
+    "end_line": 1249,
+    "imports": [
+      "import collections",
+      "import io",
+      "import itertools",
+      "import math",
+      "import operator",
+      "import re",
+      "import struct",
+      "import sys",
+      "import warnings",
+      "import zlib",
+      "from array import array",
+      "import msvcrt",
+      "import os"
+    ],
+    "resolved_project_callee_count": 2,
+    "loose_project_outgoing_degree": 2,
+    "broad_project_outgoing_degree": 4,
+    "unresolved_project_candidate_call_sites": 4,
+    "unresolved_supported_target_count": 0,
+    "unresolved_name_only_target_count": 2,
+    "legacy_like_project_outgoing_degree": 6,
+    "fanout_metric_version": "2.3-inclusive",
+    "project_outgoing_degree": 2,
+    "call_metrics_status": "ok",
+    "cc_percentile": 0.1875,
+    "fanout_percentile": 0.34375,
+    "mnd_percentile": 0.28125,
+    "max_bpc_percentile": 0.3125,
+    "complexity_score": 0.28125,
+    "complexity_tier": "low",
+    "direct_callers": [],
+    "dependencies": [
+      {
+        "file": "_plotly_utils/png.py",
+        "code": "def check_sizes(size, width, height):\n    \"\"\"\n    Check that these arguments, if supplied, are consistent.\n    Return a (width, height) pair.\n    \"\"\"\n\n    if not size:\n        return width, height\n\n    if len(size) != 2:\n        raise ProtocolError(\"size argument should be a pair (width, height)\")\n    if width is not None and width != size[0]:\n        raise ProtocolError(\n            \"size[0] (%r) and width (%r) should match when both are used.\"\n            % (size[0], width)\n        )\n    if height is not None and height != size[1]:\n        raise ProtocolError(\n            \"size[1] (%r) and height (%r) should match when both are used.\"\n            % (size[1], height)\n        )\n    return size"
+      },
+      {
+        "file": "_plotly_utils/png.py",
+        "code": "def __init__(self, rows, info):\n        \"\"\"\n        .. note ::\n\n          The constructor is not public.  Please do not call it.\n        \"\"\"\n\n        self.rows = rows\n        self.info = info"
+      }
+    ],
+    "related_tests": [],
+    "related_types": [],
+    "class_context": [],
+    "context_status": "ok",
+    "specification": "Functional Description:\n`from_array` copies `info`, parses `mode`, checks supplied metadata against the parsed colour format and bit depth, then fills missing dimensions and bit depth from the input rows. It returns an `Image` containing a tee iterator over the rows and the resulting metadata dictionary.\nArgs:\n- `a` — Type: UNSPECIFIED. Input iterable passed to `itertools.tee`; its first row is read, and when needed the function uses `len(a)` and `len(row)` to derive height and width.\n- `mode` — Type: UNSPECIFIED; default `None`. Passed to `RegexModeDecode.match`; the match supplies the colour format and optional bit depth used by the function.\n- `info` — Type: UNSPECIFIED; default `{}`. Converted to a new dictionary, then used for supplied metadata and dimension overrides. Recognized entries include `greyscale`, `alpha`, `bitdepth`, `size`, `width`, `height`, and `planes`.\nReturns:\n- `Image` — On normal completion, an `Image` whose `rows` is the first iterator returned by `itertools.tee(a)` and whose `info` is the function’s copied and updated metadata dictionary.\nPreconditions:\n- `mode` must match `RegexModeDecode`; otherwise the function raises `Error`.\n- If `info` supplies `greyscale` or `alpha`, its truth value must match the value derived from `mode`; otherwise the function raises `ProtocolError`.\n- If `mode` supplies a truthy bit depth and `info.get(\"bitdepth\")` is truthy, the two values must match; otherwise the function raises `ProtocolError`.\n- If `info` supplies `planes`, it must equal the length of the parsed colour-format string; otherwise the function raises `Error`.\n- If `info[\"size\"]` is truthy, it must contain two entries, and any supplied non-`None` `width` or `height` must match the corresponding entry; otherwise `check_sizes` raises `ProtocolError`.\n- If `height` is absent from `info` after size handling, `len(a)` must succeed; a `TypeError` from that call is converted to `ProtocolError`.\nPostconditions:\n- The returned `Image.info` contains `greyscale` and `alpha` values derived from whether the parsed colour-format string contains `\"L\"` and `\"A\"`, respectively.\n- When the parsed mode bit depth is truthy, it is stored in `info[\"bitdepth\"]`, unless a conflicting truthy supplied bit depth caused an exception.\n- A truthy width or height returned by `check_sizes` is stored in `info`. If height remains absent, it is set to `len(a)`; if width remains absent, it is set to `len(first_row) // len(parsed_colour_format)`.\n- If bit depth remains absent, it is derived from the first row’s `dtype` (`1` when `dtype.kind == \"b\"`, otherwise `8 * dtype.itemsize`), or from its `itemsize` (`8 * itemsize`), or defaults to `8` if neither attribute is available.\n- The `Image` constructor stores the supplied rows iterator and metadata dictionary in its `rows` and `info` attributes.\nInvariants:\nNone\nException:\n- `Error` — If `RegexModeDecode.match(mode)` returns no match; or, after a successful match and prior metadata checks, if `info[\"planes\"]` is present and differs from the parsed colour-format string’s length.\n- `ProtocolError` — If a supplied `greyscale` or `alpha` value has a truth value inconsistent with `mode`; if a truthy parsed mode bit depth conflicts with a truthy `info.get(\"bitdepth\")`; or, after those checks, if truthy `info[\"size\"]` is not a pair or conflicts with a supplied non-`None` width or height.\n- `ProtocolError` — If height is still absent after size handling and `len(a)` raises `TypeError`.\n- `StopIteration` — If execution reaches `next(t)` and the tee iterator has no first row.",
+    "specification_status": "ok"
+  }
+]

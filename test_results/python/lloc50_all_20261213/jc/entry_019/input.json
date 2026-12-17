@@ -1,0 +1,104 @@
+[
+  {
+    "project_root": "/data/home/cjy/Adver_bug/projects/jc",
+    "name": "parse",
+    "src_file": "jc/parsers/ufw.py",
+    "test_file": "tests/jc/parsers/Testufw/test_parse.py",
+    "code": "def parse(data, raw=False, quiet=False):\n    \"\"\"\n    Main text parsing function\n\n    Parameters:\n\n        data:        (string)  text data to parse\n        raw:         (boolean) unprocessed output if True\n        quiet:       (boolean) suppress warning messages if True\n\n    Returns:\n\n        Dictionary. Raw or processed structured data.\n    \"\"\"\n    jc.utils.compatibility(__name__, info.compatible, quiet)\n    jc.utils.input_type_check(data)\n\n    raw_output = {}\n    rules_list = []\n\n    if jc.utils.has_data(data):\n\n        rule_lines = False\n\n        for line in filter(None, data.splitlines()):\n\n            if line.startswith('Status: '):\n                raw_output['status'] = line.split(': ', maxsplit=1)[1]\n                continue\n\n            if line.startswith('Logging: '):\n                log_line = line.split(': ', maxsplit=1)\n                log_line = log_line[1]\n                log_line = log_line.split()\n                raw_output['logging'] = log_line[0]\n                if len(log_line) == 2:\n                    raw_output['logging_level'] = log_line[1].replace('(', '').replace(')', '').strip()\n                continue\n\n            if line.startswith('Default: '):\n                raw_output['default'] = line.split(': ', maxsplit=1)[1]\n                continue\n\n            if line.startswith('New profiles: '):\n                raw_output['new_profiles'] = line.split(': ', maxsplit=1)[1]\n                continue\n\n            if 'To' in line and 'Action' in line and 'From' in line:\n                rule_lines = True\n                continue\n\n            if rule_lines:\n                if '------' in line:\n                    continue\n\n                # Split on action. Left of Action is 'to', right of Action is 'from'\n                rule_obj = {}\n\n                splitline = re.split(r'(ALLOW IN|ALLOW OUT|ALLOW FWD|DENY IN|DENY OUT|DENY FWD|LIMIT IN|LIMIT OUT|LIMIT FWD|REJECT IN|REJECT OUT|REJECT FWD|ALLOW|DENY|LIMIT|REJECT)', line)\n                to_line = splitline[0]\n                action_line = splitline[1]\n                action_list = action_line.split()\n                from_line = splitline[2]\n                action_direction = None\n\n                if len(action_list) == 1:\n                    action = action_list[0]\n                elif len(action_list) == 2:\n                    action = action_list[0]\n                    action_direction = action_list[1]\n\n                rule_obj['action'] = action\n                rule_obj['action_direction'] = action_direction\n                rule_obj.update(_parse_to_from(to_line, 'to'))\n                rule_obj.update(_parse_to_from(from_line, 'from', rule_obj))\n\n                rules_list.append(rule_obj)\n\n        raw_output['rules'] = rules_list\n\n    if raw:\n        return raw_output\n    else:\n        return _process(raw_output)",
+    "is_async": false,
+    "type": "function",
+    "lloc": 51,
+    "lloc_metric_version": "1.2-ts",
+    "complexity": 16,
+    "complexity_metrics_source": "tree_sitter_inclusive",
+    "cc_metric_version": "inclusive-1.1-ts",
+    "structural_metric_version": "inclusive-1.1-ts",
+    "mnd": 4,
+    "max_bpc": 3,
+    "outgoing_degree": 18,
+    "unique_callee_count": 18,
+    "param_count": 3,
+    "has_variadic_params": false,
+    "start_line": 401,
+    "end_line": 484,
+    "imports": [
+      "import jc.utils",
+      "import re",
+      "import ipaddress"
+    ],
+    "resolved_project_callee_count": 5,
+    "loose_project_outgoing_degree": 5,
+    "broad_project_outgoing_degree": 8,
+    "unresolved_project_candidate_call_sites": 3,
+    "unresolved_supported_target_count": 0,
+    "unresolved_name_only_target_count": 3,
+    "legacy_like_project_outgoing_degree": 8,
+    "fanout_metric_version": "2.3-inclusive",
+    "project_outgoing_degree": 5,
+    "call_metrics_status": "ok",
+    "cc_percentile": 0.14102564102564102,
+    "fanout_percentile": 0.6282051282051282,
+    "mnd_percentile": 0.3076923076923077,
+    "max_bpc_percentile": 0.7948717948717948,
+    "complexity_score": 0.46794871794871795,
+    "complexity_tier": "medium",
+    "direct_callers": [],
+    "dependencies": [
+      {
+        "file": "jc/parsers/ufw.py",
+        "code": "def _process(proc_data):\n    \"\"\"\n    Final processing to conform to the schema.\n\n    Parameters:\n\n        proc_data:   (List of Dictionaries) raw structured data to process\n\n    Returns:\n\n        Dictionary. Structured to conform to the schema.\n    \"\"\"\n    int_list = {'index', 'to_ip_prefix', 'from_ip_prefix'}\n\n    if 'rules' in proc_data:\n        for i, item in enumerate(proc_data['rules']):\n            for key in item:\n                if key in int_list:\n                    proc_data['rules'][i][key] = jc.utils.convert_to_int(proc_data['rules'][i][key])\n\n                if key in ['to_ports', 'from_ports']:\n                    for i2, item2 in enumerate(proc_data['rules'][i][key]):\n                        proc_data['rules'][i][key][i2] = jc.utils.convert_to_int(item2)\n\n                if key in ['to_port_ranges', 'from_port_ranges']:\n                    for i2, item2 in enumerate(proc_data['rules'][i][key]):\n                        proc_data['rules'][i][key][i2]['start'] = jc.utils.convert_to_int(proc_data['rules'][i][key][i2]['start'])\n                        proc_data['rules'][i][key][i2]['end'] = jc.utils.convert_to_int(proc_data['rules'][i][key][i2]['end'])\n\n    return proc_data"
+      },
+      {
+        "file": "jc/parsers/ufw.py",
+        "code": "def _parse_to_from(linedata, direction, rule_obj=None):\n\n    if rule_obj is None:\n        rule_obj = {}\n\n    # pull out rule index, if they exist: [ 1]\n    if direction == 'to':\n        RE_LINE_NUM = re.compile(r'\\[[ 0-9]+\\]\\s')\n        line_number_match = re.search(RE_LINE_NUM, linedata)\n        if line_number_match:\n            rule_obj['index'] = line_number_match.group(0).replace('[', '').replace(']', '').strip()\n            linedata = re.sub(RE_LINE_NUM, '', linedata)\n        else:\n            rule_obj['index'] = None\n\n    # pull out comments, if they exist\n    if direction == 'from':\n        RE_COMMENT = re.compile(r'#.+$')\n        comment_match = re.search(RE_COMMENT, linedata)\n        if comment_match:\n            rule_obj['comment'] = comment_match.group(0).lstrip('#').strip()\n            linedata = re.sub(RE_COMMENT, '', linedata)\n        else:\n            rule_obj['comment'] = None\n\n    # pull (log) or (log-all)\n    RE_LOG = re.compile(r'\\(log(-all)?\\)')\n    log_match = re.search(RE_LOG, linedata)\n    if log_match:\n        rule_obj['log'] = True\n        linedata = re.sub(RE_LOG, '', linedata)\n    else:\n        rule_obj['log'] = False\n\n    # pull (v6)\n    RE_V6 = re.compile(r'\\(v6\\)')\n    v6_match = re.search(RE_V6, linedata)\n    if v6_match:\n        rule_obj['network_protocol'] = 'ipv6'\n        linedata = re.sub(RE_V6, '', linedata)\n    elif not rule_obj.get('network_protocol'):\n        rule_obj['network_protocol'] = 'ipv4'\n\n    # pull 'Anywhere' if exists. Assign to 0.0.0.0/0 or ::/0 depending on if (v6) is found\n    if 'Anywhere' in linedata:\n        if rule_obj.get('network_protocol') == 'ipv6':\n            rule_obj[direction + '_ip'] = '::'\n            rule_obj[direction + '_ip_prefix'] = '0'\n        elif rule_obj.get('network_protocol') == 'ipv4':\n            rule_obj[direction + '_ip'] = '0.0.0.0'\n            rule_obj[direction + '_ip_prefix'] = '0'\n        linedata = linedata.replace('Anywhere', '')\n\n    # pull out interface (after 'on')\n    linedata_list = linedata.split(' on ', maxsplit=1)\n\n    if len(linedata_list) > 1:\n        rule_obj[direction + '_interface'] = linedata_list[1].strip()\n        linedata = linedata_list[0]\n    else:\n        rule_obj[direction + '_interface'] = 'any'\n\n    # pull tcp/udp/etc. transport - strip on '/'\n    linedata_list = linedata.rsplit('/', maxsplit=1)\n    if len(linedata_list) > 1:\n        if linedata_list[1].strip() in ['tcp', 'udp', 'ah', 'esp', 'gre', 'ipv6', 'igmp']:\n            rule_obj[direction + '_transport'] = linedata_list[1].strip()\n            linedata = linedata_list[0]\n        else:\n            rule_obj[direction + '_transport'] = 'any'\n    else:\n        rule_obj[direction + '_transport'] = 'any'\n\n    # pull out ipv4 or ipv6 addresses\n    linedata_list = linedata.split()\n    new_linedata_list = []\n\n    valid_ip = None\n    for item in linedata_list:\n        try:\n            valid_ip = ipaddress.IPv4Interface(item)\n        except Exception:\n            try:\n                valid_ip = ipaddress.IPv6Interface(item)\n            except Exception:\n                new_linedata_list.append(item)\n\n    if valid_ip:\n        rule_obj[direction + '_ip'] = str(valid_ip.ip)\n        rule_obj[direction + '_ip_prefix'] = str(valid_ip.with_prefixlen.split('/')[1])\n        linedata = ' '.join(new_linedata_list)\n\n    # find the numeric port(s)\n    linedata_list = linedata.split(',')\n    port_list = []\n    port_ranges = []\n    for item in linedata_list:\n        if item.strip().isnumeric():\n            port_list.append(item.strip())\n        elif ':' in item:\n            p_range = item.strip().split(':', maxsplit=1)\n            port_ranges.append(\n                {\n                    \"start\": p_range[0],\n                    \"end\": p_range[1]\n                }\n            )\n\n    if port_list or port_ranges:\n        rule_obj[direction + '_service'] = None\n        linedata = ''\n\n    if port_list:\n        rule_obj[direction + '_ports'] = port_list\n\n    if port_ranges:\n        rule_obj[direction + '_port_ranges'] = port_ranges\n\n    # only thing left should be the service name.\n    if linedata.strip():\n        rule_obj[direction + '_service'] = linedata.strip()\n        rule_obj[direction + '_transport'] = None\n\n    # check if to/from IP addresses exist. If not, set to 0.0.0.0/0 or ::/0\n    if direction + '_ip' not in rule_obj:\n        if rule_obj.get('network_protocol') == 'ipv6':\n            rule_obj[direction + '_ip'] = '::'\n            rule_obj[direction + '_ip_prefix'] = '0'\n        elif rule_obj.get('network_protocol') == 'ipv4':\n            rule_obj[direction + '_ip'] = '0.0.0.0'\n            rule_obj[direction + '_ip_prefix'] = '0'\n\n    # finally set default ports if no ports exist and there should be some\n    if direction + '_transport' in rule_obj:\n        if rule_obj[direction + '_transport'] in ['tcp', 'udp', 'any']:\n            if not port_list and not port_ranges:\n                rule_obj[direction + '_port_ranges'] = [\n                    {\n                        'start': '0',\n                        'end': '65535'\n                    }\n                ]\n                rule_obj[direction + '_service'] = None\n\n    return rule_obj"
+      },
+      {
+        "file": "jc/utils.py",
+        "code": "def compatibility(mod_name: str, compatible: List[str], quiet: bool = False) -> None:\n    \"\"\"\n    Checks for the parser's compatibility with the running OS platform and\n    prints a warning message to `STDERR` if not compatible and\n    `quiet=False.`\n\n    Parameters:\n\n        mod_name:     (string) __name__ of the calling module\n\n        compatible:   (list) sys.platform name(s) compatible with\n                      the parser. compatible options:\n                      linux, darwin, cygwin, win32, aix, freebsd\n\n        quiet:        (bool) suppress compatibility message if `True`\n\n    Returns:\n\n        None - just prints output to STDERR\n    \"\"\"\n    if not quiet and not is_compatible(compatible):\n        mod = mod_name.split('.')[-1]\n        compat_list = ', '.join(compatible)\n        warning_message([\n            f'`{mod}` command output from this OS ({sys.platform}) is not supported.',\n            f'`{mod}` command output from the following platforms is supported: {compat_list}',\n            'Disregard this warning if you are processing output that came from a supported platform. (Use the -q option to suppress this warning)'\n        ])"
+      },
+      {
+        "file": "jc/utils.py",
+        "code": "def has_data(data: Union[str, bytes]) -> bool:\n    \"\"\"\n    Checks if the string input contains data. If there are any\n    non-whitespace characters then return `True`, else return `False`.\n\n    For bytes, returns `True` if there is any data.\n\n    Parameters:\n\n        data:        (string, bytes) input to check whether it contains data\n\n    Returns:\n\n        Boolean      `True` if input string (data) contains non-whitespace\n                     characters, otherwise `False`. For bytes data, returns\n                     `True` if there is any data, otherwise `False`.\n    \"\"\"\n    if isinstance(data, str):\n        return bool(data and not data.isspace())\n\n    return bool(data)"
+      },
+      {
+        "file": "jc/utils.py",
+        "code": "def input_type_check(data: object) -> None:\n    \"\"\"Ensure input data is a string. Raises `TypeError` if not.\"\"\"\n    if not isinstance(data, str):\n        raise TypeError(\"Input data must be a 'str' object.\")"
+      }
+    ],
+    "related_tests": [
+      {
+        "file": "tests/test_ufw.py",
+        "code": "def test_ufw_generic_inactive(self):\n        \"\"\"\n        Test 'ufw status' when firewall is inactive\n        \"\"\"\n        self.assertEqual(jc.parsers.ufw.parse(self.generic_ufw_inactive, quiet=True), self.generic_ufw_inactive_json)"
+      },
+      {
+        "file": "tests/test_ufw.py",
+        "code": "def test_ufw_generic_verbose(self):\n        \"\"\"\n        Test 'ufw status verbose' sample\n        \"\"\"\n        self.assertEqual(jc.parsers.ufw.parse(self.generic_ufw, quiet=True), self.generic_ufw_json)"
+      },
+      {
+        "file": "tests/test_ufw.py",
+        "code": "def test_ufw_generic_verbose_numbered(self):\n        \"\"\"\n        Test 'ufw status verbose numbered' sample\n        \"\"\"\n        self.assertEqual(jc.parsers.ufw.parse(self.generic_ufw_numbered, quiet=True), self.generic_ufw_numbered_json)"
+      },
+      {
+        "file": "tests/test_ufw.py",
+        "code": "def test_ufw_generic_verbose_numbered2(self):\n        \"\"\"\n        Test 'ufw status verbose numbered' sample\n        \"\"\"\n        self.assertEqual(jc.parsers.ufw.parse(self.generic_ufw_numbered2, quiet=True), self.generic_ufw_numbered2_json)"
+      },
+      {
+        "file": "tests/test_ufw.py",
+        "code": "def test_ufw_nodata(self):\n        \"\"\"\n        Test 'ufw' with no data\n        \"\"\"\n        self.assertEqual(jc.parsers.ufw.parse('', quiet=True), {})"
+      },
+      {
+        "file": "tests/test_ufw.py",
+        "code": "def test_ufw_ubuntu_18_04_numbered(self):\n        \"\"\"\n        Test 'ufw status numbered' on Ubuntu 18.04\n        \"\"\"\n        self.assertEqual(jc.parsers.ufw.parse(self.ubuntu_18_04_ufw_numbered, quiet=True), self.ubuntu_18_04_ufw_numbered_json)"
+      },
+      {
+        "file": "tests/test_ufw.py",
+        "code": "def test_ufw_ubuntu_18_04_verbose(self):\n        \"\"\"\n        Test 'ufw status verbose' on Ubuntu 18.04\n        \"\"\"\n        self.assertEqual(jc.parsers.ufw.parse(self.ubuntu_18_04_ufw_verbose, quiet=True), self.ubuntu_18_04_ufw_verbose_json)"
+      }
+    ],
+    "related_types": [],
+    "class_context": [],
+    "context_status": "ok",
+    "specification": "Functional Description:\n`parse` checks compatibility and validates that `data` is a string, then scans non-empty input lines for status fields and firewall rules. If rule parsing has begun, it splits eligible lines around a recognized action and combines the action with fields extracted by `_parse_to_from`; it returns the collected data directly when `raw` is truthy, otherwise passes it to `_process`.\nArgs:\n- `data` — `str`; input text. The function checks this before parsing and raises `TypeError` if it is not a string.\n- `raw` — type `UNSPECIFIED`; defaults to `False`. A truthy value returns the collected data without calling `_process`; a falsy value selects `_process`.\n- `quiet` — type `UNSPECIFIED`; defaults to `False`. Passed to the compatibility check.\nReturns:\n- `dict` — If `data` has no non-whitespace content, the result is `{}` (returned directly when `raw` is truthy, or through `_process` otherwise).\n- For non-empty input, returns the collected fields and a `rules` list. If `raw` is truthy, returns this collected dictionary; otherwise returns the result of `_process` on it.\nPreconditions:\n- `data` must be a string when execution reaches the input type check, which runs after the compatibility check.\nPostconditions:\n- For non-empty input, the collected dictionary has a `rules` key, including when no rule lines were collected.\n- When `raw` is falsy, `_process` is called with the collected dictionary and its result is returned.\nInvariants:\nNone\nException:\n- `TypeError` escapes if the compatibility check returns and `data` is not a string; it is raised by the input type check.\n- `IndexError` escapes if a processed line starts with `Logging: ` and the text after the delimiter contains no whitespace-separated tokens; the parser then accesses `log_line[0]`.\n- `IndexError` escapes if input has non-whitespace content, a prior line has set `rule_lines` to true, and a later line reaches rule parsing without matching the dashed-line skip or any recognized action token; accessing `splitline[1]` then fails.",
+    "specification_status": "ok"
+  }
+]

@@ -1,0 +1,82 @@
+[
+  {
+    "project_root": "/data/home/cjy/Adver_bug/projects/scikit-learn",
+    "name": "inner_solve",
+    "src_file": "sklearn/linear_model/_glm/_newton_solver.py",
+    "test_file": "tests/sklearn/linear_model/_glm/Test_newton_solver/test_inner_solve.py",
+    "code": "def inner_solve(self, X, y, sample_weight):\n    if self.hessian_warning:\n        warnings.warn(\n            (\n                f\"The inner solver of {self.__class__.__name__} detected a \"\n                \"pointwise Hessian with many negative values at iteration \"\n                f\"#{self.iteration}.\"\n            ),\n            ConvergenceWarning,\n        )\n        if self.verbose:\n            msg = (\n                \"  The inner solver detected a pointwise Hessian with many \"\n                \"negative values\"\n            )\n            if self.l1_reg_strength == 0:\n                msg += \" and resorts to lbfgs instead\"\n            print(msg + \".\")\n        self.use_fallback_lbfgs_solve = True\n        return\n\n    n_samples, n_features = X.shape\n    gradient, hessian = self.prepare_gradient_hessian()\n    # TODO: Pass correct y=b (see NewtonCDSolver), or at least y=||b||_2^2.\n\n    if self.linear_loss.base_loss.is_multiclass:\n        # Often needed variables for the multinomial.\n        n_classes = self.linear_loss.base_loss.n_classes\n        n_dof = self.coef.size // n_classes  # degree of freedom per class\n\n    # Set w (coefficient passed to enet-cd) and Hcoef = H @ coef.\n    if self.is_multinomial_no_penalty:\n        # This is similar to penalized multinomial, but on top the last class per\n        # feature was set to zero together with the corresponding elements in\n        # gradient and hessian.\n        coef = self.coef.reshape(-1, n_classes)[:, :-1].flatten()\n        Hcoef = hessian @ coef\n        if self.linear_loss.fit_intercept:\n            # n_pc = number of effective coefficients, we keep the name from below.\n            n_pc = (n_classes - 1) * (n_dof - 1)\n        else:\n            n_pc = (n_classes - 1) * n_dof\n        w = coef[:n_pc].copy()\n    elif self.is_multinomial_with_intercept:\n        Hcoef = hessian @ self.coef[:-1]\n        n_pc = n_classes * (n_dof - 1)  # number of penalized coefficients\n        w = self.coef[:n_pc].copy()\n    elif self.linear_loss.fit_intercept:\n        Hcoef = hessian @ self.coef\n        w = self.coef[:-1].copy()\n    else:\n        Hcoef = hessian @ self.coef\n        w = self.coef.copy()\n\n    # We minimize the 2. order Taylor approximation of the loss:\n    #   1/2 c' H c + (G' - coef' H) c + l1_reg ||c||_1\n    # c = coef_new = coef + coef_newton\n    # Expressed with c = coef_new instead of coef_newton, such that L1 penalty fits\n    # the formulation of our CD solver, which minimizes\n    #   1/2 w' Q w - q' w + alpha ||w||_1\n    # Neglecting intercepts and multiclass, this amounts to setting\n    #   q = coef' H - G'= hessian @ coef - gradient\n    #   Q = H\n    if not self.linear_loss.fit_intercept:\n        Q_centered = hessian\n        q_centered = Hcoef - gradient\n    elif not self.linear_loss.base_loss.is_multiclass:\n        # We need to separate the intercept c0. CD solver solves\n        #   min 1/2 w' Q w - q' w + alpha ||w||_1\n        # Write\n        #   Q_full = (Q  Q0')\n        #            (Q0 Q00)\n        # Optimizing only the intercept term w0 gives (unpenalized)\n        # w0_optimal  = argmin_{w0} 1/2 w0' Q00 w0 - (q0 - Q0' w) w0\n        #             = (q0 - Q0' w) / Q00\n        # Inserting w0_optimal back into the objective (min instead of argmin)\n        #   min_{w0} ... = -1/2 (q0 - Q0' w)' (q0 - Q0' w) / Q00\n        # Added to the objective without intercept, we get\n        #   obj = 1/2 w (Q - Q0 Q0' / Q00) w - (q - q0 Q0' / Q00) w + const\n        Q = hessian[:-1, :-1]  # shape (n_features, n_features)\n        Q0 = hessian[-1, :-1]  # shape (n_features,)\n        Q00 = hessian[-1, -1]  # float\n        q = Hcoef[:-1] - gradient[:-1]\n        q0 = Hcoef[-1] - gradient[-1]\n        # Q_centered = Q - np.outer(Q0, Q0 / Q00)\n        Q_centered = self.Q_centered  # use allocated memory\n        np.copyto(dst=Q_centered, src=Q)\n        Q_centered -= np.outer(Q0, Q0 / Q00)\n        q_centered = q - q0 / Q00 * Q0\n    else:\n        # For the general treatment of the multinomial case, see\n        # NewtonCholeskySolver.prepare_gradient_hessian.\n        # In principle, this is the same case as fit_intercept above. Note:\n        # - The intercept of the last class is set to zero and the corresponding\n        #   element/row/column has been removed from the arrays gradient and\n        #   hessian, see prepare_gradient_hessian.\n        # - The step of minimizing the intercept terms alone is more complicated\n        #   compared to above, because Q00 is now a 2-d array of shape\n        #   (n_classes - 1, n_classes - 1). As it is usually a small array, we dare\n        #   to compute its inverse (as it is used several times).\n        Q = hessian[:n_pc, :n_pc]  # shape (n_pc, n_pc)\n        Q0 = hessian[n_pc:, :n_pc]  # shape (n_classes - 1, n_pc)\n        Q00 = hessian[n_pc:, n_pc:]  # shape (n_classes - 1, n_classes - 1)\n        Q00_inv = np.linalg.pinv(Q00)\n        q = Hcoef[:n_pc] - gradient[:n_pc]  # shape (n_pc,)\n        q0 = Hcoef[n_pc:] - gradient[n_pc:]  # shape (n_classes - 1,)\n        Q0t_Q00_inv = Q0.T @ Q00_inv\n        # Q_centered = Q - Q0t_Q00_inv @ Q0\n        Q_centered = self.Q_centered  # use allocated memory\n        np.copyto(dst=Q_centered, src=Q)\n        Q_centered -= Q0t_Q00_inv @ Q0\n        q_centered = q - Q0t_Q00_inv @ q0\n\n    # Which \"y\" to pass to enet_coordinate_descent_gram? It only effects the\n    # stopping tolerance and the dual gap computation but not the coefficient\n    # updates. A simple np.ones(n_samples) works. But we want to take advantage of\n    # gap safe screening rules. Therefore, a correct dual gap is important.\n    # For 1-d targets we need to write the objective as weighted least squares\n    #   1/2 c' H c - q' c = 1/2 ||diag(sqrt(h))(y -  X c)||_2^2 + const\n    # This gives\n    #   y' diag(h) X c = q' c\n    #   y = -g / h + X coef\n    if self.linear_loss.base_loss.is_multiclass:\n        # TODO(newton-cd): This is still the simple solution.\n        # Consider to pass correct y_cd=b (see NewtonCDSolver), or ensure at least\n        # ||y||_2 = ||b||_2.\n        y_cd = np.ones(shape=n_samples, dtype=X.dtype)\n    else:\n        y_cd = self.raw_prediction.copy()\n        mask = self.hess_pointwise != 0\n        y_cd[mask] -= self.grad_pointwise[mask] / self.hess_pointwise[mask]\n        if self.linear_loss.fit_intercept:\n            # As if applying _pre_fit(X, y_cd, ..).\n            y_cd -= np.average(y_cd, axis=0, weights=self.hess_pointwise)\n        y_cd *= np.sqrt(self.hess_pointwise)\n\n    with warnings.catch_warnings():\n        # Ignore warnings that add little information for users.\n        warnings.simplefilter(\"ignore\", ConvergenceWarning)\n        w, gap, inner_tol, n_inner_iter = enet_coordinate_descent_gram(\n            w=w,\n            alpha=self.l1_reg_strength,\n            beta=self.l2_reg_strength,\n            Q=Q_centered,\n            q=q_centered,\n            y=y_cd,  # used in dual gap\n            max_iter=1000,  # TODO(newton-cd): improve\n            tol=self.inner_tol,\n            rng=np.random.RandomState(0),\n            random=False,\n            positive=False,\n            early_stopping=False,\n        )\n\n    # Set self.coef_newton and compute intercept terms.\n    if n_inner_iter == 0:\n        # Safeguard: if nothing changed, nothing should change in this iter.\n        # Without it, intercept terms might change.\n        self.coef_newton = np.zeros_like(self.coef)\n    elif self.is_multinomial_no_penalty:\n        if self.linear_loss.fit_intercept:\n            # Add intercept terms, except for the intercept of the last class.\n            intercepts = Q00_inv @ (q0 - Q0 @ w)\n            w = np.r_[w, intercepts]\n        # Add all zeros for the last class including both intercept and\n        # coefficients.\n        w = w.reshape(-1, n_classes - 1)\n        w = np.c_[w, np.zeros(w.shape[0])].flatten()\n        self.coef_newton = w - self.coef\n    elif self.is_multinomial_with_intercept:\n        intercepts = Q00_inv @ (q0 - Q0 @ w)\n        self.coef_newton = np.r_[w, intercepts, 0] - self.coef\n    elif self.linear_loss.fit_intercept:\n        self.coef_newton = np.r_[w, (q0 - Q0 @ w) / Q00] - self.coef\n    else:\n        self.coef_newton = w - self.coef\n\n    # Tighten inner stopping criterion, see Chapter 6.1 of \"An Improved GLMNET\".\n    if n_inner_iter == 0:\n        self.inner_tol *= 0.1\n    elif n_inner_iter <= 4:  # \"An Improved GLMNET\" uses n_inner_iter <= 1\n        self.inner_tol *= 0.25\n    # TODO(newton-cd): Check if the following improves convergence\n    # elif n_inner_iter <= 8:\n    #     self.inner_tol *= 0.5\n\n    if self.verbose >= 2:\n        print(\n            f\"  Inner coordinate descent solver stopped with {n_inner_iter} \"\n            f\"iterations and a dualilty gap={float(gap)}.\"\n        )\n\n    if self.l2_reg_strength:\n        # We neglected the l2_reg_strength in update_gradient_hessian. We correct it\n        # now for the gradient.\n        weights, _ = self.linear_loss.weight_intercept(self.coef)\n        if self.linear_loss.base_loss.is_multiclass:\n            # weights.shape = (n_classes, n_dof)\n            self.gradient.reshape((n_classes, -1), order=\"F\")[:, :n_features] += (\n                self.l2_reg_strength * weights\n            )\n        else:\n            self.gradient[:n_features] += self.l2_reg_strength * weights\n\n    self.gradient_times_newton = self.gradient @ self.coef_newton\n    if self.gradient_times_newton > 0:\n        if self.verbose:\n            # TODO(newton-cd): What to do?\n            print(\n                \"  The inner solver found a Newton step that is not a \"\n                \"descent direction.\"\n            )\n        return\n\n    return",
+    "is_async": false,
+    "type": "method",
+    "lloc": 97,
+    "lloc_metric_version": "1.2-ts",
+    "complexity": 26,
+    "complexity_metrics_source": "tree_sitter_inclusive",
+    "cc_metric_version": "inclusive-1.1-ts",
+    "structural_metric_version": "inclusive-1.1-ts",
+    "mnd": 3,
+    "max_bpc": 1,
+    "outgoing_degree": 27,
+    "unique_callee_count": 27,
+    "param_count": 4,
+    "has_variadic_params": false,
+    "start_line": 1029,
+    "end_line": 1243,
+    "imports": [
+      "import math",
+      "import warnings",
+      "from abc import ABC, abstractmethod",
+      "import numpy as np",
+      "import scipy.linalg",
+      "import scipy.optimize",
+      "from scipy import sparse",
+      "from sklearn._loss.loss import HalfSquaredError",
+      "from sklearn.exceptions import ConvergenceWarning",
+      "from sklearn.linear_model._base import _pre_fit",
+      "from sklearn.linear_model._cd_fast import (\n    enet_coordinate_descent,\n    enet_coordinate_descent_gram,\n    enet_coordinate_descent_multinomial,\n    enet_coordinate_descent_sparse,\n)",
+      "from sklearn.linear_model._linear_loss import (\n    LinearModelLoss,\n)",
+      "from sklearn.utils.fixes import _get_additional_lbfgs_options_dict",
+      "from sklearn.utils.optimize import _check_optimize_result"
+    ],
+    "class_name": "NewtonCDGramSolver",
+    "full_class_name": "NewtonCDGramSolver",
+    "class_hierarchy": [
+      "NewtonCDGramSolver"
+    ],
+    "class_constructor": [
+      "def __init__(\n    self,\n    *,\n    coef,\n    linear_loss=LinearModelLoss(base_loss=HalfSquaredError(), fit_intercept=True),\n    l1_reg_strength=0.0,\n    l2_reg_strength=0.0,\n    tol=1e-4,\n    max_iter=100,\n    n_threads=1,\n    verbose=0,\n):\n    super(NewtonCholeskySolver, self).__init__(\n        coef=coef,\n        linear_loss=linear_loss,\n        l1_reg_strength=l1_reg_strength,\n        l2_reg_strength=l2_reg_strength,\n        tol=tol,\n        max_iter=max_iter,\n        n_threads=n_threads,\n        verbose=verbose,\n    )\n    self.inner_tol = self.tol"
+    ],
+    "class_fields": [
+      "self.inner_tol = self.tol"
+    ],
+    "class_variables": [],
+    "resolved_project_callee_count": 0,
+    "loose_project_outgoing_degree": 0,
+    "broad_project_outgoing_degree": 10,
+    "unresolved_project_candidate_call_sites": 10,
+    "unresolved_supported_target_count": 0,
+    "unresolved_name_only_target_count": 10,
+    "legacy_like_project_outgoing_degree": 10,
+    "fanout_metric_version": "2.3-inclusive",
+    "project_outgoing_degree": 0,
+    "call_metrics_status": "ok",
+    "cc_percentile": 0.5434782608695652,
+    "fanout_percentile": 0.0,
+    "mnd_percentile": 0.4782608695652174,
+    "max_bpc_percentile": 0.07608695652173914,
+    "complexity_score": 0.27445652173913043,
+    "complexity_tier": "low",
+    "direct_callers": [],
+    "dependencies": [],
+    "related_tests": [],
+    "related_types": [],
+    "class_context": [
+      {
+        "file": "sklearn/linear_model/_glm/_newton_solver.py",
+        "code": "def __init__(\n        self,\n        *,\n        coef,\n        linear_loss=LinearModelLoss(base_loss=HalfSquaredError(), fit_intercept=True),\n        l1_reg_strength=0.0,\n        l2_reg_strength=0.0,\n        tol=1e-4,\n        max_iter=100,\n        n_threads=1,\n        verbose=0,\n    ):\n        super(NewtonCholeskySolver, self).__init__(\n            coef=coef,\n            linear_loss=linear_loss,\n            l1_reg_strength=l1_reg_strength,\n            l2_reg_strength=l2_reg_strength,\n            tol=tol,\n            max_iter=max_iter,\n            n_threads=n_threads,\n            verbose=verbose,\n        )\n        self.inner_tol = self.tol"
+      }
+    ],
+    "context_status": "ok",
+    "specification": "Functional Description:\nThe `inner_solve` method performs optimization using a coordinate descent algorithm to minimize a loss function based on the provided input data, coefficients, and sample weights. It prepares the gradient and Hessian, handles various cases for multinomial classification, and updates the coefficients based on the optimization results while managing convergence warnings and fallback strategies.\n\nArgs:\n- `X` (np.ndarray): The input feature matrix with shape (n_samples, n_features). Only its shape and dtype are read directly; prepare_gradient_hessian() uses instance state rather than receiving X. Must be a 2D array.\n- `y` (UNSPECIFIED): The target values corresponding to the input features. This argument is not read by the method.\n- `sample_weight` (UNSPECIFIED): The weights for each sample in the input data. This argument is not read by the method.\n\nReturns:\nNone - The function does not return a value.\n\nPreconditions:\n- If `self.hessian_warning` is True, a warning is issued, and the method returns early without further processing.\n- The shape of `X` must be valid such that `n_samples, n_features = X.shape` can be executed.\n\nPostconditions:\n- If self.hessian_warning is true, a warning is issued, use_fallback_lbfgs_solve is set to True, and the method returns before computing a new Newton direction.\n- On the non-warning path, self.coef_newton is updated based on the optimization results.\n- The internal variable `self.inner_tol` may be adjusted based on the number of iterations.\n- The gradient may be updated if `self.l2_reg_strength` is non-zero.\n\nInvariants:\nNone\n\nException:\nNone",
+    "specification_status": "ok"
+  }
+]

@@ -1,0 +1,77 @@
+[
+  {
+    "project_root": "/data/home/cjy/Adver_bug/projects/sktime",
+    "name": "forward",
+    "src_file": "sktime/libs/timemoe/timemoe.py",
+    "test_file": "tests/sktime/libs/timemoe/Testtimemoe/test_forward.py",
+    "code": "def forward(\n    self,\n    input_ids=None,\n    attention_mask=None,\n    position_ids=None,\n    past_key_values=None,\n    inputs_embeds=None,\n    use_cache: bool | None = None,\n    output_attentions: bool | None = None,\n    output_hidden_states: bool | None = None,\n    return_dict: bool | None = None,\n):\n    \"\"\"\n    Perform a forward pass of the model.\n\n    Parameters\n    ----------\n    input_ids : torch.FloatTensor, optional\n        Input tensor of shape [batch_size, seq_len, input_size] representing the\n        input time series.\n    attention_mask : torch.Tensor, optional\n        Attention mask tensor.\n    position_ids : torch.LongTensor, optional\n        Tensor of position IDs.\n    past_key_values : list of torch.FloatTensor, optional\n        List of past key values for caching.\n    inputs_embeds : torch.FloatTensor, optional\n        Input embeddings tensor.\n    use_cache : bool, optional\n        Whether to use caching.\n    output_attentions : bool, optional\n        Whether to output attention weights.\n    output_hidden_states : bool, optional\n        Whether to output hidden states.\n    return_dict : bool, optional\n        Whether to return a dictionary instead of a tuple.\n\n    Returns\n    -------\n    Union[tuple, MoeModelOutputWithPast]\n        If `return_dict` is True, returns a `MoeModelOutputWithPast` object\n        containing:\n\n            - last_hidden_state: torch.FloatTensor\n                The last hidden state of the model.\n            - past_key_values: list of torch.FloatTensor\n                The past key values for caching.\n            - hidden_states: tuple of torch.FloatTensor, optional\n                The hidden states of the model.\n            - attentions: tuple of torch.FloatTensor, optional\n                The attention weights.\n            - router_logits: tuple of torch.FloatTensor\n                The router logits.\n        If `return_dict` is False, returns a tuple containing:\n\n            - last_hidden_state: torch.FloatTensor\n                The last hidden state of the model.\n            - past_key_values: list of torch.FloatTensor\n                The past key values for caching.\n            - hidden_states: tuple of torch.FloatTensor, optional\n                The hidden states of the model.\n            - attentions: tuple of torch.FloatTensor, optional\n                The attention weights.\n            - router_logits: tuple of torch.FloatTensor\n                The router logits.\n    \"\"\"\n    # input_ids is the input of time series, its shape is [batch_size, seq_len,\n    # input_size]\n    output_attentions = (\n        output_attentions\n        if output_attentions is not None\n        else self.config.output_attentions\n    )\n    output_hidden_states = (\n        output_hidden_states\n        if output_hidden_states is not None\n        else self.config.output_hidden_states\n    )\n    use_cache = use_cache if use_cache is not None else self.config.use_cache\n\n    return_dict = (\n        return_dict if return_dict is not None else self.config.use_return_dict\n    )\n\n    # retrieve input_ids and inputs_embeds\n    if input_ids is not None and inputs_embeds is not None:\n        raise ValueError(\n            \"You cannot specify both decoder_input_ids and decoder_inputs_embeds at the same time\"  # noqa: E501\n        )\n    elif input_ids is not None:\n        if len(input_ids.shape) == 2:\n            input_ids.unsqueeze_(dim=-1)\n        batch_size, seq_length, _ = input_ids.shape\n    elif inputs_embeds is not None:\n        batch_size, seq_length, _ = inputs_embeds.shape\n    else:\n        raise ValueError(\n            \"You have to specify either decoder_input_ids or decoder_inputs_embeds\"\n        )\n\n    if self.gradient_checkpointing and self.training:\n        if use_cache:\n            warnings.warn(\n                \"`use_cache=True` is incompatible with gradient checkpointing. Setting `use_cache=False`...\"  # noqa: E501\n            )\n            use_cache = False\n\n    past_key_values_length = 0\n\n    if use_cache:\n        use_legacy_cache = not isinstance(past_key_values, Cache)\n        if use_legacy_cache:\n            past_key_values = DynamicCache.from_legacy_cache(past_key_values)\n        past_key_values_length = past_key_values.get_usable_length(seq_length)\n\n    if position_ids is None:\n        device = input_ids.device if input_ids is not None else inputs_embeds.device\n        position_ids = torch.arange(\n            past_key_values_length,\n            seq_length + past_key_values_length,\n            dtype=torch.long,\n            device=device,\n        )\n        # position_ids = position_ids.unsqueeze(0).view(-1, seq_length)\n        position_ids = position_ids.view(-1, seq_length)\n    else:\n        position_ids = position_ids.view(-1, seq_length).long()\n\n    if inputs_embeds is None:\n        inputs_embeds = self.embed_layer(input_ids)\n\n    # 4d mask is passed through the layers\n    attention_mask = _prepare_4d_causal_attention_mask(\n        attention_mask,\n        (batch_size, seq_length),\n        inputs_embeds,\n        past_key_values_length,\n        sliding_window=None,\n    )\n\n    hidden_states = inputs_embeds\n\n    # decoder layers\n    all_hidden_states = () if output_hidden_states else None\n    all_self_attns = () if output_attentions else None\n    all_router_logits = ()\n    next_decoder_cache = None\n\n    for decoder_layer in self.layers:\n        if output_hidden_states:\n            all_hidden_states += (hidden_states,)\n\n        if self.gradient_checkpointing and self.training:\n            layer_outputs = self._gradient_checkpointing_func(\n                decoder_layer.__call__,\n                hidden_states,\n                attention_mask,\n                position_ids,\n                past_key_values,\n                output_attentions,\n                use_cache,\n            )\n        else:\n            layer_outputs = decoder_layer(\n                hidden_states,\n                attention_mask=attention_mask,\n                position_ids=position_ids,\n                past_key_value=past_key_values,\n                output_attentions=output_attentions,\n                use_cache=use_cache,\n            )\n\n        hidden_states = layer_outputs[0]\n\n        all_router_logits += (layer_outputs[-1],)\n\n        if output_attentions:\n            all_self_attns += (layer_outputs[1],)\n\n        if use_cache:\n            next_decoder_cache = layer_outputs[2]\n\n    hidden_states = self.norm(hidden_states)\n\n    # add hidden states from the last decoder layer\n    if output_hidden_states:\n        all_hidden_states += (hidden_states,)\n\n    next_cache = None\n    if use_cache:\n        next_cache = (\n            next_decoder_cache.to_legacy_cache()\n            if use_legacy_cache\n            else next_decoder_cache\n        )\n\n    if not return_dict:\n        return tuple(\n            v\n            for v in [\n                hidden_states,\n                next_cache,\n                all_hidden_states,\n                all_self_attns,\n                all_router_logits,\n            ]\n            if v is not None\n        )\n    return MoeModelOutputWithPast(\n        last_hidden_state=hidden_states,\n        past_key_values=next_cache,\n        hidden_states=all_hidden_states,\n        attentions=all_self_attns,\n        router_logits=all_router_logits,\n    )",
+    "is_async": false,
+    "type": "method",
+    "lloc": 57,
+    "lloc_metric_version": "1.2-ts",
+    "complexity": 32,
+    "complexity_metrics_source": "tree_sitter_inclusive",
+    "cc_metric_version": "inclusive-1.1-ts",
+    "structural_metric_version": "inclusive-1.1-ts",
+    "mnd": 3,
+    "max_bpc": 2,
+    "outgoing_degree": 18,
+    "unique_callee_count": 18,
+    "param_count": 10,
+    "has_variadic_params": false,
+    "start_line": 917,
+    "end_line": 1131,
+    "imports": [
+      "import math",
+      "import warnings",
+      "from sktime.utils.dependencies import _safe_import",
+      "from .timemoe_config import TimeMoeConfig",
+      "from .ts_generation_mixin import TSGenerationMixin"
+    ],
+    "class_name": "TimeMoeModel",
+    "full_class_name": "TimeMoeModel",
+    "class_hierarchy": [
+      "TimeMoeModel"
+    ],
+    "class_constructor": [
+      "def __init__(self, config: TimeMoeConfig):\n    super().__init__(config)\n    self.embed_layer = TimeMoeInputEmbedding(config)\n    self.layers = nn.ModuleList(\n        [\n            TimeMoeDecoderLayer(config, layer_idx)\n            for layer_idx in range(config.num_hidden_layers)\n        ]\n    )\n    self._attn_implementation = config._attn_implementation\n    self.norm = TimeMoeRMSNorm(config.hidden_size, eps=config.rms_norm_eps)\n\n    self.gradient_checkpointing = False\n    # Initialize weights and apply final processing\n    self.post_init()"
+    ],
+    "class_fields": [
+      "self.embed_layer = TimeMoeInputEmbedding(config)",
+      "self.layers = nn.ModuleList(\n            [\n                TimeMoeDecoderLayer(config, layer_idx)\n                for layer_idx in range(config.num_hidden_layers)\n            ]\n        )",
+      "self._attn_implementation = config._attn_implementation",
+      "self.norm = TimeMoeRMSNorm(config.hidden_size, eps=config.rms_norm_eps)",
+      "self.gradient_checkpointing = False"
+    ],
+    "class_variables": [],
+    "resolved_project_callee_count": 0,
+    "loose_project_outgoing_degree": 0,
+    "broad_project_outgoing_degree": 1,
+    "unresolved_project_candidate_call_sites": 1,
+    "unresolved_supported_target_count": 0,
+    "unresolved_name_only_target_count": 1,
+    "legacy_like_project_outgoing_degree": 1,
+    "fanout_metric_version": "2.3-inclusive",
+    "project_outgoing_degree": 0,
+    "call_metrics_status": "ok",
+    "cc_percentile": 0.7708333333333334,
+    "fanout_percentile": 0.10416666666666667,
+    "mnd_percentile": 0.4375,
+    "max_bpc_percentile": 0.4791666666666667,
+    "complexity_score": 0.4479166666666667,
+    "complexity_tier": "medium",
+    "direct_callers": [],
+    "dependencies": [],
+    "related_tests": [],
+    "related_types": [],
+    "class_context": [
+      {
+        "file": "sktime/libs/timemoe/timemoe.py",
+        "code": "def __init__(self, config: TimeMoeConfig):\n        super().__init__(config)\n        self.embed_layer = TimeMoeInputEmbedding(config)\n        self.layers = nn.ModuleList(\n            [\n                TimeMoeDecoderLayer(config, layer_idx)\n                for layer_idx in range(config.num_hidden_layers)\n            ]\n        )\n        self._attn_implementation = config._attn_implementation\n        self.norm = TimeMoeRMSNorm(config.hidden_size, eps=config.rms_norm_eps)\n\n        self.gradient_checkpointing = False\n        # Initialize weights and apply final processing\n        self.post_init()"
+      }
+    ],
+    "context_status": "ok",
+    "specification": "Functional Description:\n`forward` selects either `input_ids` or `inputs_embeds`, derives batch and sequence dimensions, prepares position IDs and a causal attention mask, and passes the resulting hidden states through the decoder layers and final normalization. It optionally uses or converts cache data, collects requested hidden states and attention outputs plus router logits, and returns either a tuple or `MoeModelOutputWithPast`.\nArgs:\n- `self` (type: UNSPECIFIED): The model instance; provides configuration, embedding, decoder layers, normalization, and gradient-checkpointing state.\n- `input_ids` (type: UNSPECIFIED; default: `None`): Input tensor. If present and `inputs_embeds` is absent, its first two dimensions supply batch size and sequence length; if it is rank 2, the method adds a trailing dimension in place.\n- `attention_mask` (type: UNSPECIFIED; default: `None`): Mask passed to `_prepare_4d_causal_attention_mask` with the input dimensions, embeddings, and cache sequence length.\n- `position_ids` (type: UNSPECIFIED; default: `None`): If absent, positions are generated using the input device and cache length; if supplied, they are reshaped to `(-1, seq_length)` and converted to long.\n- `past_key_values` (type: UNSPECIFIED; default: `None`): Cache input. When caching is enabled, a non-`Cache` value is converted from legacy format and its usable length is used; the returned cache is converted back to legacy format if this input was treated as legacy.\n- `inputs_embeds` (type: UNSPECIFIED; default: `None`): Alternative input tensor; when used, its first two dimensions supply batch size and sequence length. If `input_ids` is absent, its device is used to generate position IDs.\n- `use_cache` (type: `bool | None`; default: `None`): Overrides `self.config.use_cache` when not `None`; controls cache handling and cache output. In training with gradient checkpointing, a true value triggers a warning and is changed to false.\n- `output_attentions` (type: `bool | None`; default: `None`): Overrides `self.config.output_attentions` when not `None`; controls whether layer attention outputs are collected.\n- `output_hidden_states` (type: `bool | None`; default: `None`): Overrides `self.config.output_hidden_states` when not `None`; controls whether pre-layer and final hidden states are collected.\n- `return_dict` (type: `bool | None`; default: `None`): Overrides `self.config.use_return_dict` when not `None`; selects the output object when true or the filtered tuple when false.\nReturns:\n- If `return_dict` resolves to true, returns a `MoeModelOutputWithPast` populated with the final normalized hidden state, cache (or `None`), collected hidden states (or `None`), collected attentions (or `None`), and router logits.\n- If `return_dict` resolves to false, returns a tuple in this order: final normalized hidden state, cache, collected hidden states, collected attentions, router logits. Entries that are `None` are omitted.\nPreconditions:\nNone\nPostconditions:\n- If `input_ids` is supplied without `inputs_embeds` and has a two-dimensional shape, `unsqueeze_(dim=-1)` is called on it before its dimensions are read.\n- If training and gradient checkpointing are both enabled and caching resolves to true, the method emits a warning and disables caching for the remainder of the call.\n- If hidden-state collection is enabled, the collected sequence contains the hidden state before each decoder layer and the final normalized hidden state.\n- The returned router-logit sequence contains the last element of each decoder layer’s output. When attention collection is enabled, the attention sequence contains element 1 of each decoder layer’s output.\n- When caching is enabled, the cache output is derived from the last decoder layer’s cache output; it is converted to legacy format only if the input was treated as a legacy cache.\nInvariants:\nNone\nException:\n- `ValueError` is raised if both `input_ids` and `inputs_embeds` are not `None`.\n- `ValueError` is raised if both `input_ids` and `inputs_embeds` are `None`.",
+    "specification_status": "ok"
+  }
+]

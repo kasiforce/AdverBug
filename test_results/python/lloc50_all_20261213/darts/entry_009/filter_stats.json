@@ -1,0 +1,82 @@
+[
+  {
+    "name": "from_group_dataframe",
+    "status": "accepted",
+    "attempts": [
+      {
+        "attempt": 1,
+        "outcome": "accepted",
+        "validation": {
+          "is_valid_bug": true,
+          "reason": "The mutation changes static_cols extraction from the first row (`row(0)`) to the last row (`row(-1)`). When a static column has differing values within a group, the resulting static covariates change, violating the documented and original behavior of using the first encountered value."
+        },
+        "bug_tool_trace": [],
+        "filter_tool_traces": {
+          "model_a": [],
+          "model_b": [
+            {
+              "tool": "production_bash",
+              "arguments": "{\"command\":\"grep -R -n -F 'def from_dataframe' darts/timeseries.py && grep -R -n -F 'def static_covariates' darts/timeseries.py && grep -R -n -F 'def metadata' darts/timeseries.py\"}",
+              "output": "darts/timeseries.py:681:    def from_dataframe(\ndarts/timeseries.py:1521:    def static_covariates(self) -> pd.DataFrame | None:\ndarts/timeseries.py:2119:    def static_covariates_values(self, copy: bool = True) -> np.ndarray | None:\ndarts/timeseries.py:1539:    def metadata(self) -> dict | None:"
+            },
+            {
+              "tool": "production_bash",
+              "arguments": "{\"command\":\"sed -n '681,820p' darts/timeseries.py\"}",
+              "output": "    def from_dataframe(\n        cls,\n        df,\n        time_col: str | None = None,\n        value_cols: list[str] | str | None = None,\n        fill_missing_dates: bool | None = False,\n        freq: str | int | None = None,\n        fillna_value: float | None = None,\n        static_covariates: pd.Series | pd.DataFrame | None = None,\n        hierarchy: dict | None = None,\n        metadata: dict | None = None,\n        copy: bool = True,\n    ) -> Self:\n        \"\"\"Create a ``TimeSeries`` from a selection of columns of a `DataFrame`.\n\n        One column (or the DataFrame index) has to represent the time, and a list of columns `value_cols` has to\n        represent the values for this time series.\n\n        Parameters\n        ----------\n        df\n            The DataFrame, or anything which can be converted to a narwhals DataFrame (e.g. pandas.DataFrame,\n            polars.DataFrame, ...). See the `narwhals documentation\n            <https://narwhals-dev.github.io/narwhals/api-reference/narwhals/#narwhals.from_native>`__ for more\n            information.\n        time_col\n            The time column name. If set, the column will be cast to a pandas DatetimeIndex (if it contains\n            timestamps) or a RangeIndex (if it contains integers).\n            If not set, the DataFrame index will be used. In this case the DataFrame must contain an index that is\n            either a pandas DatetimeIndex, a pandas RangeIndex, or a pandas Index that can be converted to a\n            RangeIndex. It is better if the index has no holes; alternatively setting `fill_missing_dates` can in some\n            cases solve these issues (filling holes with NaN, or with the provided `fillna_value` numeric value, if\n            any).\n        value_cols\n            A string or list of strings representing the value column(s) to be extracted from the DataFrame. If set to\n            `None`, the whole DataFrame will be used.\n        fill_missing_dates\n            Optionally, a boolean value indicating whether to fill missing dates (or indices in case of integer index)\n            with NaN values. This requires either a provided `freq` or the possibility to infer the frequency from the\n            provided timestamps. See :meth:`_fill_missing_dates() <TimeSeries._fill_missing_dates>` for more info.\n        freq\n            Optionally, a string or integer representing the frequency of the underlying index. This is useful in order\n            to fill in missing values if some dates are missing and `fill_missing_dates` is set to `True`.\n            If a string, represents the frequency of the pandas DatetimeIndex (see `offset aliases\n            <https://pandas.pydata.org/pandas-docs/stable/user_guide/timeseries.html#offset-aliases>`__ for more info on\n            supported frequencies).\n            If an integer, represents the step size of the pandas Index or pandas RangeIndex.\n        fillna_value\n            Optionally, a numeric value to fill missing values (NaNs) with.\n        static_covariates\n            Optionally, a set of static covariates to be added to the TimeSeries. Either a pandas Series or a pandas\n            DataFrame. If a Series, the index represents the static variables. The covariates are globally 'applied'\n            to all components of the TimeSeries. If a DataFrame, the columns represent the static variables and the\n            rows represent the components of the uni/multivariate TimeSeries. If a single-row DataFrame, the covariates\n            are globally 'applied' to all components of the TimeSeries. If a multi-row DataFrame, the number of\n            rows must match the number of components of the TimeSeries (in this case, the number of columns in\n            ``value_cols``). This adds control for component-specific static covariates.\n        hierarchy\n            Optionally, a dictionary describing the grouping(s) of the time series. The keys are component names, and\n            for a given component name `c`, the value is a list of component names that `c` \"belongs\" to. For instance,\n            if there is a `total` component, split both in two divisions `d1` and `d2` and in two regions `r1` and `r2`,\n            and four products `d1r1` (in division `d1` and region `r1`), `d2r1`, `d1r2` and `d2r2`, the hierarchy would\n            be encoded as follows.\n\n            .. highlight:: python\n            .. code-block:: python\n\n                hierarchy={\n                    \"d1r1\": [\"d1\", \"r1\"],\n                    \"d1r2\": [\"d1\", \"r2\"],\n                    \"d2r1\": [\"d2\", \"r1\"],\n                    \"d2r2\": [\"d2\", \"r2\"],\n                    \"d1\": [\"total\"],\n                    \"d2\": [\"total\"],\n                    \"r1\": [\"total\"],\n                    \"r2\": [\"total\"]\n                }\n            ..\n\n            The hierarchy can be used to reconcile forecasts (so that the sums of the forecasts at\n            different levels are consistent), see `hierarchical reconciliation\n            <https://unit8co.github.io/darts/generated_api/darts.dataprocessing.transformers.reconciliation.html>`__.\n        metadata\n            Optionally, a dictionary with metadata to be added to the TimeSeries.\n        copy\n            Whether to copy the `times` (DataFrame index or the `time_col` column) and DataFrame `values`.\n            If `copy=False`, mutating the series data will affect the original data. Additionally, if `times` lack a\n            frequency or step size, it will be assigned to the original object.\n\n        Returns\n        -------\n        TimeSeries\n            The resulting series.\n\n        Examples\n        --------\n        >>> import pandas as pd\n        >>> from darts import TimeSeries\n        >>> from darts.utils.utils import generate_index\n        >>> # create values and times with daily frequency\n        >>> data = {\"vals\": range(3), \"time\": generate_index(\"2020-01-01\", length=3, freq=\"D\")}\n        >>> # create from `pandas.DataFrame`\n        >>> df = pd.DataFrame(data)\n        >>> series = TimeSeries.from_dataframe(df, time_col=\"time\")\n        >>> # shape (n time steps, n components, n samples)\n        >>> series.shape\n        (3, 1, 1)\n\n        >>> # or from `polars.DataFrame` (make sure Polars is installed)\n        >>> import polars as pl\n        >>> df = pl.DataFrame(data)\n        >>> series = TimeSeries.from_dataframe(df, time_col=\"time\")\n        >>> series.shape\n        (3, 1, 1)\n        \"\"\"\n        df = nw.from_native(df, eager_only=True, pass_through=False)\n\n        # get time index\n        if time_col:\n            time_index = dataframe_col_to_time_index(df, time_col)\n        else:\n            time_index = nw.maybe_get_index(df)\n            if time_index is None:\n                time_index = pd.RangeIndex(len(df), name=DIMS[TIME_AX])\n                logger.warning(\n                    \"No time column specified (`time_col=None`) and no index found in the `DataFrame`. Defaulting to \"\n                    \"`pandas.RangeIndex(len(df))`. If this is not desired consider adding a time column \"\n                    \"to your `DataFrame` and defining `time_col`.\"\n                )\n            # if we are here, the DataFrame was pandas\n            elif not (\n                isinstance(time_index, TimeIndex)\n                or np.issubdtype(time_index.dtype, np.integer)\n            ):\n                raise_log(\n                    ValueError(\n                        \"If time_col is not specified, the DataFrame must be indexed either with \"\n                        \"a DatetimeIndex, a RangeIndex, or an integer Index that can be converted into a RangeIndex\"\n                    ),\n                )"
+            },
+            {
+              "tool": "production_bash",
+              "arguments": "{\"command\":\"sed -n '1500,1560p' darts/timeseries.py\"}",
+              "output": "        \"\"\"Read a pickled ``TimeSeries``.\n\n        Parameters\n        ----------\n        path : string\n            path pointing to a pickle file that will be loaded.\n\n        Returns\n        -------\n        TimeSeries\n            The resulting series.\n        \"\"\"\n        with open(path, \"rb\") as fh:\n            return pickle.load(fh)\n\n    \"\"\"\n    Properties\n    ==========\n    \"\"\"\n\n    @property\n    def static_covariates(self) -> pd.DataFrame | None:\n        \"\"\"The static covariates of this series.\n\n        If defined, the static covariates are given as a `pandas.DataFrame`. The columns represent the static variables\n        and the rows represent the components of the series.\n        \"\"\"\n        return self._attrs.get(STATIC_COV_TAG, None)\n\n    @property\n    def hierarchy(self) -> dict | None:\n        \"\"\"The hierarchy of this series.\n\n        If defined, the hierarchy is given as a dictionary. The keys are the individual components and values are the\n        set of parent(s) of these components in the hierarchy.\n        \"\"\"\n        return self._attrs.get(HIERARCHY_TAG, None)\n\n    @property\n    def metadata(self) -> dict | None:\n        \"\"\"The metadata of this series.\n\n        If defined, the metadata is given as a dictionary.\n        \"\"\"\n        return self._attrs.get(METADATA_TAG, None)\n\n    @property\n    def top_level_component(self) -> str | None:\n        \"\"\"The top level component name of this series, or `None` if the series has no hierarchy.\"\"\"\n        return self._top_level_component\n\n    @property\n    def bottom_level_components(self) -> list[str] | None:\n        \"\"\"The bottom level component names of this series, or `None` if the series has no hierarchy.\"\"\"\n        return self._bottom_level_components\n\n    @property\n    def top_level_series(self) -> Self | None:\n        \"\"\"The univariate series containing the single top-level component of this series, or `None` if the series has\n        no hierarchy.\n        \"\"\""
+            },
+            {
+              "tool": "production_bash",
+              "arguments": "{\"command\":\"grep -R -n -F 'from_group_dataframe' darts | head -n 20\"}",
+              "output": "Tool error: Shell syntax is unavailable"
+            },
+            {
+              "tool": "production_bash",
+              "arguments": "{\"command\":\"grep -R -n -F 'def values' darts/timeseries.py | head && grep -R -n -F 'def time_index' darts/timeseries.py | head && grep -R -n -F 'def components' darts/timeseries.py | head\"}",
+              "output": "Tool error: Shell syntax is unavailable"
+            },
+            {
+              "tool": "production_bash",
+              "arguments": "{\"command\": \"grep -n -F 'def from_group_dataframe' darts/timeseries.py && grep -n -F 'def from_dataframe' darts/timeseries.py | head\"}",
+              "output": "Tool error: Shell syntax is unavailable"
+            },
+            {
+              "tool": "production_bash",
+              "arguments": "{\"command\": \"grep -n -F 'def _parallel_apply' darts/utils/__init__.py darts/utils/*.py && grep -n -F 'def _build_tqdm_iterator' darts/utils/*.py\"}",
+              "output": "Tool error: Use grep -R -n -F LITERAL [PATH]"
+            },
+            {
+              "tool": "production_bash",
+              "arguments": "{\"command\": \"grep -n -F 'class TimeSeries' darts/timeseries.py | head && sed -n '760,850p' darts/timeseries.py\"}",
+              "output": "Tool error: Shell syntax is unavailable"
+            },
+            {
+              "tool": "production_bash",
+              "arguments": "{\"command\":\"grep -n -F 'def from_group_dataframe' darts/timeseries.py\"}",
+              "output": "darts/timeseries.py:844:    def from_group_dataframe("
+            },
+            {
+              "tool": "production_bash",
+              "arguments": "{\"command\":\"grep -R -n -F 'def _parallel_apply' darts/utils\"}",
+              "output": "darts/utils/utils.py:208:def _parallel_apply("
+            },
+            {
+              "tool": "production_bash",
+              "arguments": "{\"command\":\"grep -R -n -F 'def _build_tqdm_iterator' darts/utils\"}",
+              "output": "darts/utils/utils.py:94:def _build_tqdm_iterator(iterable, verbose, **kwargs):"
+            },
+            {
+              "tool": "production_bash",
+              "arguments": "{\"command\":\"grep -n -F 'class TimeSeries' darts/timeseries.py\"}",
+              "output": "darts/timeseries.py:102:class TimeSeries:"
+            }
+          ]
+        }
+      }
+    ]
+  }
+]

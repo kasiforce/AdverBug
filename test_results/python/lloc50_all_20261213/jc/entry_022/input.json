@@ -1,0 +1,207 @@
+[
+  {
+    "project_root": "/data/home/cjy/Adver_bug/projects/jc",
+    "name": "parse",
+    "src_file": "jc/parsers/git_log_s.py",
+    "test_file": "tests/jc/parsers/Testgit_log_s/test_parse.py",
+    "code": "@add_jc_meta\ndef parse(\n    data: Iterable[str],\n    raw: bool = False,\n    quiet: bool = False,\n    ignore_exceptions: bool = False\n) -> Union[Iterable[Dict], tuple]:\n    \"\"\"\n    Main text parsing generator function. Returns an iterable object.\n\n    Parameters:\n\n        data:              (iterable)  line-based text data to parse\n                                       (e.g. sys.stdin or str.splitlines())\n\n        raw:               (boolean)   unprocessed output if True\n        quiet:             (boolean)   suppress warning messages if True\n        ignore_exceptions: (boolean)   ignore parsing exceptions if True\n\n\n    Returns:\n\n        Iterable of Dictionaries\n    \"\"\"\n    jc.utils.compatibility(__name__, info.compatible, quiet)\n    streaming_input_type_check(data)\n\n    output_line: Dict = {}\n    message_lines: List[str] = []\n    file_list: List[str] = []\n    file_stats_list: List[Dict[str, Any]] = []\n    numstat_found: bool = False\n    patch_lines: List[str] = []\n\n    for line in data:\n        try:\n            streaming_line_input_type_check(line)\n\n            if line == '' or line == '\\n':\n                continue\n\n            line_list = line.rstrip().split(maxsplit=1)\n\n            # oneline style\n            if not line.startswith(' ') and line_list and _is_commit_hash(line_list[0]):\n                if output_line:\n                    if file_list:\n                        output_line['stats']['files'] = file_list\n\n                    if file_stats_list:\n                        output_line['stats']['file_stats'] = file_stats_list\n\n                    if patch_lines:\n                        output_line['patch'] = '\\n'.join(patch_lines)\n\n                    yield output_line if raw else _process(output_line)\n\n                    output_line = {}\n                    message_lines = []\n                    file_list = []\n                    file_stats_list = []\n                    numstat_found = False\n                    patch_lines = []\n                output_line = {\n                    'commit': line_list[0],\n                    'message': line_list[1]\n                }\n                continue\n\n            # all other styles\n            if line.startswith('commit '):\n                if output_line:\n                    if message_lines:\n                        output_line['message'] = '\\n'.join(message_lines)\n\n                    if file_list:\n                        output_line['stats']['files'] = file_list\n\n                    if file_stats_list:\n                        output_line['stats']['file_stats'] = file_stats_list\n\n                    if patch_lines:\n                        output_line['patch'] = '\\n'.join(patch_lines)\n\n                    yield output_line if raw else _process(output_line)\n\n                    output_line = {}\n                    message_lines = []\n                    file_list = []\n                    file_stats_list = []\n                    numstat_found = False\n                    patch_lines = []\n                output_line['commit'] = line_list[1]\n                continue\n\n            if line.startswith('Merge: '):\n                output_line['merge'] = line_list[1]\n                continue\n\n            if line.startswith('Author: '):\n                output_line['author'], output_line['author_email'] = _parse_name_email(line_list[1])\n                continue\n\n            if line.startswith('Date: '):\n                output_line['date'] = line_list[1]\n                continue\n\n            if line.startswith('AuthorDate: '):\n                output_line['date'] = line_list[1]\n                continue\n\n            if line.startswith('CommitDate: '):\n                output_line['commit_by_date'] = line_list[1]\n                continue\n\n            if line.startswith('Commit: '):\n                output_line['commit_by'], output_line['commit_by_email'] = _parse_name_email(line_list[1])\n                continue\n\n            if patch_start_pattern.match(line) or patch_lines:\n                # this is the commit patch. Everything from the first diff\n                # header up to the next commit is kept verbatim, including\n                # context lines and binary file notices.\n                patch_lines.append(line.rstrip('\\r\\n'))\n                continue\n\n            if line.startswith('    '):\n                message_lines.append(line.strip())\n                continue\n\n            numstat = numstat_pattern.match(line)\n            if numstat:\n                # this is a --numstat line\n                file_stats_list.append({\n                    'name': numstat['name'],\n                    'insertions': numstat['insertions'],\n                    'deletions': numstat['deletions']\n                })\n                file_list.append(numstat['name'])\n                output_line.setdefault('stats', {})\n                numstat_found = True\n                continue\n\n            if line.startswith(' ') and 'changed, ' not in line:\n                # this is a file name from `--stat`. Ignore if `--numstat`\n                # output was already found for this commit since it is\n                # more detailed.\n                if numstat_found:\n                    continue\n\n                file_line_split = line.split('|')\n                file_name = file_line_split[0].strip()\n                file_list.append(file_name)\n\n                if len(file_line_split) > 1:\n                    file_stats = file_line_split[1].strip()\n                    lines_changed_str = file_stats.split(' ')\n                    lines_changed_count_str = lines_changed_str[0].strip()\n\n                file_stat = {}\n                file_stat[\"name\"] = file_name\n                file_stat[\"lines_changed\"] = lines_changed_count_str\n                file_stats_list.append(file_stat)\n                continue\n\n            if line.startswith(' ') and 'changed, ' in line:\n                # this is the stat summary\n                changes = changes_pattern.match(line)\n                if changes:\n                    files = changes['files']\n                    insertions = changes['insertions']\n                    deletions = changes['deletions']\n\n                output_line['stats'] = {\n                    'files_changed': files or '0',\n                    'insertions': insertions or '0',\n                    'deletions':  deletions or '0'\n                }\n                continue\n\n            if line.rstrip('\\r\\n') == '---':\n                # separator between the commit message and the --stat block\n                # when --patch is also requested\n                continue\n\n            raise ParseError('Not git_log_s data')\n\n        except Exception as e:\n            yield raise_or_yield(ignore_exceptions, e, line)\n\n    try:\n        if output_line:\n            if message_lines:\n                output_line['message'] = '\\n'.join(message_lines)\n\n            if file_list:\n                output_line['stats']['files'] = file_list\n\n            if file_stats_list:\n                output_line['stats']['file_stats'] = file_stats_list\n\n            if patch_lines:\n                output_line['patch'] = '\\n'.join(patch_lines)\n\n            yield output_line if raw else _process(output_line)\n\n    except Exception as e:\n        yield raise_or_yield(ignore_exceptions, e, line)\n\n    return None",
+    "is_async": false,
+    "type": "function",
+    "lloc": 121,
+    "lloc_metric_version": "1.2-ts",
+    "complexity": 48,
+    "complexity_metrics_source": "tree_sitter_inclusive",
+    "cc_metric_version": "inclusive-1.1-ts",
+    "structural_metric_version": "inclusive-1.1-ts",
+    "mnd": 5,
+    "max_bpc": 3,
+    "outgoing_degree": 27,
+    "unique_callee_count": 27,
+    "param_count": 4,
+    "has_variadic_params": false,
+    "start_line": 166,
+    "end_line": 375,
+    "imports": [
+      "import re",
+      "from typing import List, Dict, Any, Iterable, Union",
+      "import jc.utils",
+      "from jc.parsers.git_log import _parse_name_email",
+      "from jc.streaming import (\n    add_jc_meta, streaming_input_type_check, streaming_line_input_type_check, raise_or_yield\n)",
+      "from jc.exceptions import ParseError"
+    ],
+    "resolved_project_callee_count": 7,
+    "loose_project_outgoing_degree": 7,
+    "broad_project_outgoing_degree": 14,
+    "unresolved_project_candidate_call_sites": 9,
+    "unresolved_supported_target_count": 0,
+    "unresolved_name_only_target_count": 7,
+    "legacy_like_project_outgoing_degree": 16,
+    "fanout_metric_version": "2.3-inclusive",
+    "project_outgoing_degree": 7,
+    "call_metrics_status": "ok",
+    "cc_percentile": 0.9487179487179487,
+    "fanout_percentile": 0.9102564102564102,
+    "mnd_percentile": 0.6794871794871795,
+    "max_bpc_percentile": 0.7948717948717948,
+    "complexity_score": 0.8333333333333333,
+    "complexity_tier": "high",
+    "direct_callers": [],
+    "dependencies": [
+      {
+        "file": "jc/parsers/git_log.py",
+        "code": "def _parse_name_email(line):\n    values = line.rsplit(maxsplit=1)\n    name = None\n    email = None\n\n    if len(values) == 2:\n        name = values[0]\n        if values[1].startswith('<') and values[1].endswith('>'):\n            email = values[1][1:-1]\n    else:\n        if values[0].lstrip().startswith('<') and values[0].endswith('>'):\n            email = values[0].lstrip()[1:-1]\n        else:\n            name = values[0]\n\n    if not name:\n        name = None\n    if not email:\n        email = None # covers '<>' case turning into null, not ''\n\n    return name, email"
+      },
+      {
+        "file": "jc/parsers/git_log_s.py",
+        "code": "def _process(proc_data: Dict) -> Dict:\n    \"\"\"\n    Final processing to conform to the schema.\n\n    Parameters:\n\n        proc_data:   (Dictionary) raw structured data to process\n\n    Returns:\n\n        Dictionary. Structured data to conform to the schema.\n    \"\"\"\n    int_list = {'files_changed', 'insertions', 'deletions', 'lines_changed'}\n\n    if 'date' in proc_data:\n        ts = jc.utils.timestamp(proc_data['date'], format_hint=(1100,))\n        proc_data['epoch'] = ts.naive\n        proc_data['epoch_utc'] = ts.utc\n\n    if 'stats' in proc_data:\n        for key in proc_data['stats']:\n            if key in int_list:\n                proc_data['stats'][key] = jc.utils.convert_to_int(proc_data['stats'][key])\n\n        if 'file_stats' in proc_data['stats']:\n                file_stats = proc_data['stats']['file_stats']\n                for file_entry in file_stats:\n                    for key in file_entry:\n                        if key in int_list:\n                            file_entry[key] = jc.utils.convert_to_int(file_entry[key])\n\n    return proc_data"
+      },
+      {
+        "file": "jc/parsers/git_log_s.py",
+        "code": "def _is_commit_hash(hash_string: str) -> bool:\n    # 0c55240e9da30ac4293dc324f1094de2abd3da91\n    if len(hash_string) != 40:\n        return False\n\n    if hash_pattern.match(hash_string):\n        return True\n\n    return False"
+      },
+      {
+        "file": "jc/streaming.py",
+        "code": "def streaming_input_type_check(data: Iterable[Union[str, bytes]]) -> None:\n    \"\"\"\n    Ensure input data is an iterable, but not a string or bytes. Raises\n    `TypeError` if not.\n    \"\"\"\n    if not hasattr(data, '__iter__') or isinstance(data, (str, bytes)):\n        raise TypeError(\"Input data must be a non-string iterable object.\")"
+      },
+      {
+        "file": "jc/streaming.py",
+        "code": "def streaming_line_input_type_check(line: str) -> None:\n    \"\"\"Ensure each line is a string. Raises `TypeError` if not.\"\"\"\n    if not isinstance(line, str):\n        raise TypeError(\"Input line must be a 'str' object.\")"
+      },
+      {
+        "file": "jc/streaming.py",
+        "code": "def raise_or_yield(\n    ignore_exceptions: bool,\n    e: BaseException,\n    line: str\n) -> Tuple[BaseException, str]:\n    \"\"\"\n    Return the exception object and line string if `ignore_exceptions` is\n    `True`. Otherwise, re-raise the exception from the exception object with\n    an annotation.\n    \"\"\"\n    ignore_exceptions_msg = '... Use the ignore_exceptions option (-qq) to ignore streaming parser errors.'\n\n    if not ignore_exceptions:\n        e.args = (str(e) + ignore_exceptions_msg,)\n        raise e\n\n    return e, line"
+      },
+      {
+        "file": "jc/utils.py",
+        "code": "def compatibility(mod_name: str, compatible: List[str], quiet: bool = False) -> None:\n    \"\"\"\n    Checks for the parser's compatibility with the running OS platform and\n    prints a warning message to `STDERR` if not compatible and\n    `quiet=False.`\n\n    Parameters:\n\n        mod_name:     (string) __name__ of the calling module\n\n        compatible:   (list) sys.platform name(s) compatible with\n                      the parser. compatible options:\n                      linux, darwin, cygwin, win32, aix, freebsd\n\n        quiet:        (bool) suppress compatibility message if `True`\n\n    Returns:\n\n        None - just prints output to STDERR\n    \"\"\"\n    if not quiet and not is_compatible(compatible):\n        mod = mod_name.split('.')[-1]\n        compat_list = ', '.join(compatible)\n        warning_message([\n            f'`{mod}` command output from this OS ({sys.platform}) is not supported.',\n            f'`{mod}` command output from the following platforms is supported: {compat_list}',\n            'Disregard this warning if you are processing output that came from a supported platform. (Use the -q option to suppress this warning)'\n        ])"
+      }
+    ],
+    "related_tests": [
+      {
+        "file": "tests/test_git_log_s.py",
+        "code": "def test_git_log_blank_author_fix(self):\n        \"\"\"\n        Test 'git_log' fix for when a commit author has a blank name,\n        empty email, or both\n        \"\"\"\n        self.assertEqual(list(jc.parsers.git_log_s.parse(self.generic_git_log_blank_author_fix.splitlines(), quiet=True)), self.generic_git_log_blank_author_fix_streaming_json)"
+      },
+      {
+        "file": "tests/test_git_log_s.py",
+        "code": "def test_git_log_full_s(self):\n        \"\"\"\n        Test 'git_log --format=full'\n        \"\"\"\n        self.assertEqual(list(jc.parsers.git_log_s.parse(self.generic_git_log_full.splitlines(), quiet=True)), self.generic_git_log_full_streaming_json)"
+      },
+      {
+        "file": "tests/test_git_log_s.py",
+        "code": "def test_git_log_full_shortstat_s(self):\n        \"\"\"\n        Test 'git_log --format=full --shortstat'\n        \"\"\"\n        self.assertEqual(list(jc.parsers.git_log_s.parse(self.generic_git_log_full_shortstat.splitlines(), quiet=True)), self.generic_git_log_full_shortstat_streaming_json)"
+      },
+      {
+        "file": "tests/test_git_log_s.py",
+        "code": "def test_git_log_full_stat_s(self):\n        \"\"\"\n        Test 'git_log --format=full --stat'\n        \"\"\"\n        self.assertEqual(list(jc.parsers.git_log_s.parse(self.generic_git_log_full_stat.splitlines(), quiet=True)), self.generic_git_log_full_stat_streaming_json)"
+      },
+      {
+        "file": "tests/test_git_log_s.py",
+        "code": "def test_git_log_fuller_hash_in_message_fix(self):\n        \"\"\"\n        Test 'git_log --format=fuller --stat' fix for when a commit message\n        contains a line that is only a commit hash value.\n        \"\"\"\n        self.assertEqual(list(jc.parsers.git_log_s.parse(self.generic_git_log_fuller_hash_in_message_fix.splitlines(), quiet=True)), self.generic_git_log_fuller_hash_in_message_fix_streaming_json)"
+      },
+      {
+        "file": "tests/test_git_log_s.py",
+        "code": "def test_git_log_fuller_is_hash_fix(self):\n        \"\"\"\n        Test 'git_log --format=fuller --stat' fix for when a commit message\n        contains a line that evaluated as true to an older _is_hash regex\n        \"\"\"\n        self.assertEqual(list(jc.parsers.git_log_s.parse(self.generic_git_log_fuller_is_hash_regex_fix.splitlines(), quiet=True)), self.generic_git_log_fuller_is_hash_regex_fix_streaming_json)"
+      },
+      {
+        "file": "tests/test_git_log_s.py",
+        "code": "def test_git_log_fuller_numstat_s(self):\n        \"\"\"\n        Test 'git_log --format=fuller --numstat'\n        \"\"\"\n        self.assertEqual(list(jc.parsers.git_log_s.parse(self.generic_git_log_fuller_numstat.splitlines(), quiet=True)), self.generic_git_log_fuller_numstat_streaming_json)"
+      },
+      {
+        "file": "tests/test_git_log_s.py",
+        "code": "def test_git_log_fuller_patch_binary_s(self):\n        \"\"\"\n        Test 'git_log --format=fuller --patch' on a commit that only touches\n        a binary file\n        \"\"\"\n        self.assertEqual(list(jc.parsers.git_log_s.parse(self.generic_git_log_fuller_patch_binary.splitlines(), quiet=True)), self.generic_git_log_fuller_patch_binary_streaming_json)"
+      },
+      {
+        "file": "tests/test_git_log_s.py",
+        "code": "def test_git_log_fuller_patch_merge_s(self):\n        \"\"\"\n        Test 'git_log --format=fuller --patch' on a merge commit, which has\n        no patch of its own\n        \"\"\"\n        self.assertEqual(list(jc.parsers.git_log_s.parse(self.generic_git_log_fuller_patch_merge.splitlines(), quiet=True)), self.generic_git_log_fuller_patch_merge_streaming_json)"
+      },
+      {
+        "file": "tests/test_git_log_s.py",
+        "code": "def test_git_log_fuller_patch_multi_s(self):\n        \"\"\"\n        Test 'git_log --format=fuller --patch' with a multi-commit stream\n        \"\"\"\n        self.assertEqual(list(jc.parsers.git_log_s.parse(self.generic_git_log_fuller_patch_multi.splitlines(), quiet=True)), self.generic_git_log_fuller_patch_multi_streaming_json)"
+      },
+      {
+        "file": "tests/test_git_log_s.py",
+        "code": "def test_git_log_fuller_patch_s(self):\n        \"\"\"\n        Test 'git_log --format=fuller --patch'\n        \"\"\"\n        self.assertEqual(list(jc.parsers.git_log_s.parse(self.generic_git_log_fuller_patch.splitlines(), quiet=True)), self.generic_git_log_fuller_patch_streaming_json)"
+      },
+      {
+        "file": "tests/test_git_log_s.py",
+        "code": "def test_git_log_fuller_s(self):\n        \"\"\"\n        Test 'git_log --format=fuller'\n        \"\"\"\n        self.assertEqual(list(jc.parsers.git_log_s.parse(self.generic_git_log_fuller.splitlines(), quiet=True)), self.generic_git_log_fuller_streaming_json)"
+      },
+      {
+        "file": "tests/test_git_log_s.py",
+        "code": "def test_git_log_fuller_shortstat_s(self):\n        \"\"\"\n        Test 'git_log --format=fuller --shortstat'\n        \"\"\"\n        self.assertEqual(list(jc.parsers.git_log_s.parse(self.generic_git_log_fuller_shortstat.splitlines(), quiet=True)), self.generic_git_log_fuller_shortstat_streaming_json)"
+      },
+      {
+        "file": "tests/test_git_log_s.py",
+        "code": "def test_git_log_fuller_stat_numstat_s(self):\n        \"\"\"\n        Test 'git_log --format=fuller --stat --numstat' (both flags: files\n        should not be counted twice)\n        \"\"\"\n        self.assertEqual(list(jc.parsers.git_log_s.parse(self.generic_git_log_fuller_stat_numstat.splitlines(), quiet=True)), self.generic_git_log_fuller_stat_numstat_streaming_json)"
+      },
+      {
+        "file": "tests/test_git_log_s.py",
+        "code": "def test_git_log_fuller_stat_patch_s(self):\n        \"\"\"\n        Test 'git_log --format=fuller --stat --patch'\n        \"\"\"\n        self.assertEqual(list(jc.parsers.git_log_s.parse(self.generic_git_log_fuller_stat_patch.splitlines(), quiet=True)), self.generic_git_log_fuller_stat_patch_streaming_json)"
+      },
+      {
+        "file": "tests/test_git_log_s.py",
+        "code": "def test_git_log_fuller_stat_s(self):\n        \"\"\"\n        Test 'git_log --format=fuller --stat'\n        \"\"\"\n        self.assertEqual(list(jc.parsers.git_log_s.parse(self.generic_git_log_fuller_stat.splitlines(), quiet=True)), self.generic_git_log_fuller_stat_streaming_json)"
+      },
+      {
+        "file": "tests/test_git_log_s.py",
+        "code": "def test_git_log_medium_s(self):\n        \"\"\"\n        Test 'git_log --format=medium'\n        \"\"\"\n        self.assertEqual(list(jc.parsers.git_log_s.parse(self.generic_git_log_medium.splitlines(), quiet=True)), self.generic_git_log_medium_streaming_json)"
+      },
+      {
+        "file": "tests/test_git_log_s.py",
+        "code": "def test_git_log_medium_shortstat_s(self):\n        \"\"\"\n        Test 'git_log --format=medium --shortstat'\n        \"\"\"\n        self.assertEqual(list(jc.parsers.git_log_s.parse(self.generic_git_log_medium_shortstat.splitlines(), quiet=True)), self.generic_git_log_medium_shortstat_streaming_json)"
+      },
+      {
+        "file": "tests/test_git_log_s.py",
+        "code": "def test_git_log_medium_stat_s(self):\n        \"\"\"\n        Test 'git_log --format=medium --stat'\n        \"\"\"\n        self.assertEqual(list(jc.parsers.git_log_s.parse(self.generic_git_log_medium_stat.splitlines(), quiet=True)), self.generic_git_log_medium_stat_streaming_json)"
+      },
+      {
+        "file": "tests/test_git_log_s.py",
+        "code": "def test_git_log_oneline_s(self):\n        \"\"\"\n        Test 'git_log --format=oneline'\n        \"\"\"\n        self.assertEqual(list(jc.parsers.git_log_s.parse(self.generic_git_log_oneline.splitlines(), quiet=True)), self.generic_git_log_oneline_streaming_json)"
+      },
+      {
+        "file": "tests/test_git_log_s.py",
+        "code": "def test_git_log_oneline_shortstat_s(self):\n        \"\"\"\n        Test 'git_log --format=oneline --shortstat'\n        \"\"\"\n        self.assertEqual(list(jc.parsers.git_log_s.parse(self.generic_git_log_oneline_shortstat.splitlines(), quiet=True)), self.generic_git_log_oneline_shortstat_streaming_json)"
+      },
+      {
+        "file": "tests/test_git_log_s.py",
+        "code": "def test_git_log_oneline_stat_s(self):\n        \"\"\"\n        Test 'git_log --format=oneline --stat'\n        \"\"\"\n        self.assertEqual(list(jc.parsers.git_log_s.parse(self.generic_git_log_oneline_stat.splitlines(), quiet=True)), self.generic_git_log_oneline_stat_streaming_json)"
+      },
+      {
+        "file": "tests/test_git_log_s.py",
+        "code": "def test_git_log_s(self):\n        \"\"\"\n        Test 'git_log'\n        \"\"\"\n        self.assertEqual(list(jc.parsers.git_log_s.parse(self.generic_git_log.splitlines(), quiet=True)), self.generic_git_log_streaming_json)"
+      },
+      {
+        "file": "tests/test_git_log_s.py",
+        "code": "def test_git_log_s_ignore_exceptions_success(self):\n        \"\"\"\n        Test 'git log' with -qq (ignore_exceptions) option\n        \"\"\"\n        self.assertEqual(list(jc.parsers.git_log_s.parse(self.generic_git_log.splitlines(), quiet=True, ignore_exceptions=True)), self.generic_git_log_streaming_ignore_exceptions_json)"
+      },
+      {
+        "file": "tests/test_git_log_s.py",
+        "code": "def test_git_log_s_nodata(self):\n        \"\"\"\n        Test 'git_log' with no data\n        \"\"\"\n        self.assertEqual(list(jc.parsers.git_log_s.parse([], quiet=True)), [])"
+      },
+      {
+        "file": "tests/test_git_log_s.py",
+        "code": "def test_git_log_s_unparsable(self):\n        data = 'unparsable data'\n        g = jc.parsers.git_log_s.parse(data.splitlines(), quiet=True)\n        with self.assertRaises(ParseError):\n            list(g)"
+      },
+      {
+        "file": "tests/test_git_log_s.py",
+        "code": "def test_git_log_short_s(self):\n        \"\"\"\n        Test 'git_log --format=short'\n        \"\"\"\n        self.assertEqual(list(jc.parsers.git_log_s.parse(self.generic_git_log_short.splitlines(), quiet=True)), self.generic_git_log_short_streaming_json)"
+      },
+      {
+        "file": "tests/test_git_log_s.py",
+        "code": "def test_git_log_short_shortstat_s(self):\n        \"\"\"\n        Test 'git_log --format=short --shortstat'\n        \"\"\"\n        self.assertEqual(list(jc.parsers.git_log_s.parse(self.generic_git_log_short_shortstat.splitlines(), quiet=True)), self.generic_git_log_short_shortstat_streaming_json)"
+      },
+      {
+        "file": "tests/test_git_log_s.py",
+        "code": "def test_git_log_short_stat_s(self):\n        \"\"\"\n        Test 'git_log --format=short --stat'\n        \"\"\"\n        self.assertEqual(list(jc.parsers.git_log_s.parse(self.generic_git_log_short_stat.splitlines(), quiet=True)), self.generic_git_log_short_stat_streaming_json)"
+      },
+      {
+        "file": "tests/test_git_log_s.py",
+        "code": "def test_ping_s_ignore_exceptions_error(self):\n        \"\"\"\n        Test 'ping' with -qq (ignore_exceptions) option option and error\n        \"\"\"\n        data_in = 'not git log'\n        expected = json.loads('[{\"_jc_meta\":{\"success\":false,\"error\":\"ParseError: Not git_log_s data\",\"line\":\"not git log\"}}]')\n        self.assertEqual(list(jc.parsers.git_log_s.parse(data_in.splitlines(), quiet=True, ignore_exceptions=True)), expected)"
+      }
+    ],
+    "related_types": [],
+    "class_context": [],
+    "context_status": "ok",
+    "specification": "Functional Description:\nThe `parse` function processes line-based text data, specifically formatted as git log entries, and yields structured output as dictionaries. It handles various commit details, including commit hashes, authors, dates, and file statistics, while allowing for options to suppress warnings and ignore parsing exceptions.\n\nArgs:\n- `data: Iterable[str]` - A non-string, non-bytes iterable of input lines; each processed item must be a string.\n- `raw: bool` - If set to True, the function yields unprocessed output; defaults to False.\n- `quiet: bool` - If set to True, suppresses warning messages; defaults to False.\n- `ignore_exceptions: bool` - If set to True, caught parsing exceptions produce error metadata records; defaults to False.\nReturns:\n- Returns a generator yielding commit dictionaries or decorated error metadata dictionaries. Raw mode yields assembled commit fields; otherwise `_process` is applied. The public generator completes with `None`.\n\nPreconditions:\n- `data` must be a non-string iterable; otherwise, a `TypeError` is raised.\n\nPostconditions:\n- Yields structured dictionaries containing commit information, including commit hashes, messages, authors, dates, and file statistics. If `ignore_exceptions` is false, caught errors are re-raised with their original type; only the explicit unrecognized-line branch creates `ParseError`.\n- The public function is decorated with `add_jc_meta`: internal `(exception, line)` yields become dictionaries with `_jc_meta.success=False`, an error string, and the stripped line. They are not exposed as tuples. Successful dictionary yields receive `_jc_meta.success=True` only when `ignore_exceptions` is supplied truthy as a keyword, because the wrapper reads that keyword; a positional truthy argument still controls the inner parser's handling but not successful metadata injection.\n- Caught per-line exceptions retain their original exception type when `ignore_exceptions` is false; `raise_or_yield` annotates their arguments and re-raises them. A true value produces an error dictionary through the decorator. Initial iterable-type validation is outside the per-line try block and can still raise `TypeError`.\n\nInvariants:\nNone\nException:\n- Initial invalid iterable input raises `TypeError`. With false `ignore_exceptions`, errors caught in line processing or final flushing are re-raised after annotation; these can include `ParseError`, `TypeError`, `IndexError`, `KeyError`, and unbound-variable errors, depending on the reached branch. With true `ignore_exceptions`, the decorator converts those caught errors to error dictionaries.\n",
+    "specification_status": "ok"
+  }
+]

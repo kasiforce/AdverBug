@@ -1,0 +1,103 @@
+[
+  {
+    "project_root": "/data/home/cjy/Adver_bug/projects/sktime",
+    "name": "forward",
+    "src_file": "sktime/libs/mira/modeling_mira.py",
+    "test_file": "tests/sktime/libs/mira/Testmodeling_mira/test_forward.py",
+    "code": "def forward(\n    self,\n    hidden_states: torch.Tensor,\n    attention_mask: Optional[torch.Tensor] = None,\n    position_ids: Optional[torch.LongTensor] = None,\n    past_key_value: Optional[Cache] = None,\n    output_attentions: bool = False,\n    time_values: Optional[torch.Tensor] = None,\n    **kwargs,\n) -> Tuple[torch.Tensor, Optional[torch.Tensor], Optional[Tuple[torch.Tensor]]]:\n    if \"padding_mask\" in kwargs:\n        warnings.warn(\n            \"Passing `padding_mask` is deprecated and will be removed in v4.37. Please make sure use `attention_mask` instead.`\"\n        )\n    self._time_aware_rotary_flag = True\n    bsz, q_len, _ = hidden_states.size()\n\n    query_states = self.q_proj(hidden_states)\n    key_states = self.k_proj(hidden_states)\n    value_states = self.v_proj(hidden_states)\n\n    query_states = query_states.view(\n        bsz, q_len, self.num_heads, self.head_dim\n    ).transpose(1, 2)\n    key_states = key_states.view(\n        bsz, q_len, self.num_key_value_heads, self.head_dim\n    ).transpose(1, 2)\n    value_states = value_states.view(\n        bsz, q_len, self.num_key_value_heads, self.head_dim\n    ).transpose(1, 2)\n    past_len = past_key_value.get_usable_length(None, self.layer_idx)\n    kv_seq_len = past_len + key_states.shape[-2]\n    # kv_seq_len = key_states.shape[-2]\n    if past_key_value is not None:\n        if self.layer_idx is None:\n            raise ValueError(\n                f\"The cache structure has changed since version v4.36. If you are using {self.__class__.__name__} \"\n                \"for auto-regressive decoding with k/v caching, please make sure to initialize the attention class \"\n                \"with a layer index.\"\n            )\n        kv_seq_len += past_key_value.get_usable_length(kv_seq_len, self.layer_idx)\n\n    if isinstance(self.rotary_emb, ContinuousTimeRotaryEmbedding):\n        if time_values is None:\n            raise ValueError(\"`time_values` must be provided when using CT-RoPE.\")\n        if past_key_value is not None:\n            time_values_for_rope = (\n                time_values[:, -q_len:]\n                if time_values.shape[1] >= q_len\n                else time_values\n            )\n        else:\n            time_values_for_rope = time_values\n        query_states, key_states, cos, sin = self.rotary_emb(\n            query_states, key_states, time_values_for_rope\n        )\n\n    elif isinstance(self.rotary_emb, MIRARotaryEmbedding):  # Standard RoPE\n        if position_ids is None:\n            raise ValueError(\"`position_ids` must be provided for standard RoPE.\")\n        # Rotary embedding needs the full sequence length for cos/sin cache lookup\n        cos, sin = self.rotary_emb(\n            value_states, seq_len=kv_seq_len + q_len\n        )  # Use total target length\n        # Position IDs should correspond to the indices of the tokens being processed *now*\n        # If using cache, position_ids should be like [past_len, past_len + 1, ...]\n        query_states, key_states = apply_rotary_pos_emb(\n            query_states, key_states, cos, sin, position_ids\n        )\n    else:\n        raise TypeError(\"Unsupported rotary embedding type.\")\n\n    # cos, sin = self.rotary_emb(value_states, seq_len=kv_seq_len)\n    # query_states, key_states = apply_rotary_pos_emb(query_states, key_states, cos, sin, position_ids)\n\n    if past_key_value is not None:\n        cache_kwargs = {\"sin\": sin, \"cos\": cos}  # Specific to RoPE models\n        key_states, value_states = past_key_value.update(\n            key_states, value_states, self.layer_idx, cache_kwargs\n        )\n\n    # repeat k/v heads if n_kv_heads < n_heads\n    key_states = repeat_kv(key_states, self.num_key_value_groups)\n    value_states = repeat_kv(value_states, self.num_key_value_groups)\n\n    attn_weights = torch.matmul(\n        query_states, key_states.transpose(2, 3)\n    ) / math.sqrt(self.head_dim)\n\n    if attn_weights.size() != (bsz, self.num_heads, q_len, kv_seq_len):\n        raise ValueError(\n            f\"Attention weights should be of size {(bsz, self.num_heads, q_len, kv_seq_len)}, but is\"\n            f\" {attn_weights.size()}\"\n        )\n\n    # Apply provided attention mask (additive 4D causal mask)\n    if attention_mask is not None:\n        # Ensure mask covers the full KV sequence length after caching\n        expected_mask_shape_part = (bsz, 1, q_len, kv_seq_len)\n        if attention_mask.shape != expected_mask_shape_part:\n            # Try slicing mask if it's longer (e.g., full context length mask passed)\n            if attention_mask.shape[-1] >= kv_seq_len:\n                attention_mask_sliced = attention_mask[:, :, -q_len:, :kv_seq_len]\n                if attention_mask_sliced.shape == expected_mask_shape_part:\n                    attention_mask = attention_mask_sliced\n                else:\n                    raise ValueError(\n                        f\"Attention mask shape error. Expected sliceable to {expected_mask_shape_part}, got {attention_mask.shape}\"\n                    )\n            else:\n                raise ValueError(\n                    f\"Attention mask shape error. Expected {expected_mask_shape_part}, got {attention_mask.shape}\"\n                )\n\n        attn_weights = attn_weights + attention_mask\n\n    # upcast attention to fp32\n    attn_weights = nn.functional.softmax(\n        attn_weights, dim=-1, dtype=torch.float32\n    ).to(query_states.dtype)\n    attn_weights = nn.functional.dropout(\n        attn_weights, p=self.attention_dropout, training=self.training\n    )\n    attn_output = torch.matmul(attn_weights, value_states)\n\n    if attn_output.size() != (bsz, self.num_heads, q_len, self.head_dim):\n        raise ValueError(\n            f\"`attn_output` should be of size {(bsz, self.num_heads, q_len, self.head_dim)}, but is\"\n            f\" {attn_output.size()}\"\n        )\n\n    attn_output = attn_output.transpose(1, 2).contiguous()\n    attn_output = attn_output.reshape(bsz, q_len, self.hidden_size)\n\n    attn_output = self.o_proj(attn_output)\n\n    if not output_attentions:\n        attn_weights = None\n\n    return attn_output, attn_weights, past_key_value",
+    "is_async": false,
+    "type": "method",
+    "lloc": 58,
+    "lloc_metric_version": "1.2-ts",
+    "complexity": 18,
+    "complexity_metrics_source": "tree_sitter_inclusive",
+    "cc_metric_version": "inclusive-1.1-ts",
+    "structural_metric_version": "inclusive-1.1-ts",
+    "mnd": 4,
+    "max_bpc": 1,
+    "outgoing_degree": 31,
+    "unique_callee_count": 31,
+    "param_count": 8,
+    "has_variadic_params": true,
+    "start_line": 563,
+    "end_line": 702,
+    "imports": [
+      "import math",
+      "from typing import Optional, Tuple, List, Union",
+      "import warnings",
+      "from sktime.utils.dependencies import _safe_import",
+      "from .configuration_mira import MIRAConfig",
+      "from .ts_generation_mixin import MIRAGenerationMixin",
+      "from .utils_time_normalization import normalize_time_for_ctrope",
+      "from typing import Dict, Any, Optional, List, Union",
+      "from flash_attn import flash_attn_func, flash_attn_varlen_func",
+      "from flash_attn.bert_padding import index_first_axis, pad_input, unpad_input",
+      "from torchdiffeq import odeint_adjoint as odeint"
+    ],
+    "class_name": "MIRAAttention",
+    "full_class_name": "MIRAAttention",
+    "class_hierarchy": [
+      "MIRAAttention"
+    ],
+    "class_constructor": [
+      "def __init__(self, config: MIRAConfig, layer_idx: Optional[int] = None):\n    super().__init__()\n    self.config = config\n    self.layer_idx = layer_idx\n    if layer_idx is None:\n        logger.warning_once(\n            f\"Instantiating {self.__class__.__name__} without passing `layer_idx` is not recommended and will \"\n            \"to errors during the forward call, if caching is used. Please make sure to provide a `layer_idx` \"\n            \"when creating this class.\"\n        )\n\n    self.hidden_size = config.hidden_size\n    self.num_heads = config.num_attention_heads\n    self.head_dim = self.hidden_size // self.num_heads\n    self.num_key_value_heads = config.num_key_value_heads\n    self.num_key_value_groups = self.num_heads // self.num_key_value_heads\n    self.max_position_embeddings = config.max_position_embeddings\n    self.rope_theta = config.rope_theta\n    self.is_causal = True\n    self.attention_dropout = config.attention_dropout\n\n    if (self.head_dim * self.num_heads) != self.hidden_size:\n        raise ValueError(\n            f\"hidden_size must be divisible by num_heads (got `hidden_size`: {self.hidden_size}\"\n            f\" and `num_heads`: {self.num_heads}).\"\n        )\n    self.q_proj = nn.Linear(\n        self.hidden_size, self.num_heads * self.head_dim, bias=True\n    )\n    self.k_proj = nn.Linear(\n        self.hidden_size, self.num_key_value_heads * self.head_dim, bias=True\n    )\n    self.v_proj = nn.Linear(\n        self.hidden_size, self.num_key_value_heads * self.head_dim, bias=True\n    )\n    self.o_proj = nn.Linear(\n        self.num_heads * self.head_dim, self.hidden_size, bias=False\n    )\n\n    self.rotary_emb = ContinuousTimeRotaryEmbedding(\n        self.head_dim,\n        base=self.rope_theta,\n    )"
+    ],
+    "class_fields": [
+      "self.config = config",
+      "self.layer_idx = layer_idx",
+      "self.hidden_size = config.hidden_size",
+      "self.num_heads = config.num_attention_heads",
+      "self.head_dim = self.hidden_size // self.num_heads",
+      "self.num_key_value_heads = config.num_key_value_heads",
+      "self.num_key_value_groups = self.num_heads // self.num_key_value_heads",
+      "self.max_position_embeddings = config.max_position_embeddings",
+      "self.rope_theta = config.rope_theta",
+      "self.is_causal = True",
+      "self.attention_dropout = config.attention_dropout",
+      "self.q_proj = nn.Linear(\n            self.hidden_size, self.num_heads * self.head_dim, bias=True\n        )",
+      "self.k_proj = nn.Linear(\n            self.hidden_size, self.num_key_value_heads * self.head_dim, bias=True\n        )",
+      "self.v_proj = nn.Linear(\n            self.hidden_size, self.num_key_value_heads * self.head_dim, bias=True\n        )",
+      "self.o_proj = nn.Linear(\n            self.num_heads * self.head_dim, self.hidden_size, bias=False\n        )",
+      "self.rotary_emb = ContinuousTimeRotaryEmbedding(\n            self.head_dim,\n            base=self.rope_theta,\n        )"
+    ],
+    "class_variables": [],
+    "resolved_project_callee_count": 2,
+    "loose_project_outgoing_degree": 2,
+    "broad_project_outgoing_degree": 4,
+    "unresolved_project_candidate_call_sites": 2,
+    "unresolved_supported_target_count": 0,
+    "unresolved_name_only_target_count": 2,
+    "legacy_like_project_outgoing_degree": 4,
+    "fanout_metric_version": "2.3-inclusive",
+    "project_outgoing_degree": 2,
+    "call_metrics_status": "ok",
+    "cc_percentile": 0.1875,
+    "fanout_percentile": 0.5416666666666666,
+    "mnd_percentile": 0.7916666666666666,
+    "max_bpc_percentile": 0.08333333333333333,
+    "complexity_score": 0.40104166666666663,
+    "complexity_tier": "low",
+    "direct_callers": [],
+    "dependencies": [
+      {
+        "file": "sktime/libs/mira/modeling_mira.py",
+        "code": "# Copied from transformers.models.llama.modeling_llama.repeat_kv\ndef repeat_kv(hidden_states: torch.Tensor, n_rep: int) -> torch.Tensor:\n    \"\"\"\n    This is the equivalent of torch.repeat_interleave(x, dim=1, repeats=n_rep). The hidden states go from (batch,\n    num_key_value_heads, seqlen, head_dim) to (batch, num_attention_heads, seqlen, head_dim)\n    \"\"\"\n    batch, num_key_value_heads, slen, head_dim = hidden_states.shape\n    if n_rep == 1:\n        return hidden_states\n    hidden_states = hidden_states[:, :, None, :, :].expand(\n        batch, num_key_value_heads, n_rep, slen, head_dim\n    )\n    return hidden_states.reshape(batch, num_key_value_heads * n_rep, slen, head_dim)"
+      },
+      {
+        "file": "sktime/libs/mira/modeling_mira.py",
+        "code": "# Copied from transformers.models.mistral.modeling_mistral.apply_rotary_pos_emb\ndef apply_rotary_pos_emb(q, k, cos, sin, position_ids, unsqueeze_dim=1):\n    \"\"\"Applies Rotary Position Embedding to the query and key tensors.\n\n    Args:\n        q (`torch.Tensor`): The query tensor.\n        k (`torch.Tensor`): The key tensor.\n        cos (`torch.Tensor`): The cosine part of the rotary embedding.\n        sin (`torch.Tensor`): The sine part of the rotary embedding.\n        position_ids (`torch.Tensor`):\n            The position indices of the tokens corresponding to the query and key tensors. For example, this can be\n            used to pass offsetted position ids when working with a KV-cache.\n        unsqueeze_dim (`int`, *optional*, defaults to 1):\n            The 'unsqueeze_dim' argument specifies the dimension along which to unsqueeze cos[position_ids] and\n            sin[position_ids] so that they can be properly broadcasted to the dimensions of q and k. For example, note\n            that cos[position_ids] and sin[position_ids] have the shape [batch_size, seq_len, head_dim]. Then, if q and\n            k have the shape [batch_size, heads, seq_len, head_dim], then setting unsqueeze_dim=1 makes\n            cos[position_ids] and sin[position_ids] broadcastable to the shapes of q and k. Similarly, if q and k have\n            the shape [batch_size, seq_len, heads, head_dim], then set unsqueeze_dim=2.\n    Returns:\n        `tuple(torch.Tensor)` comprising of the query and key tensors rotated using the Rotary Position Embedding.\n    \"\"\"\n    cos = cos[position_ids].unsqueeze(unsqueeze_dim)\n    sin = sin[position_ids].unsqueeze(unsqueeze_dim)\n    q_embed = (q * cos) + (rotate_half(q) * sin)\n    k_embed = (k * cos) + (rotate_half(k) * sin)\n    return q_embed, k_embed"
+      }
+    ],
+    "related_tests": [],
+    "related_types": [],
+    "class_context": [
+      {
+        "file": "sktime/libs/mira/modeling_mira.py",
+        "code": "def __init__(self, config: MIRAConfig, layer_idx: Optional[int] = None):\n        super().__init__()\n        self.config = config\n        self.layer_idx = layer_idx\n        if layer_idx is None:\n            logger.warning_once(\n                f\"Instantiating {self.__class__.__name__} without passing `layer_idx` is not recommended and will \"\n                \"to errors during the forward call, if caching is used. Please make sure to provide a `layer_idx` \"\n                \"when creating this class.\"\n            )\n\n        self.hidden_size = config.hidden_size\n        self.num_heads = config.num_attention_heads\n        self.head_dim = self.hidden_size // self.num_heads\n        self.num_key_value_heads = config.num_key_value_heads\n        self.num_key_value_groups = self.num_heads // self.num_key_value_heads\n        self.max_position_embeddings = config.max_position_embeddings\n        self.rope_theta = config.rope_theta\n        self.is_causal = True\n        self.attention_dropout = config.attention_dropout\n\n        if (self.head_dim * self.num_heads) != self.hidden_size:\n            raise ValueError(\n                f\"hidden_size must be divisible by num_heads (got `hidden_size`: {self.hidden_size}\"\n                f\" and `num_heads`: {self.num_heads}).\"\n            )\n        self.q_proj = nn.Linear(\n            self.hidden_size, self.num_heads * self.head_dim, bias=True\n        )\n        self.k_proj = nn.Linear(\n            self.hidden_size, self.num_key_value_heads * self.head_dim, bias=True\n        )\n        self.v_proj = nn.Linear(\n            self.hidden_size, self.num_key_value_heads * self.head_dim, bias=True\n        )\n        self.o_proj = nn.Linear(\n            self.num_heads * self.head_dim, self.hidden_size, bias=False\n        )\n\n        self.rotary_emb = ContinuousTimeRotaryEmbedding(\n            self.head_dim,\n            base=self.rope_theta,\n        )"
+      }
+    ],
+    "context_status": "ok",
+    "specification": "Functional Description:\nThe `forward` method computes the attention output for a given set of hidden states, applying rotary embeddings and attention mechanisms. It processes the input tensors to generate query, key, and value states, applies attention weights, and optionally returns attention weights and cached key-value pairs.\n\nArgs:\n- `hidden_states` (torch.Tensor): The input hidden-state tensor with shape (batch_size, query_length, hidden_size).\n- `attention_mask` (Optional[torch.Tensor]): A tensor used to mask attention weights, expected to have a shape of (batch_size, 1, query_length, kv_sequence_length) or be sliceable to this shape.\n- `position_ids` (Optional[torch.LongTensor]): A tensor containing position indices for rotary embeddings, required when using standard RoPE.\n- `past_key_value` (Optional[Cache]): A cache object for storing past key-value pairs, which influences the computation of attention.\n- `output_attentions` (bool): A flag indicating whether to return attention weights; defaults to False.\n- `time_values` (Optional[torch.Tensor]): A tensor containing time values for continuous time rotary embeddings, required when using CT-RoPE.\n- `**kwargs`: Additional keyword arguments, which may include deprecated `padding_mask`.\nReturns:\nTuple[torch.Tensor, Optional[torch.Tensor], Optional[Tuple[torch.Tensor]]]: \n- The first element is a tensor representing the attention output with shape (batch_size, query_length, hidden_size).\n- The second element is either the attention weights tensor or None, depending on the `output_attentions` flag.\n- The third element is the supplied cache object after update; ordinary execution with None fails at its earlier unguarded get_usable_length call.\n\nPreconditions:\n- If `past_key_value` is provided, `layer_idx` must be configured. CT-RoPE requires `time_values`; standard RoPE requires `position_ids`. Reached attention tensors and masks must match the explicitly checked shapes.\n- Despite the Optional annotation/default, past_key_value is dereferenced unconditionally before the guarded cache branch; a usable cache object is required to proceed past that call.\n\nPostconditions:\n- The method computes and returns the attention output based on the input hidden states and applies any provided attention mask.\n- If `output_attentions` is False, the attention weights will be set to None.\n- The `past_key_value` is updated if provided.\nInvariants:\nNone\nException:\n- The explicit `ValueError` and `TypeError` checks escape for missing rotary inputs, unsupported rotary type, or mismatched attention/mask/output shapes.\n- AttributeError escapes for past_key_value=None when past_key_value.get_usable_length(None, self.layer_idx) is reached, before rotary-input and attention-shape checks.\n",
+    "specification_status": "ok"
+  }
+]

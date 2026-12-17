@@ -1,0 +1,65 @@
+[
+  {
+    "project_root": "/data/home/cjy/Adver_bug/projects/sktime",
+    "name": "auto_regressive_inference",
+    "src_file": "sktime/libs/kronos/kronos.py",
+    "test_file": "tests/sktime/libs/kronos/Testkronos/test_auto_regressive_inference.py",
+    "code": "def auto_regressive_inference(\n    tokenizer,\n    model,\n    x,\n    x_stamp,\n    y_stamp,\n    max_context,\n    pred_len,\n    clip=5,\n    T=1.0,\n    top_k=0,\n    top_p=0.99,\n    sample_count=5,\n    verbose=False,\n):\n    \"\"\"Generate future token reconstructions autoregressively.\"\"\"\n    with torch.no_grad():\n        x = torch.clip(x, -clip, clip)\n\n        device = x.device\n        x = (\n            x.unsqueeze(1)\n            .repeat(1, sample_count, 1, 1)\n            .reshape(-1, x.size(1), x.size(2))\n            .to(device)\n        )\n        x_stamp = (\n            x_stamp.unsqueeze(1)\n            .repeat(1, sample_count, 1, 1)\n            .reshape(-1, x_stamp.size(1), x_stamp.size(2))\n            .to(device)\n        )\n        y_stamp = (\n            y_stamp.unsqueeze(1)\n            .repeat(1, sample_count, 1, 1)\n            .reshape(-1, y_stamp.size(1), y_stamp.size(2))\n            .to(device)\n        )\n\n        x_token = tokenizer.encode(x, half=True)\n\n        initial_seq_len = x.size(1)\n        batch_size = x_token[0].size(0)\n        total_seq_len = initial_seq_len + pred_len\n        full_stamp = torch.cat([x_stamp, y_stamp], dim=1)\n\n        generated_pre = x_token[0].new_empty(batch_size, pred_len)\n        generated_post = x_token[1].new_empty(batch_size, pred_len)\n\n        pre_buffer = x_token[0].new_zeros(batch_size, max_context)\n        post_buffer = x_token[1].new_zeros(batch_size, max_context)\n        buffer_len = min(initial_seq_len, max_context)\n        if buffer_len > 0:\n            start_idx = max(0, initial_seq_len - max_context)\n            pre_buffer[:, :buffer_len] = x_token[0][\n                :, start_idx : start_idx + buffer_len\n            ]\n            post_buffer[:, :buffer_len] = x_token[1][\n                :, start_idx : start_idx + buffer_len\n            ]\n\n        if verbose:\n            ran = trange\n        else:\n            ran = range\n        for i in ran(pred_len):\n            current_seq_len = initial_seq_len + i\n            window_len = min(current_seq_len, max_context)\n\n            if current_seq_len <= max_context:\n                input_tokens = [pre_buffer[:, :window_len], post_buffer[:, :window_len]]\n            else:\n                input_tokens = [pre_buffer, post_buffer]\n\n            context_end = current_seq_len\n            context_start = max(0, context_end - max_context)\n            current_stamp = full_stamp[:, context_start:context_end, :].contiguous()\n\n            s1_logits, context = model.decode_s1(\n                input_tokens[0], input_tokens[1], current_stamp\n            )\n            s1_logits = s1_logits[:, -1, :]\n            sample_pre = sample_from_logits(\n                s1_logits, temperature=T, top_k=top_k, top_p=top_p, sample_logits=True\n            )\n\n            s2_logits = model.decode_s2(context, sample_pre)\n            s2_logits = s2_logits[:, -1, :]\n            sample_post = sample_from_logits(\n                s2_logits, temperature=T, top_k=top_k, top_p=top_p, sample_logits=True\n            )\n\n            generated_pre[:, i] = sample_pre.squeeze(-1)\n            generated_post[:, i] = sample_post.squeeze(-1)\n\n            if current_seq_len < max_context:\n                pre_buffer[:, current_seq_len] = sample_pre.squeeze(-1)\n                post_buffer[:, current_seq_len] = sample_post.squeeze(-1)\n            else:\n                pre_buffer.copy_(torch.roll(pre_buffer, shifts=-1, dims=1))\n                post_buffer.copy_(torch.roll(post_buffer, shifts=-1, dims=1))\n                pre_buffer[:, -1] = sample_pre.squeeze(-1)\n                post_buffer[:, -1] = sample_post.squeeze(-1)\n\n        full_pre = torch.cat([x_token[0], generated_pre], dim=1)\n        full_post = torch.cat([x_token[1], generated_post], dim=1)\n\n        context_start = max(0, total_seq_len - max_context)\n        input_tokens = [\n            full_pre[:, context_start:total_seq_len].contiguous(),\n            full_post[:, context_start:total_seq_len].contiguous(),\n        ]\n        z = tokenizer.decode(input_tokens, half=True)\n        z = z.reshape(-1, sample_count, z.size(1), z.size(2))\n        preds = z.cpu().numpy()\n        preds = np.mean(preds, axis=1)\n\n        return preds",
+    "is_async": false,
+    "type": "function",
+    "lloc": 56,
+    "lloc_metric_version": "1.2-ts",
+    "complexity": 7,
+    "complexity_metrics_source": "tree_sitter_inclusive",
+    "cc_metric_version": "inclusive-1.1-ts",
+    "structural_metric_version": "inclusive-1.1-ts",
+    "mnd": 3,
+    "max_bpc": 1,
+    "outgoing_degree": 44,
+    "unique_callee_count": 44,
+    "param_count": 13,
+    "has_variadic_params": false,
+    "start_line": 392,
+    "end_line": 509,
+    "imports": [
+      "import numpy as np",
+      "import pandas as pd",
+      "from sktime.libs.kronos.module import (\n    BSQuantizer,\n    DependencyAwareLayer,\n    DualHead,\n    HierarchicalEmbedding,\n    RMSNorm,\n    TemporalEmbedding,\n    TransformerBlock,\n)",
+      "from sktime.utils.dependencies import _safe_import"
+    ],
+    "resolved_project_callee_count": 1,
+    "loose_project_outgoing_degree": 1,
+    "broad_project_outgoing_degree": 8,
+    "unresolved_project_candidate_call_sites": 8,
+    "unresolved_supported_target_count": 0,
+    "unresolved_name_only_target_count": 7,
+    "legacy_like_project_outgoing_degree": 9,
+    "fanout_metric_version": "2.3-inclusive",
+    "project_outgoing_degree": 1,
+    "call_metrics_status": "ok",
+    "cc_percentile": 0.0,
+    "fanout_percentile": 0.3541666666666667,
+    "mnd_percentile": 0.4375,
+    "max_bpc_percentile": 0.08333333333333333,
+    "complexity_score": 0.21875,
+    "complexity_tier": "low",
+    "direct_callers": [
+      {
+        "file": "sktime/libs/kronos/kronos.py",
+        "code": "def generate(\n        self, x, x_stamp, y_stamp, pred_len, T, top_k, top_p, sample_count, verbose\n    ):\n        \"\"\"Generate normalized predictions from normalized inputs.\"\"\"\n        x_tensor = torch.from_numpy(np.array(x).astype(np.float32)).to(self.device)\n        x_stamp_tensor = torch.from_numpy(np.array(x_stamp).astype(np.float32)).to(\n            self.device\n        )\n        y_stamp_tensor = torch.from_numpy(np.array(y_stamp).astype(np.float32)).to(\n            self.device\n        )\n\n        preds = auto_regressive_inference(\n            self.tokenizer,\n            self.model,\n            x_tensor,\n            x_stamp_tensor,\n            y_stamp_tensor,\n            self.max_context,\n            pred_len,\n            self.clip,\n            T,\n            top_k,\n            top_p,\n            sample_count,\n            verbose,\n        )\n        preds = preds[:, -pred_len:, :]\n        return preds"
+      }
+    ],
+    "dependencies": [
+      {
+        "file": "sktime/libs/kronos/kronos.py",
+        "code": "def sample_from_logits(\n    logits, temperature=1.0, top_k=None, top_p=None, sample_logits=True\n):\n    \"\"\"Sample token IDs from logits.\"\"\"\n    logits = logits / temperature\n    if top_k is not None or top_p is not None:\n        if top_k > 0 or top_p < 1.0:\n            logits = top_k_top_p_filtering(logits, top_k=top_k, top_p=top_p)\n\n    probs = F.softmax(logits, dim=-1)\n\n    if not sample_logits:\n        _, x = torch.topk(probs, k=1, dim=-1)\n    else:\n        x = torch.multinomial(probs, num_samples=1)\n\n    return x"
+      }
+    ],
+    "related_tests": [],
+    "related_types": [],
+    "class_context": [],
+    "context_status": "ok",
+    "specification": "Functional Description:\nWithin `torch.no_grad()`, the function clips `x`, repeats the input and timestamp tensors across `sample_count`, encodes the input, and autoregressively generates `pred_len` pairs of tokens using `model.decode_s1`, `model.decode_s2`, and `sample_from_logits`. It combines the original and generated tokens, decodes the final context window, reshapes the result by sample, and averages across samples.\nArgs:\n- `tokenizer` (type UNSPECIFIED): Used to encode `x` and decode the final token sequences.\n- `model` (type UNSPECIFIED): Used for `decode_s1` and `decode_s2` at each generation step.\n- `x` (tensor-like; exact type UNSPECIFIED): Input clipped to `[-clip, clip]`, repeated across samples, and encoded.\n- `x_stamp` (tensor-like; exact type UNSPECIFIED): Repeated across samples and concatenated with `y_stamp` to provide timestamps for decoding.\n- `y_stamp` (tensor-like; exact type UNSPECIFIED): Repeated across samples and concatenated with `x_stamp` to provide timestamps for decoding.\n- `max_context` (type UNSPECIFIED): Used to limit the token and timestamp context windows.\n- `pred_len` (type UNSPECIFIED): Sets the number of autoregressive generation steps and generated token positions.\n- `clip` (type UNSPECIFIED; default `5`): Sets the bounds used to clip `x`.\n- `T` (type UNSPECIFIED; default `1.0`): Passed as the temperature to both token-sampling calls at each generation step.\n- `top_k` (type UNSPECIFIED; default `0`): Passed to both token-sampling calls at each generation step.\n- `top_p` (type UNSPECIFIED; default `0.99`): Passed to both token-sampling calls at each generation step.\n- `sample_count` (type UNSPECIFIED; default `5`): Sets the repetition count for inputs and timestamps and the sample dimension averaged in the output.\n- `verbose` (type UNSPECIFIED; default `False`): Selects `trange` when truthy and `range` otherwise for the generation loop.\nReturns:\nA NumPy array containing the decoded sequences averaged across the `sample_count` dimension. Each sequence is decoded from the original encoded input tokens plus generated tokens, restricted to the final `max_context` positions.\nPreconditions:\nNone\nPostconditions:\n- For each of `pred_len` loop iterations, the function samples a pre-token from `decode_s1` logits, then a post-token from `decode_s2` using the returned context and sampled pre-token.\n- The decoded result is reshaped with a `sample_count` dimension, copied to CPU as a NumPy array, and averaged along that dimension before being returned.\nInvariants:\nNone\nException:\nNone",
+    "specification_status": "ok"
+  }
+]

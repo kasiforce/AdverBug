@@ -1,0 +1,72 @@
+[
+  {
+    "project_root": "/data/home/cjy/Adver_bug/projects/sktime",
+    "name": "VMD",
+    "src_file": "sktime/libs/vmdpy/vmdpy.py",
+    "test_file": "tests/sktime/libs/vmdpy/Testvmdpy/test_VMD.py",
+    "code": "def VMD(f, alpha, tau, K, DC, init, tol):\n    \"\"\"Variational mode decomposition.\n\n    Python implementation by Vinícius Rezende Carvalho - vrcarva\n    code based on Dominique Zosso's MATLAB code, available at:\n    https://www.mathworks.com/matlabcentral/fileexchange/44765-variational-mode-decomposition\n\n    Original paper: Dragomiretskiy, K., & Zosso, D. (2014) [1]_.\n\n    Parameters\n    ----------\n    f : array_like\n        the time domain signal (1D) to be decomposed\n    alpha : float\n        the balancing parameter of the data-fidelity constraint\n    tau : float\n        time-step of the dual ascent ( pick 0 for noise-slack )\n    K : int\n        the number of modes to be recovered\n    DC : bool\n        true if the first mode is put and kept at DC (0-freq)\n    init : int\n        0 = all omegas start at 0\n        1 = all omegas start uniformly distributed\n        2 = all omegas initialized randomly\n    tol : float\n        tolerance of convergence criterion; typically around 1e-6\n\n    Returns\n    -------\n    u : array_like\n        the collection of decomposed modes\n    u_hat : array_like\n        spectra of the modes\n    omega : array_like\n        estimated mode center-frequencies\n\n    References\n    ----------\n    .. [1] K. Dragomiretskiy and D. Zosso, - Variational Mode Decomposition:\n        IEEE Transactions on Signal Processing, vol. 62, no. 3, pp. 531-544, Feb.1,\n        2014, doi: 10.1109/TSP.2013.2288675.\n    \"\"\"  # noqa: E501\n    f = np.array(f)\n    # Period and sampling frequency of input signal\n    fs = 1.0 / len(f)\n\n    T = len(f)\n    fMirr = np.array(np.flip(f[0 : math.ceil(T / 2)]))\n    fMirr = np.append(fMirr, f)\n    fMirr = np.append(fMirr, np.flip(f[math.ceil(T / 2) :]))\n\n    # Time Domain 0 to T (of mirrored signal)\n    T = len(fMirr)\n    t = np.arange(1, T + 1) / T\n\n    # Spectral Domain discretization\n    freqs = t - 0.5 - (1 / T)\n\n    # Maximum number of iterations (if not converged yet, then it won't anyway)\n    Niter = 500\n    # For future generalizations: individual alpha for each mode\n    Alpha = alpha * np.ones(K)\n\n    # Construct and center f_hat\n    f_hat = np.fft.fftshift(np.fft.fft(fMirr))\n    f_hat_plus = np.copy(f_hat)  # copy f_hat\n    f_hat_plus[: T // 2] = 0\n\n    # Initialization of omega_k\n    omega_plus = np.zeros([Niter, K])\n\n    if init == 1:\n        for i in range(K):\n            omega_plus[0, i] = (0.5 / K) * i\n    elif init == 2:\n        omega_plus[0, :] = np.sort(\n            np.exp(np.log(fs) + (np.log(0.5) - np.log(fs)) * np.random.rand(1, K))\n        )\n    else:\n        omega_plus[0, :] = 0\n\n    # if DC mode imposed, set its omega to 0\n    if DC:\n        omega_plus[0, 0] = 0\n\n    # start with empty dual variables\n    lambda_hat = np.zeros([Niter, len(freqs)], dtype=complex)\n\n    # other inits\n    uDiff = tol + np.spacing(1)  # update step\n    n = 0  # loop counter\n    sum_uk = 0  # accumulator\n    # matrix keeping track of every iterant // could be discarded for mem\n    u_hat_plus = np.zeros([Niter, len(freqs), K], dtype=complex)\n\n    # *** Main loop for iterative updates***\n\n    while uDiff > tol and n < Niter - 1:  # not converged and below iterations limit\n        # update first mode accumulator\n        k = 0\n        sum_uk = u_hat_plus[n, :, K - 1] + sum_uk - u_hat_plus[n, :, 0]\n\n        # update spectrum of first mode through Wiener filter of residuals\n        u_hat_plus_enumerator = f_hat_plus - sum_uk - lambda_hat[n, :] / 2\n        u_hat_plus_denominator = 1.0 + Alpha[k] * (freqs - omega_plus[n, k]) ** 2\n        u_hat_plus[n + 1, :, k] = u_hat_plus_enumerator / u_hat_plus_denominator\n\n        # update first omega if not held at 0\n        if not DC:\n            wts = abs(u_hat_plus[n + 1, T // 2 : T, k]) ** 2\n            omega_plus[n + 1, k] = _safe_average(freqs[T // 2 : T], weights=wts)\n\n        # update of any other mode\n        for k in np.arange(1, K):\n            # accumulator\n            sum_uk = u_hat_plus[n + 1, :, k - 1] + sum_uk - u_hat_plus[n, :, k]\n            # mode spectrum\n            u_hat_plus_enumerator = f_hat_plus - sum_uk - lambda_hat[n, :] / 2\n            u_hat_plus_denominator = 1.0 + Alpha[k] * (freqs - omega_plus[n, k]) ** 2\n            u_hat_plus[n + 1, :, k] = u_hat_plus_enumerator / u_hat_plus_denominator\n            # center frequencies\n            wts = abs(u_hat_plus[n + 1, T // 2 : T, k]) ** 2\n            omega_plus[n + 1, k] = _safe_average(freqs[T // 2 : T], weights=wts)\n\n        # Dual ascent\n        lambda_update = tau * (np.sum(u_hat_plus[n + 1, :, :], axis=1) - f_hat_plus)\n        lambda_hat[n + 1, :] = lambda_hat[n, :] + lambda_update\n\n        # loop counter\n        n = n + 1\n\n        # converged yet?\n        uDiff = np.spacing(1)\n        for i in range(K):\n            dot_left = u_hat_plus[n, :, i] - u_hat_plus[n - 1, :, i]\n            dot_right = np.conj(u_hat_plus[n, :, i] - u_hat_plus[n - 1, :, i])\n            uDiff = uDiff + (1 / T) * np.dot(dot_left, dot_right)\n\n        uDiff = np.abs(uDiff)\n\n    # Postprocessing and cleanup\n\n    # discard empty space if converged early\n    Niter = np.min([Niter, n])\n    omega = omega_plus[:Niter, :]\n\n    idxs = np.flip(np.arange(1, T // 2 + 1), axis=0)\n\n    # Signal reconstruction\n    u_hat = np.zeros([T, K], dtype=complex)\n    u_hat[T // 2 : T, :] = u_hat_plus[Niter - 1, T // 2 : T, :]\n    u_hat[idxs, :] = np.conj(u_hat_plus[Niter - 1, T // 2 : T, :])\n    u_hat[0, :] = np.conj(u_hat[-1, :])\n\n    u = np.zeros([K, len(t)])\n    for k in range(K):\n        u[k, :] = np.real(np.fft.ifft(np.fft.ifftshift(u_hat[:, k])))\n\n    # remove mirror part\n    u = u[:, T // 4 : 3 * T // 4]\n\n    # recompute spectrum\n    u_hat = np.zeros([u.shape[1], K], dtype=complex)\n    for k in range(K):\n        u_hat[:, k] = np.fft.fftshift(np.fft.fft(u[k, :]))\n\n    return u, u_hat, omega",
+    "is_async": false,
+    "type": "function",
+    "lloc": 68,
+    "lloc_metric_version": "1.2-ts",
+    "complexity": 12,
+    "complexity_metrics_source": "tree_sitter_inclusive",
+    "cc_metric_version": "inclusive-1.1-ts",
+    "structural_metric_version": "inclusive-1.1-ts",
+    "mnd": 2,
+    "max_bpc": 2,
+    "outgoing_degree": 27,
+    "unique_callee_count": 27,
+    "param_count": 7,
+    "has_variadic_params": false,
+    "start_line": 10,
+    "end_line": 177,
+    "imports": [
+      "import math",
+      "import numpy as np"
+    ],
+    "resolved_project_callee_count": 1,
+    "loose_project_outgoing_degree": 1,
+    "broad_project_outgoing_degree": 4,
+    "unresolved_project_candidate_call_sites": 5,
+    "unresolved_supported_target_count": 0,
+    "unresolved_name_only_target_count": 3,
+    "legacy_like_project_outgoing_degree": 6,
+    "fanout_metric_version": "2.3-inclusive",
+    "project_outgoing_degree": 1,
+    "call_metrics_status": "ok",
+    "cc_percentile": 0.0625,
+    "fanout_percentile": 0.3541666666666667,
+    "mnd_percentile": 0.10416666666666667,
+    "max_bpc_percentile": 0.4791666666666667,
+    "complexity_score": 0.25,
+    "complexity_tier": "low",
+    "direct_callers": [
+      {
+        "file": "sktime/transformations/vmd.py",
+        "code": "def __runVMDUntilCoefficientThreshold(self, data):\n        K = 1\n        data = data.flatten()\n        if len(data) % 2 == 1:\n            data = np.append(data, data[-1])\n        while K < self.kMax:\n            u, _, _ = VMD(data, self.alpha, self.tau, K, self.DC, self.init, self.tol)\n            reconstruct = sum(u)\n            energy_loss_coef = np.linalg.norm(\n                (data - reconstruct), 2\n            ) ** 2 / np.linalg.norm(data, 2)\n            if energy_loss_coef > self.energy_loss_coefficient:\n                K += 1\n                continue\n            else:\n                break\n        return K"
+      },
+      {
+        "file": "sktime/transformations/vmd.py",
+        "code": "def _transform(self, X, y=None):\n        return_dec = self.returned_decomp\n        values = X.values\n        u, u_hat, omega = VMD(\n            values, self.alpha, self.tau, self.K_, self.DC, self.init, self.tol\n        )\n        if return_dec in [\"u\", \"u_both\"]:\n            transposed = u.T\n            u_return = pd.DataFrame(transposed)\n        if return_dec in [\"u_hat\", \"u_both\"]:\n            u_hat_return = pd.DataFrame(np.abs(u_hat))\n        if return_dec == \"omega\":\n            omega_return = pd.DataFrame(omega)\n\n        if return_dec == \"u\":\n            return u_return\n        elif return_dec == \"u_hat\":\n            return u_hat_return\n        elif return_dec == \"omega\":\n            return omega_return\n        elif return_dec == \"u_both\":\n            u_returns = pd.concat([u_return, u_hat_return], axis=1)\n            u_returns.columns = pd.RangeIndex(len(u_returns.columns))\n            return u_returns\n        else:\n            raise ValueError(\n                \"Error in VmdTransformer: \"\n                f\"Unknown return_decomp parameter: {return_dec}\"\n            )"
+      }
+    ],
+    "dependencies": [
+      {
+        "file": "sktime/libs/vmdpy/vmdpy.py",
+        "code": "def _safe_average(x, weights):\n    \"\"\"Compute the weighted average of x, with safe handling of zero weights.\n\n    If not all weights are zero, the function returns the weighted arithmetic mean of x,\n    equivalent to ``np.average(x, weights=weights)``.\n    If all weights are zero, the function returns the unweighted arithmetic mean of x.\n\n    Parameters\n    ----------\n    x : 1D array_like\n        the data to be averaged\n    weights : 1D array_like\n        the weights for the average\n\n    Returns\n    -------\n    average : float\n        the weighted average of x\n    \"\"\"\n    wtsum = np.sum(weights)\n    if wtsum == 0:\n        return np.mean(x)\n    else:\n        return np.dot(x, weights) / wtsum"
+      }
+    ],
+    "related_tests": [
+      {
+        "file": "sktime/libs/vmdpy/tests/test_readme_example.py",
+        "code": "@pytest.mark.skipif(\n    not run_test_module_changed(\"sktime.libs.vmdpy\"),\n    reason=\"skip test if module not changed\",\n)\ndef test_readme_example():\n    \"\"\"Tests the example from the README.md\"\"\"\n    import numpy as np\n\n    from sktime.libs.vmdpy import VMD\n\n    # Time Domain 0 to T\n    T = 1000\n    fs = 1 / T\n    t = np.arange(1, T + 1) / T\n    freqs = 2 * np.pi * (t - 0.5 - fs) / (fs)  # noqa: F841\n\n    # center frequencies of components\n    f_1 = 2\n    f_2 = 24\n    f_3 = 288\n\n    # modes\n    v_1 = np.cos(2 * np.pi * f_1 * t)\n    v_2 = 1 / 4 * (np.cos(2 * np.pi * f_2 * t))\n    v_3 = 1 / 16 * (np.cos(2 * np.pi * f_3 * t))\n\n    f = v_1 + v_2 + v_3 + 0.1 * np.random.randn(v_1.size)\n\n    # some sample parameters for VMD\n    alpha = 2000  # moderate bandwidth constraint\n    tau = 0.0  # noise-tolerance (no strict fidelity enforcement)\n    K = 3  # 3 modes\n    DC = 0  # no DC part imposed\n    init = 1  # initialize omegas uniformly\n    tol = 1e-7\n\n    # Run VMD\n    u, u_hat, omega = VMD(f, alpha, tau, K, DC, init, tol)\n\n    if not _check_soft_dependencies(\"matplotlib\", severity=\"none\"):\n        return None\n\n    import matplotlib.pyplot as plt\n\n    # Visualize decomposed modes\n    plt.figure()\n    plt.subplot(2, 1, 1)\n    plt.plot(f)\n    plt.title(\"Original signal\")\n    plt.xlabel(\"time (s)\")\n    plt.subplot(2, 1, 2)\n    plt.plot(u.T)\n    plt.title(\"Decomposed modes\")\n    plt.xlabel(\"time (s)\")\n    plt.legend([\"Mode %d\" % m_i for m_i in range(u.shape[0])])\n    plt.tight_layout()"
+      }
+    ],
+    "related_types": [],
+    "class_context": [],
+    "context_status": "ok",
+    "specification": "Functional Description:\nVMD converts `f` to a NumPy array, mirrors it, and computes its shifted Fourier spectrum. It iteratively updates mode spectra and center frequencies, using `_safe_average` for frequency updates, until the convergence test fails or the loop reaches its iteration limit; it then reconstructs cropped real-valued modes, recomputes their spectra, and returns those with the retained frequency history.\nArgs:\n- `f` — documented as array-like; converted with `np.array`. Its length determines the signal and output lengths.\n- `alpha` — documented as float; multiplied by a vector of length `K` and used in each mode’s spectral update.\n- `tau` — documented as float; scales the dual-variable update.\n- `K` — documented as int; determines the number of modes and the corresponding array dimensions.\n- `DC` — documented as bool; when truthy, the first mode’s initialized center frequency is set to zero and not updated in the first-mode update.\n- `init` — documented as int; `1` initializes frequencies uniformly, `2` initializes them randomly, and any other value initializes them to zero.\n- `tol` — documented as float; used in the convergence condition and initial update-difference value.\nReturns:\nA tuple `(u, u_hat, omega)`:\n- `u` — real-valued array of reconstructed modes, with `K` rows and, for a nonempty input of length `L`, `L` columns after the mirrored portion is cropped.\n- `u_hat` — complex array containing the shifted FFT of each row of `u`, with shape `(u.shape[1], K)`.\n- `omega` — the first `min(500, n)` rows of the center-frequency history, where `n` is the number of loop iterations completed.\nPreconditions:\nNone\nPostconditions:\n- On normal completion, the returned `u` is formed by inverse-transforming the reconstructed spectra, taking their real parts, and cropping the mirrored region.\n- On normal completion, `u_hat` is recomputed from the cropped rows of `u` using the shifted FFT.\n- The returned `omega` is a slice of the initialized and updated frequency-history array, limited to the number of completed loop iterations (up to 500).\nInvariants:\nNone\nException:\n- `ZeroDivisionError` occurs when `np.array(f)` succeeds but the resulting array has length zero, at the computation of `1.0 / len(f)`.",
+    "specification_status": "ok"
+  }
+]

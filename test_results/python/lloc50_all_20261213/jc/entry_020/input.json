@@ -1,0 +1,113 @@
+[
+  {
+    "project_root": "/data/home/cjy/Adver_bug/projects/jc",
+    "name": "parse",
+    "src_file": "jc/parsers/ss.py",
+    "test_file": "tests/jc/parsers/Testss/test_parse.py",
+    "code": "def parse(data, raw=False, quiet=False):\n    \"\"\"\n    Main text parsing function\n\n    Parameters:\n\n        data:        (string)  text data to parse\n        raw:         (boolean) unprocessed output if True\n        quiet:       (boolean) suppress warning messages if True\n\n    Returns:\n\n        List of Dictionaries. Raw or processed structured data.\n    \"\"\"\n    jc.utils.compatibility(__name__, info.compatible, quiet)\n    jc.utils.input_type_check(data)\n\n    contains_colon = ['nl', 'p_raw', 'raw', 'udp', 'tcp', 'v_str', 'icmp6']\n    raw_output = []\n    ONE_OR_MORE_SPACE_PATTERN = r'[ ]{1,}'\n    TWO_OR_MORE_SPACES_PATTERN = r'[ ]{2,}'\n\n    # Clear any blank lines\n    cleandata = list(filter(None, data.splitlines()))\n\n    if jc.utils.has_data(data):\n        header_text = cleandata[0].lower()\n\n        # get the position of Recv-Q since sometimes it doesn't leave enough space\n        # to parse. need at least two spaces between main fields to differentiate\n        # from opt fields, which are only separated by one space\n        recv_q_position = header_text.find('recv-q')\n\n        header_text = header_text.replace('netidstate', 'netid state')\n        header_text = header_text.replace('local address:port', 'local_address local_port')\n        header_text = header_text.replace('peer address:port', 'peer_address peer_port')\n        header_text = header_text.replace('portprocess', 'port')  # don't support process info today\n        header_text = header_text.replace('-', '_')\n\n        header_list = header_text.split()\n        extra_opts = False\n\n        for entry in cleandata[1:]:\n            output_line = {}\n            if entry[0] not in string.whitespace:\n                # fix issue where recv-q can be too close to state\n                entry = entry[:recv_q_position] + '  ' + entry[recv_q_position:]\n\n                # fix weird ss bug where first two columns have no space between them sometimes\n                entry = entry[:5] + '  ' + entry[5:]\n\n                # A process name may contain spaces, and both splits below are\n                # space-based, so the users: block is shielded first and put\n                # back in _parse_opts. Without this the row splits mid-name and\n                # dict(zip(...)) silently drops the overflow: the opts column\n                # ends up holding the truncated `users:((\"my` and the pid and\n                # fd are lost with no error anywhere.\n                users_here = _USERS_BLOCK_RE.search(entry)\n                if users_here:\n                    entry = (entry[:users_here.start()]\n                             + users_here.group(0).replace(' ', _SPACE_HOLD)\n                             + entry[users_here.end():])\n\n                entry_list = re.split(ONE_OR_MORE_SPACE_PATTERN, entry.strip())\n\n                if len(entry_list) > len(header_list) or extra_opts == True:\n                    entry_list = re.split(TWO_OR_MORE_SPACES_PATTERN, entry.strip())\n                    extra_opts = True\n\n                if entry_list[0] in contains_colon and ':' in entry_list[4]:\n                    l_field = entry_list[4].rsplit(':', maxsplit=1)\n                    l_address = l_field[0]\n                    l_port = l_field[1]\n                    entry_list[4] = l_address\n                    entry_list.insert(5, l_port)\n\n                if entry_list[0] in contains_colon and ':' in entry_list[6]:\n                    p_field = entry_list[6].rsplit(':', maxsplit=1)\n                    p_address = p_field[0]\n                    p_port = p_field[1]\n                    entry_list[6] = p_address\n                    entry_list.insert(7, p_port)\n\n                # The options region is one logical field, but it can itself\n                # contain runs of two or more spaces: newer iproute2 pads after\n                # the users: block to align the column. The two-or-more split\n                # above then scatters the region over several entries, and only\n                # the last of them is parsed -- while dict(zip(...)) pairs\n                # `opts` with an earlier one, so the caller gets a raw string\n                # and the ino/sk/cgroup fields are dropped with no error.\n                # Rejoin the tail so the whole region reaches _parse_opts.\n                opts_start = (len(header_list) - 1\n                              if header_list[-1] == 'opts' else len(header_list))\n                if (len(entry_list) > opts_start\n                        and _OPTS_FIELD_RE.search(entry_list[opts_start])):\n                    entry_list[opts_start:] = [' '.join(entry_list[opts_start:])]\n\n                if _OPTS_FIELD_RE.search(entry_list[-1]):\n                    if header_list[-1] != 'opts':\n                        header_list.append('opts')\n                    entry_list[-1] = _parse_opts(entry_list[-1])\n\n            output_line = dict(zip(header_list, entry_list))\n\n            # some post processing to pull out fields: interface, link_layer, path, pid, channel\n            # Information from https://www.cyberciti.biz/files/ss.html used to define field names\n            if '%' in output_line['local_address']:\n                i_field = output_line['local_address'].rsplit('%', maxsplit=1)\n                output_line['local_address'] = i_field[0]\n                output_line['interface'] = i_field[1]\n\n            if output_line['netid'] == 'nl':\n                channel = output_line.pop('local_address')\n                channel = channel + ':' + output_line.pop('local_port')\n                if '/' in channel:\n                    pid = channel.rsplit('/', maxsplit=1)[1]\n                    channel = channel.rsplit('/', maxsplit=1)[0]\n                    output_line['pid'] = pid\n\n                output_line['channel'] = channel\n\n            if output_line['netid'] == 'p_raw':\n                output_line['link_layer'] = output_line.pop('local_address')\n                output_line['interface'] = output_line.pop('local_port')\n\n            if output_line['netid'] not in contains_colon:\n                output_line['path'] = output_line.pop('local_address')\n\n            raw_output.append(output_line)\n\n    return raw_output if raw else _process(raw_output)",
+    "is_async": false,
+    "type": "function",
+    "lloc": 68,
+    "lloc_metric_version": "1.2-ts",
+    "complexity": 22,
+    "complexity_metrics_source": "tree_sitter_inclusive",
+    "cc_metric_version": "inclusive-1.1-ts",
+    "structural_metric_version": "inclusive-1.1-ts",
+    "mnd": 5,
+    "max_bpc": 2,
+    "outgoing_degree": 32,
+    "unique_callee_count": 32,
+    "param_count": 3,
+    "has_variadic_params": false,
+    "start_line": 414,
+    "end_line": 544,
+    "imports": [
+      "import re",
+      "import ast",
+      "import string",
+      "import jc.utils"
+    ],
+    "resolved_project_callee_count": 5,
+    "loose_project_outgoing_degree": 5,
+    "broad_project_outgoing_degree": 9,
+    "unresolved_project_candidate_call_sites": 8,
+    "unresolved_supported_target_count": 0,
+    "unresolved_name_only_target_count": 4,
+    "legacy_like_project_outgoing_degree": 13,
+    "fanout_metric_version": "2.3-inclusive",
+    "project_outgoing_degree": 5,
+    "call_metrics_status": "ok",
+    "cc_percentile": 0.5,
+    "fanout_percentile": 0.6282051282051282,
+    "mnd_percentile": 0.6794871794871795,
+    "max_bpc_percentile": 0.5769230769230769,
+    "complexity_score": 0.5961538461538461,
+    "complexity_tier": "high",
+    "direct_callers": [],
+    "dependencies": [
+      {
+        "file": "jc/parsers/ss.py",
+        "code": "def _process(proc_data):\n    \"\"\"\n    Final processing to conform to the schema.\n\n    Parameters:\n\n        proc_data:   (List of Dictionaries) raw structured data to process\n\n    Returns:\n\n        List of Dictionaries. Structured data to conform to the schema.\n    \"\"\"\n    int_list = {'recv_q', 'send_q', 'pid'}\n\n    for entry in proc_data:\n        for key in entry:\n            if key in int_list:\n                entry[key] = jc.utils.convert_to_int(entry[key])\n\n        if 'local_port' in entry:\n            local_num = jc.utils.convert_to_int(entry['local_port'])\n            if local_num is not None and local_num >= 0:\n                entry['local_port_num'] = local_num\n\n        if 'peer_port' in entry:\n            peer_num = jc.utils.convert_to_int(entry['peer_port'])\n            if peer_num is not None and peer_num >= 0:\n                entry['peer_port_num'] = peer_num\n\n    return proc_data"
+      },
+      {
+        "file": "jc/parsers/ss.py",
+        "code": "def _parse_opts(proc_data):\n    \"\"\" Process extra options -e, -o, -p\n\n    Parameters:\n\n        proc_data:   (List of Dictionaries) raw structured data to process\n\n    Returns:\n\n        Structured data dictionary for extra/optional headerless options.\n    \"\"\"\n    proc_data = proc_data.replace(_SPACE_HOLD, ' ')\n    opts = {}\n\n    # `users:` is the only field here that can contain a space, because a\n    # process name can. Lift it out before the naive space split below, which\n    # would otherwise tear `users:((\"my proc\",pid=2,fd=3))` into two tokens and\n    # lose the record entirely.\n    users = _USERS_BLOCK_RE.search(proc_data)\n    if users:\n        opts['process_id'] = {\n            pid: {'user': user, 'file_descriptor': fd}\n            for user, pid, fd in _USERS_RE.findall(users.group(0))\n        }\n        proc_data = proc_data[:users.start()] + proc_data[users.end():]\n\n    o_field = proc_data.split(' ')\n\n    for item in o_field:\n        # -e option:\n        item = re.sub(\n            'uid', 'uid_number',\n            re.sub('sk', 'cookie', re.sub('ino', 'inode_number', item)))\n\n        if \":\" in item:\n            # maxsplit=1: a process name can contain a colon, and splitting on\n            # every one of them raises before the value is ever looked at.\n            key, val = item.split(':', maxsplit=1)\n\n            # -o option\n            if key == \"timer\":\n                val = val.replace('(', '[').replace(')', ']')\n                val = ast.literal_eval(re.sub(r'([a-z0-9\\.]+)', '\"\\\\1\"', val))\n                val = {\n                    'timer_name': val[0],\n                    'expire_time': val[1],\n                    'retrans': val[2]\n                }\n                opts[key] = val\n\n            opts[key] = val\n\n    return opts"
+      },
+      {
+        "file": "jc/utils.py",
+        "code": "def compatibility(mod_name: str, compatible: List[str], quiet: bool = False) -> None:\n    \"\"\"\n    Checks for the parser's compatibility with the running OS platform and\n    prints a warning message to `STDERR` if not compatible and\n    `quiet=False.`\n\n    Parameters:\n\n        mod_name:     (string) __name__ of the calling module\n\n        compatible:   (list) sys.platform name(s) compatible with\n                      the parser. compatible options:\n                      linux, darwin, cygwin, win32, aix, freebsd\n\n        quiet:        (bool) suppress compatibility message if `True`\n\n    Returns:\n\n        None - just prints output to STDERR\n    \"\"\"\n    if not quiet and not is_compatible(compatible):\n        mod = mod_name.split('.')[-1]\n        compat_list = ', '.join(compatible)\n        warning_message([\n            f'`{mod}` command output from this OS ({sys.platform}) is not supported.',\n            f'`{mod}` command output from the following platforms is supported: {compat_list}',\n            'Disregard this warning if you are processing output that came from a supported platform. (Use the -q option to suppress this warning)'\n        ])"
+      },
+      {
+        "file": "jc/utils.py",
+        "code": "def has_data(data: Union[str, bytes]) -> bool:\n    \"\"\"\n    Checks if the string input contains data. If there are any\n    non-whitespace characters then return `True`, else return `False`.\n\n    For bytes, returns `True` if there is any data.\n\n    Parameters:\n\n        data:        (string, bytes) input to check whether it contains data\n\n    Returns:\n\n        Boolean      `True` if input string (data) contains non-whitespace\n                     characters, otherwise `False`. For bytes data, returns\n                     `True` if there is any data, otherwise `False`.\n    \"\"\"\n    if isinstance(data, str):\n        return bool(data and not data.isspace())\n\n    return bool(data)"
+      },
+      {
+        "file": "jc/utils.py",
+        "code": "def input_type_check(data: object) -> None:\n    \"\"\"Ensure input data is a string. Raises `TypeError` if not.\"\"\"\n    if not isinstance(data, str):\n        raise TypeError(\"Input data must be a 'str' object.\")"
+      }
+    ],
+    "related_tests": [
+      {
+        "file": "tests/test_ss.py",
+        "code": "def test_ss_nodata(self):\n        \"\"\"\n        Test 'ss' with no data\n        \"\"\"\n        self.assertEqual(jc.parsers.ss.parse('', quiet=True), [])"
+      },
+      {
+        "file": "tests/test_ss.py",
+        "code": "def test_ss_padded_opts(self):\n        \"\"\"\n        Test 'ss' where the options region itself contains runs of two or more\n        spaces, which newer iproute2 emits to align the users: column.\n\n        The first two rows are the same socket with one space and with five;\n        they must parse identically apart from ino and sk.\n        \"\"\"\n        self.assertEqual(jc.parsers.ss.parse(self.ss_padded_opts, quiet=True), self.ss_padded_opts_json)"
+      },
+      {
+        "file": "tests/test_ss.py",
+        "code": "def test_ss_padded_opts_matches_unpadded(self):\n        \"\"\"\n        Padding is alignment, not data: widening the gap before ino: must not\n        change how the row is parsed.\n        \"\"\"\n        rows = jc.parsers.ss.parse(self.ss_padded_opts, quiet=True)\n        unpadded, padded = rows[0]['opts'], rows[1]['opts']\n        self.assertEqual(unpadded['process_id']['3241']['user'],\n                         padded['process_id']['3242']['user'])\n        self.assertEqual(unpadded['cgroup'], padded['cgroup'])\n        self.assertEqual(sorted(unpadded), sorted(padded))"
+      },
+      {
+        "file": "tests/test_ss.py",
+        "code": "def test_ss_sudo_a_centos_7_7(self):\n        \"\"\"\n        Test 'sudo ss -a' on Centos 7.7\n        \"\"\"\n        self.assertEqual(jc.parsers.ss.parse(self.centos_7_7_ss_sudo_a, quiet=True), self.centos_7_7_ss_sudo_a_json)"
+      },
+      {
+        "file": "tests/test_ss.py",
+        "code": "def test_ss_sudo_a_ubuntu_18_4(self):\n        \"\"\"\n        Test 'sudo ss -a' on Ubuntu 18.4\n        \"\"\"\n        self.assertEqual(jc.parsers.ss.parse(self.ubuntu_18_4_ss_sudo_a, quiet=True), self.ubuntu_18_4_ss_sudo_a_json)"
+      },
+      {
+        "file": "tests/test_ss.py",
+        "code": "def test_ss_sudo_tulnpe_debian_12(self):\n        \"\"\"\n        Test 'sudo ss -tulnpe' on Debian 12 with awkward process names\n\n        Three listeners whose command names exercise the users: parsing:\n        one plain, one containing a space and a colon, and one containing a\n        parenthesis. Before the fix the space/colon name raised SyntaxError\n        from ast.literal_eval and the parenthesis was silently rewritten to a\n        bracket, so 'svc(1' was reported as 'svc[1'.\n        \"\"\"\n        self.assertEqual(jc.parsers.ss.parse(self.debian_12_ss_sudo_tulnpe, quiet=True), self.debian_12_ss_sudo_tulnpe_json)"
+      },
+      {
+        "file": "tests/test_ss.py",
+        "code": "def test_ss_sudo_tulpen_ubuntu_18_4(self):\n        \"\"\"\n        Test 'sudo ss -tulpen' on Ubuntu 18.4\n        \"\"\"\n        self.assertEqual(jc.parsers.ss.parse(self.ubuntu_18_4_ss_sudo_tulpen, quiet=True), self.ubuntu_18_4_ss_sudo_tulpen_json)"
+      },
+      {
+        "file": "tests/test_ss.py",
+        "code": "def test_ss_users_edge_cases(self):\n        \"\"\"\n        Test 'ss' users: parsing edge cases beyond the debian-12 fixture:\n\n        - a process name that is itself wrapped in parens ('(sd-pam)', a\n          real systemd user-session process name)\n        - two users: records sharing one users:() block, both containing a\n          space and a colon ('nginx: worker process', a real nginx name)\n        - users: combined with timer: in the same opts field, and a process\n          name containing balanced parens ('app(prod)')\n        \"\"\"\n        self.assertEqual(jc.parsers.ss.parse(self.ss_users_edge_cases, quiet=True), self.ss_users_edge_cases_json)"
+      },
+      {
+        "file": "tests/test_ss.py",
+        "code": "def test_ss_wide(self):\n        \"\"\"\n        Test 'sudo ss' with wide format and lots of options\n        \"\"\"\n        self.assertEqual(jc.parsers.ss.parse(self.ss_wide, quiet=True), self.ss_wide_json)"
+      }
+    ],
+    "related_types": [],
+    "class_context": [],
+    "context_status": "ok",
+    "specification": "Functional Description:\n`parse` checks platform compatibility and validates the input, then splits nonblank lines into a header and rows. It normalizes header and row fields, parses option fields, and reshapes selected address fields; it returns these dictionaries directly when `raw` is truthy, otherwise it passes them to `_process`.\nArgs:\n- `data` (`str`): Text to parse. The function’s input check rejects values that are not strings.\n- `raw` (UNSPECIFIED): Defaults to `False`; when truthy, returns the parsed dictionaries without calling `_process`.\n- `quiet` (UNSPECIFIED): Defaults to `False`; passed to the compatibility check to control its warning behavior.\nReturns:\n- A list of dictionaries. If `data` contains no non-whitespace text, the list is empty. Otherwise, it contains dictionaries built from parsed rows. When `raw` is truthy, these are returned directly; otherwise `_process` converts selected numeric fields and may add numeric port fields before returning the list.\nPreconditions:\n- After the compatibility check returns normally, `data` must be a string to pass the explicit input-type check.\nPostconditions:\n- The function calls the compatibility check with its module name, `info.compatible`, and `quiet`. Per that check’s implementation, it emits a warning when `quiet` is false and the platform is incompatible.\n- Blank lines are removed before parsing. For each remaining row whose first character is not whitespace, the function builds a dictionary by pairing the normalized header fields with parsed row fields.\n- For parsed rows, it may split address-and-port fields, parse options through `_parse_opts`, extract an interface from a percent-suffixed local address, and reshape `nl` and `p_raw` local-address fields; rows whose `netid` is not in `contains_colon` have `local_address` moved to `path`.\n- When `raw` is false, `_process` converts `recv_q`, `send_q`, and `pid` values and adds `local_port_num` or `peer_port_num` when the respective converted port is nonnegative.\n- A row beginning with whitespace bypasses tokenization but still reaches dictionary construction using the preceding `entry_list`; it is not skipped.\n\nInvariants:\nNone\nException:\n- `TypeError` escapes if the compatibility check returns normally and `data` is not a string; the input-type check raises it before parsing begins.\n- `UnboundLocalError` escapes if the first processed row starts with whitespace, because `entry_list` has not yet been assigned. Malformed row/header fields can also cause uncaught indexing or key errors.\n",
+    "specification_status": "ok"
+  }
+]

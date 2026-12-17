@@ -1,0 +1,111 @@
+[
+  {
+    "project_root": "/data/home/cjy/Adver_bug/projects/sktime",
+    "name": "forward",
+    "src_file": "sktime/libs/mira/modeling_mira.py",
+    "test_file": "tests/sktime/libs/mira/Testmodeling_mira/test_forward.py",
+    "code": "def forward(\n    self,\n    input_ids: torch.FloatTensor = None,\n    time_values: Optional[torch.FloatTensor] = None,\n    next_target_time_values: Optional[\n        torch.FloatTensor\n    ] = None,  # REQUIRED if use_terminal_ode=True\n    attention_mask: Optional[torch.Tensor] = None,\n    position_ids: Optional[torch.LongTensor] = None,\n    past_key_values: Optional[List[torch.FloatTensor]] = None,\n    inputs_embeds: Optional[torch.FloatTensor] = None,\n    labels: Optional[torch.FloatTensor] = None,\n    loss_masks: Optional[torch.FloatTensor] = None,\n    use_cache: Optional[bool] = None,\n    output_attentions: Optional[bool] = None,\n    output_hidden_states: Optional[bool] = None,\n    return_dict: Optional[bool] = None,\n    max_horizon_length: Optional[int] = None,\n) -> Union[Tuple, MoeCausalLMOutputWithPast]:\n    output_attentions = (\n        output_attentions\n        if output_attentions is not None\n        else self.config.output_attentions\n    )\n    output_hidden_states = (\n        output_hidden_states\n        if output_hidden_states is not None\n        else self.config.output_hidden_states\n    )\n    return_dict = (\n        return_dict if return_dict is not None else self.config.use_return_dict\n    )\n\n    # decoder outputs consists of (dec_features, layer_state, dec_hidden, dec_attn)\n    outputs = self.model(\n        input_ids=input_ids,\n        time_values=time_values,\n        attention_mask=attention_mask,\n        position_ids=position_ids,\n        past_key_values=past_key_values,\n        inputs_embeds=inputs_embeds,\n        use_cache=use_cache,\n        output_attentions=output_attentions,\n        output_hidden_states=output_hidden_states,\n        return_dict=return_dict,\n    )\n\n    hidden_states_all = outputs.last_hidden_state if return_dict else outputs[0]\n    hidden_states_last = hidden_states_all[:, -1, :]  # Shape [B, D]\n\n    time_values_last = None\n    if time_values is not None:\n        time_values_last = time_values[:, -1]  # Shape [B]\n\n    hidden_states_for_head = hidden_states_last  # default (no ODE)\n\n    # Safe ODE block\n    if (\n        self.use_terminal_ode\n        and self.ode_extrapolation_block is not None\n        and next_target_time_values is not None  #  future time\n        and time_values_last is not None  #  t_N\n    ):\n        # Ensure times have correct shape\n        if time_values_last.dim() == 0:\n            time_values_last = time_values_last.expand(hidden_states_last.shape[0])\n        if next_target_time_values.dim() == 0:\n            next_target_time_values = next_target_time_values.expand(\n                hidden_states_last.shape[0]\n            )\n\n        if time_values_last.dim() == 2:\n            time_values_last = time_values_last.squeeze(-1)\n        if next_target_time_values.dim() == 2:\n            next_target_time_values = next_target_time_values.squeeze(-1)\n\n        # Run ODE extrapolation\n        hidden_states_for_head = self.ode_extrapolation_block(\n            h_N=hidden_states_last,\n            t_N=time_values_last,\n            t_Nplus1=next_target_time_values,\n        )\n    else:\n        # If training and missing next_target_time_values: warn once\n        if self.training and next_target_time_values is None:\n            warnings.warn(\n                \"use_terminal_ode=True but next_target_time_values not provided during training. ODE skipped.\"\n            )\n        # If inference and missing next_target_time_values: silently skip (no error)\n        pass\n\n    # Unsqueeze the sequence dimension (now length 1) before passing to heads\n    hidden_states = hidden_states_for_head.unsqueeze(1)  # Shape [B, 1, D]\n\n    # hidden_states = outputs[0]\n    predictions = None\n    loss = None\n    aux_loss = None\n    if labels is not None:\n        # AutoRegressive loss\n        ar_loss = 0.0\n        for lm_head, horizon_length in zip(\n            self.lm_heads, self.config.horizon_lengths\n        ):\n            one_predictions = lm_head(hidden_states)\n            one_loss = self.calc_ar_loss(\n                one_predictions, labels, loss_masks, horizon_length\n            )\n            ar_loss += one_loss\n            if predictions is None:\n                predictions = one_predictions\n        loss = ar_loss / len(self.config.horizon_lengths)\n\n        if self.apply_aux_loss:\n            router_logits = outputs.router_logits if return_dict else outputs[-1]\n\n            temporal_aux_loss = load_balancing_loss_func(\n                router_logits,\n                top_k=self.num_experts_per_tok,\n                num_experts=self.config.num_experts,\n                attention_mask=attention_mask,\n            )\n            loss += self.router_aux_loss_factor * temporal_aux_loss.to(loss.device)\n    else:\n        if max_horizon_length is None:\n            horizon_length = self.config.horizon_lengths[0]\n            max_horizon_length = horizon_length\n        else:\n            horizon_length = self.config.horizon_lengths[0]\n            for h in self.config.horizon_lengths[1:]:\n                if h > max_horizon_length:\n                    break\n                else:\n                    horizon_length = h\n        lm_head = self.lm_heads[self.horizon_length_map[horizon_length]]\n        predictions = lm_head(hidden_states)\n        if horizon_length > max_horizon_length:\n            predictions = predictions[\n                :, :, : self.config.input_size * max_horizon_length\n            ]\n\n    if not return_dict:\n        output = (predictions,) + outputs[1:]\n        return (loss, aux_loss) + output if loss is not None else output\n\n    return MoeCausalLMOutputWithPast(\n        loss=loss,\n        aux_loss=aux_loss,\n        logits=predictions,\n        past_key_values=outputs.past_key_values,\n        hidden_states=outputs.hidden_states,\n        attentions=outputs.attentions,\n    )",
+    "is_async": false,
+    "type": "method",
+    "lloc": 55,
+    "lloc_metric_version": "1.2-ts",
+    "complexity": 27,
+    "complexity_metrics_source": "tree_sitter_inclusive",
+    "cc_metric_version": "inclusive-1.1-ts",
+    "structural_metric_version": "inclusive-1.1-ts",
+    "mnd": 4,
+    "max_bpc": 2,
+    "outgoing_degree": 17,
+    "unique_callee_count": 17,
+    "param_count": 15,
+    "has_variadic_params": false,
+    "start_line": 1477,
+    "end_line": 1629,
+    "imports": [
+      "import math",
+      "from typing import Optional, Tuple, List, Union",
+      "import warnings",
+      "from sktime.utils.dependencies import _safe_import",
+      "from .configuration_mira import MIRAConfig",
+      "from .ts_generation_mixin import MIRAGenerationMixin",
+      "from .utils_time_normalization import normalize_time_for_ctrope",
+      "from typing import Dict, Any, Optional, List, Union",
+      "from flash_attn import flash_attn_func, flash_attn_varlen_func",
+      "from flash_attn.bert_padding import index_first_axis, pad_input, unpad_input",
+      "from torchdiffeq import odeint_adjoint as odeint"
+    ],
+    "class_name": "MIRAForPrediction",
+    "full_class_name": "MIRAForPrediction",
+    "class_hierarchy": [
+      "MIRAForPrediction"
+    ],
+    "class_constructor": [
+      "def __init__(self, config: MIRAConfig):\n    config.horizon_lengths = [1]\n    super().__init__(config)\n    self.config = config\n    self.apply_aux_loss = config.apply_aux_loss\n    self.num_experts_per_tok = config.num_experts_per_tok\n    self.router_aux_loss_factor = config.router_aux_loss_factor\n\n    \"\"\"\n    hard code for 1 lm_head\n    \"\"\"\n    self.model = MIRAModel(config)\n\n    self.use_terminal_ode = getattr(config, \"use_terminal_ode\", True)\n    if self.use_terminal_ode:\n        if not is_torchdiffeq_available:\n            logger.error(\n                \"use_terminal_ode=True but torchdiffeq is not installed. ODE block disabled.\"\n            )\n            self.ode_extrapolation_block = None\n            self.use_terminal_ode = False  # Disable flag if lib missing\n        else:\n            self.ode_extrapolation_block = TerminalODEBlock(config)\n    else:\n        self.ode_extrapolation_block = None\n\n    # --- Output Layers ---\n    lm_head_list = []\n    self.horizon_length_map = {}\n    for i, horizon_length in enumerate(config.horizon_lengths):\n        lm_head_list.append(\n            MIRAOutputLayer(\n                hidden_size=self.config.hidden_size,\n                input_size=self.config.input_size,\n                horizon_length=horizon_length,\n            )\n        )\n        self.horizon_length_map[horizon_length] = i\n    self.lm_heads = nn.ModuleList(lm_head_list)\n\n    self.loss_function = torch.nn.HuberLoss(reduction=\"none\", delta=2.0)\n\n    # Initialize weights and apply final processing\n    self.post_init()"
+    ],
+    "class_fields": [
+      "self.config = config",
+      "self.apply_aux_loss = config.apply_aux_loss",
+      "self.num_experts_per_tok = config.num_experts_per_tok",
+      "self.router_aux_loss_factor = config.router_aux_loss_factor",
+      "self.model = MIRAModel(config)",
+      "self.use_terminal_ode = getattr(config, \"use_terminal_ode\", True)",
+      "self.ode_extrapolation_block = None",
+      "self.use_terminal_ode = False",
+      "self.ode_extrapolation_block = TerminalODEBlock(config)",
+      "self.horizon_length_map = {}",
+      "self.lm_heads = nn.ModuleList(lm_head_list)",
+      "self.loss_function = torch.nn.HuberLoss(reduction=\"none\", delta=2.0)"
+    ],
+    "class_variables": [],
+    "resolved_project_callee_count": 2,
+    "loose_project_outgoing_degree": 2,
+    "broad_project_outgoing_degree": 5,
+    "unresolved_project_candidate_call_sites": 3,
+    "unresolved_supported_target_count": 0,
+    "unresolved_name_only_target_count": 3,
+    "legacy_like_project_outgoing_degree": 5,
+    "fanout_metric_version": "2.3-inclusive",
+    "project_outgoing_degree": 2,
+    "call_metrics_status": "ok",
+    "cc_percentile": 0.5208333333333334,
+    "fanout_percentile": 0.5416666666666666,
+    "mnd_percentile": 0.7916666666666666,
+    "max_bpc_percentile": 0.4791666666666667,
+    "complexity_score": 0.5833333333333334,
+    "complexity_tier": "high",
+    "direct_callers": [],
+    "dependencies": [
+      {
+        "file": "sktime/libs/mira/modeling_mira.py",
+        "code": "def load_balancing_loss_func(\n    gate_logits: Union[torch.Tensor, Tuple[torch.Tensor], List[torch.Tensor]],\n    top_k: int,\n    num_experts: int = None,\n    attention_mask: Optional[torch.Tensor] = None,\n) -> torch.Tensor:\n    r\"\"\"\n    Computes auxiliary load balancing loss as in Switch Transformer - implemented in Pytorch.\n\n    See Switch Transformer (https://arxiv.org/abs/2101.03961) for more details. This function implements the loss\n    function presented in equations (4) - (6) of the paper. It aims at penalizing cases where the routing between\n    experts is too unbalanced.\n\n    Args:\n        gate_logits (Union[`torch.Tensor`, Tuple[torch.Tensor], List[torch.Tensor]):\n            Logits from the `gate`, should be a tuple of model.config.num_hidden_layers tensors of\n            shape [batch_size X sequence_length, num_experts].\n        top_k (`int`)\n            Selected Top k over the experts.\n        attention_mask (`torch.Tensor`, None):\n            The attention_mask used in forward function\n            shape [batch_size X sequence_length] if not None.\n        num_experts (`int`, *optional*):\n            Number of experts\n\n    Returns:\n        The auxiliary loss.\n    \"\"\"\n    if (\n        gate_logits is None\n        or not isinstance(gate_logits, (tuple, list))\n        or gate_logits[0] is None\n    ):\n        return 0.0\n\n    compute_device = gate_logits[0].device\n    concatenated_gate_logits = torch.cat(\n        [layer_gate.to(compute_device) for layer_gate in gate_logits], dim=0\n    )\n\n    routing_weights = torch.nn.functional.softmax(concatenated_gate_logits, dim=-1)\n\n    _, selected_experts = torch.topk(routing_weights, top_k, dim=-1)\n\n    expert_mask = torch.nn.functional.one_hot(selected_experts, num_experts)\n\n    if attention_mask is None:\n        # Compute the percentage of tokens routed to each expert\n        tokens_per_expert = torch.mean(expert_mask.float(), dim=0)\n\n        # Compute the average probability of routing to these experts\n        router_prob_per_expert = torch.mean(routing_weights, dim=0)\n    else:\n        batch_size, sequence_length = attention_mask.shape\n        num_hidden_layers = concatenated_gate_logits.shape[0] // (\n            batch_size * sequence_length\n        )\n\n        # Compute the mask that masks all padding tokens as 0 with the same shape of expert_mask\n        expert_attention_mask = (\n            attention_mask[None, :, :, None, None]\n            .expand((num_hidden_layers, batch_size, sequence_length, 2, num_experts))\n            .reshape(-1, 2, num_experts)\n            .to(compute_device)\n        )\n\n        # Compute the percentage of tokens routed to each experts\n        tokens_per_expert = torch.sum(\n            expert_mask.float() * expert_attention_mask, dim=0\n        ) / torch.sum(expert_attention_mask, dim=0)\n\n        # Compute the mask that masks all padding tokens as 0 with the same shape of tokens_per_expert\n        router_per_expert_attention_mask = (\n            attention_mask[None, :, :, None]\n            .expand((num_hidden_layers, batch_size, sequence_length, num_experts))\n            .reshape(-1, num_experts)\n            .to(compute_device)\n        )\n\n        # Compute the average probability of routing to these experts\n        router_prob_per_expert = torch.sum(\n            routing_weights * router_per_expert_attention_mask, dim=0\n        ) / torch.sum(router_per_expert_attention_mask, dim=0)\n\n    overall_loss = torch.sum(\n        tokens_per_expert * router_prob_per_expert.unsqueeze(dim=0)\n    )\n\n    return overall_loss * num_experts"
+      },
+      {
+        "file": "sktime/libs/mira/modeling_mira.py",
+        "code": "def calc_ar_loss(self, predictions, labels, loss_masks, horizon_length):\n        if len(labels.shape) == 2:\n            labels.unsqueeze_(dim=-1)\n            # enable model parallelism\n            labels = labels.to(predictions.device)\n        if loss_masks is not None and len(loss_masks.shape) == 2:\n            loss_masks.unsqueeze_(dim=-1)\n            # enable model parallelism\n            loss_masks = loss_masks.to(predictions.device)\n\n        if horizon_length > 1:\n            batch_size, seq_len, output_size = predictions.shape\n            shift_predictions = predictions.view(\n                batch_size, seq_len, horizon_length, -1\n            )\n\n            # pad to the same length with predictions\n            # shape -> [B, input_size, seq_len + horizon_length -1]\n            labels = F.pad(\n                labels.transpose(-1, -2),\n                (0, horizon_length - 1),\n                mode=\"constant\",\n                value=0,\n            )\n\n            # shape -> [B, input_size, seq_len, horizon_length]\n            shift_labels = labels.unfold(dimension=-1, size=horizon_length, step=1)\n            shift_labels = shift_labels.permute(0, 2, 3, 1)\n\n            if loss_masks is not None:\n                # pad to the same length with predictions\n                loss_masks = F.pad(\n                    loss_masks.transpose(-1, -2),\n                    (0, horizon_length - 1),\n                    mode=\"constant\",\n                    value=0,\n                )\n\n                loss_masks = loss_masks.unfold(\n                    dimension=-1, size=horizon_length, step=1\n                )\n                loss_masks = loss_masks.permute(0, 2, 3, 1)\n\n        else:\n            shift_predictions = predictions\n            shift_labels = labels\n\n        # Calculate loss with mask\n        losses = self.loss_function(shift_predictions, shift_labels)\n\n        if loss_masks is not None:\n            losses = losses * loss_masks\n            loss = losses.sum() / loss_masks.sum()\n        else:\n            loss = torch.mean(losses)\n\n        return loss"
+      }
+    ],
+    "related_tests": [],
+    "related_types": [
+      {
+        "name": "MoeCausalLMOutputWithPast",
+        "qualified_name": "MoeCausalLMOutputWithPast",
+        "language": "python",
+        "file": "sktime/libs/timer_s1/modeling_TimerS1.py",
+        "kind": "class_definition",
+        "start_line": 48,
+        "end_line": 51,
+        "code": "class MoeCausalLMOutputWithPast:\n        \"\"\"Empty placeholder for MoeCausalLMOutputWithPast when import fails.\"\"\"\n\n        pass",
+        "relation_evidence": "type appears explicitly in target parameter/return annotations"
+      }
+    ],
+    "class_context": [
+      {
+        "file": "sktime/libs/mira/modeling_mira.py",
+        "code": "def __init__(self, config: MIRAConfig):\n        config.horizon_lengths = [1]\n        super().__init__(config)\n        self.config = config\n        self.apply_aux_loss = config.apply_aux_loss\n        self.num_experts_per_tok = config.num_experts_per_tok\n        self.router_aux_loss_factor = config.router_aux_loss_factor\n\n        \"\"\"\n        hard code for 1 lm_head\n        \"\"\"\n        self.model = MIRAModel(config)\n\n        self.use_terminal_ode = getattr(config, \"use_terminal_ode\", True)\n        if self.use_terminal_ode:\n            if not is_torchdiffeq_available:\n                logger.error(\n                    \"use_terminal_ode=True but torchdiffeq is not installed. ODE block disabled.\"\n                )\n                self.ode_extrapolation_block = None\n                self.use_terminal_ode = False  # Disable flag if lib missing\n            else:\n                self.ode_extrapolation_block = TerminalODEBlock(config)\n        else:\n            self.ode_extrapolation_block = None\n\n        # --- Output Layers ---\n        lm_head_list = []\n        self.horizon_length_map = {}\n        for i, horizon_length in enumerate(config.horizon_lengths):\n            lm_head_list.append(\n                MIRAOutputLayer(\n                    hidden_size=self.config.hidden_size,\n                    input_size=self.config.input_size,\n                    horizon_length=horizon_length,\n                )\n            )\n            self.horizon_length_map[horizon_length] = i\n        self.lm_heads = nn.ModuleList(lm_head_list)\n\n        self.loss_function = torch.nn.HuberLoss(reduction=\"none\", delta=2.0)\n\n        # Initialize weights and apply final processing\n        self.post_init()"
+      }
+    ],
+    "context_status": "ok",
+    "specification": "Functional Description:\nThe `forward` method processes input data through a model to generate predictions, optionally applying an ODE extrapolation if certain conditions are met. It handles various input parameters, including attention masks and labels, and computes losses if labels are provided. The method collaborates with the model defined in the class and may utilize auxiliary loss functions.\n\nArgs:\n- `input_ids` (torch.FloatTensor): Floating-point time-series input values for the model, not discrete vocabulary IDs\n- `time_values` (Optional[torch.FloatTensor]): Time values associated with the input; can be None.\n- `next_target_time_values` (Optional[torch.FloatTensor]): Future time values used by the terminal-ODE branch when supplied.\n- `attention_mask` (Optional[torch.Tensor]): Mask to avoid attending to padding tokens; can be None.\n- `position_ids` (Optional[torch.LongTensor]): Position IDs for the input tokens; can be None.\n- `past_key_values` (Optional[List[torch.FloatTensor]]): Cached key and value tensors for attention; can be None.\n- `inputs_embeds` (Optional[torch.FloatTensor]): Pre-computed embeddings for the input; can be None.\n- `labels` (Optional[torch.FloatTensor]): Ground truth labels for loss computation; can be None.\n- `loss_masks` (Optional[torch.FloatTensor]): Masks for loss computation; can be None.\n- `use_cache` (Optional[bool]): Flag to use cached key and value tensors; can be None.\n- `output_attentions` (Optional[bool]): Flag to output attention weights; can be None.\n- `output_hidden_states` (Optional[bool]): Flag to output hidden states; can be None.\n- `return_dict` (Optional[bool]): Flag to return output as a dictionary; can be None.\n- `max_horizon_length` (Optional[int]): Maximum length for horizon predictions; can be None.\nReturns:\nUnion[Tuple, MoeCausalLMOutputWithPast] - Returns either a tuple containing predictions and other outputs or a `MoeCausalLMOutputWithPast` object, depending on the `return_dict` flag. The output includes loss if labels are provided, and predictions are based on the processed hidden states.\n\nPreconditions:\nNone\nPostconditions:\n- The method computes predictions based on the model's outputs and may compute loss if labels are provided.\n- If `use_terminal_ode=True`, the method may modify hidden states based on ODE extrapolation.\n- The output format depends on the `return_dict` flag, affecting how results are structured.\nInvariants:\nNone\nException:\nNone",
+    "specification_status": "ok"
+  }
+]

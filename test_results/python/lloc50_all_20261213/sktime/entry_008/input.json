@@ -1,0 +1,91 @@
+[
+  {
+    "project_root": "/data/home/cjy/Adver_bug/projects/sktime",
+    "name": "predict_batch",
+    "src_file": "sktime/libs/kronos/kronos.py",
+    "test_file": "tests/sktime/libs/kronos/Testkronos/test_predict_batch.py",
+    "code": "def predict_batch(\n    self,\n    df_list,\n    x_timestamp_list,\n    y_timestamp_list,\n    pred_len,\n    T=1.0,\n    top_k=0,\n    top_p=0.9,\n    sample_count=1,\n    verbose=True,\n):\n    \"\"\"Predict multiple OHLC time series in one batch.\"\"\"\n    # Basic validation\n    if (\n        not isinstance(df_list, (list, tuple))\n        or not isinstance(x_timestamp_list, (list, tuple))\n        or not isinstance(y_timestamp_list, (list, tuple))\n    ):\n        raise ValueError(\n            \"df_list, x_timestamp_list, and y_timestamp_list must be list \"\n            \"or tuple types.\"\n        )\n    if not (len(df_list) == len(x_timestamp_list) == len(y_timestamp_list)):\n        raise ValueError(\n            \"df_list, x_timestamp_list, and y_timestamp_list must have \"\n            \"consistent lengths.\"\n        )\n\n    num_series = len(df_list)\n\n    x_list = []\n    x_stamp_list = []\n    y_stamp_list = []\n    means = []\n    stds = []\n    seq_lens = []\n    y_lens = []\n\n    for i in range(num_series):\n        df = df_list[i]\n        if not isinstance(df, pd.DataFrame):\n            raise ValueError(f\"Input at index {i} is not a pandas DataFrame.\")\n        if not all(col in df.columns for col in self.price_cols):\n            raise ValueError(\n                f\"DataFrame at index {i} is missing price columns \"\n                f\"{self.price_cols}.\"\n            )\n\n        df = df.copy()\n        if self.vol_col not in df.columns:\n            df[self.vol_col] = 0.0\n            df[self.amt_vol] = 0.0\n        if self.amt_vol not in df.columns and self.vol_col in df.columns:\n            df[self.amt_vol] = df[self.vol_col] * df[self.price_cols].mean(axis=1)\n\n        has_nan = (\n            df[self.price_cols + [self.vol_col, self.amt_vol]].isnull().values.any()\n        )\n        if has_nan:\n            raise ValueError(\n                f\"DataFrame at index {i} contains NaN values in price \"\n                \"or volume columns.\"\n            )\n\n        x_timestamp = x_timestamp_list[i]\n        y_timestamp = y_timestamp_list[i]\n\n        x_time_df = calc_time_stamps(x_timestamp)\n        y_time_df = calc_time_stamps(y_timestamp)\n\n        x = df[self.price_cols + [self.vol_col, self.amt_vol]].values.astype(\n            np.float32\n        )\n        x_stamp = x_time_df.values.astype(np.float32)\n        y_stamp = y_time_df.values.astype(np.float32)\n\n        if x.shape[0] != x_stamp.shape[0]:\n            raise ValueError(\n                f\"Inconsistent lengths at index {i}: x has {x.shape[0]} \"\n                f\"vs x_stamp has {x_stamp.shape[0]}.\"\n            )\n        if y_stamp.shape[0] != pred_len:\n            raise ValueError(\n                f\"y_timestamp length at index {i} should equal \"\n                f\"pred_len={pred_len}, got {y_stamp.shape[0]}.\"\n            )\n\n        x_mean, x_std = np.mean(x, axis=0), np.std(x, axis=0)\n        x_norm = (x - x_mean) / (x_std + 1e-5)\n        x_norm = np.clip(x_norm, -self.clip, self.clip)\n\n        x_list.append(x_norm)\n        x_stamp_list.append(x_stamp)\n        y_stamp_list.append(y_stamp)\n        means.append(x_mean)\n        stds.append(x_std)\n\n        seq_lens.append(x_norm.shape[0])\n        y_lens.append(y_stamp.shape[0])\n\n    # Require consistent historical and prediction lengths for batch processing.\n    if len(set(seq_lens)) != 1:\n        raise ValueError(\n            \"Parallel prediction requires consistent historical lengths, \"\n            f\"got: {seq_lens}\"\n        )\n    if len(set(y_lens)) != 1:\n        raise ValueError(\n            \"Parallel prediction requires consistent prediction lengths, \"\n            f\"got: {y_lens}\"\n        )\n\n    x_batch = np.stack(x_list, axis=0).astype(np.float32)  # (B, seq_len, feat)\n    x_stamp_batch = np.stack(x_stamp_list, axis=0).astype(\n        np.float32\n    )  # (B, seq_len, time_feat)\n    y_stamp_batch = np.stack(y_stamp_list, axis=0).astype(\n        np.float32\n    )  # (B, pred_len, time_feat)\n\n    preds = self.generate(\n        x_batch,\n        x_stamp_batch,\n        y_stamp_batch,\n        pred_len,\n        T,\n        top_k,\n        top_p,\n        sample_count,\n        verbose,\n    )\n    # preds: (B, pred_len, feat)\n\n    pred_dfs = []\n    for i in range(num_series):\n        preds_i = preds[i] * (stds[i] + 1e-5) + means[i]\n        pred_df = pd.DataFrame(\n            preds_i,\n            columns=self.price_cols + [self.vol_col, self.amt_vol],\n            index=y_timestamp_list[i],\n        )\n        pred_dfs.append(pred_df)\n\n    return pred_dfs",
+    "is_async": false,
+    "type": "method",
+    "lloc": 62,
+    "lloc_metric_version": "1.2-ts",
+    "complexity": 18,
+    "complexity_metrics_source": "tree_sitter_inclusive",
+    "cc_metric_version": "inclusive-1.1-ts",
+    "structural_metric_version": "inclusive-1.1-ts",
+    "mnd": 2,
+    "max_bpc": 3,
+    "outgoing_degree": 31,
+    "unique_callee_count": 31,
+    "param_count": 10,
+    "has_variadic_params": false,
+    "start_line": 641,
+    "end_line": 785,
+    "imports": [
+      "import numpy as np",
+      "import pandas as pd",
+      "from sktime.libs.kronos.module import (\n    BSQuantizer,\n    DependencyAwareLayer,\n    DualHead,\n    HierarchicalEmbedding,\n    RMSNorm,\n    TemporalEmbedding,\n    TransformerBlock,\n)",
+      "from sktime.utils.dependencies import _safe_import"
+    ],
+    "class_name": "KronosPredictor",
+    "full_class_name": "KronosPredictor",
+    "class_hierarchy": [
+      "KronosPredictor"
+    ],
+    "class_constructor": [
+      "def __init__(self, model, tokenizer, device=None, max_context=512, clip=5):\n    self.tokenizer = tokenizer\n    self.model = model\n    self.max_context = max_context\n    self.clip = clip\n    self.price_cols = [\"open\", \"high\", \"low\", \"close\"]\n    self.vol_col = \"volume\"\n    self.amt_vol = \"amount\"\n    self.time_cols = [\"minute\", \"hour\", \"weekday\", \"day\", \"month\"]\n\n    # Auto-detect device if not specified\n    if device is None:\n        if torch.cuda.is_available():\n            device = \"cuda:0\"\n        elif hasattr(torch.backends, \"mps\") and torch.backends.mps.is_available():\n            device = \"mps\"\n        else:\n            device = \"cpu\"\n\n    self.device = device\n\n    self.tokenizer = self.tokenizer.to(self.device)\n    self.model = self.model.to(self.device)"
+    ],
+    "class_fields": [
+      "self.tokenizer = tokenizer",
+      "self.model = model",
+      "self.max_context = max_context",
+      "self.clip = clip",
+      "self.price_cols = [\"open\", \"high\", \"low\", \"close\"]",
+      "self.vol_col = \"volume\"",
+      "self.amt_vol = \"amount\"",
+      "self.time_cols = [\"minute\", \"hour\", \"weekday\", \"day\", \"month\"]",
+      "self.device = device",
+      "self.tokenizer = self.tokenizer.to(self.device)",
+      "self.model = self.model.to(self.device)"
+    ],
+    "class_variables": [],
+    "resolved_project_callee_count": 2,
+    "loose_project_outgoing_degree": 2,
+    "broad_project_outgoing_degree": 5,
+    "unresolved_project_candidate_call_sites": 3,
+    "unresolved_supported_target_count": 0,
+    "unresolved_name_only_target_count": 3,
+    "legacy_like_project_outgoing_degree": 5,
+    "fanout_metric_version": "2.3-inclusive",
+    "project_outgoing_degree": 2,
+    "call_metrics_status": "ok",
+    "cc_percentile": 0.1875,
+    "fanout_percentile": 0.5416666666666666,
+    "mnd_percentile": 0.10416666666666667,
+    "max_bpc_percentile": 0.8541666666666666,
+    "complexity_score": 0.421875,
+    "complexity_tier": "low",
+    "direct_callers": [],
+    "dependencies": [
+      {
+        "file": "sktime/libs/kronos/kronos.py",
+        "code": "def calc_time_stamps(x_timestamp):\n    \"\"\"Calculate Kronos calendar features from timestamps.\"\"\"\n    time_df = pd.DataFrame()\n    time_df[\"minute\"] = x_timestamp.dt.minute\n    time_df[\"hour\"] = x_timestamp.dt.hour\n    time_df[\"weekday\"] = x_timestamp.dt.weekday\n    time_df[\"day\"] = x_timestamp.dt.day\n    time_df[\"month\"] = x_timestamp.dt.month\n    return time_df"
+      },
+      {
+        "file": "sktime/libs/kronos/kronos.py",
+        "code": "def generate(\n        self, x, x_stamp, y_stamp, pred_len, T, top_k, top_p, sample_count, verbose\n    ):\n        \"\"\"Generate normalized predictions from normalized inputs.\"\"\"\n        x_tensor = torch.from_numpy(np.array(x).astype(np.float32)).to(self.device)\n        x_stamp_tensor = torch.from_numpy(np.array(x_stamp).astype(np.float32)).to(\n            self.device\n        )\n        y_stamp_tensor = torch.from_numpy(np.array(y_stamp).astype(np.float32)).to(\n            self.device\n        )\n\n        preds = auto_regressive_inference(\n            self.tokenizer,\n            self.model,\n            x_tensor,\n            x_stamp_tensor,\n            y_stamp_tensor,\n            self.max_context,\n            pred_len,\n            self.clip,\n            T,\n            top_k,\n            top_p,\n            sample_count,\n            verbose,\n        )\n        preds = preds[:, -pred_len:, :]\n        return preds"
+      }
+    ],
+    "related_tests": [],
+    "related_types": [],
+    "class_context": [
+      {
+        "file": "sktime/libs/kronos/kronos.py",
+        "code": "def __init__(self, model, tokenizer, device=None, max_context=512, clip=5):\n        self.tokenizer = tokenizer\n        self.model = model\n        self.max_context = max_context\n        self.clip = clip\n        self.price_cols = [\"open\", \"high\", \"low\", \"close\"]\n        self.vol_col = \"volume\"\n        self.amt_vol = \"amount\"\n        self.time_cols = [\"minute\", \"hour\", \"weekday\", \"day\", \"month\"]\n\n        # Auto-detect device if not specified\n        if device is None:\n            if torch.cuda.is_available():\n                device = \"cuda:0\"\n            elif hasattr(torch.backends, \"mps\") and torch.backends.mps.is_available():\n                device = \"mps\"\n            else:\n                device = \"cpu\"\n\n        self.device = device\n\n        self.tokenizer = self.tokenizer.to(self.device)\n        self.model = self.model.to(self.device)"
+      }
+    ],
+    "context_status": "ok",
+    "specification": "Functional Description:\nThe `predict_batch` method predicts multiple OHLC (Open, High, Low, Close) time series in a single batch using input data frames and corresponding timestamps. It validates the input data, processes it to normalize the features, and generates predictions using a separate `generate` method, returning the predictions as a list of data frames.\n\nArgs:\n- `df_list` (list or tuple): A collection of pandas DataFrames containing OHLC data\n- `x_timestamp_list` (list or tuple): A collection of timestamps for the input features\n- `y_timestamp_list` (list or tuple): A collection of timestamps for the predicted values\n- `pred_len` (int): The length of the prediction sequence to generate\n- `T` (float, optional): A parameter for the prediction generation process. Defaults to 1.0.\n- `top_k` (int, optional): The number of top predictions to consider. Defaults to 0.\n- `top_p` (float, optional): The cumulative probability threshold for predictions. Defaults to 0.9.\n- `sample_count` (int, optional): The number of samples to generate. Defaults to 1.\n- `verbose` (bool, optional): A flag to control verbosity of the output. Defaults to True.\nReturns:\nList of pandas DataFrames - Each DataFrame contains price columns plus self.vol_col and self.amt_vol predictions indexed by the corresponding `y_timestamp_list`. The number of DataFrames returned matches the length of `df_list`.\n\nPreconditions:\n- `df_list`, `x_timestamp_list`, and `y_timestamp_list` must be of list or tuple types.\n- The lengths of `df_list`, `x_timestamp_list`, and `y_timestamp_list` must be equal.\n- Each DataFrame in `df_list` must be a valid pandas DataFrame and contain the required price columns.\n- The length of each `y_timestamp` must equal `pred_len`.\n- At least one series is required, all processed historical lengths must match, and all prediction lengths must match. The explicit set-length check rejects an empty batch as well.\n\nPostconditions:\n- Each DataFrame uses y_timestamp_list[i] as its index and contains the generated, denormalized price/volume/amount values. Construction requires the generated row count to match that timestamp length; the generation helper slices its available decoded context rather than guaranteeing an arbitrary pred_len.\n- The input DataFrames are not mutated, but new DataFrames are created for the predictions.\nInvariants:\nNone\nException:\n- Raises `ValueError` if `df_list`, `x_timestamp_list`, or `y_timestamp_list` are not list or tuple types.\n- Raises `ValueError` if the lengths of `df_list`, `x_timestamp_list`, and `y_timestamp_list` are inconsistent.\n- Raises `ValueError` if any DataFrame in `df_list` is not a pandas DataFrame or is missing required columns.\n- Raises `ValueError` if any DataFrame contains NaN values in the relevant columns.\n- Raises `ValueError` if the lengths of `x` and `x_stamp` are inconsistent or if `y_stamp` does not match `pred_len`.\n- ValueError is raised for inconsistent historical lengths, inconsistent prediction lengths, or an empty batch by the post-collection length checks.\n",
+    "specification_status": "ok"
+  }
+]

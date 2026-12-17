@@ -1,0 +1,90 @@
+[
+  {
+    "project_root": "/data/home/cjy/Adver_bug/projects/sktime",
+    "name": "forward",
+    "src_file": "sktime/libs/granite_ttm/modeling_tinytimemixer.py",
+    "test_file": "tests/sktime/libs/granite_ttm/Testmodeling_tinytimemixer/test_forward.py",
+    "code": "def forward(\n    self,\n    hidden_states: torch.Tensor,\n    key_value_states: Optional[torch.Tensor] = None,\n    past_key_value: Optional[Tuple[torch.Tensor]] = None,\n    attention_mask: Optional[torch.Tensor] = None,\n    layer_head_mask: Optional[torch.Tensor] = None,\n    output_attentions: bool = False,\n) -> Tuple[torch.Tensor, Optional[torch.Tensor], Optional[Tuple[torch.Tensor]]]:\n    \"\"\"Input shape: Batch x Time x Channel\"\"\"\n\n    # if key_value_states are provided this layer is used as a cross-attention layer\n    # for the decoder\n    is_cross_attention = key_value_states is not None\n\n    bsz, tgt_len, _ = hidden_states.size()\n\n    # get query proj\n    query_states = self.q_proj(hidden_states) * self.scaling\n    # get key, value proj\n    # `past_key_value[0].shape[2] == key_value_states.shape[1]`\n    # is checking that the `sequence_length` of the `past_key_value` is the same as\n    # the provided `key_value_states` to support prefix tuning\n    if (\n        is_cross_attention\n        and past_key_value is not None\n        and past_key_value[0].shape[2] == key_value_states.shape[1]\n    ):\n        # reuse k,v, cross_attentions\n        key_states = past_key_value[0]\n        value_states = past_key_value[1]\n    elif is_cross_attention:\n        # cross_attentions\n        key_states = self._shape(self.k_proj(key_value_states), -1, bsz)\n        value_states = self._shape(self.v_proj(key_value_states), -1, bsz)\n    elif past_key_value is not None:\n        # reuse k, v, self_attention\n        key_states = self._shape(self.k_proj(hidden_states), -1, bsz)\n        value_states = self._shape(self.v_proj(hidden_states), -1, bsz)\n        key_states = torch.cat([past_key_value[0], key_states], dim=2)\n        value_states = torch.cat([past_key_value[1], value_states], dim=2)\n    else:\n        # self_attention\n        key_states = self._shape(self.k_proj(hidden_states), -1, bsz)\n        value_states = self._shape(self.v_proj(hidden_states), -1, bsz)\n\n    if self.is_decoder:\n        # if cross_attention save Tuple(torch.Tensor, torch.Tensor) of all cross attention key/value_states.\n        # Further calls to cross_attention layer can then reuse all cross-attention\n        # key/value_states (first \"if\" case)\n        # if uni-directional self-attention (decoder) save Tuple(torch.Tensor, torch.Tensor) of\n        # all previous decoder key/value_states. Further calls to uni-directional self-attention\n        # can concat previous decoder key/value_states to current projected key/value_states (third \"elif\" case)\n        # if encoder bi-directional self-attention `past_key_value` is always `None`\n        past_key_value = (key_states, value_states)\n\n    proj_shape = (bsz * self.num_heads, -1, self.head_dim)\n    query_states = self._shape(query_states, tgt_len, bsz).view(*proj_shape)\n    key_states = key_states.reshape(*proj_shape)\n    value_states = value_states.reshape(*proj_shape)\n\n    src_len = key_states.size(1)\n    attn_weights = torch.bmm(query_states, key_states.transpose(1, 2))\n\n    if attn_weights.size() != (bsz * self.num_heads, tgt_len, src_len):\n        raise ValueError(\n            f\"Attention weights should be of size {(bsz * self.num_heads, tgt_len, src_len)}, but is\"\n            f\" {attn_weights.size()}\"\n        )\n\n    if attention_mask is not None:\n        if attention_mask.size() != (bsz, 1, tgt_len, src_len):\n            raise ValueError(\n                f\"Attention mask should be of size {(bsz, 1, tgt_len, src_len)}, but is {attention_mask.size()}\"\n            )\n        attn_weights = (\n            attn_weights.view(bsz, self.num_heads, tgt_len, src_len)\n            + attention_mask\n        )\n        attn_weights = attn_weights.view(bsz * self.num_heads, tgt_len, src_len)\n\n    attn_weights = nn.functional.softmax(attn_weights, dim=-1)\n\n    if layer_head_mask is not None:\n        if layer_head_mask.size() != (self.num_heads,):\n            raise ValueError(\n                f\"Head mask for a single layer should be of size {(self.num_heads,)}, but is\"\n                f\" {layer_head_mask.size()}\"\n            )\n        attn_weights = layer_head_mask.view(1, -1, 1, 1) * attn_weights.view(\n            bsz, self.num_heads, tgt_len, src_len\n        )\n        attn_weights = attn_weights.view(bsz * self.num_heads, tgt_len, src_len)\n\n    if output_attentions:\n        # this operation is a bit awkward, but it's required to\n        # make sure that attn_weights keeps its gradient.\n        # In order to do so, attn_weights have to be reshaped\n        # twice and have to be reused in the following\n        attn_weights_reshaped = attn_weights.view(\n            bsz, self.num_heads, tgt_len, src_len\n        )\n        attn_weights = attn_weights_reshaped.view(\n            bsz * self.num_heads, tgt_len, src_len\n        )\n    else:\n        attn_weights_reshaped = None\n\n    attn_probs = nn.functional.dropout(\n        attn_weights, p=self.dropout, training=self.training\n    )\n\n    attn_output = torch.bmm(attn_probs, value_states)\n\n    if attn_output.size() != (bsz * self.num_heads, tgt_len, self.head_dim):\n        raise ValueError(\n            f\"`attn_output` should be of size {(bsz * self.num_heads, tgt_len, self.head_dim)}, but is\"\n            f\" {attn_output.size()}\"\n        )\n\n    attn_output = attn_output.view(bsz, self.num_heads, tgt_len, self.head_dim)\n    attn_output = attn_output.transpose(1, 2)\n\n    # Use the `embed_dim` from the config (stored in the class) rather than `hidden_state` because `attn_output` can be\n    # partitioned across GPUs when using tensor-parallelism.\n    attn_output = attn_output.reshape(bsz, tgt_len, self.embed_dim)\n\n    attn_output = self.out_proj(attn_output)\n\n    return attn_output, attn_weights_reshaped, past_key_value",
+    "is_async": false,
+    "type": "method",
+    "lloc": 50,
+    "lloc_metric_version": "1.2-ts",
+    "complexity": 14,
+    "complexity_metrics_source": "tree_sitter_inclusive",
+    "cc_metric_version": "inclusive-1.1-ts",
+    "structural_metric_version": "inclusive-1.1-ts",
+    "mnd": 2,
+    "max_bpc": 3,
+    "outgoing_degree": 26,
+    "unique_callee_count": 26,
+    "param_count": 7,
+    "has_variadic_params": false,
+    "start_line": 1002,
+    "end_line": 1131,
+    "imports": [
+      "import copy",
+      "import math",
+      "from dataclasses import dataclass",
+      "from typing import Optional, Tuple, Union",
+      "from sktime.utils.dependencies import _safe_import",
+      "from .configuration_tinytimemixer import TinyTimeMixerConfig"
+    ],
+    "class_name": "TinyTimeMixerAttention",
+    "full_class_name": "TinyTimeMixerAttention",
+    "class_hierarchy": [
+      "TinyTimeMixerAttention"
+    ],
+    "class_constructor": [
+      "def __init__(\n    self,\n    embed_dim: int,\n    num_heads: int,\n    dropout: float = 0.0,\n    is_decoder: bool = False,\n    bias: bool = True,\n    is_causal: bool = False,\n    config: Optional[TinyTimeMixerConfig] = None,\n):\n    super().__init__()\n    self.embed_dim = embed_dim\n    self.num_heads = num_heads\n    self.dropout = dropout\n    self.head_dim = embed_dim // num_heads\n    self.config = config\n\n    if (self.head_dim * num_heads) != self.embed_dim:\n        raise ValueError(\n            f\"embed_dim must be divisible by num_heads (got `embed_dim`: {self.embed_dim}\"\n            f\" and `num_heads`: {num_heads}).\"\n        )\n    self.scaling = self.head_dim**-0.5\n    self.is_decoder = is_decoder\n    self.is_causal = is_causal\n\n    self.k_proj = nn.Linear(embed_dim, embed_dim, bias=bias)\n    self.v_proj = nn.Linear(embed_dim, embed_dim, bias=bias)\n    self.q_proj = nn.Linear(embed_dim, embed_dim, bias=bias)\n    self.out_proj = nn.Linear(embed_dim, embed_dim, bias=bias)"
+    ],
+    "class_fields": [
+      "self.embed_dim = embed_dim",
+      "self.num_heads = num_heads",
+      "self.dropout = dropout",
+      "self.head_dim = embed_dim // num_heads",
+      "self.config = config",
+      "self.scaling = self.head_dim**-0.5",
+      "self.is_decoder = is_decoder",
+      "self.is_causal = is_causal",
+      "self.k_proj = nn.Linear(embed_dim, embed_dim, bias=bias)",
+      "self.v_proj = nn.Linear(embed_dim, embed_dim, bias=bias)",
+      "self.q_proj = nn.Linear(embed_dim, embed_dim, bias=bias)",
+      "self.out_proj = nn.Linear(embed_dim, embed_dim, bias=bias)"
+    ],
+    "class_variables": [],
+    "resolved_project_callee_count": 1,
+    "loose_project_outgoing_degree": 1,
+    "broad_project_outgoing_degree": 1,
+    "unresolved_project_candidate_call_sites": 0,
+    "unresolved_supported_target_count": 0,
+    "unresolved_name_only_target_count": 0,
+    "legacy_like_project_outgoing_degree": 1,
+    "fanout_metric_version": "2.3-inclusive",
+    "project_outgoing_degree": 1,
+    "call_metrics_status": "ok",
+    "cc_percentile": 0.125,
+    "fanout_percentile": 0.3541666666666667,
+    "mnd_percentile": 0.10416666666666667,
+    "max_bpc_percentile": 0.8541666666666666,
+    "complexity_score": 0.359375,
+    "complexity_tier": "low",
+    "direct_callers": [],
+    "dependencies": [
+      {
+        "file": "sktime/libs/granite_ttm/modeling_tinytimemixer.py",
+        "code": "def _shape(self, tensor: torch.Tensor, seq_len: int, bsz: int):\n        return (\n            tensor.view(bsz, seq_len, self.num_heads, self.head_dim)\n            .transpose(1, 2)\n            .contiguous()\n        )"
+      }
+    ],
+    "related_tests": [],
+    "related_types": [],
+    "class_context": [
+      {
+        "file": "sktime/libs/granite_ttm/modeling_tinytimemixer.py",
+        "code": "def __init__(\n        self,\n        embed_dim: int,\n        num_heads: int,\n        dropout: float = 0.0,\n        is_decoder: bool = False,\n        bias: bool = True,\n        is_causal: bool = False,\n        config: Optional[TinyTimeMixerConfig] = None,\n    ):\n        super().__init__()\n        self.embed_dim = embed_dim\n        self.num_heads = num_heads\n        self.dropout = dropout\n        self.head_dim = embed_dim // num_heads\n        self.config = config\n\n        if (self.head_dim * num_heads) != self.embed_dim:\n            raise ValueError(\n                f\"embed_dim must be divisible by num_heads (got `embed_dim`: {self.embed_dim}\"\n                f\" and `num_heads`: {num_heads}).\"\n            )\n        self.scaling = self.head_dim**-0.5\n        self.is_decoder = is_decoder\n        self.is_causal = is_causal\n\n        self.k_proj = nn.Linear(embed_dim, embed_dim, bias=bias)\n        self.v_proj = nn.Linear(embed_dim, embed_dim, bias=bias)\n        self.q_proj = nn.Linear(embed_dim, embed_dim, bias=bias)\n        self.out_proj = nn.Linear(embed_dim, embed_dim, bias=bias)"
+      }
+    ],
+    "context_status": "ok",
+    "specification": "Functional Description:\nProjects `hidden_states` into queries and chooses key/value states from cross-attention inputs, cached states, or projections of the current hidden states; in self-attention with a cache, it concatenates the cache with the new projections. It computes scaled-query attention scores, optionally adds an attention mask, then applies softmax, the optional head mask, and dropout before combining values and applying `out_proj`. If `self.is_decoder` is true, it returns the selected or constructed key/value states as the cache.\nArgs:\n- `self` (`TinyTimeMixerAttention`; no explicit annotation): Receiver providing the projections, dimensions, dropout setting, and decoder flag used by the method.\n- `hidden_states` (`torch.Tensor`): Input projected to queries and, for self-attention, keys and values. Its first two dimensions are read as batch size and target length.\n- `key_value_states` (`Optional[torch.Tensor]`, default `None`): When not `None`, selects the cross-attention path and supplies keys and values unless matching cached states are reused. Other constraints: UNSPECIFIED.\n- `past_key_value` (`Optional[Tuple[torch.Tensor]]`, default `None`): Supplies cached states for reuse in the matching cross-attention case or concatenation in the self-attention case. Other constraints: UNSPECIFIED.\n- `attention_mask` (`Optional[torch.Tensor]`, default `None`): When supplied, is added to the attention scores; its required shape is checked explicitly.\n- `layer_head_mask` (`Optional[torch.Tensor]`, default `None`): When supplied, multiplies the attention weights; its required shape is checked explicitly.\n- `output_attentions` (`bool`, default `False`): Controls whether the method returns reshaped attention weights or `None`.\nReturns:\n- `Tuple[torch.Tensor, Optional[torch.Tensor], Optional[Tuple[torch.Tensor]]]`:\n  - The first element is the attention output after `out_proj`.\n  - The second is the reshaped attention weights after softmax and any head-mask multiplication, but before dropout, when `output_attentions` is true; otherwise it is `None`.\n  - The third is `(key_states, value_states)` when `self.is_decoder` is true; otherwise it is the incoming `past_key_value` value, including `None` if that was supplied.\nPreconditions:\n- If `attention_mask` is not `None`, its shape must be `(bsz, 1, tgt_len, src_len)` to pass the method’s explicit shape check.\n- If `layer_head_mask` is not `None`, its shape must be `(self.num_heads,)` to pass the method’s explicit shape check.\nPostconditions:\n- When `self.is_decoder` is true, the returned cache contains the key and value states selected or constructed by the method; otherwise the returned cache is the input `past_key_value`.\n- When `output_attentions` is true and execution completes, the returned attention weights have shape `(bsz, self.num_heads, tgt_len, src_len)`.\nInvariants:\nNone\nException:\n- Raises `ValueError` if the computed attention-weight tensor’s size is not `(bsz * self.num_heads, tgt_len, src_len)`.\n- If the computed attention-weight size check passes and `attention_mask` is not `None`, raises `ValueError` if its size is not `(bsz, 1, tgt_len, src_len)`.\n- If the preceding attention-weight and applicable attention-mask checks pass and `layer_head_mask` is not `None`, raises `ValueError` if its size is not `(self.num_heads,)`.\n- If the preceding checks pass and the attention output is computed, raises `ValueError` if its size is not `(bsz * self.num_heads, tgt_len, self.head_dim)`.",
+    "specification_status": "ok"
+  }
+]

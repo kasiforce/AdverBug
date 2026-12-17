@@ -1,0 +1,94 @@
+[
+  {
+    "project_root": "/data/home/cjy/Adver_bug/projects/dowhy",
+    "name": "check_sensitivity",
+    "src_file": "dowhy/causal_refuters/non_parametric_sensitivity_analyzer.py",
+    "test_file": "tests/dowhy/causal_refuters/Testnon_parametric_sensitivity_analyzer/test_check_sensitivity.py",
+    "code": "def check_sensitivity(self, plot=True):\n    \"\"\"\n    Function to perform sensitivity analysis.\n    The following formulae are used to obtain the upper and lower bound respectively.\n    θ+ = θ_s + S * C_g * C_α\n    θ- = θ_s - S * C_g * C_α\n    where θ_s is the obtained estimate,  S^2 = E[Y - gs]^2  * E[α_s]^ 2\n    S is obtained by debiased machine learning.\n    θ_s = E[m(W, gs) + (Y - gs) * α_s]\n    σ² = E[Y - gs]^2\n    ν^2 = 2 * E[m(W, α_s )] - E[α_s ^ 2]\n\n    :param plot: plot = True generates a plot of lower confidence bound of the estimate for different variations of unobserved confounding.\n                 plot = False overrides the setting\n\n    :returns: instance of NonParametricSensitivityAnalyzer class\n    \"\"\"\n\n    # features are the observed confounders\n    features = self.observed_common_causes.copy()\n    treatment_df = self.treatment.copy().astype(int)\n    W = features.to_numpy()\n    X = pd.concat([treatment_df, features], axis=1)\n    numeric_features = get_numeric_features(X=X)\n    numeric_features_alpha = get_numeric_features(X=features)\n    T = treatment_df.values.ravel()\n\n    X = X.to_numpy()\n    Y = self.outcome.copy()\n    Y = Y.values.ravel()\n\n    cv = KFold(n_splits=self.num_splits, shuffle=self.shuffle_data, random_state=self.shuffle_random_seed)\n    num_samples = X.shape[0]\n    split_indices = list(cv.split(X))\n    indices = np.arange(0, num_samples, 1)\n\n    self.moment_function = generate_moment_function\n\n    self.alpha_s = np.zeros(num_samples)\n    self.m_alpha = np.zeros(num_samples)\n    self.g_s = np.zeros(num_samples)\n    self.m_g = np.zeros(num_samples)\n    self.g_s_j = np.zeros(num_samples)\n    self.alpha_s_j = np.zeros(num_samples)\n    propensities = np.zeros(num_samples)\n\n    reg_function = get_generic_regressor(\n        cv=split_indices,\n        X=X,\n        Y=Y,\n        max_degree=self.reisz_polynomial_max_degree,\n        estimator_list=self.g_s_estimator_list,\n        estimator_param_list=self.g_s_estimator_param_list,\n        numeric_features=numeric_features,\n    )\n    reisz_function = get_alpha_estimator(\n        cv=split_indices,\n        X=X,\n        max_degree=self.reisz_polynomial_max_degree,\n        estimator_list=self.alpha_s_estimator_list,\n        estimator_param_list=self.alpha_s_estimator_param_list,\n        numeric_features=numeric_features_alpha,\n        plugin_reisz=self.plugin_reisz,\n    )\n    for train, test in split_indices:\n        reisz_fn_fit = reisz_function.fit(X[train])\n        self.alpha_s[test] = reisz_fn_fit.predict(X[test])\n        if self.plugin_reisz:\n            propensities[test] = reisz_fn_fit.propensity(X[test])\n        self.m_alpha[test] = self.moment_function(X[test], reisz_fn_fit.predict)\n\n        reg_fn_fit = reg_function.fit(X[train], Y[train])\n        self.g_s[test] = reg_fn_fit.predict(X[test])\n        self.m_g[test] = self.moment_function(X[test], reg_fn_fit.predict)\n    self.m = self.m_g + self.alpha_s * (Y - self.g_s)\n    if self.plugin_reisz:\n        self.var_alpha_s = np.mean(1 / (propensities * (1 - propensities)))\n    else:\n        self.var_alpha_s = np.var(self.alpha_s)\n    self.nu_2 = np.mean(2 * self.m_alpha[indices] - self.alpha_s[indices] ** 2)\n    self.sigma_2 = np.mean((Y[indices] - self.g_s[indices]) ** 2)\n    self.S2 = self.nu_2 * self.sigma_2\n    self.S = np.sqrt(self.S2)\n\n    Y_residual = Y[indices] - self.g_s[indices]\n    self.neyman_orthogonal_score_outcome = Y_residual**2 - self.sigma_2\n    self.neyman_orthogonal_score_treatment = 2 * self.m_alpha[indices] - self.alpha_s[indices] ** 2 - self.nu_2\n    self.neyman_orthogonal_score_theta = self.m[indices] - self.theta_s\n\n    # Now code for benchmarking using covariates begins\n    # R^2 of outcome with observed common causes and treatment\n    self.r2y_tw = np.var(self.g_s) / np.var(Y)\n\n    # R^2 of treatment with observed common causes\n    self.r2t_w = self.get_regression_r2(\n        X=W, Y=T, numeric_features=numeric_features_alpha, split_indices=split_indices\n    )\n    if self.benchmarking:\n        delta_r2_y_wj, var_alpha_wj = self.compute_r2diff_benchmarking_covariates(\n            treatment_df,\n            features,\n            T,\n            Y,\n            W,\n            self.benchmark_common_causes,\n            split_indices=split_indices,\n            is_partial_linear=self.is_partial_linear,\n        )\n\n        # Partial R^2 of outcome after regressing over unobserved confounder, observed common causes and treatment\n        # Assuming that the difference in R2 is the same for wj and new unobserved confounder\n        delta_r2y_u = self.frac_strength_outcome * delta_r2_y_wj\n        self.r2yu_tw = delta_r2y_u / (1 - self.r2y_tw)  # partial R2 for outcome\n        # for treatment,  Calpha is not a function of the partial R2. So we need a different assumption.\n        # Assuming that the ratio of variance of alpha^2 is the same for wj and new unobserved confounder\n        ratio_var_alpha_wj = var_alpha_wj / self.var_alpha_s\n        # (1-ratio_var_alpha_wj) is the numerator of Calpha2, similar to the partial R2 for treatment\n        # wrt unobserved confounders in partial-linear models\n        self.r2tu_w = self.frac_strength_treatment * (1 - ratio_var_alpha_wj)\n        if self.r2yu_tw >= 1:\n            self.r2yu_tw = 1\n            self.logger.warning(\n                \"Warning: r2yu_tw can not be > 1. Try a lower effect_fraction_on_outcome. Setting r2yu_tw to 1\"\n            )\n    else:\n        self.r2yu_tw = self.effect_strength_outcome\n        self.r2tu_w = self.effect_strength_treatment\n\n    benchmarking_results = self.perform_benchmarking(\n        r2yu_tw=self.r2yu_tw,\n        r2tu_w=self.r2tu_w,\n        significance_level=self.significance_level,\n        is_partial_linear=self.is_partial_linear,\n    )\n    self.results = pd.DataFrame(benchmarking_results, index=[0])\n    self.RV = self.calculate_robustness_value(alpha=None, is_partial_linear=self.is_partial_linear)\n    self.RV_alpha = self.calculate_robustness_value(\n        alpha=self.significance_level, is_partial_linear=self.is_partial_linear\n    )\n    if plot == True:\n        self.plot()\n\n    return self",
+    "is_async": false,
+    "type": "method",
+    "lloc": 65,
+    "lloc_metric_version": "1.2-ts",
+    "complexity": 7,
+    "complexity_metrics_source": "tree_sitter_inclusive",
+    "cc_metric_version": "inclusive-1.1-ts",
+    "structural_metric_version": "inclusive-1.1-ts",
+    "mnd": 2,
+    "max_bpc": 1,
+    "outgoing_degree": 33,
+    "unique_callee_count": 33,
+    "param_count": 2,
+    "has_variadic_params": false,
+    "start_line": 62,
+    "end_line": 204,
+    "imports": [
+      "import numpy as np",
+      "import pandas as pd",
+      "from sklearn.model_selection import KFold",
+      "from dowhy.causal_refuters.partial_linear_sensitivity_analyzer import PartialLinearSensitivityAnalyzer",
+      "from dowhy.causal_refuters.reisz import get_alpha_estimator, get_generic_regressor",
+      "from dowhy.utils.regression import generate_moment_function, get_numeric_features"
+    ],
+    "class_name": "NonParametricSensitivityAnalyzer",
+    "full_class_name": "NonParametricSensitivityAnalyzer",
+    "class_hierarchy": [
+      "NonParametricSensitivityAnalyzer"
+    ],
+    "class_constructor": [
+      "def __init__(self, *args, theta_s, plugin_reisz=False, **kwargs):\n    super().__init__(*args, **kwargs)\n    self.theta_s = theta_s\n\n    # whether the DGP is assumed to be partially linear\n    self.is_partial_linear = False\n\n    self.moment_function = None\n    self.alpha_s = None\n    self.m_alpha = None\n    self.g_s = None\n    self.m_g = None\n    self.plugin_reisz = plugin_reisz"
+    ],
+    "class_fields": [
+      "self.theta_s = theta_s",
+      "self.is_partial_linear = False",
+      "self.moment_function = None",
+      "self.alpha_s = None",
+      "self.m_alpha = None",
+      "self.g_s = None",
+      "self.m_g = None",
+      "self.plugin_reisz = plugin_reisz"
+    ],
+    "class_variables": [],
+    "resolved_project_callee_count": 3,
+    "loose_project_outgoing_degree": 3,
+    "broad_project_outgoing_degree": 13,
+    "unresolved_project_candidate_call_sites": 11,
+    "unresolved_supported_target_count": 0,
+    "unresolved_name_only_target_count": 10,
+    "legacy_like_project_outgoing_degree": 14,
+    "fanout_metric_version": "2.3-inclusive",
+    "project_outgoing_degree": 3,
+    "call_metrics_status": "ok",
+    "cc_percentile": 0.038461538461538464,
+    "fanout_percentile": 0.5384615384615384,
+    "mnd_percentile": 0.07692307692307693,
+    "max_bpc_percentile": 0.15384615384615385,
+    "complexity_score": 0.20192307692307693,
+    "complexity_tier": "low",
+    "direct_callers": [],
+    "dependencies": [
+      {
+        "file": "dowhy/causal_refuters/reisz.py",
+        "code": "def get_alpha_estimator(\r\n    cv, X, max_degree=None, estimator_list=None, estimator_param_list=None, numeric_features=None, plugin_reisz=True\r\n):\r\n    \"\"\"\r\n    Finds the best estimator for reisz representer (alpha_s )\r\n\r\n    :param cv: training and testing data indices obtained afteer Kfolding the dataset\r\n    :param X: treatment+confounders\r\n    :param max_degree: degree of the polynomial function used to approximate alpha_s\r\n    :param param_grid_dict: python dictionary with parameters to tune the ReiszRepresenter estimator\r\n\r\n    :returns: estimator for alpha_s\r\n\r\n    This method assumes a binary T.\r\n    \"\"\"\r\n\r\n    if plugin_reisz:\r\n        if estimator_param_list is None:\r\n            estimator_list = [\r\n                RandomForestClassifier(n_estimators=100, random_state=120),\r\n                Pipeline(\r\n                    [\r\n                        (\r\n                            \"scale\",\r\n                            ColumnTransformer([(\"num\", StandardScaler(), numeric_features)], remainder=\"passthrough\"),\r\n                        ),\r\n                        (\"logistic_model\", LogisticRegression()),\r\n                    ]\r\n                ),\r\n                GradientBoostingClassifier(),\r\n            ]\r\n            estimator_param_list = [\r\n                {\"n_estimators\": [50], \"max_depth\": [3, 4, 5], \"min_samples_leaf\": [10, 50]},\r\n                {\"logistic_model__C\": [1, 0.01, 0.001, 1e-4, 1e-5]},\r\n                {\"learning_rate\": [0.01, 0.001], \"n_estimators\": [50, 200]},\r\n            ]\r\n        W = X[:, 1:]  # assume 1-D treatment\r\n        t = X[:, 0]\r\n        propmodel = get_generic_regressor(\r\n            cv=cv,\r\n            X=W,\r\n            Y=t,\r\n            max_degree=max_degree,\r\n            estimator_list=estimator_list,\r\n            estimator_param_list=estimator_param_list,\r\n            numeric_features=numeric_features,\r\n        )\r\n        reisz_fn = PluginReisz(propmodel)\r\n    else:\r\n        if estimator_param_list is None:\r\n            estimator_param_list = [\r\n                {\r\n                    \"reisz_functions\": [create_polynomial_function(2), create_polynomial_function(1)],\r\n                    \"min_samples_leaf\": [10, 50],\r\n                    \"min_var_fraction_leaf\": [0.01, 0.1],\r\n                    \"l2_regularizer\": [1e-5, 1e-3],\r\n                    \"max_depth\": [5, None],\r\n                }\r\n            ]\r\n        estimator = GridSearchCVList(\r\n            [\r\n                ReiszRepresenter(\r\n                    reisz_functions=create_polynomial_function(max_degree),\r\n                    moment_function=generate_moment_function,\r\n                    min_samples_leaf=10,\r\n                    min_var_fraction_leaf=0.01,\r\n                    max_depth=5,\r\n                )\r\n            ],\r\n            param_grid_list=estimator_param_list,\r\n            scoring=reisz_scoring,\r\n            cv=cv,\r\n            verbose=0,\r\n            n_jobs=-1,\r\n        ).fit(X)\r\n        reisz_fn = estimator.best_estimator_\r\n    return reisz_fn"
+      },
+      {
+        "file": "dowhy/causal_refuters/reisz.py",
+        "code": "def get_generic_regressor(\r\n    cv, X, Y, max_degree=3, estimator_list=None, estimator_param_list=None, numeric_features=None\r\n):\r\n    \"\"\"\r\n    Finds the best estimator for regression function (g_s)\r\n\r\n    :param cv: training and testing data indices obtained afteer Kfolding the dataset\r\n    :param X: regressors data for training the regression model\r\n    :param Y: outcome data for training the regression model\r\n    :param max_degree: degree of the polynomial function used to approximate the regression function\r\n    :param estimator_list: list of estimator objects for finding the regression function\r\n    :param estimator_param_list: list of dictionaries with parameters for tuning respective estimators in estimator_list\r\n    :param numeric_features: list of indices of numeric features in the dataset\r\n\r\n    :returns: estimator for Reisz Regression function\r\n    \"\"\"\r\n    if estimator_list is not None:\r\n        estimator = GridSearchCVList(\r\n            estimator_list, estimator_param_list, cv=cv, scoring=\"neg_mean_squared_error\", n_jobs=-1\r\n        ).fit(X, Y)\r\n        return estimator.best_estimator_\r\n    else:\r\n        estimator = GridSearchCVList(\r\n            [\r\n                RandomForestRegressor(n_estimators=100, random_state=120),\r\n                Pipeline(\r\n                    [\r\n                        (\r\n                            \"scale\",\r\n                            ColumnTransformer([(\"num\", StandardScaler(), numeric_features)], remainder=\"passthrough\"),\r\n                        ),\r\n                        (\"lasso_model\", Lasso()),\r\n                    ]\r\n                ),\r\n                GradientBoostingRegressor(),\r\n            ],\r\n            param_grid_list=[\r\n                {\"n_estimators\": [50], \"max_depth\": [3, 4, 5], \"min_samples_leaf\": [10, 50]},\r\n                {\"lasso_model__alpha\": [0.01, 0.001, 1e-4, 1e-5, 1e-6]},\r\n                {\"learning_rate\": [0.01, 0.001], \"n_estimators\": [50, 200]},\r\n            ],\r\n            cv=cv,\r\n            scoring=\"neg_mean_squared_error\",\r\n            n_jobs=-1,\r\n        ).fit(X, Y)\r\n        return estimator.best_estimator_"
+      },
+      {
+        "file": "dowhy/utils/regression.py",
+        "code": "def get_numeric_features(X):\r\n    \"\"\"\r\n    Finds the numeric feature columns in a dataset\r\n\r\n    :param X: pandas dataframe\r\n\r\n    returns: list of indices of numeric features\r\n    \"\"\"\r\n    numeric_features_names = list(X.select_dtypes(\"number\"))\r\n    numeric_features = []\r\n    for col_name in numeric_features_names:\r\n        col_index = X.columns.get_loc(col_name)\r\n        numeric_features.append(col_index)\r\n    return numeric_features"
+      }
+    ],
+    "related_tests": [],
+    "related_types": [],
+    "class_context": [
+      {
+        "file": "dowhy/causal_refuters/non_parametric_sensitivity_analyzer.py",
+        "code": "def __init__(self, *args, theta_s, plugin_reisz=False, **kwargs):\r\n        super().__init__(*args, **kwargs)\r\n        self.theta_s = theta_s\r\n\r\n        # whether the DGP is assumed to be partially linear\r\n        self.is_partial_linear = False\r\n\r\n        self.moment_function = None\r\n        self.alpha_s = None\r\n        self.m_alpha = None\r\n        self.g_s = None\r\n        self.m_g = None\r\n        self.plugin_reisz = plugin_reisz"
+      }
+    ],
+    "context_status": "ok",
+    "specification": "Functional Description:\n`check_sensitivity` prepares treatment, observed-cause, and outcome data, creates shuffled or unshuffled K-fold splits according to instance settings, and uses regression and Riesz-estimator helpers to calculate fold-specific predictions and moment values. It derives sensitivity statistics, runs benchmarking calculations, and stores results and robustness values on the instance; it calls `self.plot()` when `plot == True`, then returns the instance.\nArgs:\n- `self` — Type: `NonParametricSensitivityAnalyzer`. The instance whose data, configuration, and stored results are used or updated.\n- `plot` — Type: UNSPECIFIED; default: `True`. Controls plotting: `self.plot()` is called when `plot == True`; otherwise this method does not call it.\nReturns:\n- `NonParametricSensitivityAnalyzer` — Returns the same instance (`self`) after the method completes.\nPreconditions:\n- None\nPostconditions:\n- Assigns `generate_moment_function` to `self.moment_function` and initializes instance arrays for the fold-level Riesz predictions, regression predictions, and moment values, plus a local `propensities` array.\n- For each fold, fits the Riesz estimator on the training rows and stores its predictions and moment values for the test rows. If `self.plugin_reisz` is true, also stores propensity predictions. Fits the regression estimator on the training rows and stores its test-row predictions and moment values.\n- Stores `self.m` as `self.m_g + self.alpha_s * (Y - self.g_s)`. Stores `self.nu_2`, `self.sigma_2`, `self.S2`, and `self.S` from the corresponding means and square root in the method. `self.var_alpha_s` is the mean of `1 / (propensities * (1 - propensities))` when `self.plugin_reisz` is true; otherwise it is the variance of `self.alpha_s`.\n- Stores the three Neyman orthogonal score arrays on the instance, using the residuals, `self.nu_2`, `self.sigma_2`, and `self.theta_s` as shown in the method.\n- Stores `self.r2y_tw` and `self.r2t_w`. When `self.benchmarking` is true, computes the benchmark-based `self.r2yu_tw` and `self.r2tu_w`; if the computed `self.r2yu_tw >= 1`, sets it to `1` and logs a warning. When `self.benchmarking` is false, assigns `self.effect_strength_outcome` and `self.effect_strength_treatment` to those respective fields.\n- Calls `self.perform_benchmarking(...)` with the resulting R² values, significance level, and partial-linearity setting; stores its return value in a one-row `self.results` DataFrame. Stores the outputs of two `self.calculate_robustness_value(...)` calls in `self.RV` and `self.RV_alpha`, using `alpha=None` and `alpha=self.significance_level`, respectively.\n- Calls `self.plot()` if and only if `plot == True`.\nInvariants:\n- None\nException:\n- None",
+    "specification_status": "ok"
+  }
+]
