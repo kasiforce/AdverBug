@@ -6,7 +6,7 @@ from pathlib import Path
 
 ROOT = Path(__file__).resolve().parents[2]
 OUTPUT = Path(__file__).resolve().parent
-BASE = ROOT / "dataset/lloc30_python_pilot/automatic_policy/scikit.json"
+BASE = ROOT / "analysis_artifacts/lloc30_python_pilot/automatic_policy/scikit.json"
 PREVIOUS = ROOT / "results/deepseek-v4.1-flash_scikit_lloc30_source_only/scikit.json"
 FIELDS = ("generated_tests", "generated_test_files", "generated_config_files", "mini_swe_agent")
 
