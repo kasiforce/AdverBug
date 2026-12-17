@@ -10,6 +10,8 @@ import fnmatch
 import shlex
 import subprocess
 import time
+from contextlib import contextmanager
+from contextvars import ContextVar
 from pathlib import Path
 
 logger = logging.getLogger(__name__)
@@ -465,6 +467,27 @@ def _raw_production_bash_command(content: str | None) -> str | None:
     return match.group(1).strip() if match else None
 
 
+_tool_trace = ContextVar("production_tool_trace", default=None)
+
+
+@contextmanager
+def capture_production_tools():
+    trace = []
+    token = _tool_trace.set(trace)
+    try:
+        yield trace
+    finally:
+        _tool_trace.reset(token)
+
+
+def _run_traced_tool(name, arguments):
+    output = _execute_production_tool(name, arguments)
+    trace = _tool_trace.get()
+    if trace is not None:
+        trace.append({"tool": name, "arguments": arguments, "output": output})
+    return output
+
+
 def call_with_production_tools(client, model: str, messages: list[dict], *,
                                max_tokens: int = 16384,
                                temperature: float = 0.2,
@@ -547,7 +570,7 @@ def call_with_production_tools(client, model: str, messages: list[dict], *,
                     f"[{model}] 模型探索生产代码: production_bash "
                     f"({used_calls}/{max_tool_calls}) {details}",
                     flush=True)
-                observation = _execute_production_tool(
+                observation = _run_traced_tool(
                     "production_bash", serialized_call["function"]["arguments"])
                 if used_calls == max_tool_calls:
                     observation = final_tool_result(observation)
@@ -584,7 +607,7 @@ def call_with_production_tools(client, model: str, messages: list[dict], *,
                     f"[{model}] 模型探索生产代码: {call.function.name} "
                     f"({used_calls}/{max_tool_calls}) {details}",
                     flush=True)
-                observation = _execute_production_tool(
+                observation = _run_traced_tool(
                     call.function.name, call.function.arguments)
                 if used_calls == max_tool_calls:
                     observation = final_tool_result(observation)

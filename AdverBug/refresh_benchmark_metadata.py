@@ -47,7 +47,7 @@ def main() -> None:
         with manifest_path.open(newline="", encoding="utf-8-sig") as handle:
             for row in csv.DictReader(handle):
                 old_sources[(row["language"], row["project"])] = row["source_json"]
-    old_sources.setdefault(("js", "imba"), "dataset/js_expansion_candidates/imba.json")
+    old_sources.setdefault(("js", "imba"), "analysis_artifacts/js_expansion_candidates/imba.json")
 
     by_language: dict[str, list[dict]] = {}
     projects: dict[str, list[str]] = {}

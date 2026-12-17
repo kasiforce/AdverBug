@@ -45,6 +45,8 @@ from llm_config import LLMConfig
 from bug_generation_agent import BugGenerationAgent
 from valid_agent import ValidAgent
 from usage_tracker import usage_tracker
+from repair_guard import repair_violation
+from test_gen import capture_production_tools
 from filter_test_gen import FilterTestGenerationAgent
 
 TESTBED = "/testbed"
@@ -848,6 +850,7 @@ def evaluate_filter_model(agent, entry, bug_code, src_file, original_code,
                 break
             tests_before_repair = tests
             fixed = agent.repair_false_positive(tests, original_feedback)
+            violation = repair_violation("java", tests, fixed) if not self_managed_repairs else ""
             repair_attempts += 1
             repair_history.append({
                 "type": "runtime_false_positive",
@@ -856,8 +859,12 @@ def evaluate_filter_model(agent, entry, bug_code, src_file, original_code,
                 "original_failure_output": original_feedback[-6000:],
                 "tests_before": tests_before_repair,
                 "tests_after": fixed or "",
-                "repair_succeeded": bool(fixed and fixed != tests_before_repair),
+                "repair_succeeded": bool(not violation and fixed and fixed != tests_before_repair),
+                "rejection_reason": violation,
             })
+            if violation:
+                suite_error = violation
+                break
             if not fixed or fixed == tests:
                 suite_error = "test runtime repair returned no change"
                 break
@@ -905,20 +912,22 @@ def process_entry(entry, agents, opts):
             # ---- Stage 1：生成一个新的 bug 候选 ----
             # ``attempts`` 只计不同 bug 候选；测试套件失败不复用旧 bug
             # 重跑完整过滤流程。
-            if retry_request is None:
-                bug_json = agents["bug"].init_bug_prompt(
-                    code, entry.get("specification", ""), context=entry)
-            elif retry_request["kind"] == "detected_by_filter":
-                bug_json = agents["bug"].enhance_bug_prompt(
-                    code, retry_request["bug_code"], retry_request["feedback"],
-                    entry.get("specification", ""), context=entry,
-                    test_source=retry_request["test_source"],
-                    previous_summaries=bug_summary_history)
-            else:
-                bug_json = agents["bug"].retry_bug_prompt(
-                    code, retry_request.get("bug_code", ""),
-                    retry_request["feedback"], entry.get("specification", ""),
-                    context=entry, previous_summaries=bug_summary_history)
+            with capture_production_tools() as bug_tools:
+                trace["bug_tool_trace"] = bug_tools
+                if retry_request is None:
+                    bug_json = agents["bug"].init_bug_prompt(
+                        code, entry.get("specification", ""), context=entry)
+                elif retry_request["kind"] == "detected_by_filter":
+                    bug_json = agents["bug"].enhance_bug_prompt(
+                        code, retry_request["bug_code"], retry_request["feedback"],
+                        entry.get("specification", ""), context=entry,
+                        test_source=retry_request["test_source"],
+                        previous_summaries=bug_summary_history)
+                else:
+                    bug_json = agents["bug"].retry_bug_prompt(
+                        code, retry_request.get("bug_code", ""),
+                        retry_request["feedback"], entry.get("specification", ""),
+                        context=entry, previous_summaries=bug_summary_history)
             if not isinstance(bug_json, dict):
                 print(f"bug 生成失败，返回非字典")
                 trace["outcome"] = "bug_generation_error"
@@ -982,12 +991,15 @@ def process_entry(entry, agents, opts):
                 # before compiling/running its returned test suite.
                 production_snapshot = snapshot_production_sources()
                 try:
-                    undetected, suite_tests, info = evaluate_filter_model(
-                        agents[model_key], entry, current_bug, src_file, code,
-                        test_file, opts.suite_retries)
+                    with capture_production_tools() as filter_tools:
+                        undetected, suite_tests, info = evaluate_filter_model(
+                            agents[model_key], entry, current_bug, src_file, code,
+                            test_file, opts.suite_retries)
                 finally:
                     restore_production_sources(production_snapshot)
+                info["tool_trace"] = filter_tools
                 info["model"] = agents[model_key].model_name
+                info["suite_generation_failed"] = not undetected and not info["detected"]
                 filter_results[model_key] = info
                 suites[model_key] = suite_tests
                 # 写入 trace：过滤模型 info（去掉冗长 feedback）+ 最终生成的测试套件
@@ -1049,6 +1061,7 @@ def process_entry(entry, agents, opts):
                 os.remove(test_file)
 
             # 只接受 JSON boolean true；字符串 "false" 不能被 Python 当作真值。
+            trace["validation"] = validation
             is_valid_bug = validation.get("is_valid_bug") is True
             trace["outcome"] = "accepted" if is_valid_bug else "equivalent_mutation"
             attempt_traces.append(trace)
@@ -1249,13 +1262,13 @@ if __name__ == "__main__":
         description="双大模型过滤的错误代码生成流程（Java/Maven）")
     parser.add_argument("--data-path", type=str, required=True,
                         help="输入 JSON 数据文件路径（需含 specification 字段）")
-    parser.add_argument("--bug-model", type=str, default="gpt-5-nano",
+    parser.add_argument("--bug-model", type=str, default="gpt-5.6-luna",
                         help="bug 生成模型")
     parser.add_argument("--judge-model", type=str, default="gpt-5.6-luna",
                         help="等效判定模型")
     parser.add_argument("--filter-model-a", type=str, default="gpt-5-nano",
                         help="过滤模型 A（应与被评测模型不同厂商/代际）")
-    parser.add_argument("--filter-model-b", type=str, default="qwen3.5-flash",
+    parser.add_argument("--filter-model-b", type=str, default="gpt-5.6-luna",
                         help="过滤模型 B")
     parser.add_argument("--gpt-api-endpoint", type=str, default=None,
                         help="GPT 角色 endpoint；默认读取 GPT_API_ENDPOINT 或 Agicto")

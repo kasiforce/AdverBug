@@ -36,7 +36,7 @@ def main() -> None:
     parser = argparse.ArgumentParser()
     parser.add_argument("spec", nargs="+", help="name=dataset-json (project is projects/name)")
     parser.add_argument("--projects-dir", type=Path, default=Path("projects"))
-    parser.add_argument("--output", type=Path, default=Path("dataset/js_expansion_candidates/jest_smoke.json"))
+    parser.add_argument("--output", type=Path, default=Path("analysis_artifacts/js_expansion_candidates/jest_smoke.json"))
     parser.add_argument("--install-timeout", type=int, default=1800)
     parser.add_argument("--timeout", type=int, default=900)
     args = parser.parse_args()

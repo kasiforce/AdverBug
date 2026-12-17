@@ -20,3 +20,21 @@ class LLMConfig:
         # pipeline: a stalled upstream response otherwise blocks every later
         # bug/test attempt indefinitely.  Set LLM_REQUEST_TIMEOUT to override.
         self.REQUEST_TIMEOUT = _request_timeout()
+
+
+def dual_model_config(model, *, filter_b=False, api_key=None, api_endpoint=None,
+                      gpt_api_endpoint=None, qwen_api_endpoint=None):
+    if filter_b and not model.lower().startswith(("gpt-", "openai/gpt-")):
+        key = os.getenv("QWEN_API_KEY")
+        endpoint = qwen_api_endpoint or os.getenv("QWEN_API_ENDPOINT")
+        endpoint = endpoint or ("https://openrouter.ai/api/v1" if model.startswith("qwen/")
+                                else "https://maas.qianwenaiapi.com/compatible-mode/v1")
+        if not key:
+            raise ValueError("Set QWEN_API_KEY for non-GPT filter B")
+    else:
+        key = api_key or os.getenv("GPT_API_KEY") or os.getenv("LLM_API_KEY")
+        endpoint = (gpt_api_endpoint or api_endpoint or os.getenv("GPT_API_ENDPOINT")
+                    or os.getenv("LLM_API_ENDPOINT") or "https://api.agicto.cn/v1")
+        if not key:
+            raise ValueError("Set GPT_API_KEY or LLM_API_KEY")
+    return LLMConfig(key, endpoint, model)

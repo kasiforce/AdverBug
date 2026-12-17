@@ -6,7 +6,7 @@ from pathlib import Path
 from statistics import median
 
 ROOT = Path(__file__).resolve().parents[3]
-PILOT = ROOT / "dataset/annotation_pilot_54"
+PILOT = ROOT / "analysis_artifacts/annotation_pilot_54"
 OUT = PILOT / "final_consensus_37"
 
 

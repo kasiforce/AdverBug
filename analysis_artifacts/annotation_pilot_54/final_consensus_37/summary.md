@@ -23,4 +23,4 @@
 - 已有试点逐函数结果.csv 保留每个目标的覆盖分子分母、通过状态及时间。
 - 已有试点分层统计.csv 按项目和等级汇总，覆盖与时间列为中位数。
 - manifest.json 保存采用规则、输入标注与导出文件的 SHA-256。
-- 重建命令为 python dataset/annotation_pilot_54/下一步/冻结同级子集.py。
+- 重建命令为 python analysis_artifacts/annotation_pilot_54/下一步/冻结同级子集.py。

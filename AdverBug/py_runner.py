@@ -4,6 +4,7 @@ from __future__ import annotations
 import json
 import os
 import subprocess
+import tempfile
 from dataclasses import dataclass, field
 from pathlib import Path
 
@@ -28,6 +29,7 @@ class PytestSummary:
             self.report_present
             and self.collection_ok
             and self.executed > 0
+            and self.passed > 0
             and self.failed == 0
             and self.errors == 0
             and not self.collection_errors
@@ -59,6 +61,7 @@ class PytestRun:
     report: dict | None
     timed_out: bool = False
     infrastructure_error: str | None = None
+    target_execution: dict | None = None
 
     def to_dict(self):
         return {
@@ -68,6 +71,7 @@ class PytestRun:
             "report_path": self.report_path,
             "timed_out": self.timed_out,
             "infrastructure_error": self.infrastructure_error,
+            "target_execution": self.target_execution,
         }
 
 
@@ -115,7 +119,9 @@ def parse_pytest_report(report: dict | None, generated_test_path: str = "") -> P
         elif outcome == "failed":
             result.failed += 1
             item = {"nodeid": test.get("nodeid", ""), "message": _failure_message(test)}
-            if (test.get("call") or {}).get("crash") or (test.get("call") or {}).get("longrepr"):
+            call = test.get("call") or {}
+            message = (call.get("crash") or {}).get("message", "")
+            if message.startswith(("assert ", "AssertionError")):
                 result.assertion_failures.append(item)
             else:
                 result.runtime_errors.append(item)
@@ -147,17 +153,33 @@ def parse_pytest_report(report: dict | None, generated_test_path: str = "") -> P
 
 def run_pytest(project_root: Path, test_file: Path, report_path: Path, *,
                python_executable: str = "python", timeout_seconds: int = 120,
-               extra_env: dict[str, str] | None = None) -> PytestRun:
+               target: tuple | None = None, extra_env: dict[str, str] | None = None, collect_only: bool = False) -> PytestRun:
     report_path.parent.mkdir(parents=True, exist_ok=True)
+    # Never classify a report left by an earlier invocation as the current run.
+    report_path.unlink(missing_ok=True)
+    observation = None
+    scratch = tempfile.TemporaryDirectory(prefix="adver-pytest-")
     try:
         env = os.environ.copy()
+        for key in ("LLM_API_KEY", "GPT_API_KEY", "OPENAI_API_KEY", "QWEN_API_KEY"):
+            env.pop(key, None)
         if extra_env:
             env.update(extra_env)
+        env["PYTHONDONTWRITEBYTECODE"] = "1"
         env["PYTHONPATH"] = os.pathsep.join(
-            p for p in (str(project_root), env.get("PYTHONPATH", "")) if p
+            p for p in (str(project_root / "src") if (project_root / "src").is_dir() else "",
+                        str(project_root), env.get("PYTHONPATH", "")) if p
         )
+        env["PYTHONPYCACHEPREFIX"] = str(Path(scratch.name) / "bytecode")
+        plugins = []
+        if target:
+            trace = Path(scratch.name) / "execution.json"
+            env["ADVER_PY_TRACE"] = json.dumps([*target, str(trace)])
+            env["PYTHONPATH"] += os.pathsep + str(Path(__file__).resolve().parent)
+            plugins = ["-p", "adver_execution_probe"]
         command = [
             python_executable, "-m", "pytest",
+            *plugins, "-p", "no:cacheprovider", "-o", "addopts=",
             "--import-mode=importlib",
             "--continue-on-collection-errors",
             f"--timeout={timeout_seconds}",
@@ -165,15 +187,25 @@ def run_pytest(project_root: Path, test_file: Path, report_path: Path, *,
             "--json-report", f"--json-report-file={report_path}",
             str(test_file),
         ]
+        if collect_only:
+            command.append("--collect-only")
         completed = subprocess.run(
             command, cwd=project_root, env=env, text=True,
             stdout=subprocess.PIPE, stderr=subprocess.PIPE,
             timeout=timeout_seconds + 30, check=False,
         )
+        if target and trace.is_file():
+            try:
+                observation = json.loads(trace.read_text())
+            except (OSError, ValueError):
+                pass
     except subprocess.TimeoutExpired as exc:
         return PytestRun(-1, str(exc.stdout or ""), str(exc.stderr or ""), str(report_path), None, True, "pytest timeout")
     except OSError as exc:
         return PytestRun(-1, "", "", str(report_path), None, False, f"pytest launch failed: {exc}")
+
+    finally:
+        scratch.cleanup()
 
     report = None
     if report_path.exists():
@@ -181,7 +213,7 @@ def run_pytest(project_root: Path, test_file: Path, report_path: Path, *,
             report = json.loads(report_path.read_text(encoding="utf-8"))
         except (OSError, json.JSONDecodeError) as exc:
             return PytestRun(completed.returncode, completed.stdout, completed.stderr, str(report_path), None, False, f"invalid pytest report: {exc}")
-    return PytestRun(completed.returncode, completed.stdout, completed.stderr, str(report_path), report)
+    return PytestRun(completed.returncode, completed.stdout, completed.stderr, str(report_path), report, target_execution=observation)
 
 
 def build_repair_feedback(summary: PytestSummary, run: PytestRun) -> str:
