@@ -1,0 +1,1000 @@
+{
+  "method": "Direct expert reading of projects/ source; no external model API or subagents",
+  "total_reviewed": 73,
+  "corrected_functions": 14,
+  "no_clear_contradiction_found": 59,
+  "scope": "Static source review, including relevant helper implementations. No runtime test execution; not a proof of exhaustive semantic equivalence.",
+  "findings": [
+    {
+      "project": "parquet",
+      "index": 4,
+      "method_key": "readPage()",
+      "full_class_name": "org.apache.parquet.hadoop.ColumnChunkPageReadStore.ColumnChunkPageReader",
+      "category": "incorrect",
+      "explanation": "pageIndex++ 保存旧值到 currentPageIndex，AAD 使用旧索引或该旧索引对应的 offsetIndex 页序号。",
+      "evidence": [
+        [
+          "parquet-java/parquet-hadoop/src/main/java/org/apache/parquet/hadoop/ColumnChunkPageReadStore.java",
+          121
+        ],
+        [
+          "parquet-java/parquet-hadoop/src/main/java/org/apache/parquet/hadoop/ColumnChunkPageReadStore.java",
+          140
+        ]
+      ],
+      "changes": [
+        {
+          "before": "using the page ordinal for the incremented page index.",
+          "after": "using getPageOrdinal(currentPageIndex), where currentPageIndex is the value of pageIndex before its post-increment. Without an offset index, this ordinal is currentPageIndex; otherwise it is offsetIndex.getPageOrdinal(currentPageIndex)."
+        }
+      ]
+    },
+    {
+      "project": "leaf",
+      "index": 0,
+      "method_key": "createStandardProcessorsSet(final String dialectPrefix)",
+      "full_class_name": "org.thymeleaf.standard.StandardDialect",
+      "category": "incorrect",
+      "explanation": "HTML 部分有四组 ATTR_NAMES 循环，不是两组；原 spec 的 Postconditions 已列出四组，与摘要自相矛盾。",
+      "evidence": [
+        [
+          "thymeleaf/lib/thymeleaf/src/main/java/org/thymeleaf/standard/StandardDialect.java",
+          468
+        ],
+        [
+          "thymeleaf/lib/thymeleaf/src/main/java/org/thymeleaf/standard/StandardDialect.java",
+          483
+        ]
+      ],
+      "changes": [
+        {
+          "before": "two HTML processor groups also add processors",
+          "after": "four HTML processor groups also add processors"
+        }
+      ]
+    },
+    {
+      "project": "flink",
+      "index": 6,
+      "method_key": "fromSerializedEvent(ByteBuffer buffer, ClassLoader classLoader)",
+      "full_class_name": "org.apache.flink.runtime.io.network.api.serialization.EventSerializer",
+      "category": "incorrect",
+      "explanation": "DataInputDeserializer 对可访问数组的缓冲区只记录独立游标；对 direct/read-only 缓冲区会复制剩余字节并推进原缓冲区至 limit。不能笼统描述为随解码逐字节推进。classLoader 也可能经 announcement 递归使用。",
+      "evidence": [
+        [
+          "flink/flink-runtime/src/main/java/org/apache/flink/runtime/io/network/api/serialization/EventSerializer.java",
+          231
+        ],
+        [
+          "flink/flink-runtime/src/main/java/org/apache/flink/runtime/io/network/api/serialization/EventSerializer.java",
+          245
+        ],
+        [
+          "flink/flink-core/src/main/java/org/apache/flink/core/memory/DataInputDeserializer.java",
+          68
+        ]
+      ],
+      "changes": [
+        {
+          "before": "Used to load the event class when the type is `OTHER_EVENT`; otherwise it is not used by this method’s branches.",
+          "after": "Used to load the event class for `OTHER_EVENT`, and passed to recursive decoding for `ANNOUNCEMENT_EVENT`; the other branches do not use it."
+        },
+        {
+          "before": "After the initial length check passes, the buffer position advances as bytes are read; the method does not restore the position.",
+          "after": "After the initial length check passes, reading the event tag advances the buffer position by four bytes. Branches that read directly from buffer advance it by those reads, including recursive announcement decoding. In GENERALIZED_WATERMARK_EVENT and OTHER_EVENT, DataInputDeserializer uses an independent position over an accessible backing array, so payload decoding does not further advance the original array-backed buffer. For direct or read-only buffers without an accessible array, its constructor copies all remaining bytes and advances the original buffer to its limit before decoding the payload. The original buffer position is not restored."
+        }
+      ]
+    },
+    {
+      "project": "flink",
+      "index": 14,
+      "method_key": "processElement2(StreamRecord<IN2> element)",
+      "full_class_name": "org.apache.flink.datastream.impl.extension.window.operators.TwoInputNonBroadcastWindowProcessOperator",
+      "category": "incorrect",
+      "explanation": "合并窗口时使用三个不同角色：原始 window 用于 collector 时间戳及窗口函数上下文；actualWindow 用于迟到判断、trigger、emit、cleanup；状态 namespace 使用映射得到的 stateWindow。原 spec 将这些都说成代表窗口。",
+      "evidence": [
+        [
+          "flink/flink-datastream/src/main/java/org/apache/flink/datastream/impl/extension/window/operators/TwoInputNonBroadcastWindowProcessOperator.java",
+          514
+        ],
+        [
+          "flink/flink-datastream/src/main/java/org/apache/flink/datastream/impl/extension/window/operators/TwoInputNonBroadcastWindowProcessOperator.java",
+          521
+        ]
+      ],
+      "changes": [
+        {
+          "before": "With a merging assigner, these per-window operations use the representative window returned by `mergingWindows.addWindow`; the state namespace is obtained from that window’s state-window mapping. After iterating assigned windows, the method calls `mergingWindows.persist()`.",
+          "after": "With a merging assigner, lateness checks, trigger context, emission, and cleanup timers use actualWindow returned by mergingWindows.addWindow. The right-state namespace uses stateWindow obtained from the mapping for actualWindow. In contrast, collector.setTimestamp(window.maxTimestamp()) and windowFunctionContext.setWindow(window) use the original assigned window, not actualWindow. After iterating assigned windows, the method calls mergingWindows.persist()."
+        }
+      ]
+    },
+    {
+      "project": "flink",
+      "index": 12,
+      "method_key": "translateToPlanInternal(\n            PlannerBase planner, ExecNodeConfig config)",
+      "full_class_name": "org.apache.flink.table.planner.plan.nodes.exec.common.CommonExecTableSourceScan",
+      "category": "material_omission",
+      "explanation": "SourceProvider 分支同样执行 metadata.fill；原 spec 的 metadata 分支枚举漏掉这一类。",
+      "evidence": [
+        [
+          "flink/flink-table/flink-table-planner/src/main/java/org/apache/flink/table/planner/plan/nodes/exec/common/CommonExecTableSourceScan.java",
+          173
+        ]
+      ],
+      "changes": [
+        {
+          "before": "Metadata is filled for the source-function and input-format branches.",
+          "after": "Metadata is filled for the source-function, input-format, and SourceProvider branches."
+        }
+      ]
+    },
+    {
+      "project": "flink",
+      "index": 17,
+      "method_key": "visit(SqlIdentifier id)",
+      "full_class_name": "org.apache.calcite.sql.validate.SqlValidatorImpl.ExtendedExpander",
+      "category": "incorrect",
+      "explanation": "HAVING 检查只要求 group 项为 SqlIdentifier，不要求 isSimple；限定名也按最后一段参与匹配。",
+      "evidence": [
+        [
+          "flink/flink-table/flink-table-planner/src/main/java/org/apache/calcite/sql/validate/SqlValidatorImpl.java",
+          7797
+        ]
+      ],
+      "changes": [
+        {
+          "before": "when the identifier matches a simple identifier in the select’s group list",
+          "after": "when its simple name matches the last name component of a SqlIdentifier in the select’s group list (including qualified identifiers)"
+        }
+      ]
+    },
+    {
+      "project": "undertow",
+      "index": 3,
+      "method_key": "decode(ByteBuffer buffer, boolean moreData)",
+      "full_class_name": "io.undertow.protocols.http2.HpackDecoder",
+      "category": "incorrect",
+      "explanation": "never-indexed 分支 headerName == null 时显式 buffer.position(originalPos)，且不受 moreData 取值影响。",
+      "evidence": [
+        [
+          "undertow/core/src/main/java/io/undertow/protocols/http2/HpackDecoder.java",
+          155
+        ]
+      ],
+      "changes": [
+        {
+          "before": "an incomplete never-indexed name instead returns without restoring that position.",
+          "after": "an incomplete never-indexed name restores the position to originalPos and returns regardless of moreData."
+        }
+      ]
+    },
+    {
+      "project": "undertow",
+      "index": 4,
+      "method_key": "decode(ByteBuffer source, ByteBuffer target)",
+      "full_class_name": "io.undertow.util.FlexBase64.Decoder",
+      "category": "material_omission",
+      "explanation": "decode 调用本文件 nextByte(..., false)，会因非法字符或 padding 抛 IOException。原 Exception 只列 target == null，漏掉关键输入校验。",
+      "evidence": [
+        [
+          "undertow/core/src/main/java/io/undertow/util/FlexBase64.java",
+          1009
+        ],
+        [
+          "undertow/core/src/main/java/io/undertow/util/FlexBase64.java",
+          1066
+        ],
+        [
+          "undertow/core/src/main/java/io/undertow/util/FlexBase64.java",
+          1137
+        ]
+      ],
+      "changes": [
+        {
+          "before": "Exception:\n- `IllegalStateException` is thrown immediately if `target == null`.",
+          "after": "Exception:\n- `IllegalStateException` is thrown immediately if `target == null`.\n- If target is non-null and execution reaches nextByte(..., false) in the decoding loop, IOException propagates when last == MARK and the next byte is not =; when an = byte is reached with last != MARK and state other than 2 or 3; or when a non-padding, non-whitespace byte is outside the accepted decoding table. Earlier loop exits can prevent a byte from being checked. The later drain helper catches its own IOException and does not propagate it. An escaping loop IOException occurs before the final assignments to this.last, this.state, and this.lastPos, although source/target positions and output may already have changed."
+        }
+      ]
+    },
+    {
+      "project": "undertow",
+      "index": 10,
+      "method_key": "read(ByteBuffer dst)",
+      "full_class_name": "io.undertow.conduits.InflatingStreamSourceConduit",
+      "category": "material_omission",
+      "explanation": "已有 uncompressed 缓冲区时直接返回 Buffers.copy 结果，即使 dst 无空间导致复制 0 字节，也会返回 0。原 Returns 仅描述正复制量。",
+      "evidence": [
+        [
+          "undertow/core/src/main/java/io/undertow/conduits/InflatingStreamSourceConduit.java",
+          126
+        ]
+      ],
+      "changes": [
+        {
+          "before": "Returns the number of bytes copied to `dst` when an existing or newly inflated buffer is copied and the copy count is positive.",
+          "after": "When an uncompressed buffer exists on entry after the shutdown check, returns Buffers.copy(dst, uncompressed.getBuffer()) directly, including zero when no byte can be copied. For a newly inflated buffer, returns the copy count only when it is positive; otherwise processing continues through the loop."
+        }
+      ]
+    },
+    {
+      "project": "undertow",
+      "index": 19,
+      "method_key": "handleEvent(final StreamSourceChannel channel)",
+      "full_class_name": "io.undertow.server.protocol.ajp.AjpReadListener",
+      "category": "incorrect",
+      "explanation": "SSLSessionInfo 设置在 connection 上；source/destination address 才设置在 exchange 上。",
+      "evidence": [
+        [
+          "undertow/core/src/main/java/io/undertow/server/protocol/ajp/AjpReadListener.java",
+          217
+        ]
+      ],
+      "changes": [
+        {
+          "before": "It sets the exchange’s SSL session information and source and destination addresses from the parse state;",
+          "after": "It sets the connection’s SSL session information and the exchange’s source and destination addresses from the parse state;"
+        }
+      ]
+    },
+    {
+      "project": "undertow",
+      "index": 20,
+      "method_key": "setExchangeRequestPath(final HttpServerExchange exchange, final String encodedPath, final String charset, boolean decode, boolean decodeQueryString, final boolean decodeSlashFlag, StringBuilder decodeBuffer, int maxParameters)",
+      "full_class_name": "io.undertow.server.Connectors",
+      "category": "material_omission",
+      "explanation": "URLUtils 的公共查询/路径解析器会在参数计数超限时抛 ParameterLimitException；且先添加参数再检查计数，失败并非原子回滚。",
+      "evidence": [
+        [
+          "undertow/core/src/main/java/io/undertow/server/Connectors.java",
+          484
+        ],
+        [
+          "undertow/core/src/main/java/io/undertow/server/Connectors.java",
+          502
+        ],
+        [
+          "undertow/core/src/main/java/io/undertow/util/URLUtils.java",
+          252
+        ]
+      ],
+      "changes": [
+        {
+          "before": "Exception:\n- `BadRequestException` is thrown when scanning reaches a character for which `isRequestTargetChar((byte) c)` is false and `ALLOW_UNESCAPED_CHARACTERS_IN_URL` is disabled.",
+          "after": "Exception:\n- `BadRequestException` is thrown when scanning reaches a character for which `isRequestTargetChar((byte) c)` is false and `ALLOW_UNESCAPED_CHARACTERS_IN_URL` is disabled.\n- ParameterLimitException propagates when execution reaches URLUtils.parseQueryString at ? or URLUtils.parsePathParams at ; and that individual parser invocation increments its parameter count above maxParameters. The count is local to each parser call, not a single aggregate over the entire path and query. The helper adds a parameter before checking the incremented count, so earlier exchange updates and added parameters are not rolled back when this exception occurs."
+        }
+      ]
+    },
+    {
+      "project": "TwelveMonkeys",
+      "index": 3,
+      "method_key": "getStandardDimensionNode()",
+      "full_class_name": "com.twelvemonkeys.imageio.plugins.tiff.TIFFImageMetadata",
+      "category": "clarification",
+      "explanation": "72 是默认分辨率，xSizeValue/ySizeValue 是倒数 1/72；原句“uses 72”不够准确。保留源码中 Y 计算也以 xResTag 是否存在作为判断的实际行为。",
+      "evidence": [
+        [
+          "TwelveMonkeys/imageio/imageio-tiff/src/main/java/com/twelvemonkeys/imageio/plugins/tiff/TIFFImageMetadata.java",
+          710
+        ]
+      ],
+      "changes": [
+        {
+          "before": "`xSizeValue` uses 72 when the X-resolution entry is absent, and `ySizeValue` also uses 72 when that entry is absent, otherwise it uses the Y-resolution entry.",
+          "after": "`xSizeValue` is 1 / 72.0 when the X-resolution entry is absent, otherwise 1 / ((Number) xResTag.getValue()).doubleValue(). `ySizeValue` also tests whether the X-resolution entry is absent: if so it is 1 / 72.0; otherwise it is 1 / ((Number) yResTag.getValue()).doubleValue(). This is the implemented asymmetric guard, not an independent missing-Y fallback."
+        }
+      ]
+    },
+    {
+      "project": "TwelveMonkeys",
+      "index": 13,
+      "method_key": "main(final String[] args)",
+      "full_class_name": "com.twelvemonkeys.imageio.plugins.tiff.TIFFImageReader",
+      "category": "incorrect",
+      "explanation": "getDefaultReadParam 和 SVG base URI 设置位于 image 循环之前，每个文件执行一次；仅 render size 在每张 image 迭代更新。",
+      "evidence": [
+        [
+          "TwelveMonkeys/imageio/imageio-tiff/src/main/java/com/twelvemonkeys/imageio/plugins/tiff/TIFFImageReader.java",
+          2870
+        ]
+      ],
+      "changes": [
+        {
+          "before": "For each reported image, obtains the default read parameter; if it can set a source render size, sets one based on the image aspect ratio and a 512-pixel maximum dimension. If the parameter’s class name is exactly `com.twelvemonkeys.imageio.plugins.svg.SVGReadParam`, invokes its `setBaseURI` method with the file’s absolute URI.",
+          "after": "Before the image loop, obtains one default read parameter for the selected reader and reuses that parameter for all reported images of the file. If its class name is exactly com.twelvemonkeys.imageio.plugins.svg.SVGReadParam, sets its base URI once to the file’s absolute URI. For each image, if the parameter can set a source render size, updates that size using the image aspect ratio and a 512-pixel maximum dimension."
+        }
+      ]
+    },
+    {
+      "project": "TwelveMonkeys",
+      "index": 15,
+      "method_key": "deepToString(Object pObject, boolean pForceDeep, int pDepth)",
+      "full_class_name": "com.twelvemonkeys.lang.StringUtil",
+      "category": "incorrect",
+      "explanation": "非数组深度格式分支始终枚举 getter；自定义 toString 与 getter 信息可同时出现。数组分支不枚举 getter。getter 调用成功后后续递归/格式化仍可能抛异常，前缀不回滚。",
+      "evidence": [
+        [
+          "TwelveMonkeys/common/common-lang/src/main/java/com/twelvemonkeys/lang/StringUtil.java",
+          1655
+        ],
+        [
+          "TwelveMonkeys/common/common-lang/src/main/java/com/twelvemonkeys/lang/StringUtil.java",
+          1697
+        ]
+      ],
+      "changes": [
+        {
+          "before": "plus either its `toString()` value (when it is not considered an identity `toString()`) or values from qualifying getters that complete invocation without an exception caught by the method.",
+          "after": "plus its toString() value when it is not considered an identity toString(), and values from qualifying getters whose invocation and formatting complete normally. A custom toString and getter properties are both included when pForceDeep is true; they are not alternatives."
+        },
+        {
+          "before": "For non-null inputs that proceed to formatting, the method invokes public, zero-argument, non-void methods",
+          "after": "For non-null, non-array inputs that proceed to formatting, the method invokes public, zero-argument, non-void methods"
+        },
+        {
+          "before": "the method catches `Exception` from the invocation block and continues without appending that getter’s property value.",
+          "after": "the method catches Exception from the invocation/formatting block and continues. If invocation succeeds but subsequent recursive formatting or value.toString() throws, an already-appended property name and equals sign are not removed; invocation failures occur before that prefix is appended."
+        }
+      ]
+    }
+  ],
+  "coverage": [
+    {
+      "project": "flink",
+      "index": 0,
+      "name": "parseTime",
+      "method_key": "parseTime(final String v)",
+      "src_file": "flink-table/flink-table-common/src/main/java/org/apache/flink/table/utils/DateTimeUtils.java",
+      "result": "no_clear_contradiction_found",
+      "source_matches_dataset": true
+    },
+    {
+      "project": "flink",
+      "index": 1,
+      "name": "equals",
+      "method_key": "equals(Object o)",
+      "src_file": "flink-core-api/src/main/java/org/apache/flink/api/java/tuple/Tuple23.java",
+      "result": "no_clear_contradiction_found",
+      "source_matches_dataset": true
+    },
+    {
+      "project": "flink",
+      "index": 2,
+      "name": "start",
+      "method_key": "start()",
+      "src_file": "flink-runtime/src/main/java/org/apache/flink/runtime/minicluster/MiniCluster.java",
+      "result": "no_clear_contradiction_found",
+      "source_matches_dataset": true
+    },
+    {
+      "project": "flink",
+      "index": 3,
+      "name": "createFieldGetter",
+      "method_key": "createFieldGetter(LogicalType fieldType, int fieldPos)",
+      "src_file": "flink-table/flink-table-common/src/main/java/org/apache/flink/table/data/RowData.java",
+      "result": "no_clear_contradiction_found",
+      "source_matches_dataset": true
+    },
+    {
+      "project": "flink",
+      "index": 4,
+      "name": "prepareNextPartition",
+      "method_key": "prepareNextPartition()",
+      "src_file": "flink-runtime/src/main/java/org/apache/flink/runtime/operators/hash/MutableHashTable.java",
+      "result": "no_clear_contradiction_found",
+      "source_matches_dataset": true
+    },
+    {
+      "project": "flink",
+      "index": 5,
+      "name": "toSerializedEvent",
+      "method_key": "toSerializedEvent(AbstractEvent event)",
+      "src_file": "flink-runtime/src/main/java/org/apache/flink/runtime/io/network/api/serialization/EventSerializer.java",
+      "result": "no_clear_contradiction_found",
+      "source_matches_dataset": true
+    },
+    {
+      "project": "flink",
+      "index": 6,
+      "name": "fromSerializedEvent",
+      "method_key": "fromSerializedEvent(ByteBuffer buffer, ClassLoader classLoader)",
+      "src_file": "flink-runtime/src/main/java/org/apache/flink/runtime/io/network/api/serialization/EventSerializer.java",
+      "result": "corrected",
+      "source_matches_dataset": true
+    },
+    {
+      "project": "flink",
+      "index": 7,
+      "name": "getStatistics",
+      "method_key": "getStatistics(BaseStatistics cachedStats)",
+      "src_file": "flink-core/src/main/java/org/apache/flink/api/common/io/DelimitedInputFormat.java",
+      "result": "no_clear_contradiction_found",
+      "source_matches_dataset": true
+    },
+    {
+      "project": "flink",
+      "index": 8,
+      "name": "doEndElement",
+      "method_key": "doEndElement(String uri, String name, String qName)",
+      "src_file": "flink-filesystems/flink-s3-fs-base/src/main/java/com/amazonaws/services/s3/model/transform/XmlResponsesSaxParser.java",
+      "result": "no_clear_contradiction_found",
+      "source_matches_dataset": true
+    },
+    {
+      "project": "flink",
+      "index": 9,
+      "name": "createConverter",
+      "method_key": "createConverter(\n            LogicalType type, boolean legacyTimestampMapping)",
+      "src_file": "flink-formats/flink-avro/src/main/java/org/apache/flink/formats/avro/RowDataToAvroConverters.java",
+      "result": "no_clear_contradiction_found",
+      "source_matches_dataset": true
+    },
+    {
+      "project": "flink",
+      "index": 10,
+      "name": "doEndElement",
+      "method_key": "doEndElement(String uri, String name, String qName)",
+      "src_file": "flink-filesystems/flink-s3-fs-base/src/main/java/com/amazonaws/services/s3/model/transform/XmlResponsesSaxParser.java",
+      "result": "no_clear_contradiction_found",
+      "source_matches_dataset": true
+    },
+    {
+      "project": "flink",
+      "index": 11,
+      "name": "translateToPlanInternal",
+      "method_key": "translateToPlanInternal(\n            PlannerBase planner, ExecNodeConfig config)",
+      "src_file": "flink-table/flink-table-planner/src/main/java/org/apache/flink/table/planner/plan/nodes/exec/batch/BatchExecMultipleInput.java",
+      "result": "no_clear_contradiction_found",
+      "source_matches_dataset": true
+    },
+    {
+      "project": "flink",
+      "index": 12,
+      "name": "translateToPlanInternal",
+      "method_key": "translateToPlanInternal(\n            PlannerBase planner, ExecNodeConfig config)",
+      "src_file": "flink-table/flink-table-planner/src/main/java/org/apache/flink/table/planner/plan/nodes/exec/common/CommonExecTableSourceScan.java",
+      "result": "corrected",
+      "source_matches_dataset": true
+    },
+    {
+      "project": "flink",
+      "index": 13,
+      "name": "callWithNextKey",
+      "method_key": "callWithNextKey(\n            final FlatJoinFunction<T1, T2, O> joinFunction, final Collector<O> collector)",
+      "src_file": "flink-runtime/src/main/java/org/apache/flink/runtime/operators/sort/AbstractMergeOuterJoinIterator.java",
+      "result": "no_clear_contradiction_found",
+      "source_matches_dataset": true
+    },
+    {
+      "project": "flink",
+      "index": 14,
+      "name": "processElement2",
+      "method_key": "processElement2(StreamRecord<IN2> element)",
+      "src_file": "flink-datastream/src/main/java/org/apache/flink/datastream/impl/extension/window/operators/TwoInputNonBroadcastWindowProcessOperator.java",
+      "result": "corrected",
+      "source_matches_dataset": true
+    },
+    {
+      "project": "flink",
+      "index": 15,
+      "name": "processElement2",
+      "method_key": "processElement2(RowData rightRow, Context ctx, Collector<RowData> out)",
+      "src_file": "flink-table/flink-table-runtime/src/main/java/org/apache/flink/table/runtime/operators/join/interval/TimeIntervalJoin.java",
+      "result": "no_clear_contradiction_found",
+      "source_matches_dataset": true
+    },
+    {
+      "project": "flink",
+      "index": 16,
+      "name": "processElement1",
+      "method_key": "processElement1(RowData leftRow, Context ctx, Collector<RowData> out)",
+      "src_file": "flink-table/flink-table-runtime/src/main/java/org/apache/flink/table/runtime/operators/join/interval/TimeIntervalJoin.java",
+      "result": "no_clear_contradiction_found",
+      "source_matches_dataset": true
+    },
+    {
+      "project": "flink",
+      "index": 17,
+      "name": "visit",
+      "method_key": "visit(SqlIdentifier id)",
+      "src_file": "flink-table/flink-table-planner/src/main/java/org/apache/calcite/sql/validate/SqlValidatorImpl.java",
+      "result": "corrected",
+      "source_matches_dataset": true
+    },
+    {
+      "project": "ofdrw",
+      "index": 0,
+      "name": "validate",
+      "method_key": "validate(String alg, byte[] tbsContent, byte[] signedValue)",
+      "src_file": "ofdrw-gm/src/main/java/org/ofdrw/gm/sm2strut/GBT35275Validate.java",
+      "result": "no_clear_contradiction_found",
+      "source_matches_dataset": true
+    },
+    {
+      "project": "ofdrw",
+      "index": 1,
+      "name": "measureWithWith",
+      "method_key": "measureWithWith(String text, FontSetting fontSetting)",
+      "src_file": "ofdrw-layout/src/main/java/org/ofdrw/layout/element/canvas/TextMeasureTool.java",
+      "result": "no_clear_contradiction_found",
+      "source_matches_dataset": true
+    },
+    {
+      "project": "ofdrw",
+      "index": 2,
+      "name": "read",
+      "method_key": "read(TTFDataStream data)",
+      "src_file": "ofdrw-converter/src/main/java/org/ofdrw/converter/font/NamingTable.java",
+      "result": "no_clear_contradiction_found",
+      "source_matches_dataset": true
+    },
+    {
+      "project": "parquet",
+      "index": 0,
+      "name": "run",
+      "method_key": "run(String[] args)",
+      "src_file": "parquet-cli/src/main/java/org/apache/parquet/cli/Main.java",
+      "result": "no_clear_contradiction_found",
+      "source_matches_dataset": true
+    },
+    {
+      "project": "parquet",
+      "index": 1,
+      "name": "main",
+      "method_key": "main(String[] args)",
+      "src_file": "parquet-hadoop/src/main/java/org/apache/parquet/hadoop/PrintFooter.java",
+      "result": "no_clear_contradiction_found",
+      "source_matches_dataset": true
+    },
+    {
+      "project": "parquet",
+      "index": 2,
+      "name": "newScalarConverter",
+      "method_key": "newScalarConverter(PrimitiveType primitive, ParentConverter<VariantBuilder> parent)",
+      "src_file": "parquet-variant/src/main/java/org/apache/parquet/variant/VariantConverters.java",
+      "result": "no_clear_contradiction_found",
+      "source_matches_dataset": true
+    },
+    {
+      "project": "parquet",
+      "index": 3,
+      "name": "setFileCryptoMetaData",
+      "method_key": "setFileCryptoMetaData(\n      EncryptionAlgorithm algorithm, boolean encryptedFooter, byte[] footerKeyMetaData)",
+      "src_file": "parquet-hadoop/src/main/java/org/apache/parquet/crypto/InternalFileDecryptor.java",
+      "result": "no_clear_contradiction_found",
+      "source_matches_dataset": true
+    },
+    {
+      "project": "parquet",
+      "index": 4,
+      "name": "readPage",
+      "method_key": "readPage()",
+      "src_file": "parquet-hadoop/src/main/java/org/apache/parquet/hadoop/ColumnChunkPageReadStore.java",
+      "result": "corrected",
+      "source_matches_dataset": true
+    },
+    {
+      "project": "TwelveMonkeys",
+      "index": 0,
+      "name": "read",
+      "method_key": "read(final ImageInputStream input)",
+      "src_file": "imageio/imageio-xwd/src/main/java/com/twelvemonkeys/imageio/plugins/xwd/XWDX11Header.java",
+      "result": "no_clear_contradiction_found",
+      "source_matches_dataset": true
+    },
+    {
+      "project": "TwelveMonkeys",
+      "index": 1,
+      "name": "getStandardCompressionNode",
+      "method_key": "getStandardCompressionNode()",
+      "src_file": "imageio/imageio-tiff/src/main/java/com/twelvemonkeys/imageio/plugins/tiff/TIFFImageMetadata.java",
+      "result": "no_clear_contradiction_found",
+      "source_matches_dataset": true
+    },
+    {
+      "project": "TwelveMonkeys",
+      "index": 2,
+      "name": "main",
+      "method_key": "main(String[] pArgs)",
+      "src_file": "common/common-io/src/main/java/com/twelvemonkeys/xml/XMLSerializer.java",
+      "result": "no_clear_contradiction_found",
+      "source_matches_dataset": true
+    },
+    {
+      "project": "TwelveMonkeys",
+      "index": 3,
+      "name": "getStandardDimensionNode",
+      "method_key": "getStandardDimensionNode()",
+      "src_file": "imageio/imageio-tiff/src/main/java/com/twelvemonkeys/imageio/plugins/tiff/TIFFImageMetadata.java",
+      "result": "corrected",
+      "source_matches_dataset": true
+    },
+    {
+      "project": "TwelveMonkeys",
+      "index": 4,
+      "name": "getFieldName",
+      "method_key": "getFieldName()",
+      "src_file": "imageio/imageio-metadata/src/main/java/com/twelvemonkeys/imageio/metadata/tiff/TIFFEntry.java",
+      "result": "no_clear_contradiction_found",
+      "source_matches_dataset": true
+    },
+    {
+      "project": "TwelveMonkeys",
+      "index": 5,
+      "name": "writeClipped",
+      "method_key": "writeClipped(final RenderedImage image, Shape clipPath, final String formatName, final ImageOutputStream output)",
+      "src_file": "imageio/imageio-clippath/src/main/java/com/twelvemonkeys/imageio/path/Paths.java",
+      "result": "no_clear_contradiction_found",
+      "source_matches_dataset": true
+    },
+    {
+      "project": "TwelveMonkeys",
+      "index": 6,
+      "name": "filter",
+      "method_key": "filter(final Raster pSource, WritableRaster pDest, IndexColorModel pColorModel)",
+      "src_file": "common/common-image/src/main/java/com/twelvemonkeys/image/DiffusionDither.java",
+      "result": "no_clear_contradiction_found",
+      "source_matches_dataset": true
+    },
+    {
+      "project": "TwelveMonkeys",
+      "index": 7,
+      "name": "read",
+      "method_key": "read(final int imageIndex, final ImageReadParam param)",
+      "src_file": "imageio/imageio-pnm/src/main/java/com/twelvemonkeys/imageio/plugins/pnm/PNMImageReader.java",
+      "result": "no_clear_contradiction_found",
+      "source_matches_dataset": true
+    },
+    {
+      "project": "TwelveMonkeys",
+      "index": 8,
+      "name": "read",
+      "method_key": "read(final int imageIndex, final ImageReadParam param)",
+      "src_file": "imageio/imageio-sgi/src/main/java/com/twelvemonkeys/imageio/plugins/sgi/SGIImageReader.java",
+      "result": "no_clear_contradiction_found",
+      "source_matches_dataset": true
+    },
+    {
+      "project": "TwelveMonkeys",
+      "index": 9,
+      "name": "main",
+      "method_key": "main(String[] args)",
+      "src_file": "imageio/imageio-tiff/src/main/java/com/twelvemonkeys/imageio/plugins/tiff/TIFFImageWriter.java",
+      "result": "no_clear_contradiction_found",
+      "source_matches_dataset": true
+    },
+    {
+      "project": "TwelveMonkeys",
+      "index": 10,
+      "name": "getPropertyValue",
+      "method_key": "getPropertyValue(Object pObject, String pProperty)",
+      "src_file": "common/common-lang/src/main/java/com/twelvemonkeys/lang/BeanUtil.java",
+      "result": "no_clear_contradiction_found",
+      "source_matches_dataset": true
+    },
+    {
+      "project": "TwelveMonkeys",
+      "index": 11,
+      "name": "camelToLisp",
+      "method_key": "camelToLisp(final String pString)",
+      "src_file": "common/common-lang/src/main/java/com/twelvemonkeys/lang/StringUtil.java",
+      "result": "no_clear_contradiction_found",
+      "source_matches_dataset": true
+    },
+    {
+      "project": "TwelveMonkeys",
+      "index": 12,
+      "name": "parse",
+      "method_key": "parse(final File pPath)",
+      "src_file": "common/common-io/src/main/java/com/twelvemonkeys/io/Win32Lnk.java",
+      "result": "no_clear_contradiction_found",
+      "source_matches_dataset": true
+    },
+    {
+      "project": "TwelveMonkeys",
+      "index": 13,
+      "name": "main",
+      "method_key": "main(final String[] args)",
+      "src_file": "imageio/imageio-tiff/src/main/java/com/twelvemonkeys/imageio/plugins/tiff/TIFFImageReader.java",
+      "result": "corrected",
+      "source_matches_dataset": true
+    },
+    {
+      "project": "TwelveMonkeys",
+      "index": 14,
+      "name": "loopFilterYBlock",
+      "method_key": "loopFilterYBlock(final MacroBlock cmb, final MacroBlock lmb, final MacroBlock tmb, final int sharpnessLevel, final int frameType)",
+      "src_file": "imageio/imageio-webp/src/main/java/com/twelvemonkeys/imageio/plugins/webp/vp8/LoopFilter.java",
+      "result": "no_clear_contradiction_found",
+      "source_matches_dataset": true
+    },
+    {
+      "project": "TwelveMonkeys",
+      "index": 15,
+      "name": "deepToString",
+      "method_key": "deepToString(Object pObject, boolean pForceDeep, int pDepth)",
+      "src_file": "common/common-lang/src/main/java/com/twelvemonkeys/lang/StringUtil.java",
+      "result": "corrected",
+      "source_matches_dataset": true
+    },
+    {
+      "project": "TwelveMonkeys",
+      "index": 16,
+      "name": "main",
+      "method_key": "main(final String[] args)",
+      "src_file": "imageio/imageio-jpeg/src/main/java/com/twelvemonkeys/imageio/plugins/jpeg/JPEGImageReader.java",
+      "result": "no_clear_contradiction_found",
+      "source_matches_dataset": true
+    },
+    {
+      "project": "undertow",
+      "index": 0,
+      "name": "getResource",
+      "method_key": "getResource(final String p)",
+      "src_file": "core/src/main/java/io/undertow/server/handlers/resource/CachingResourceManager.java",
+      "result": "no_clear_contradiction_found",
+      "source_matches_dataset": true
+    },
+    {
+      "project": "undertow",
+      "index": 1,
+      "name": "resolve",
+      "method_key": "resolve(String key)",
+      "src_file": "servlet/src/main/java/io/undertow/servlet/compat/rewrite/UndertowResolver.java",
+      "result": "no_clear_contradiction_found",
+      "source_matches_dataset": true
+    },
+    {
+      "project": "undertow",
+      "index": 2,
+      "name": "encode",
+      "method_key": "encode(ByteBuffer buffer, String toEncode, boolean forceLowercase)",
+      "src_file": "core/src/main/java/io/undertow/protocols/http2/HPackHuffman.java",
+      "result": "no_clear_contradiction_found",
+      "source_matches_dataset": true
+    },
+    {
+      "project": "undertow",
+      "index": 3,
+      "name": "decode",
+      "method_key": "decode(ByteBuffer buffer, boolean moreData)",
+      "src_file": "core/src/main/java/io/undertow/protocols/http2/HpackDecoder.java",
+      "result": "corrected",
+      "source_matches_dataset": true
+    },
+    {
+      "project": "undertow",
+      "index": 4,
+      "name": "decode",
+      "method_key": "decode(ByteBuffer source, ByteBuffer target)",
+      "src_file": "core/src/main/java/io/undertow/util/FlexBase64.java",
+      "result": "corrected",
+      "source_matches_dataset": true
+    },
+    {
+      "project": "undertow",
+      "index": 5,
+      "name": "doWrite",
+      "method_key": "doWrite(final ByteBuffer[] srcs, int offset, int length)",
+      "src_file": "core/src/main/java/io/undertow/conduits/ChunkedStreamSinkConduit.java",
+      "result": "no_clear_contradiction_found",
+      "source_matches_dataset": true
+    },
+    {
+      "project": "undertow",
+      "index": 6,
+      "name": "createFactory",
+      "method_key": "createFactory(final ClassIntrospecter classIntrospecter, final List<Class<? extends Decoder>> decoders, final List<Class<? extends Encoder>> encoders)",
+      "src_file": "websockets-jsr/src/main/java/io/undertow/websockets/jsr/EncodingFactory.java",
+      "result": "no_clear_contradiction_found",
+      "source_matches_dataset": true
+    },
+    {
+      "project": "undertow",
+      "index": 7,
+      "name": "flushComplete",
+      "method_key": "flushComplete()",
+      "src_file": "core/src/main/java/io/undertow/server/protocol/framed/AbstractFramedStreamSinkChannel.java",
+      "result": "no_clear_contradiction_found",
+      "source_matches_dataset": true
+    },
+    {
+      "project": "undertow",
+      "index": 8,
+      "name": "write",
+      "method_key": "write(ByteBuffer[] buffers)",
+      "src_file": "servlet/src/main/java/io/undertow/servlet/spec/ServletOutputStreamImpl.java",
+      "result": "no_clear_contradiction_found",
+      "source_matches_dataset": true
+    },
+    {
+      "project": "undertow",
+      "index": 9,
+      "name": "read",
+      "method_key": "read(final StreamSourceFrameChannel channel, final WebSocketCallback<BufferedTextMessage> callback)",
+      "src_file": "core/src/main/java/io/undertow/websockets/core/BufferedTextMessage.java",
+      "result": "no_clear_contradiction_found",
+      "source_matches_dataset": true
+    },
+    {
+      "project": "undertow",
+      "index": 10,
+      "name": "read",
+      "method_key": "read(ByteBuffer dst)",
+      "src_file": "core/src/main/java/io/undertow/conduits/InflatingStreamSourceConduit.java",
+      "result": "corrected",
+      "source_matches_dataset": true
+    },
+    {
+      "project": "undertow",
+      "index": 11,
+      "name": "parseRuleFlag",
+      "method_key": "parseRuleFlag(String line, RewriteRule rule, String flag)",
+      "src_file": "servlet/src/main/java/io/undertow/servlet/compat/rewrite/RewriteConfigFactory.java",
+      "result": "no_clear_contradiction_found",
+      "source_matches_dataset": true
+    },
+    {
+      "project": "undertow",
+      "index": 12,
+      "name": "parseString",
+      "method_key": "parseString(ByteBuffer buf, AjpRequestParseState state, StringType type)",
+      "src_file": "core/src/main/java/io/undertow/server/protocol/ajp/AjpRequestParser.java",
+      "result": "no_clear_contradiction_found",
+      "source_matches_dataset": true
+    },
+    {
+      "project": "undertow",
+      "index": 13,
+      "name": "write",
+      "method_key": "write(final byte[] b, final int off, final int len)",
+      "src_file": "core/src/main/java/io/undertow/io/UndertowOutputStream.java",
+      "result": "no_clear_contradiction_found",
+      "source_matches_dataset": true
+    },
+    {
+      "project": "undertow",
+      "index": 14,
+      "name": "handleEvent",
+      "method_key": "handleEvent(final Channel channel)",
+      "src_file": "core/src/main/java/io/undertow/util/Transfer.java",
+      "result": "no_clear_contradiction_found",
+      "source_matches_dataset": true
+    },
+    {
+      "project": "undertow",
+      "index": 15,
+      "name": "receiveFullBytes",
+      "method_key": "receiveFullBytes(final FullBytesCallback callback, final ErrorCallback errorCallback)",
+      "src_file": "core/src/main/java/io/undertow/io/AsyncReceiverImpl.java",
+      "result": "no_clear_contradiction_found",
+      "source_matches_dataset": true
+    },
+    {
+      "project": "undertow",
+      "index": 16,
+      "name": "getSession",
+      "method_key": "getSession(final ServletContextImpl originalServletContext, final HttpServerExchange exchange, boolean create)",
+      "src_file": "servlet/src/main/java/io/undertow/servlet/spec/ServletContextImpl.java",
+      "result": "no_clear_contradiction_found",
+      "source_matches_dataset": true
+    },
+    {
+      "project": "undertow",
+      "index": 17,
+      "name": "receive",
+      "method_key": "receive()",
+      "src_file": "core/src/main/java/io/undertow/server/protocol/framed/AbstractFramedChannel.java",
+      "result": "no_clear_contradiction_found",
+      "source_matches_dataset": true
+    },
+    {
+      "project": "undertow",
+      "index": 18,
+      "name": "exchangeComplete",
+      "method_key": "exchangeComplete(final HttpServerExchange exchange)",
+      "src_file": "core/src/main/java/io/undertow/server/protocol/http/HttpReadListener.java",
+      "result": "no_clear_contradiction_found",
+      "source_matches_dataset": true
+    },
+    {
+      "project": "undertow",
+      "index": 19,
+      "name": "handleEvent",
+      "method_key": "handleEvent(final StreamSourceChannel channel)",
+      "src_file": "core/src/main/java/io/undertow/server/protocol/ajp/AjpReadListener.java",
+      "result": "corrected",
+      "source_matches_dataset": true
+    },
+    {
+      "project": "undertow",
+      "index": 20,
+      "name": "setExchangeRequestPath",
+      "method_key": "setExchangeRequestPath(final HttpServerExchange exchange, final String encodedPath, final String charset, boolean decode, boolean decodeQueryString, final boolean decodeSlashFlag, StringBuilder decodeBuffer, int maxParameters)",
+      "src_file": "core/src/main/java/io/undertow/server/Connectors.java",
+      "result": "corrected",
+      "source_matches_dataset": true
+    },
+    {
+      "project": "leaf",
+      "index": 0,
+      "name": "createStandardProcessorsSet",
+      "method_key": "createStandardProcessorsSet(final String dialectPrefix)",
+      "src_file": "lib/thymeleaf/src/main/java/org/thymeleaf/standard/StandardDialect.java",
+      "result": "corrected",
+      "source_matches_dataset": true
+    },
+    {
+      "project": "leaf",
+      "index": 1,
+      "name": "compose",
+      "method_key": "compose(final ExpressionParsingState state, final int nodeIndex)",
+      "src_file": "lib/thymeleaf/src/main/java/org/thymeleaf/standard/expression/ExpressionParsingUtil.java",
+      "result": "no_clear_contradiction_found",
+      "source_matches_dataset": true
+    },
+    {
+      "project": "leaf",
+      "index": 2,
+      "name": "parseFragmentExpressionContent",
+      "method_key": "parseFragmentExpressionContent(final String input)",
+      "src_file": "lib/thymeleaf/src/main/java/org/thymeleaf/standard/expression/FragmentExpression.java",
+      "result": "no_clear_contradiction_found",
+      "source_matches_dataset": true
+    },
+    {
+      "project": "leaf",
+      "index": 3,
+      "name": "buildObject",
+      "method_key": "buildObject(\n            final IExpressionContext context,\n            final String expressionObjectName)",
+      "src_file": "lib/thymeleaf/src/main/java/org/thymeleaf/standard/expression/StandardExpressionObjectFactory.java",
+      "result": "no_clear_contradiction_found",
+      "source_matches_dataset": true
+    },
+    {
+      "project": "leaf",
+      "index": 4,
+      "name": "process",
+      "method_key": "process()",
+      "src_file": "lib/thymeleaf/src/main/java/org/thymeleaf/engine/IteratedGatheringModelProcessable.java",
+      "result": "no_clear_contradiction_found",
+      "source_matches_dataset": true
+    },
+    {
+      "project": "leaf",
+      "index": 5,
+      "name": "parseDocument",
+      "method_key": "parseDocument(final Reader reader, final int suggestedBufferSize, final ITextHandler handler)",
+      "src_file": "lib/thymeleaf/src/main/java/org/thymeleaf/templateparser/text/TextParser.java",
+      "result": "no_clear_contradiction_found",
+      "source_matches_dataset": true
+    },
+    {
+      "project": "leaf",
+      "index": 6,
+      "name": "read",
+      "method_key": "read(final char[] cbuf, final int off, final int len)",
+      "src_file": "lib/thymeleaf/src/main/java/org/thymeleaf/templateparser/reader/BlockAwareReader.java",
+      "result": "no_clear_contradiction_found",
+      "source_matches_dataset": true
+    },
+    {
+      "project": "leaf",
+      "index": 7,
+      "name": "isTokenChar",
+      "method_key": "isTokenChar(final String context, final int pos)",
+      "src_file": "lib/thymeleaf/src/main/java/org/thymeleaf/standard/expression/Token.java",
+      "result": "no_clear_contradiction_found",
+      "source_matches_dataset": true
+    },
+    {
+      "project": "leaf",
+      "index": 8,
+      "name": "doProcess",
+      "method_key": "doProcess(\n            final ITemplateContext context,\n            final IProcessableElementTag tag,\n            final AttributeName attributeName, final String attributeValue,\n            final IElementTagStructureHandler structureHandler)",
+      "src_file": "lib/thymeleaf/src/main/java/org/thymeleaf/standard/processor/AbstractStandardFragmentInsertionTagProcessor.java",
+      "result": "no_clear_contradiction_found",
+      "source_matches_dataset": true
+    }
+  ]
+}

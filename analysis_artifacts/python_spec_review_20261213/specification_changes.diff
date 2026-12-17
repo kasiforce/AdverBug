@@ -1,0 +1,1615 @@
+--- original/darts/2/fit
++++ reviewed/darts/2/fit
+@@ -15,7 +15,7 @@
+ - If `self.is_seasonal` is true, the method stores the extracted seasonality in `self.seasonality` and uses `remove_from_series` to produce the series used in subsequent calculations.
+ - If any values in `ts_values` are nonpositive, `self.model_mode` is set to `ModelMode.ADDITIVE`, `self.trend_mode` to `TrendMode.LINEAR`, and a warning is logged.
+ - The method sets `self.drift` to a linear polynomial fit of the selected drift input (`ts_values` for linear trend, otherwise `log(ts_values)`). For exponential trend, it exponentiates the drift values used in later calculations.
+-- If the initial Theta line is not entirely positive while `self.model_mode` is multiplicative, the method changes `self.model_mode` to additive, logs a warning, and uses the additive Theta-line calculation.
++- If the drift values `theta0_in` are not entirely positive while `self.model_mode` is multiplicative, the method changes `self.model_mode` to additive, logs a warning, and uses the additive Theta-line calculation.
+ - The method fits a `SimpleExpSmoothing` model and stores it in `self.model`. If its fitted values are not entirely positive while `self.model_mode` is multiplicative, the method switches to additive mode, logs a warning, recomputes the Theta line, and fits a replacement smoothing model.
+ - `self.fitted_values` is set from the drift and smoothing components; when seasonal, the stored seasonal values are added for additive seasonality or multiplied for multiplicative seasonality.
+ - The method logs warnings in the fallback conditions described above and returns `self` on normal completion.
+--- original/darts/5/datetime_attribute_timeseries
++++ reviewed/darts/5/datetime_attribute_timeseries
+@@ -6,8 +6,8 @@
+ - `attribute` (str): The attribute of `pd.DatetimeIndex` to extract (e.g., "month", "weekday"); must be a valid attribute.
+ - `one_hot` (bool, default=False): Indicates whether to apply one-hot encoding to the attribute; affects the output structure.
+ - `cyclic` (bool, default=False): Indicates whether to apply cyclic encoding to the attribute; affects the output structure.
+-- `until` (int | str | pd.Timestamp | None, default=None): Specifies an endpoint for extending the time index; must match or exceed the forecasting window.
+-- `add_length` (int, default=0): Specifies additional length to extend the time index; must match or exceed the forecasting window.
++- `until` (int | str | pd.Timestamp | None, default=None): Specifies an endpoint for extending the time index; is passed to time-index processing for extension; this function has no forecasting-window argument.
++- `add_length` (int, default=0): Specifies additional length to extend the time index; is passed to time-index processing for extension; this function has no forecasting-window argument.
+ - `dtype` (np.float64, default=np.float64): Specifies the desired NumPy data type for the resulting series.
+ - `with_columns` (list[str] | str | None, default=None): Specifies output component names; must adhere to specific constraints based on encoding type.
+ - `tz` (TimeZone, default=None): Specifies a time zone for converting the time index before computing attributes.
+@@ -19,12 +19,12 @@
+ - `time_index` must be a `pd.DatetimeIndex` or a `TimeSeries` indexed with a `DatetimeIndex`.
+ - `attribute` must be a valid attribute of `pd.DatetimeIndex` or one of "week", "weekofyear", "week_of_year".
+ - If both `one_hot` and `cyclic` are set to True, a ValueError is raised.
+-- If `one_hot` is True, `with_columns` must be a list of strings matching the number of generated one-hot encoded features.
+-- If `cyclic` is True, `with_columns` must be a list of two strings for sine and cosine components.
++- If `one_hot` is true, omitted `with_columns` is generated automatically; a supplied value's length must match the produced columns.
++- If `cyclic` is true, omitted `with_columns` is generated automatically; a supplied value's length must be two.
+ 
+ Postconditions:
+ - A new `TimeSeries` is returned with the specified attributes encoded according to the parameters.
+-- If `one_hot` is True, the output will contain additional columns for each unique value of the attribute.
++- If `one_hot` is True, the output will contain columns for the full supported attribute range, filling unobserved categories with false values (with leap-day/week cardinality adjustments).
+ - If `cyclic` is True, the output will contain two additional columns for sine and cosine transformations of the attribute.
+ - The time index may be extended based on the `until` or `add_length` parameters.
+ 
+@@ -36,3 +36,4 @@
+ - A ValueError is raised if `attribute` is not a valid attribute of `pd.DatetimeIndex` or one of "week", "weekofyear", "week_of_year".
+ - A ValueError is raised if both `one_hot` and `cyclic` are set to True.
+ - A ValueError is raised if `with_columns` does not meet the specified constraints based on the encoding type.
++- `ValueError` is raised if one-hot or cyclic encoding is requested for an attribute outside the supported cardinality mapping; with neither encoding, supplied `with_columns` must be a string.
+--- original/darts/7/show_anomalies_from_scores
++++ reviewed/darts/7/show_anomalies_from_scores
+@@ -6,7 +6,7 @@
+ - `anomalies: TimeSeries | None` - The ground truth of the anomalies (1 if it is an anomaly and 0 if not). It is optional but must be provided if a metric is to be calculated.
+ - `pred_series: TimeSeries | None` - Output of the model given as input the `series` (can be stochastic). It is optional.
+ - `pred_scores: TimeSeriesLike | None` - Output of the scorers given the output of the model and `series`. It is optional.
+-- `window: int | Sequence[int]` - Window parameter for each anomaly score. Default is 1. If a list is provided, it must match the number of scores.
++- `window: int | Sequence[int]` - Window parameter for each anomaly score. Default is 1. A singleton sequence is repeated for all scores; otherwise the length must match the number of scores.
+ - `names_of_scorers: str | Sequence[str] | None` - Name of the scores. Must match the number of scorers in the anomaly model if `pred_scores` is not None. It is optional.
+ - `title: str | None` - Title of the figure. It is optional.
+ - `metric: Literal["AUC_ROC", "AUC_PR"] | None` - The name of the metric function to use. Must be one of "AUC_ROC" or "AUC_PR". It is optional.
+@@ -16,10 +16,9 @@
+ None - The function does not return a value.
+ 
+ Preconditions:
+-- If `metric` is not None, `anomalies` must be provided.
+-- If `names_of_scorers` is provided, its length must match the length of `pred_scores`.
+-- If `window` is provided as a list, its length must match the length of `pred_scores`.
+-- Each value in `window` must be a positive integer and less than the length of the corresponding series in `pred_scores`.
++- A non-None metric requires anomalies.
++- Names and window checks run only when `pred_scores` resolves to a non-None sequence. A string scorer name becomes a one-element list; its resulting length must match the scores.
++- An integer window becomes a one-element list; a singleton sequence is repeated for all scores. The resulting length must match the scores, each value must be positive and smaller than its corresponding score-series length. The direct checks do not validate integer type for each sequence member; downstream operations can impose further requirements.
+ 
+ Postconditions:
+ - The function generates a plot visualizing the actual series, predicted series, anomaly scores, and anomalies if provided.
+@@ -32,4 +31,5 @@
+ Exception:
+ - A `ValueError` is raised if `anomalies` is not provided when `metric` is not None.
+ - A `ValueError` is raised if the number of names in `names_of_scorers` does not match the number of `pred_scores`.
+-- A `ValueError` is raised if `window` contains values that are not positive integers or if any value in `window` is not less than the length of the corresponding series in `pred_scores`.
++- A `ValueError` is raised when scores are supplied and a window value is not positive or not less than the length of the corresponding series in `pred_scores`.
++- With scores supplied, `ValueError` is raised if normalized window count differs from score count.
+--- original/darts/12/fit
++++ reviewed/darts/12/fit
+@@ -6,7 +6,7 @@
+ - `past_covariates: TimeSeriesLike | None` - Optional past covariates to be used for training, convertible to a sequence if provided.
+ - `future_covariates: TimeSeriesLike | None` - Optional future covariates to be used for training, convertible to a sequence if provided.
+ - `max_samples_per_ts: int | None` - An integer limit on the number of samples per time series; if None, all samples are considered.
+-- `n_jobs_multioutput_wrapper: int | None` - The number of jobs to run in parallel for multi-output regression; only relevant if the model does not support it natively.
++- `n_jobs_multioutput_wrapper: int | None` - The number of jobs to run in parallel for multi-output regression; used when a multioutput wrapper is selected, including native multioutput models that require the wrapper for supplied sample weights.
+ - `sample_weight: TimeSeriesLike | str | None` - Optional weights for the samples; can be a sequence of weights or a string indicating a weighting strategy.
+ - `stride: int` - The step size between consecutive samples, defaulting to 1.
+ - `verbose: bool | None` - Optional verbosity setting for the fitting process; effectiveness may vary by model.
+@@ -23,12 +23,12 @@
+ Postconditions:
+ - The model's internal state is updated with the fitted parameters based on the provided series and covariates.
+ - The dimensions of the input series are stored for later use during prediction.
+-- If validation series are provided, they are processed and stored accordingly.
++- Validation sets are processed through `_process_validation_set` only when `_supports_val_series` is true, and local validation inputs are passed to `_fit_model`.
+ - The model may be wrapped in a `MultiOutputMixin` if multi-output regression is required.
+ 
+ Invariants:
+ - The original `series`, `past_covariates`, and `future_covariates` remain unchanged unless explicitly modified by the method.
+-- The model's configuration regarding the use of past and future covariates is preserved throughout the fitting process.
++- Non-None covariates set the corresponding `_uses_past_covariates` or `_uses_future_covariates` flag to True. Component-specific lag mappings may also be normalized during fitting.
+ 
+ Exception:
+ - A `ValueError` is raised if the `sample_weight` is provided but the underlying model does not support it during fitting.
+--- original/darts/14/predict
++++ reviewed/darts/14/predict
+@@ -11,26 +11,25 @@
+ - `predict_likelihood_parameters: bool` - If True, predicts likelihood parameters instead of target values; only supported for certain models.
+ - `show_warnings: bool` - Controls whether warnings are displayed; not effective for all models.
+ - `random_state: int | None` - Controls randomness for reproducibility.
+-- `**kwargs: dict` - Additional keyword arguments for the model's predict method; only applicable for univariate series.
++- `**kwargs: dict` - Additional keyword arguments for the model's predict method; forwarded to `_predict` for both univariate and multivariate inputs.
+ 
+ Returns:
+ - `TimeSeriesLike` - Returns the predicted values as a TimeSeries or list of TimeSeries. The output shape depends on the input series and the number of samples.
+ 
+ Preconditions:
+-- If `series` is None, `self.training_series` must not be None.
+-- If `past_covariates` is None, `self.past_covariate_series` must not be None.
+-- If `future_covariates` is None, `self.future_covariate_series` must not be None.
+-- The dimensions of `series`, `past_covariates`, and `future_covariates` must match the model's training dimensions.
+-- Each input series must be long enough based on the model's lags and output chunk length.
++- If `series` is None, `self.training_series` must be available.
++- Missing covariates are filled from stored covariate series when available. A model with no corresponding covariate usage does not require stored covariates; the resulting target/covariate dimensions must match `self.input_dim`.
++- Target history and supplied covariates must cover the explicitly computed lag windows after superclass prediction validation completes.
+ 
+ Postconditions:
+ - The method returns predictions based on the input series and covariates.
+ - The input series and covariates are processed and checked for compatibility with the model's training data.
+ - If `predict_likelihood_parameters` is True, the output may include likelihood parameters.
++- Each returned forecast starts at `input_tgt.end_time() + (1 + self.output_chunk_shift) * input_tgt.freq`; a configured positive output shift therefore leaves a gap before the forecast.
+ 
+ Invariants:
+ - The input series and covariates maintain their original structure unless modified by the method.
+-- The model's training state remains unchanged unless the method is called with a new training series.
++- This method predicts from the selected input and does not fit the model when a new series is provided.
+ 
+ Exception:
+ - Raises `ValueError` if `series` is None and `self.training_series` is None.
+--- original/dowhy/0/check_sensitivity
++++ reviewed/dowhy/0/check_sensitivity
+@@ -8,7 +8,7 @@
+ Preconditions:
+ - None
+ Postconditions:
+-- Assigns `generate_moment_function` to `self.moment_function` and initializes instance arrays for the fold-level Riesz predictions, regression predictions, moment values, and propensities.
++- Assigns `generate_moment_function` to `self.moment_function` and initializes instance arrays for the fold-level Riesz predictions, regression predictions, and moment values, plus a local `propensities` array.
+ - For each fold, fits the Riesz estimator on the training rows and stores its predictions and moment values for the test rows. If `self.plugin_reisz` is true, also stores propensity predictions. Fits the regression estimator on the training rows and stores its test-row predictions and moment values.
+ - Stores `self.m` as `self.m_g + self.alpha_s * (Y - self.g_s)`. Stores `self.nu_2`, `self.sigma_2`, `self.S2`, and `self.S` from the corresponding means and square root in the method. `self.var_alpha_s` is the mean of `1 / (propensities * (1 - propensities))` when `self.plugin_reisz` is true; otherwise it is the variance of `self.alpha_s`.
+ - Stores the three Neyman orthogonal score arrays on the instance, using the residuals, `self.nu_2`, `self.sigma_2`, and `self.theta_s` as shown in the method.
+--- original/dowhy/4/fit
++++ reviewed/dowhy/4/fit
+@@ -25,4 +25,4 @@
+ - For identifier method `"frontdoor"`, `ValueError` is raised if the treatment-count check passes and the retrieved front-door names are empty or contain more than one element.
+ - For identifier method `"mediation"`, `ValueError` is raised if the treatment-count check passes and the retrieved mediator names are empty or contain more than one element.
+ - For identifier method `"iv"`, `ValueError` is raised if the treatment-count check passes and the retrieved instrumental-variable names are empty.
+-- `TypeError` from `parse_state` can escape for `"frontdoor"` or `"mediation"` if the earlier checks pass, the relevant data selection and first-stage `fit` complete, and `parse_state` receives a truthy value outside its supported formats.
++- `TypeError` from `parse_state` can escape for `"frontdoor"` or `"mediation"` if the earlier checks pass, the relevant data selection completes and a reached `parse_state` call receives a truthy value outside its supported formats.
+--- original/dowhy/5/partially_linear_dataset
++++ reviewed/dowhy/5/partially_linear_dataset
+@@ -1,7 +1,7 @@
+ Functional Description:
+ The function generates synthetic treatment, outcome, and common-cause data, fitting an `MLPRegressor` to random training data for the nuisance component of the outcome. It computes an ATE from separately generated outcomes under all-one and all-zero treatments, then returns the data frame, column names, graph strings, and ATE in a dictionary.
+ Args:
+-- `beta` — Type: array-like; converted to a one-dimensional `float64` NumPy array. Supplies treatment coefficients; if `num_treatments` is provided, it is resized to that length.
++- `beta` — Type: array-like; converted to a `float64` NumPy array with at least one dimension (`ndmin=1` does not flatten higher-dimensional input). Supplies treatment coefficients; if `num_treatments` is provided, it is resized to that length.
+ - `num_common_causes` — Type: unspecified (used in numeric comparisons, array dimensions, and column construction). Sets the number of common causes.
+ - `num_unobserved_common_causes` — Type: unspecified; default `0`. Controls which generated causes receive unobserved-confounding scaling.
+ - `strength_unobserved_confounding` — Type: unspecified; default `1`. Scales selected treatment coefficients and the common-cause values used to generate the observed outcome.
+--- original/dowhy/7/est_scores
++++ reviewed/dowhy/7/est_scores
+@@ -30,11 +30,11 @@
+ Postconditions:
+ - The method returns an array of scores that can be used to compute theta_hat.
+ - The internal state of the object may be modified by training regressors and classifiers stored in `self.reg_dict` and `self.cla_dict`.
++- Regression models are trained for regression/MR paths; classifiers and alpha weights are trained/computed for re-weighting/MR paths. When `K_simpl == 0`, these training paths and method validation are bypassed. Scores concatenate the `T_eval == 0` block followed by the `T_eval == 1` block rather than restoring original row order; weighted sample totals are used when `w_eval` is supplied.
+ 
+ Invariants:
+-- The shape of `X_eval`, `y_eval`, `T_eval`, `X_train`, `y_train`, and `T_train` must remain consistent with their specified dimensions throughout the method execution.
+-- The internal dictionaries `self.reg_dict`, `self.cla_dict`, and `self.alpha_dict` will contain trained models and weights after method completion.
++None
+ 
+ Exception:
+ - `ValueError`: Raised if `len(self.C) != X_train.shape[1] + 1` is true, indicating a mismatch in the expected dimensions of the change vector and training data.
+-- `AttributeError`: Raised if the `method` argument does not match one of the specified options ("regression", "re-weighting", "MR").
++- `AttributeError`: Raised only when `self.K_simpl > 0` after simplification and the `method` argument does not match one of the specified options ("regression", "re-weighting", "MR").
+--- original/dowhy/8/fit
++++ reviewed/dowhy/8/fit
+@@ -13,7 +13,7 @@
+ - Calls `reset_encoders()` and `_set_effect_modifiers(data, effect_modifier_names)`.
+ - Stores `kwargs` in both `self._econml_fit_params` and `self._fit_params`.
+ - Sets `self._observed_common_causes_names` from a copy of the target estimand’s adjustment set, placing names containing `"propensity"` after other names and sorting those names.
+-- If the estimator’s module name ends with `"metalearners"`, adds common-cause names missing from the effect-modifier names to that list and sets `self._effect_modifiers` from the corresponding `data` columns after encoding.
++- If the estimator’s module name ends with `"metalearners"` and at least one common-cause name is missing from the effect-modifier names, adds those missing names to the list and sets `self._effect_modifiers` from the corresponding `data` columns after encoding.
+ - Sets the observed common causes and estimating instruments from `data` and encodes them when their respective name lists are nonempty; otherwise sets the corresponding stored value to `None`.
+ - Sets and logs `self.symbolic_estimator`. Calls the underlying estimator’s `fit` with only the data arguments present in its inspected argument specification, plus `kwargs`.
+ - Returns `self` if the underlying estimator’s `fit` call completes normally.
+--- original/dowhy/10/sensitivity_simulation
++++ reviewed/dowhy/10/sensitivity_simulation
+@@ -32,11 +32,11 @@
+ Postconditions:
+ - A `CausalRefutation` object is returned, which includes the original estimated effect and the new effect after the simulation.
+ - The new effect array is populated with the results of the simulation.
+-- If a plot method is specified, a plot of the results is generated.
++- Plotting is reached only for list/array strength branches with non-None `plotmethod`; the scalar/scalar branch returns before plotting. Both-array evaluation uses `Parallel`, while a single-array branch loops sequentially.
+ 
+ Invariants:
+ - The original `data` DataFrame remains unchanged throughout the function execution.
+ - The `estimate` object remains unchanged unless explicitly modified by the function.
+ 
+ Exception:
+-- None - The function does not raise exceptions that escape its scope based on the provided implementation.
++- There is no encompassing exception handler: failures from default inference, confounder simulation, fitting, estimation, or plotting propagate. Empty two-array combinations reach `results[-1]` and raise `IndexError`; an empty single-array branch reaches an unassigned `refute` and raises `UnboundLocalError`.
+--- original/dowhy/12/linear_dataset
++++ reviewed/dowhy/12/linear_dataset
+@@ -1,7 +1,7 @@
+ Functional Description:
+ Generates a synthetic dataset by drawing covariates, instruments, treatments, optional frontdoor variables, and an outcome, then assembles them into a pandas DataFrame. It also computes an ATE value and graph strings, and returns these with the data and generated variable names.
+ Args:
+-- `beta` (documented as an integer or list/NumPy array): Converted to a one-dimensional `float64` NumPy array; supplies treatment coefficients when no frontdoor variables are generated and affects several coefficient ranges. If `num_treatments` is provided, the array is resized to that length. Other constraints: UNSPECIFIED.
++- `beta` (documented as an integer or list/NumPy array): Converted to a `float64` NumPy array with at least one dimension (`ndmin=1` does not flatten higher-dimensional input); supplies treatment coefficients when no frontdoor variables are generated and affects several coefficient ranges. If `num_treatments` is provided, the array is resized to that length. Other constraints: UNSPECIFIED.
+ - `num_common_causes` (documented as integer): Number of common-cause variables generated; determines whether common causes affect treatment and outcome. Constraints: UNSPECIFIED.
+ - `num_samples` (documented as integer): Number of rows requested for generated arrays and the resulting DataFrame. Constraints: UNSPECIFIED.
+ - `num_instruments` (documented as integer): If greater than zero, determines the number of instrument variables generated and added to treatment. Constraints: UNSPECIFIED.
+--- original/dowhy/13/estimate_effect
++++ reviewed/dowhy/13/estimate_effect
+@@ -3,8 +3,8 @@
+ 
+ Args:
+ - `data: pd.DataFrame` - The dataset containing treatment and outcome variables; must include columns for observed common causes, treatment, and outcome.
+-- `treatment_value: Any` - The value representing the treatment group; defaults to 1.
+-- `control_value: Any` - The value representing the control group; defaults to 0.
++- `treatment_value: Any` - Metadata value stored on the estimator and returned estimate; actual matching uses treatment-column value `1` regardless of this argument; defaults to 1.
++- `control_value: Any` - Metadata value stored on the estimator and returned estimate; actual matching uses treatment-column value `0` regardless of this argument; defaults to 0.
+ - `target_units: None | str` - Specifies the type of effect to estimate; can be "att", "atc", or "ate"; defaults to None.
+ - `**_` - Additional keyword arguments; behavior is UNSPECIFIED.
+ 
+@@ -15,10 +15,10 @@
+ - `target_units` must be one of "att", "atc", or "ate" to avoid raising a ValueError.
+ 
+ Postconditions:
+-- The method creates and returns a `CausalEstimate` object containing the estimated effect, treatment and outcome variable names, and matched indices for treated and control units. The internal state of the estimator is updated with matched indices for ATT and ATC.
++- Returns a `CausalEstimate` with effect and supplied treatment/control metadata and attaches this estimator. `matched_indices_att` is assigned on ATT/ATE paths and `matched_indices_atc` on ATC/ATE paths, on the estimator rather than as explicit constructor fields. Exact-match grouping is used only for ATT; the ATC calculation uses the full treated/control groups even when exact-match columns are configured.
+ 
+ Invariants:
+ - The original `data` DataFrame remains unchanged throughout the method execution. The internal attributes `_treatment_value`, `_control_value`, and `_target_units` are set based on the input parameters.
+ 
+ Exception:
+-- A `ValueError` is raised if `target_units` is not one of "att", "atc", or "ate" during the evaluation of the target units. This occurs after the initial checks for `target_units` and before any further processing.
++- A `ValueError` is raised if `target_units` is not one of "att", "atc", or "ate" during the evaluation of the target units. This occurs after state assignments, common-cause encoding, dataframe construction, and fixed 1/0 group selection, but before matching.
+--- original/jc/5/parse
++++ reviewed/jc/5/parse
+@@ -2,7 +2,7 @@
+ The `parse` function processes a string of text data, typically output from the `rsync` command, and converts it into structured data in the form of a list of dictionaries. It utilizes regular expressions to match various patterns in the input data, categorizing file updates and summarizing transfer statistics, while optionally suppressing warnings and returning raw or processed output.
+ 
+ Args:
+-- `data: str` - The text data to parse, which
++- `data: str` - Input text to parse; must be a string to pass `jc.utils.input_type_check`.
+ - `raw: bool` - If set to `True`, the function returns unprocessed output; defaults to `False`. This affects the format of the returned data.
+ - `quiet: bool` - If set to `True`, suppresses warning messages; defaults to `False`. This controls the verbosity of the output.
+ Returns:
+@@ -15,4 +15,5 @@
+ Invariants:
+ None
+ Exception:
+-None
++- `TypeError` is raised by the input type check when the compatibility check completes and `data` is not a string.
++- `KeyError('l')` escapes if a matched file metadata string has lowercase `l` in its file-type position: the regex accepts `l`, but the lookup mapping contains uppercase `L` instead.
+--- original/jc/11/parse
++++ reviewed/jc/11/parse
+@@ -2,7 +2,7 @@
+ The `parse` function processes a string of text data representing network traffic statistics, extracting relevant information into structured dictionaries. It utilizes regular expressions to match patterns in the input data and organizes the parsed information into a list of dictionaries, which can be returned in either raw or processed form based on the input parameters.
+ 
+ Args:
+-- `data` (str): The text data to parse, which
++- `data` (str): Input text to parse; must be a string to pass `jc.utils.input_type_check`.
+ - `raw` (bool): If set to True, the function returns unprocessed output; defaults to False. This parameter controls the format of the output.
+ - `quiet` (bool): If set to True, suppresses warning messages; defaults to False. This parameter controls the verbosity of the function's output.
+ Returns:
+@@ -12,7 +12,9 @@
+ None
+ Postconditions:
+ - The function returns a list of dictionaries containing parsed network traffic data. If `raw` is False, the output is processed through the `_process` function, which converts certain fields to integers.
++- Only the completed interface blocks appended at the all-equals separator are returned; there is no unconditional final flush of an unterminated block.
++
+ Invariants:
+ None
+ Exception:
+-None
++- `TypeError` is raised by the input type check when the compatibility check completes and `data` is not a string.
+--- original/jc/12/UnQuotifyString
++++ reviewed/jc/12/UnQuotifyString
+@@ -10,8 +10,11 @@
+ - If scanning reaches a backslash followed by `U`, every character in the following slice of up to four characters must pass `IsHexNumber`; otherwise the function raises `Exception`.
+ Postconditions:
+ - On normal completion, returns the accumulated `formatted_string`; the function’s constructed output reflects the scanned slice and the escape handling described above.
++- The octal branch does not follow conventional escape consumption: it tests three positions, starts its slice length at one, and increments the slice end for each octal test. It can therefore parse four characters, including an unchecked fourth character, and does not skip the remaining digits during subsequent scanning. For example, the slice `r'\012345'` produces `'S12345'`.
++
+ Invariants:
+ None
+ Exception:
+ - Raises `Exception` if scanning reaches a backslash followed by `U` and any character in the following slice of up to four characters fails `IsHexNumber`.
+ - Can propagate `KeyError` from `ConvertNEXTSTEPToUnicode` if scanning reaches a backslash followed by an octal digit, the parsed octal value is at least `0x80`, and the resulting hexadecimal key is absent from that dependency’s conversion mapping.
++- `IndexError` escapes for a terminal backslash or an octal branch that indexes beyond the slice. `ValueError` can escape from integer conversion of an empty Unicode escape or an octal slice containing a non-octal character.
+--- original/jc/17/parse
++++ reviewed/jc/17/parse
+@@ -2,7 +2,7 @@
+ The `parse` function is designed to process a given URL or file path string, extracting and normalizing its components such as scheme, netloc, path, query, and fragment. It utilizes helper functions to ensure compatibility and validate input types, returning either raw or processed structured data based on the `raw` parameter.
+ 
+ Args:
+-- `data` (str): The text data to parse, which
++- `data` (str): Input text to parse; must be a string to pass `jc.utils.input_type_check`.
+ - `raw` (bool, optional): If set to True, the function returns unprocessed output; defaults to False.
+ - `quiet` (bool, optional): If set to True, suppresses warning messages; defaults to False.
+ Returns:
+@@ -15,4 +15,5 @@
+ Invariants:
+ None
+ Exception:
+-None
++- `TypeError` is raised by the input type check when the compatibility check completes and `data` is not a string.
++- `ValueError` from URL parsing (for example an unmatched IPv6 bracket) can escape; invalid port values handled by the nested port-conversion blocks are instead converted to null values and may warn.
+--- original/jc/20/parse
++++ reviewed/jc/20/parse
+@@ -13,7 +13,10 @@
+ - Blank lines are removed before parsing. For each remaining row whose first character is not whitespace, the function builds a dictionary by pairing the normalized header fields with parsed row fields.
+ - For parsed rows, it may split address-and-port fields, parse options through `_parse_opts`, extract an interface from a percent-suffixed local address, and reshape `nl` and `p_raw` local-address fields; rows whose `netid` is not in `contains_colon` have `local_address` moved to `path`.
+ - When `raw` is false, `_process` converts `recv_q`, `send_q`, and `pid` values and adds `local_port_num` or `peer_port_num` when the respective converted port is nonnegative.
++- A row beginning with whitespace bypasses tokenization but still reaches dictionary construction using the preceding `entry_list`; it is not skipped.
++
+ Invariants:
+ None
+ Exception:
+ - `TypeError` escapes if the compatibility check returns normally and `data` is not a string; the input-type check raises it before parsing begins.
++- `UnboundLocalError` escapes if the first processed row starts with whitespace, because `entry_list` has not yet been assigned. Malformed row/header fields can also cause uncaught indexing or key errors.
+--- original/jc/21/parse
++++ reviewed/jc/21/parse
+@@ -7,8 +7,8 @@
+ - `ignore_exceptions` (`bool`, default `False`): Passed to `raise_or_yield` for exceptions caught while handling input lines.
+ Returns:
+ - The function call returns a generator. It yields snapshot dictionaries: accumulated dictionaries when `raw=True`, or `_process` results when `raw=False`.
+-- For an exception caught while handling a line, if `ignore_exceptions=True`, it yields the `(exception, line)` pair returned by `raise_or_yield`; otherwise that exception is re-raised.
+-- After input is exhausted, the generator’s return value is `None`. No snapshot is yielded if no accumulated output dictionary exists.
++- For a caught line-processing exception, truthy `ignore_exceptions` makes the public decorated generator yield an error metadata dictionary; otherwise the original exception is re-raised with annotated arguments.
++- After input is exhausted, the public generator completes with `None`. No snapshot is yielded if no accumulated output dictionary exists.
+ Preconditions:
+ - `data` must be iterable and must not be a `str` or `bytes` object; otherwise the input type check raises `TypeError`.
+ - If `ignore_exceptions=False`, each iterated item must be a `str` to avoid the line type check raising `TypeError`.
+@@ -17,9 +17,12 @@
+ - Recognized task, CPU, memory, and swap lines update the accumulated snapshot fields. Once a blank line enables process-table collection, subsequent nonblank lines are accumulated for table parsing; a collected table is added as `processes` when its snapshot is yielded.
+ - At end of input, any nonempty accumulated snapshot is yielded, with collected process-table lines parsed and added as `processes`.
+ - Compatibility checking is called with `quiet`; the supplied compatibility implementation prints a warning to stderr when `quiet=False` and the platform is unsupported.
++- The public function is decorated with `add_jc_meta`: internal `(exception, line)` yields become dictionaries with `_jc_meta.success=False`, an error string, and the stripped line. They are not exposed as tuples. Successful dictionary yields receive `_jc_meta.success=True` only when `ignore_exceptions` is supplied truthy as a keyword, because the wrapper reads that keyword; a positional truthy argument still controls the inner parser's handling but not successful metadata injection.
++- Caught per-line exceptions retain their original exception type when `ignore_exceptions` is false; `raise_or_yield` annotates their arguments and re-raises them. A true value produces an error dictionary through the decorator. Initial iterable-type validation is outside the per-line try block and can still raise `TypeError`.
++
+ Invariants:
+ None
+ Exception:
+ - `TypeError` escapes if the initial input type check finds that `data` has no `__iter__` attribute or is a `str` or `bytes` object. This check occurs before line iteration.
+ - For an exception of type `Exception` raised while processing an iterated line, if `ignore_exceptions=False`, `raise_or_yield` appends its ignore-exceptions message to the exception arguments and re-raises it. This includes the explicit `ParseError('Not top data')` branch when no earlier line-handling branch applies.
+-- Exceptions caught while processing a line do not escape through that path when `ignore_exceptions=True`; `raise_or_yield` returns the exception and line, and the generator yields that pair.
++- Exceptions caught while processing a line do not escape through that path when `ignore_exceptions=True`; `raise_or_yield` returns the exception and line, and the inner generator yields that pair and the public decorator converts it to an error dictionary.
+--- original/jc/22/parse
++++ reviewed/jc/22/parse
+@@ -2,19 +2,22 @@
+ The `parse` function processes line-based text data, specifically formatted as git log entries, and yields structured output as dictionaries. It handles various commit details, including commit hashes, authors, dates, and file statistics, while allowing for options to suppress warnings and ignore parsing exceptions.
+ 
+ Args:
+-- `data: Iterable[str]` - The line-based text data to parse, which
++- `data: Iterable[str]` - A non-string, non-bytes iterable of input lines; each processed item must be a string.
+ - `raw: bool` - If set to True, the function yields unprocessed output; defaults to False.
+ - `quiet: bool` - If set to True, suppresses warning messages; defaults to False.
+-- `ignore_exceptions: bool` - If set to True, parsing exceptions are ignored; defaults to False.
++- `ignore_exceptions: bool` - If set to True, caught parsing exceptions produce error metadata records; defaults to False.
+ Returns:
+-- `Union[Iterable[Dict], tuple]` - Yields an iterable of dictionaries representing parsed git log entries. If `raw` is True, yields raw output; otherwise, yields processed output. The function does not return a value explicitly.
++- Returns a generator yielding commit dictionaries or decorated error metadata dictionaries. Raw mode yields assembled commit fields; otherwise `_process` is applied. The public generator completes with `None`.
+ 
+ Preconditions:
+ - `data` must be a non-string iterable; otherwise, a `TypeError` is raised.
+ 
+ Postconditions:
+-- Yields structured dictionaries containing commit information, including commit hashes, messages, authors, dates, and file statistics. If `ignore_exceptions` is False, any parsing errors will raise a `ParseError`.
++- Yields structured dictionaries containing commit information, including commit hashes, messages, authors, dates, and file statistics. If `ignore_exceptions` is false, caught errors are re-raised with their original type; only the explicit unrecognized-line branch creates `ParseError`.
++- The public function is decorated with `add_jc_meta`: internal `(exception, line)` yields become dictionaries with `_jc_meta.success=False`, an error string, and the stripped line. They are not exposed as tuples. Successful dictionary yields receive `_jc_meta.success=True` only when `ignore_exceptions` is supplied truthy as a keyword, because the wrapper reads that keyword; a positional truthy argument still controls the inner parser's handling but not successful metadata injection.
++- Caught per-line exceptions retain their original exception type when `ignore_exceptions` is false; `raise_or_yield` annotates their arguments and re-raises them. A true value produces an error dictionary through the decorator. Initial iterable-type validation is outside the per-line try block and can still raise `TypeError`.
++
+ Invariants:
+ None
+ Exception:
+-- Raises `ParseError` if the input data does not conform to expected git log formatting and `ignore_exceptions` is False.
++- Initial invalid iterable input raises `TypeError`. With false `ignore_exceptions`, errors caught in line processing or final flushing are re-raised after annotation; these can include `ParseError`, `TypeError`, `IndexError`, `KeyError`, and unbound-variable errors, depending on the reached branch. With true `ignore_exceptions`, the decorator converts those caught errors to error dictionaries.
+--- original/jc/23/parse
++++ reviewed/jc/23/parse
+@@ -2,19 +2,23 @@
+ The `parse` function processes line-based text data, specifically output from the `stat` command, and yields structured dictionaries representing file statistics. It handles different output formats based on the operating system and manages exceptions based on the `ignore_exceptions` flag.
+ 
+ Args:
+-- `data: Iterable[str]`: The line-based text data to parse, which
++- `data: Iterable[str]`: A non-string, non-bytes iterable of input lines; each processed item must be a string.
+ - `raw: bool = False`: If set to True, yields unprocessed output; defaults to False.
+ - `quiet: bool = False`: If set to True, suppresses warning messages; defaults to False.
+-- `ignore_exceptions: bool = False`: If set to True, ignores parsing exceptions; defaults to False.
++- `ignore_exceptions: bool = False`: If set to True, caught parsing exceptions produce error metadata records; defaults to False.
+ Returns:
+-`StreamingOutputType`: An iterable of dictionaries representing parsed file statistics. Each dictionary corresponds to a processed line of input data, with structure depending on the operating system's output format.
++- A generator of parsed file-stat dictionaries or decorated error metadata dictionaries. Linux-format input accumulates a multi-line record until another `File:` header or final flush; non-Linux input yields a record for each parsed row. Raw mode bypasses `_process`.
+ 
+ Preconditions:
+ - `data` must be an iterable that is not a string or bytes. Violating this condition raises a `TypeError`.
+ 
+ Postconditions:
+-- Yields a dictionary for each valid line of parsed data, structured according to the output format of the `stat` command. If `raw` is False, the data is processed through the `_process` function before yielding. If there are no valid lines, nothing is yielded.
++- Yields a dictionary for each assembled Linux file record or parsed non-Linux row, structured according to the output format of the `stat` command. If `raw` is False, the data is processed through the `_process` function before yielding. If there are no valid lines, nothing is yielded.
++- The public function is decorated with `add_jc_meta`: internal `(exception, line)` yields become dictionaries with `_jc_meta.success=False`, an error string, and the stripped line. They are not exposed as tuples. Successful dictionary yields receive `_jc_meta.success=True` only when `ignore_exceptions` is supplied truthy as a keyword, because the wrapper reads that keyword; a positional truthy argument still controls the inner parser's handling but not successful metadata injection.
++- Caught per-line exceptions retain their original exception type when `ignore_exceptions` is false; `raise_or_yield` annotates their arguments and re-raises them. A true value produces an error dictionary through the decorator. Initial iterable-type validation is outside the per-line try block and can still raise `TypeError`.
++
+ Invariants:
+ None
+ Exception:
+-- Raises `ParseError` if the input data does not conform to expected `stat` output formats, unless `ignore_exceptions` is True, in which case it yields the exception instead.
++- Raises `ParseError` if the input data does not conform to expected `stat` output formats, unless `ignore_exceptions` is True, in which case the public decorator yields an error metadata dictionary instead.
++- Initial iterable validation can raise `TypeError`; caught parsing failures are not restricted to `ParseError` (missing fields can raise `IndexError`, and malformed quoting can raise `ValueError`). With false `ignore_exceptions` the original type is re-raised.
+--- original/jc/24/parse
++++ reviewed/jc/24/parse
+@@ -11,7 +11,7 @@
+ Postconditions:
+ - If input contains data, lines beginning with `--` append the current nonempty record and reset record parsing; the final nonempty record is appended after the scan.
+ - Lines beginning with `Profile:`, `Title:`, and `Description:` assign the corresponding field using the text after the first `': '` split component.
+-- After a line beginning with `Port`, subsequent lines are parsed as port entries until a `--` line resets port parsing. Exact `/tcp` and `/udp` suffixes select protocol-specific fields; other lines use the “any” parsing path.
++- After a line beginning with `Port`, subsequent lines are parsed as port entries until a `--` line resets port parsing. Exact `/tcp` and `/udp` suffixes select protocol-specific fields. Lines without a slash use the any-protocol path; a slash suffix other than `tcp` or `udp` is ignored.
+ - With truthy `raw`, the built records are returned without `_process`. Otherwise `_process` converts port strings to integers and adds normalized port-list or port-range fields where its processing produces them.
+ Invariants:
+ None
+--- original/jc/25/parse
++++ reviewed/jc/25/parse
+@@ -2,7 +2,7 @@
+ The `parse` function processes a string of text data, extracting structured information into a list of dictionaries. It utilizes helper functions to check input compatibility and type, and it can return either raw or processed output based on the `raw` parameter.
+ 
+ Args:
+-- data (string): The text data to parse, which
++- data (string): Input text to parse; must be a string to pass `jc.utils.input_type_check`.
+ - raw (boolean): If set to True, the function returns unprocessed output; otherwise, it returns processed structured data. Defaults to False.
+ - quiet (boolean): If set to True, suppresses warning messages related to compatibility. Defaults to False.
+ Returns:
+@@ -15,4 +15,4 @@
+ Invariants:
+ None
+ Exception:
+-None
++- `TypeError` is raised by the input type check when the compatibility check completes and `data` is not a string.
+--- original/jc/26/parse
++++ reviewed/jc/26/parse
+@@ -2,18 +2,22 @@
+ The `parse` function processes line-based text data, specifically formatted output from the `rsync` command, and yields structured information as dictionaries or summaries. It utilizes regular expressions to match various line formats and handles exceptions based on the `ignore_exceptions` flag, allowing for flexible parsing behavior.
+ 
+ Args:
+-- `data: Iterable[str]`: The line-based text data to parse, which
++- `data: Iterable[str]`: A non-string, non-bytes iterable of input lines; each processed item must be a string.
+ - `raw: bool = False`: If set to True, the function yields unprocessed output; defaults to False.
+ - `quiet: bool = False`: If True, suppresses warning messages; defaults to False.
+-- `ignore_exceptions: bool = False`: If True, parsing exceptions are ignored; defaults to False.
++- `ignore_exceptions: bool = False`: If True, caught parsing exceptions produce error metadata records; defaults to False.
+ Returns:
+-- `Union[Iterable[Dict], tuple]`: Yields an iterable of dictionaries containing parsed data or a summary. The output structure depends on the input lines and the `raw` flag. If `raw` is False, processed data is yielded; otherwise, raw data is yielded.
++- A public decorated generator yielding file records, summary records, or error metadata dictionaries. It applies `_process` unless raw is truthy. The inner generator's `return []` is not exposed as the public return value; the wrapper completes normally with `None`.
+ 
+ Preconditions:
+ None
+ Postconditions:
+ - The function yields structured data for each parsed line, including file metadata or summary statistics. If `raw` is False, the output is processed through the `_process` function. The final summary is yielded at the end if any summary data was collected.
++- The public function is decorated with `add_jc_meta`: internal `(exception, line)` yields become dictionaries with `_jc_meta.success=False`, an error string, and the stripped line. They are not exposed as tuples. Successful dictionary yields receive `_jc_meta.success=True` only when `ignore_exceptions` is supplied truthy as a keyword, because the wrapper reads that keyword; a positional truthy argument still controls the inner parser's handling but not successful metadata injection.
++- Caught per-line exceptions retain their original exception type when `ignore_exceptions` is false; `raise_or_yield` annotates their arguments and re-raises them. A true value produces an error dictionary through the decorator. Initial iterable-type validation is outside the per-line try block and can still raise `TypeError`.
++- Unrecognized lines are ignored. Summary fields are accumulated instead of yielding a record per summary line. At a log-file process-transition check with a nonempty summary, the code yields that iteration's initially empty `output_line` (or its processed result), resets the summary, and then yields the file record. A nonempty final summary is yielded at end of input.
++
+ Invariants:
+ None
+ Exception:
+-None
++- Invalid initial iterable input raises `TypeError`. Caught line/final-summary errors are re-raised with their original type when `ignore_exceptions` is false or converted to public error dictionaries otherwise. Lowercase `l` file metadata can cause `KeyError` because the file-type mapping uses uppercase `L`.
+--- original/jc/27/parse
++++ reviewed/jc/27/parse
+@@ -1,8 +1,8 @@
+ Functional Description:
+-The `parse` function processes a string of text data representing network statistics from OSX and FreeBSD systems, transforming it into a structured format. It iterates through each line of the input, identifying different sections of the data and parsing them into a list of dictionaries, which are then returned for further use.
++The `parse` function processes an iterable of text lines representing network statistics from OSX and FreeBSD systems, transforming it into a structured format. It iterates through each line of the input, identifying different sections of the data and parsing them into a list of dictionaries, which are then returned for further use.
+ 
+ Args:
+-- `cleandata` (string): The text data to parse, which
++- `cleandata` (iterable of strings): Input lines, such as a list from `splitlines()`; a single string would be iterated character by character.
+ Returns:
+ List of Dictionaries - Each dictionary contains structured data parsed from the input text, with keys corresponding to the identified headers and values representing the parsed data entries.
+ 
+@@ -13,4 +13,4 @@
+ Invariants:
+ None
+ Exception:
+-None
++- `UnboundLocalError` can escape if a recognized section reaches row parsing before any applicable header has assigned `headers`.
+--- original/jc/28/parse
++++ reviewed/jc/28/parse
+@@ -2,7 +2,7 @@
+ The `parse` function processes text data representing disk partition information and returns structured data in the form of a list of dictionaries. It utilizes helper functions for compatibility checks and input validation, and it distinguishes between raw and processed output based on the `raw` parameter.
+ 
+ Args:
+-- `data` (string): The text data to parse, which
++- `data` (string): Input text to parse; must be a string to pass `jc.utils.input_type_check`.
+ - `raw` (boolean): If set to True, the function returns unprocessed output; otherwise, it returns processed structured data. Defaults to False.
+ - `quiet` (boolean): If True, suppresses warning messages related to compatibility. Defaults to False.
+ Returns:
+@@ -11,8 +11,8 @@
+ Preconditions:
+ None
+ Postconditions:
+-- The function returns a list of dictionaries representing the parsed disk information. If `raw` is False, the output is processed to conform to a specific schema. If `data` contains no valid partition information, an empty list is returned.
++- The function returns a list of dictionaries representing the parsed disk information. If `raw` is False, the output is processed to conform to a specific schema. Disk metadata can produce a nonempty record even without partition entries; the result is empty only when no record is accumulated.
+ Invariants:
+ None
+ Exception:
+-None
++- `TypeError` is raised by the input type check when the compatibility check completes and `data` is not a string.
+--- original/jc/29/parse
++++ reviewed/jc/29/parse
+@@ -18,3 +18,4 @@
+ Exception:
+ - `TypeError`: If the compatibility call completes normally and `data` is not a string, `jc.utils.input_type_check(data)` raises this exception.
+ - `IndexError`: In long-listing mode, if an entry reaches the parsed-field accesses after the heading, total-line, empty-section, and filename-continuation checks, and its `split(maxsplit=fixed_width)` result lacks a required field, accessing that field raises this exception. The regular-file path requires index `4`; the device path requires index `5`.
++- `IndexError` also escapes if initial header/total-line removal exhausts `linedata` and a subsequent access to `linedata[0]` is reached, for example `data='total 0'`.
+--- original/plotly/3/prep_ticks
++++ reviewed/plotly/3/prep_ticks
+@@ -19,4 +19,4 @@
+ Invariants:
+ None
+ Exception:
+-None
++- On the base-10 logarithmic branch, a nonpositive reached axis limit raises `ValueError` from `math.log10`; these calls are outside the tick-index fallback handlers.
+--- original/plotly/5/trisurf
++++ reviewed/plotly/5/trisurf
+@@ -9,19 +9,19 @@
+ - `show_colorbar` (bool): Determines if a color bar should be displayed
+ - `edges_color` (str): Color of the edges if `plot_edges` is True
+ - `scale` (list or array): Sets the scale values for non-linear colormaps
+-- `colormap` (list, str, or None): Defines the color mapping for the surface. If a list,
+-- `color_func` (function, list, or None): Function to determine the coloring of the surface or a list of colors. If a list,
++- `colormap` (list, str, or None): Defines the color mapping for the surface. Used by color mapping.
++- `color_func` (function, list, or None): Function to determine the coloring of the surface or a list of colors. Used by color mapping.
+ - `plot_edges` (bool): Determines if the edges of the triangles should be plotted
+-- `x_edge` (array-like or None): 1D array of x-coordinates for edge endpoints. If None, all edges
+-- `y_edge` (array-like or None): 1D array of y-coordinates for edge endpoints. If None, all edges
+-- `z_edge` (array-like or None): 1D array of z-coordinates for edge endpoints. If None, all edges
+-- `facecolor` (list or None): Predefined face colors for the triangles. If None, colors will be computed.
++- `x_edge` (array-like or None): 1D array of x-coordinates for edge endpoints. When edges are enabled, all three edge arrays must be supplied together or all be None; generated triangle edges are appended.
++- `y_edge` (array-like or None): 1D array of y-coordinates for edge endpoints. When edges are enabled, all three edge arrays must be supplied together or all be None; generated triangle edges are appended.
++- `z_edge` (array-like or None): 1D array of z-coordinates for edge endpoints. When edges are enabled, all three edge arrays must be supplied together or all be None; generated triangle edges are appended.
++- `facecolor` (list or None): For numeric color values, computed colors are appended to this list in place (a new list is created when None). String-valued color data replace this value with those colors.
+ Returns:
+ - list: A list containing the generated Mesh3d object for the triangles and optionally a Scatter3d object for the edges and a color bar, depending on the values of `show_colorbar` and `plot_edges`.
+ 
+ Preconditions:
+ - If `color_func` is an array-like value, its length must equal the number of simplices.
+-- Either all edge arrays must be `None`, or all must be present with equal lengths.
++- Only when `plot_edges is not False`, all edge arrays must be None together or all supplied, and their resulting lengths must match; disabled edges bypass these checks.
+ Postconditions:
+ - A Mesh3d object representing the surface triangles is created.
+ - If `plot_edges` is True, a Scatter3d object representing the edges is created.
+@@ -31,5 +31,5 @@
+ None
+ Exception:
+ - `ImportError`: Raised when NumPy is unavailable.
+-- `ValueError`: Raised for a color-function length mismatch or a partially supplied edge-array set.
+-- `PlotlyError`: Raised when the three supplied edge arrays have different lengths.
++- `ValueError`: Raised for a list/ndarray color-function length mismatch; an enabled edge path also rejects a partially supplied edge-array set.
++- `PlotlyError`: Raised when the enabled edge path produces unequal edge-array lengths.
+--- original/plotly/6/to_html
++++ reviewed/plotly/6/to_html
+@@ -3,9 +3,9 @@
+ 
+ Args:
+ - `fig` (Figure or dict): The figure object or dictionary representation of a figure to be converted to HTML
+-- `config` (dict or None, default=None): Configuration options for Plotly.js. If provided,
++- `config` (dict or None, default=None): Configuration options normalized by `_get_jconfig`; responsive defaults to True, and plotlyServerURL is removed unless showSendToCloud is enabled.
+ - `auto_play` (bool, default=True): Determines if animations should start automatically on page load if the figure contains frames.
+-- `include_plotlyjs` (bool or str, default=True): Specifies how to include the Plotly.js library in the output. Accepts True, 'cdn', 'directory', or a string ending in '.js'.
++- `include_plotlyjs` (bool or str, default=True): Specifies how to include the Plotly.js library in the output. False omits the library; 'cdn', 'directory', and strings ending in '.js' select their load paths (case-insensitive checks); other truthy values embed the library.
+ - `include_mathjax` (bool or str, default=False): Specifies how to include the MathJax library for LaTeX typesetting. Accepts False, 'cdn', or a string ending in '.js'.
+ - `post_script` (str or list or None, default=None): JavaScript snippets to include after plot creation. Can contain placeholders for the plot ID.
+ - `full_html` (bool, default=True): If True, returns a complete HTML document; if False, returns only a <div> element.
+@@ -13,7 +13,7 @@
+ - `default_width` (str or number, default="100%"): Default width for the figure if not specified in the layout.
+ - `default_height` (str or number, default="100%"): Default height for the figure if not specified in the layout.
+ - `validate` (bool, default=True): If True, validates the figure before conversion.
+-- `div_id` (str or None, default=None): ID attribute for the div tag. If None, a UUID is generated.
++- `div_id` (str or None, default=None): ID attribute for the div tag. A UUID is generated for any falsey value; otherwise the supplied ID is used.
+ Returns:
+ str - Returns an HTML string representation of the figure. The output is either a complete HTML document or a single <div> element based on the `full_html` parameter.
+ 
+--- original/plotly/7/make_trace_spec
++++ reviewed/plotly/7/make_trace_spec
+@@ -14,7 +14,9 @@
+ Postconditions:
+ - A list of `TraceSpec` objects is returned, each representing a trace configuration based on the input parameters.
+ - If marginal plots are specified, additional `TraceSpec` objects for those plots are included in the returned list.
+-- If a trendline is specified, a corresponding `TraceSpec` for the trendline is added to the list.
++- A truthy trendline adds a corresponding `TraceSpec` only for trace scope (the default); overall scope is handled elsewhere.
++- A trendline is appended only when `args.get('trendline')` is truthy and `args.get('trendline_scope', 'trace') == 'trace'`. A WebGL Scatter conversion deletes `orientation` from the supplied `trace_patch` in place when that key exists.
++
+ Invariants:
+ None
+ Exception:
+--- original/plotly/8/clean_to_json_compatible
++++ reviewed/plotly/8/clean_to_json_compatible
+@@ -1,5 +1,5 @@
+ Functional Description:
+-The function converts supported scalar and container values into JSON-compatible forms, using optional Sage, NumPy, pandas, and image modules supplied through `kwargs`. It handles primitive values and containers first, then applies type-specific conversions; values converted through `.tolist()` or `to_plotly_json()` may be processed further through recursive container handling.
++The function converts supported scalar and container values into JSON-compatible forms, using optional Sage, NumPy, pandas, and image modules supplied through `kwargs`. It handles primitive values and containers first, then applies type-specific conversions; object-dtype ndarrays converted early through `.tolist()` and values converted through `to_plotly_json()` may reach recursive container handling; the later generic `.tolist()` call returns its result directly.
+ Args:
+ - `obj`: Type `UNSPECIFIED`; the value to process. The function has no explicit type or null validation.
+ - `**kwargs`: Keyword arguments with unspecified types. `numpy_allowed` and `datetime_allowed` are read with a default of `False`; `modules` is read with a default of `{}` and indexed for `sage_all`, `np`, `pd`, and `image`. The same keyword arguments are forwarded during recursive processing.
+--- original/plotly/10/infer_config
++++ reviewed/plotly/10/infer_config
+@@ -15,7 +15,7 @@
+ 
+ Preconditions:
+ - `args` must contain the key 'data_frame' with a valid DataFrame object.
+-- If 'trendline' is specified in `args`, it must be one of the valid trendline functions; otherwise, a ValueError is raised.
++- If 'trendline' is present and non-None in `args`, it must be one of the valid trendline functions; otherwise, a ValueError is raised.
+ - If 'ecdfnorm' is specified, it must be one of None, 'percent', or 'probability'; otherwise, a ValueError is raised.
+ 
+ Postconditions:
+@@ -24,5 +24,5 @@
+ Invariants:
+ None
+ Exception:
+-- Raises `ValueError` if the 'trendline' argument is not one of the valid trendline functions.
++- Raises `ValueError` if a non-None 'trendline' argument is not one of the valid trendline functions.
+ - Raises `ValueError` if the 'ecdfnorm' argument is not one of None, 'percent', or 'probability'.
+--- original/plotly/11/imshow
++++ reviewed/plotly/11/imshow
+@@ -2,10 +2,10 @@
+ The `imshow` function is designed to display an image represented as a 2D array or xarray, allowing for various customizations such as axis labels, color scales, and animation frames. It processes the input image data, applies necessary transformations, and constructs a Plotly figure object containing the visual representation of the image.
+ 
+ Args:
+-- `img`: array-like image or xarray - The image data, which
++- `img`: array-like image or xarray - The image data: a 2D scalar image, RGB/RGBA image, or a higher-dimensional collection sliced by the facet/animation arguments.
+ - `zmin`: scalar or iterable, optional - Defines the minimum scalar range for the colormap; defaults to None.
+ - `zmax`: scalar or iterable, optional - Defines the maximum scalar range for the colormap; defaults to None.
+-- `origin`: str, optional - Specifies the position of the [0, 0] pixel; defaults to 'upper'.
++- `origin`: str, optional - Specifies the position of the [0, 0] pixel; defaults to None, which uses upper-origin behavior unless image-coordinate direction overrides it.
+ - `labels`: dict, optional - Axis titles and hover labels; defaults to an empty dictionary.
+ - `x`: list-like, optional - Labels for the x-axis
+ - `y`: list-like, optional - Labels for the y-axis
+@@ -13,8 +13,8 @@
+ - `facet_col`: int or str, optional - Dimension for facetted plots; defaults to None.
+ - `facet_row`: int or str, optional - Dimension for vertically facetted plots; defaults to None.
+ - `facet_col_wrap`: int, optional - Maximum number of facet columns; defaults to None.
+-- `facet_col_spacing`: float, optional - Spacing between facet columns; defaults to 0.02.
+-- `facet_row_spacing`: float, optional - Spacing between facet rows; defaults to 0.07.
++- `facet_col_spacing`: float, optional - Spacing between facet columns; defaults to None and is passed to figure initialization.
++- `facet_row_spacing`: float, optional - Spacing between facet rows; defaults to None and is passed to figure initialization.
+ - `color_continuous_scale`: str or list of str, optional - Colormap for scalar data; defaults to None.
+ - `color_continuous_midpoint`: number, optional - Midpoint for continuous color scale; defaults to None.
+ - `range_color`: list of two numbers, optional - Overrides auto-scaling for color scale; defaults to None.
+@@ -24,7 +24,7 @@
+ - `height`: number, optional - Height of the figure in pixels; defaults to None.
+ - `aspect`: str or None, optional - Aspect ratio setting; defaults to None.
+ - `contrast_rescaling`: str or None, optional - Method for determining color range bounds; defaults to None.
+-- `binary_string`: bool, optional - If True, encodes image data as a PNG string; defaults to None.
++- `binary_string`: bool, optional - If True, encodes image data as a data URI using binary_format; defaults to None.
+ - `binary_backend`: str, optional - Backend for PNG transformation; defaults to 'auto'.
+ - `binary_compression_level`: int, optional - Compression level for PNG; defaults to 4.
+ - `binary_format`: str, optional - Format for generated b64 string; defaults to 'png'.
+@@ -36,6 +36,8 @@
+ None
+ Postconditions:
+ - A Plotly figure is created and returned, containing one or more traces representing the image data. The layout is configured based on the provided parameters, including axis labels, title, and spacing.
++- With xarray input, datetime coordinates for the plotted axes are assigned string-converted coordinates on the supplied DataArray. This can mutate the caller's image coordinates; the copied labels dictionary is separate.
++
+ Invariants:
+ None
+ Exception:
+--- original/plotly/13/make_trace_kwargs
++++ reviewed/plotly/13/make_trace_kwargs
+@@ -4,13 +4,13 @@
+ Args:
+ - `args` (dict): Contains parameters for the trace, including data frame and various attributes
+ - `trace_spec` (NamedTuple): Specifies the type of trace to be created, including attributes like constructor and marginal settings.
+-- `trace_data` (pandas DataFrame): The data to be used for creating the trace, which
++- `trace_data` (Narwhals DataFrame): The trace group's rows, accessed with Narwhals methods such as get_column and select.
+ - `mapping_labels` (dict): A dictionary for mapping hover template labels to their respective data fields.
+-- `sizeref` (float): A reference size for markers in the trace,
++- `sizeref` (float): A reference size assigned to marker.sizeref.
+ Returns:
+ (tuple): 
+ - `trace_patch` (dict): A dictionary containing the updated trace parameters based on the input arguments and data.
+-- `fit_results` (dict): A dictionary containing fit information for trendlines, or None if no trendline is applicable.
++- `fit_results` (helper-dependent object or None): The selected trendline helper's fit result; it is not guaranteed to be a dictionary.
+ 
+ Preconditions:
+ - When a trendline requests numeric conversion, the selected `x` and `y` values must be convertible to numeric columns.
+@@ -18,6 +18,8 @@
+ - The `trace_patch` dictionary is populated with trace parameters based on the input arguments.
+ - The `mapping_labels` dictionary is updated with hover template mappings.
+ - If applicable, `fit_results` contains trendline fit information based on the provided data.
++- The trace patch is only shallow-copied, so existing nested dictionaries can be mutated. A nonempty `args['custom_data']` list reused during hover-data processing can also be extended in place.
++
+ Invariants:
+ None
+ Exception:
+--- original/plotly/16/build_dataframe
++++ reviewed/plotly/16/build_dataframe
+@@ -2,15 +2,15 @@
+ The `build_dataframe` function constructs a dataframe from provided arguments and modifies the `args` dictionary in-place. It processes various input types, including existing dataframe columns and data arrays, and ensures compatibility with different dataframe libraries before returning the modified arguments.
+ 
+ Args:
+-- `args` (OrderedDict): A dictionary containing arguments for the plotting function, which may include a 'data_frame' key. It is modified in-place to reflect the constructed dataframe.
++- `args` (OrderedDict): A dictionary containing arguments for the plotting function, which must include a 'data_frame' key (whose value may be None). It is modified in-place to reflect the constructed dataframe.
+ - `constructor` (graph_object trace class): The type of trace being created for the figure, which influences how the dataframe is processed and structured.
+ Returns:
+-OrderedDict - The modified `args` dictionary, now including a processed 'data_frame' key that contains a Narwhals DataFrame or a compatible structure based on the input data.
++OrderedDict - The modified `args` dictionary, now including a processed 'data_frame' key that contains a Narwhals DataFrame based on the input data.
+ 
+ Preconditions:
+ None
+ Postconditions:
+-- The `args` dictionary is modified to include a 'data_frame' key that references a Narwhals DataFrame or Series.
++- The `args` dictionary is modified to include a 'data_frame' key that references a Narwhals DataFrame.
+ - If the input data is in a wide format, the function may reshape the dataframe accordingly, modifying the structure of `args` to accommodate this format.
+ Invariants:
+ None
+--- original/scikit/0/fast_mcd
++++ reviewed/scikit/0/fast_mcd
+@@ -3,7 +3,7 @@
+ 
+ Args:
+ - `X` (array-like): The data matrix of shape (n_samples, n_features) containing the input data. It must have at least 2 samples.
+-- `support_fraction` (float, optional): The proportion of points to include in the support of the MCD estimate, constrained to the range (0, 1). If None, a minimum value is computed based on the number of samples and features.
++- `support_fraction` (float, optional): The proportion of points to include in the support of the MCD estimate, used as int(support_fraction * n_samples), without an explicit range check in this function; 1 selects all samples in the univariate branch. If None, a minimum value is computed based on the number of samples and features.
+ - `cov_computation_method` (callable, optional): A function to compute the covariance, which must return an array of shape (n_features, n_features). Defaults to `empirical_covariance`.
+ - `random_state` (int, RandomState instance, or None, optional): Controls the random number generator for shuffling the data. Defaults to None.
+ 
+@@ -11,7 +11,7 @@
+ - `location` (ndarray of shape (n_features,)): The robust location estimate of the data.
+ - `covariance` (ndarray of shape (n_features, n_features)): The robust covariance estimate of the features.
+ - `support` (ndarray of shape (n_samples,), dtype=bool): A mask indicating which observations were used to compute the robust estimates.
+-- `dist` (ndarray of shape (n_samples,)): The distances of each observation from the robust location.
++- `dist` (ndarray of shape (n_samples,)): Squared Mahalanobis distances of the observations from the location using the estimated covariance precision.
+ 
+ Preconditions:
+ - `X` must be a 2D array with at least 2 samples, as enforced by the `check_array` function with `ensure_min_samples=2`.
+@@ -25,7 +25,7 @@
+ - The shape of `location` is guaranteed to be (n_features,).
+ - The shape of `covariance` is guaranteed to be (n_features, n_features).
+ - The shape of `support` is guaranteed to be (n_samples,).
+-- The `support_fraction` is either computed or provided, ensuring a valid number of support points.
++- The support count is computed from the default formula or the supplied fraction; this function does not guarantee that a supplied fraction produces a valid support count.
+ 
+ Exception:
+ - A `ValueError` is raised if `X` is not a 2D array, as indicated by the validation in the `check_array` function. This occurs before any further processing of the input data.
+--- original/scikit/1/make_classification
++++ reviewed/scikit/1/make_classification
+@@ -23,7 +23,7 @@
+ - If `return_X_y` is True: returns a tuple `(X, y)` where `X` is an ndarray of shape (n_samples, n_features) containing the generated samples, and `y` is an ndarray of shape (n_samples,) containing the class labels.
+ - If `return_X_y` is False: returns a Bunch object containing:
+   - `DESCR`: A description of the function.
+-  - `parameter`: A dictionary of the parameters used.
++  - `parameters`: A dictionary of the parameters used.
+   - `feature_info`: A list describing each feature.
+   - `X`: The generated samples.
+   - `y`: The class labels.
+--- original/scikit/4/export_text
++++ reviewed/scikit/4/export_text
+@@ -22,3 +22,4 @@
+ Exception:
+ - `ValueError`: If execution passes the optional-name array checks and `check_is_fitted`, the estimator is a classifier, `class_names` is supplied, and its length differs from `len(decision_tree.classes_)`, the explicit class-name length check raises this exception.
+ - `ValueError`: If execution passes the optional-name array checks and `check_is_fitted`, the class-name length check does not raise, `feature_names` is supplied, and its length differs from `tree_.n_features`, the explicit feature-name length check raises this exception.
++- Although the parameter decorator permits None for max_depth, spacing, and decimals, reached body operations can raise TypeError: max_depth + 1, string repetition/negation using spacing, or precision formatting using decimals. None is not converted to an unlimited/default value here.
+--- original/scikit/6/multilabel_confusion_matrix
++++ reviewed/scikit/6/multilabel_confusion_matrix
+@@ -9,11 +9,11 @@
+ - `samplewise`: bool, default=False. If True, calculates a confusion matrix per sample.
+ 
+ Returns:
+-ndarray of shape (n_outputs, 2, 2) - A 2x2 confusion matrix for each output. The output shape depends on whether class-wise or sample-wise confusion matrices are calculated. If `labels` is provided, results are returned in that order; otherwise, they are sorted by default.
++- An array with shape `(n_selected_labels, 2, 2)` for classwise output, or `(n_samples, 2, 2)` for samplewise multilabel output. Each matrix is `[[tn, fp], [fn, tp]]`. Classwise matrices follow selected label order; samplewise matrices follow input sample order. Counts are weighted when sample_weight is supplied.
+ 
+ Preconditions:
+ - `y_true` and `y_pred` must belong to the same classification task and have the same number of samples.
+-- If `sample_weight` is provided, it must be a 1D array or scalar with the same length as `y_true` and `y_pred`.
++- If `sample_weight` is provided, it must be a one-dimensional array with the same length as `y_true` and `y_pred`.
+ - If `labels` is provided, all labels must be in the range [0, n_labels) for multilabel targets.
+ 
+ Postconditions:
+@@ -27,4 +27,4 @@
+ Exception:
+ - Raises `ValueError` if `y_type` is not one of "binary", "multiclass", or "multilabel-indicator".
+ - Raises `ValueError` if `samplewise` is True and `y_true` is not a multilabel classification.
+-- Raises `ValueError` if `labels` contains values outside the range [0, n_labels) or if `sample_weight` is inconsistent with the number of samples.
++- Raises `ValueError` if labels contains out-of-range column indices for multilabel targets, or if sample_weight is inconsistent with the number of samples.
+--- original/scikit/7/classification_report
++++ reviewed/scikit/7/classification_report
+@@ -2,8 +2,8 @@
+ The `classification_report` function generates a report that summarizes the precision, recall, F1 score, and support for each class in a classification task. It computes these metrics based on the true labels (`y_true`) and predicted labels (`y_pred`), and can format the output as either a string or a dictionary, depending on the `output_dict` parameter.
+ 
+ Args:
+-- `y_true`: array-like - Ground truth (correct) target values. Must be 1D or a sparse matrix for multilabel targets.
+-- `y_pred`: array-like - Estimated targets as returned by a classifier. Must be 1D or a sparse matrix for multilabel targets.
++- `y_true`: array-like - Ground truth (correct) target values. Supports one-dimensional labels or dense/sparse multilabel-indicator matrices.
++- `y_pred`: array-like - Estimated targets as returned by a classifier. Supports one-dimensional labels or dense/sparse multilabel-indicator matrices.
+ - `labels`: array-like or None - Optional list of label indices to include in the report. Default is None.
+ - `target_names`: array-like or None - Optional display names matching the labels. Default is None.
+ - `sample_weight`: array-like or None - Sample weights. Default is None.
+@@ -16,8 +16,8 @@
+ 
+ Preconditions:
+ - `y_true` and `y_pred` must not be empty arrays (checked by `_check_targets`).
+-- If `target_names` is provided, its length must match the length of `labels` if `labels` is given (checked by a conditional statement).
+-- If `labels` is provided, it must be a subset of the unique labels derived from `y_true` and `y_pred` if `y_type` is "multiclass" or "binary" (checked by a conditional statement).
++- A target-name count mismatch raises ValueError only when labels was omitted; with explicit labels it warns and row construction uses zip, which truncates to the shortest sequence.
++- Explicit labels may include unseen classes for binary/multiclass targets. The micro_is_accuracy test recognizes a supplied superset of observed labels; it is not a subset validation.
+ 
+ Postconditions:
+ - A report is generated that includes precision, recall, F1 score, and support for each class.
+@@ -29,5 +29,5 @@
+ - The structure of the output report remains consistent, either as a string or a dictionary, based on the `output_dict` parameter.
+ 
+ Exception:
+-- Raises `ValueError` if the number of classes in `labels` does not match the size of `target_names` when `labels` is provided (checked by a conditional statement).
++- Raises `ValueError` for a target-name count mismatch when labels is omitted; with explicit labels the mismatch instead emits a warning.
+ - Raises `ValueError` if `y_true` and `y_pred` are of different lengths or if they are incompatible types (checked by `_check_targets`).
+--- original/scikit/8/inner_solve
++++ reviewed/scikit/8/inner_solve
+@@ -2,9 +2,9 @@
+ The `inner_solve` method performs optimization using a coordinate descent algorithm to minimize a loss function based on the provided input data, coefficients, and sample weights. It prepares the gradient and Hessian, handles various cases for multinomial classification, and updates the coefficients based on the optimization results while managing convergence warnings and fallback strategies.
+ 
+ Args:
+-- `X` (np.ndarray): The input feature matrix with shape (n_samples, n_features). It is used to compute the gradient and Hessian. Must be a 2D array.
+-- `y` (UNSPECIFIED): The target values corresponding to the input features. The specific role and constraints are not detailed in the implementation.
+-- `sample_weight` (UNSPECIFIED): The weights for each sample in the input data. The specific role and constraints are not detailed in the implementation.
++- `X` (np.ndarray): The input feature matrix with shape (n_samples, n_features). Only its shape and dtype are read directly; prepare_gradient_hessian() uses instance state rather than receiving X. Must be a 2D array.
++- `y` (UNSPECIFIED): The target values corresponding to the input features. This argument is not read by the method.
++- `sample_weight` (UNSPECIFIED): The weights for each sample in the input data. This argument is not read by the method.
+ 
+ Returns:
+ None - The function does not return a value.
+@@ -14,8 +14,8 @@
+ - The shape of `X` must be valid such that `n_samples, n_features = X.shape` can be executed.
+ 
+ Postconditions:
+-- If `self.hessian_warning` is True, a warning is issued regarding the Hessian matrix.
+-- The internal state `self.coef_newton` is updated based on the optimization results.
++- If self.hessian_warning is true, a warning is issued, use_fallback_lbfgs_solve is set to True, and the method returns before computing a new Newton direction.
++- On the non-warning path, self.coef_newton is updated based on the optimization results.
+ - The internal variable `self.inner_tol` may be adjusted based on the number of iterations.
+ - The gradient may be updated if `self.l2_reg_strength` is non-zero.
+ 
+--- original/scikit/10/fit
++++ reviewed/scikit/10/fit
+@@ -13,7 +13,7 @@
+ Preconditions:
+ - The method checks that `y` is a valid classification target using `check_classification_targets(y)`.
+ - If `self.cv` is an integer, it checks that there are at least `self.cv` examples for each class in `y` before proceeding.
+-- If `self.cv` is an instance of `LeaveOneOut`, it raises a ValueError if not all classes are present in test splits.
++- If `self.cv` is an instance of `LeaveOneOut`, it raises a ValueError unconditionally; no split inspection is needed for this rejection.
+ 
+ Postconditions:
+ - The method populates `self.calibrated_classifiers_` with fitted classifiers based on the calibration method and cross-validation strategy.
+@@ -25,4 +25,5 @@
+ 
+ Exception:
+ - Raises `ValueError` if `self.cv` is an integer and any class in `y` has fewer than `self.cv` examples during the cross-validation check.
+-- Raises `ValueError` if `self.cv` is an instance of `LeaveOneOut` and not all classes are present in the test splits.
++- Raises `ValueError` if `self.cv` is an instance of `LeaveOneOut` regardless of the actual test splits.
++- The per-class sample-count check also applies when cv has a truthy n_splits attribute, not only when cv is an integer.
+--- original/scikit/12/plot
++++ reviewed/scikit/12/plot
+@@ -21,7 +21,7 @@
+ - All values in `kind` must be one of {"average", "individual", "both"}.
+ 
+ Postconditions:
+-- Generates and displays partial dependence plots based on the specified features and parameters.
++- Draws partial dependence artists on the selected axes without explicitly calling show based on the specified features and parameters.
+ - Updates the internal state of the `PartialDependenceDisplay` instance with the generated plots and axes.
+ 
+ Invariants:
+@@ -31,4 +31,4 @@
+ Exception:
+ - Raises `ValueError` if `kind` is provided as a list with a length different from `features`.
+ - Raises `ValueError` if any value in `kind` is not in the set {"average", "individual", "both"}.
+-- Raises `ValueError` if `ax` is a Matplotlib axes that has been previously used in another plot and is not set to be off.
++- Raises `ValueError` if `ax` is a Matplotlib axes that has axison=False; the explicit check rejects an already disabled bounding axes.
+--- original/scikit/13/fit
++++ reviewed/scikit/13/fit
+@@ -19,17 +19,17 @@
+ Postconditions:
+ - The fitted estimator is returned.
+ - The attributes `self._n_samples`, `self.n_outputs_`, `self._n_samples_bootstrap`, and `self._sample_weight` are set.
+-- The `self.estimators_` list is populated with newly created tree estimators.
+-- If `self.oob_score` is enabled, the out-of-bag score and attributes are computed and set.
++- Newly fitted trees extend self.estimators_ only when n_more_estimators > 0; a warm-start call with no added estimators leaves the list unchanged and warns.
++- If self.oob_score is truthy, OOB state is computed only when trees were added or no oob_score_ exists yet.
+ 
+ Invariants:
+ - The input `X` is always converted to `dtype=np.float32`.
+ - The input `y` is reshaped to ensure it is at least 1-dimensional.
+-- The sample weights are either set to `expanded_class_weight` or validated and assigned to `self._sample_weight`.
++- self._sample_weight is expanded_class_weight when no sample_weight is supplied, the validated sample_weight when no class weights exist, or their elementwise product when both are present.
+ 
+ Exception:
+ - A `ValueError` is raised if `y` is a sparse multilabel-indicator.
+ - A `ValueError` is raised if `self.bootstrap` is False and `self.max_samples` is not None.
+ - A `ValueError` is raised if `self.bootstrap` is False and `self.oob_score` is True.
+ - A `ValueError` is raised if `self.warm_start` is True and `n_estimators` is less than the length of `self.estimators_`.
+-- A `ValueError` is raised if `y` contains negative values when `self.criterion` is "poisson" or if the sum of `y` is not strictly positive.
++- A `ValueError` is raised if criterion is 'poisson' and either y contains negative values or the sum of y is not strictly positive; the sum check does not apply to other criteria.
+--- original/scikit/14/fetch_openml
++++ reviewed/scikit/14/fetch_openml
+@@ -3,7 +3,7 @@
+ 
+ Args:
+ - `name: Optional[str]` - Identifier of the dataset; if provided, `data_id` must be None.
+-- `version: Union[str, int]` - Version of the dataset; must be provided if `name` is given; defaults to "active".
++- `version: Union[str, int]` - Version of the dataset; selects the named dataset version and may use its default; defaults to "active".
+ - `data_id: Optional[int]` - OpenML ID of the dataset; if provided, `name` must be None.
+ - `data_home: Optional[Union[str, os.PathLike]]` - Directory for caching datasets; defaults to None.
+ - `target_column: Optional[Union[str, List]]` - Specifies the target column(s); defaults to "default-target".
+@@ -44,5 +44,6 @@
+ 
+ Exception:
+ - Raises `ValueError` if both `data_id` and `name` are provided, or if neither is provided.
+-- Raises `ImportError` if the pandas library is required but not installed when `as_frame` is True.
++- Raises ImportError if the resolved parser is pandas and pandas is unavailable, even when as_frame=False.
+ - Raises `ValueError` if attempting to load a sparse ARFF dataset with `as_frame=True` or using the pandas parser.
++- ValueError is raised for data_id together with a non-active version, or for a nonignored, non-row-identifier string feature when as_frame is false.
+--- original/scikit/15/fit
++++ reviewed/scikit/15/fit
+@@ -2,15 +2,15 @@
+ The `fit` method computes the centroids of clusters in the input data `X` using a mini-batch K-means algorithm. It validates the input data, initializes cluster centers, and iteratively updates these centers based on randomly sampled mini-batches until convergence is achieved or the maximum number of iterations is reached.
+ 
+ Args:
+-- `X`: {array-like, sparse matrix} of shape (n_samples, n_features) - Training instances to cluster. Must be C-contiguous or a CSR format sparse matrix.
++- `X`: {array-like, sparse matrix} of shape (n_samples, n_features) - Training instances to cluster. Validated and converted to C-order float64/float32 data or CSR as needed; caller input need not already have that layout.
+ - `y`: None - Ignored parameter, present for API consistency.
+-- `sample_weight`: array-like of shape (n_samples,) or None - Weights for each observation in `X`. If None, all observations are assigned equal weight.
++- `sample_weight`: scalar, array-like of shape (n_samples,), or None - Weights for each observation in `X`. If None, all observations are assigned equal weight.
+ 
+ Returns:
+ self: object - The fitted estimator, which includes the computed cluster centers and inertia.
+ 
+ Preconditions:
+-- `sample_weight` must be of shape (n_samples,) if provided.
++- sample_weight may be a scalar (expanded by the validation helper) or a one-dimensional array of length n_samples; all-zero weights are rejected.
+ - `self.n_clusters` must be less than or equal to the number of samples in `X`.
+ 
+ Postconditions:
+@@ -24,4 +24,4 @@
+ 
+ Exception:
+ - Raises a ValueError if `self.reassignment_ratio` is less than 0 during parameter validation.
+-- Raises a ValueError if `sample_weight` is not of shape (n_samples,) when provided.
++- Raises a ValueError if a nonscalar sample_weight fails one-dimensional shape validation, or if validated weights are all zero.
+--- original/scikit/17/fit
++++ reviewed/scikit/17/fit
+@@ -11,14 +11,14 @@
+ - If `X` is sparse, `self.kernel` must not be `"precomputed"`; otherwise the method raises `TypeError`.
+ - If `self.kernel` is callable, `X` and `y` must have consistent sample counts; otherwise the length check raises `ValueError`.
+ - If the solver type is not `2`, the sample count of `X` must equal `y.shape[0]`; otherwise the method raises `ValueError`.
+-- If the effective kernel is `"precomputed"`, `X` must be square; otherwise the method raises `ValueError`.
++- If self.kernel itself equals 'precomputed', X must be square; otherwise the method raises `ValueError`.
+ - If `sample_weight` is nonempty after conversion, its length must equal the sample count of `X`; otherwise the method raises `ValueError`.
+ Postconditions:
+ - On normal completion, `self._sparse` records whether `X` is sparse and the kernel is not callable.
+ - `self._effective_probability` is initialized from `self.probability`; for `c_svc` or `nu_svc`, it is set to `False` when `self.probability == "deprecated"`. For those solver types, a `FutureWarning` is issued when `self.probability != "deprecated"`.
+ - When the effective kernel is `"precomputed"`, `self._gamma` is set to `0.0`. Otherwise, `"scale"` sets it to the reciprocal of the feature count times the computed variance, or to `1.0` when that variance is zero; `"auto"` sets it to the reciprocal of the feature count; and a `Real` value sets it to that value.
+ - After the fitting routine completes, `self.shape_fit_` is set to `X.shape` when available, or `(n_samples,)` otherwise; `self._intercept_` is assigned a copy of `self.intercept_`; and `self._dual_coef_` is assigned `self.dual_coef_`.
+-- For `c_svc` or `nu_svc` with two classes, `self.intercept_` is multiplied by `-1` and `self._dual_coef_` is negated.
++- For `c_svc` or `nu_svc` with two classes, `self.intercept_` is multiplied by `-1` and public self.dual_coef_ is replaced by its negation, while self._dual_coef_ retains the original coefficients.
+ - On normal completion, `self.n_iter_` is set to `self._num_iter` for `c_svc` or `nu_svc`, and to `self._num_iter.item()` for other solver types.
+ Invariants:
+ None
+@@ -26,6 +26,6 @@
+ - `TypeError` — Raised if `X` is sparse and `self.kernel == "precomputed"`.
+ - `ValueError` — When `self.kernel` is callable, the length check raises if `X` and `y` have inconsistent sample counts, provided the earlier sparse-precomputed check did not raise.
+ - `ValueError` — Raised if the solver type is not `2` and the sample count of `X` differs from `y.shape[0]`, after the preceding input preparation and target validation complete.
+-- `ValueError` — Raised if the effective kernel is `"precomputed"` and the number of samples differs from `X.shape[1]`, after the preceding sample-count check completes.
++- `ValueError` — Raised by the direct square-matrix check if self.kernel itself equals 'precomputed' and the number of samples differs from `X.shape[1]`, after the preceding sample-count check completes.
+ - `ValueError` — Raised if the converted `sample_weight` is nonempty and its length differs from the sample count of `X`, after the preceding dimension checks complete.
+ - `ValueError` — Raised after fitting and coefficient assignments if either `self._intercept_` or the relevant dense or sparse dual coefficients contain non-finite values.
+--- original/scikit/18/fit
++++ reviewed/scikit/18/fit
+@@ -20,7 +20,7 @@
+ - The model's `n_estimators_` attribute is set to the number of stages fitted.
+ 
+ Invariants:
+-- The `criterion` parameter remains "deprecated" and has no effect on the fitting process.
++- criterion is not reassigned; a value other than 'deprecated' emits FutureWarning but does not control tree fitting here.
+ - The `self.estimators_` attribute is initialized as an empty array if the model is not fitted.
+ 
+ Exception:
+--- original/scikit/19/fit
++++ reviewed/scikit/19/fit
+@@ -12,7 +12,7 @@
+ 
+ Preconditions:
+ - `sample_weight` must be None or supported by the estimator's fit method.
+-- If `min_samples` is not explicitly set, it must be a positive integer greater than or equal to the number of features in `X` when the estimator is not a `LinearRegression`.
++- When min_samples is None, the selected estimator must be a LinearRegression and the count becomes n_features + 1; other estimators require an explicit min_samples. There is no explicit n_features lower bound on supplied values.
+ - `min_samples` must not exceed the number of samples in `X`.
+ 
+ Postconditions:
+--- original/scikit/20/fit
++++ reviewed/scikit/20/fit
+@@ -4,20 +4,20 @@
+ Args:
+ - `X`: {array-like, sparse matrix} - Training data of shape (n_samples, n_features). Must not be a large sparse matrix or require `int64` indices.
+ - `y`: array-like - Target values of shape (n_samples,) or (n_samples, n_targets). Must be compatible with the input data.
+-- `sample_weight`: float or array-like, default=None - Sample weights for fitting, must match the number of samples in `X`.
++- `sample_weight`: float or array-like, default=None - Numeric scalar values are treated as None; supplied nonscalar weights are validated against the number of samples.
+ - `**params`: dict, default=None - Additional parameters for the CV splitter, only applicable if `enable_metadata_routing=True`.
+ 
+ Returns:
+ self: object - Returns an instance of the fitted model.
+ 
+ Preconditions:
+-- `X` must be either a numpy array or a sparse matrix.
++- X may also be other array-like input; the else branch validates those inputs and converts them as needed.
+ - `y` must have a consistent length with `X`.
+ - If `sample_weight` is provided, it must be a 1D array or a scalar.
+ 
+ Postconditions:
+ - The model's coefficients, intercept, dual gap, and number of iterations are updated based on the fitted model.
+-- The best alpha and l1_ratio are determined and stored in the model.
++- The best alpha is stored in alpha_. l1_ratio_ is stored only for estimators with an l1_ratio parameter; otherwise the temporary attribute is deleted.
+ - The mean squared error path is computed and stored in `self.mse_path_`.
+ 
+ Invariants:
+--- original/scikit/21/fit
++++ reviewed/scikit/21/fit
+@@ -6,8 +6,8 @@
+ - `y` (array-like): Target values of shape (n_samples,); represents the outcomes corresponding to the input samples.
+ - `sample_weight` (array-like, default=None): Weights for the training data of shape (n_samples,); influences the training process if provided.
+ - `X_val` (array-like, default=None): Validation features of shape (n_val, n_features); used for early stopping if provided.
+-- `y_val` (array-like, default=None): Validation target values of shape (n_samples,); must be provided if `X_val` is given.
+-- `sample_weight_val` (array-like, default=None): Weights for the validation data of shape (n_samples,); influences the validation process if provided.
++- `y_val` (array-like, default=None): Validation target values of shape (n_val,); must be provided if `X_val` is given.
++- `sample_weight_val` (array-like, default=None): Weights for the validation data of shape (n_val,); influences the validation process if provided.
+ 
+ Returns:
+ self (object) - The fitted estimator, which contains the trained model and associated attributes.
+@@ -18,7 +18,7 @@
+ - If both `X_val` and `y_val` are provided, `early_stopping` must be set to either 'auto' or True.
+ 
+ Postconditions:
+-- The model is fitted with the training data, and the training and validation scores are computed and stored in `self.train_score_` and `self.validation_score_`, respectively.
++- The model is fitted with the training data, and train_score_ and validation_score_ are converted to arrays; without early stopping they can remain empty, and validation scores require an applicable validation-scoring path.
+ - The state of the model is updated, including the random seed and predictors based on the training iterations.
+ 
+ Invariants:
+--- original/scikit/22/from_estimator
++++ reviewed/scikit/22/from_estimator
+@@ -5,7 +5,7 @@
+ - `cls`: type - The class type of `DecisionBoundaryDisplay`.
+ - `estimator`: object - A trained estimator used to plot the decision boundary.
+ - `X`: {array-like, sparse matrix, dataframe} of shape (n_samples, 2) - Input data that must be 2-dimensional.
+-- `grid_resolution`: int, default=100 - Number of grid points for plotting; must be greater than 1.
++- `grid_resolution`: int, default=100 - Number of grid points on each of the two axes; must be greater than 1.
+ - `eps`: float, default=1.0 - Extends the min and max values of `X` for evaluation; must be non-negative.
+ - `plot_method`: {'contourf', 'contour', 'pcolormesh'}, default='contourf' - Method for plotting; must be one of the specified options.
+ - `response_method`: {'auto', 'decision_function', 'predict_proba', 'predict'}, default='auto' - Specifies the response method to use.
+@@ -14,7 +14,7 @@
+ - `xlabel`: str, default=None - Label for the x-axis; if None, attempts to extract from `X`.
+ - `ylabel`: str, default=None - Label for the y-axis; if None, attempts to extract from `X`.
+ - `ax`: Matplotlib axes, default=None - Axes object to plot on; if None, a new figure and axes are created.
+-- `multiclass_colors`: str or list of matplotlib colors, default=None - Deprecated; specifies colors for multiclass problems.
++- `multiclass_colors`: str or list of matplotlib colors, default='deprecated' - Deprecated; specifies colors for multiclass problems.
+ - `**kwargs`: dict - Additional keyword arguments for the `plot_method`.
+ 
+ Returns:
+@@ -25,7 +25,7 @@
+ - `eps` must be greater than or equal to 0.
+ - `plot_method` must be one of {'contourf', 'contour', 'pcolormesh'}.
+ - The number of features in `X` must be equal to 2.
+-- If `class_of_interest` is specified, it must be a valid label in `estimator.classes_`.
++- The direct class-membership check applies only when class_of_interest is specified and estimator has classes_; response helpers may impose additional constraints.
+ 
+ Postconditions:
+ - A `DecisionBoundaryDisplay` object is created and returned.
+@@ -41,4 +41,4 @@
+ - Raises `ValueError` if `eps` is negative.
+ - Raises `ValueError` if `plot_method` is not one of the specified options.
+ - Raises `ValueError` if the number of features in `X` is not equal to 2.
+-- Raises `ValueError` if `class_of_interest` is specified but not a valid label in `estimator.classes_`.
++- Raises `ValueError` if class_of_interest is specified, estimator has classes_, and the supplied label is absent from those classes.
+--- original/scikit/24/radius_neighbors
++++ reviewed/scikit/24/radius_neighbors
+@@ -20,12 +20,13 @@
+ Postconditions:
+ - If `X` is None, the method returns neighbors of the fitted data excluding the point itself.
+ - If `return_distance` is True, the method returns distances and indices of neighbors; if False, only indices are returned.
+-- If `sort_results` is True, the returned distances and indices are sorted.
++- sort_results is forwarded to the optimized distance reducer and tree queries, and applied in the generic brute-force path. The sparse precomputed graph path does not receive or apply this flag, so its result order is not guaranteed to change when the flag is set.
+ 
+ Invariants:
+ - The original dataset (`self._fit_X`) remains unchanged throughout the execution of the method.
+-- The method does not mutate the input `X` or the radius parameter.
++- Input validation/precomputed normalization is delegated to helpers; the generic Euclidean brute-force branch executes radius *= radius locally, so no unconditional input nonmutation guarantee is made here.
+ 
+ Exception:
+ - A ValueError is raised if `sort_results` is True and `return_distance` is False, as checked at the beginning of the method.
+ - A ValueError is raised if `self._fit_method` is "ball_tree" or "kd_tree" and `X` is a sparse matrix, as checked in the relevant conditional branch.
++- ValueError is raised by the explicit internal fallback when _fit_method is not a recognized method.
+--- original/scikit/25/partial_dependence
++++ reviewed/scikit/25/partial_dependence
+@@ -8,10 +8,10 @@
+ - `sample_weight`: array-like, default=None - Sample weights for calculating weighted means; ignored if `kind='individual'`.
+ - `categorical_features`: array-like, default=None - Indicates which features are categorical; can be boolean mask, indices, or names.
+ - `feature_names`: array-like, default=None - Names of each feature corresponding to their indices.
+-- `response_method`: {'auto', 'predict_proba', 'decision_function'}, default='auto' - Specifies the method to obtain the target response; ignored for regressors.
++- `response_method`: {'auto', 'predict_proba', 'decision_function'}, default='auto' - Specifies the method to obtain the target response; must be 'auto' for regressors; other values are rejected.
+ - `percentiles`: tuple of float, default=(0.05, 0.95) - Lower and upper percentiles for creating extreme values for the grid.
+ - `grid_resolution`: int, default=100 - Number of equally spaced points on the grid for each target feature.
+-- `custom_values`: dict, default=None - Maps feature indices to arrays of values for calculating partial dependence.
++- `custom_values`: dict, default=None - Maps requested feature indices or names to arrays of values for calculating partial dependence.
+ - `method`: {'auto', 'recursion', 'brute'}, default='auto' - Method used to calculate averaged predictions.
+ - `kind`: {'average', 'individual', 'both'}, default='average' - Specifies whether to return averaged or individual predictions.
+ 
+@@ -26,7 +26,7 @@
+ - If `estimator` is a classifier, it must not be a multiclass-multioutput estimator.
+ - `X` must be an array-like or sparse matrix.
+ - If `response_method` is not "auto" and `estimator` is a regressor, it must be set to "auto".
+-- If `kind` is not "average", `method` must be set to "brute".
++- If kind is not 'average', method='recursion' raises ValueError; method='auto' is accepted and locally replaced with 'brute'.
+ - If `method` is "recursion", `sample_weight` must be None.
+ - If `method` is "auto" and `sample_weight` is not None, `method` will be set to "brute".
+ - If `features` contains integers, they must be within the range of feature indices in `X`.
+@@ -52,3 +52,4 @@
+   - The `features` contain indices out of bounds for `X`.
+   - The `categorical_features` boolean array does not match the number of features in `X`.
+   - The `categorical_features` is an empty list.
++- ValueError is raised for a selected noncategorical feature whose dtype kind is signed or unsigned integer, and for recursion on an unsupported estimator or a recursion response method other than decision_function after auto resolution.
+--- original/scikit/26/fetch_rcv1
++++ reviewed/scikit/26/fetch_rcv1
+@@ -13,12 +13,13 @@
+ 
+ Returns:
+ - Bunch - A dictionary-like object containing the dataset attributes if `return_X_y` is False, including:
+-  - `data`: sparse matrix of shape (804414, 47236), dtype=np.float64.
+-  - `target`: sparse matrix of shape (804414, 103), dtype=np.uint8.
+-  - `sample_id`: ndarray of shape (804414,), dtype=np.uint32.
++  - `data`: sparse matrix of shape (n_selected_samples, 47236), dtype=np.float64.
++  - `target`: sparse matrix of shape (n_selected_samples, 103), dtype=np.uint8.
++  - `sample_id`: ndarray of shape (n_selected_samples,), dtype=np.uint32.
+   - `target_names`: ndarray of shape (103,), dtype=object.
+   - `DESCR`: str.
+ - (data, target) - A tuple of `dataset.data` and `dataset.target` if `return_X_y` is True.
++- n_selected_samples is 804414 for all, 23149 for train, and 781265 for test, for the standard dataset; shuffling preserves those counts.
+ 
+ Preconditions:
+ - None - The function does not impose any explicit preconditions on the caller.
+@@ -34,3 +35,4 @@
+ 
+ Exception:
+ - Raises `ValueError` if the `subset` parameter is not one of "all", "train", or "test". This occurs after checking the value of `subset` and before the function returns.
++- Missing cache files with download_if_missing=False cause OSError/FileNotFoundError from joblib.load; loading/downloading errors otherwise propagate.
+--- original/scikit/27/gradient_hessian
++++ reviewed/scikit/27/gradient_hessian
+@@ -12,13 +12,13 @@
+ - `gradient_out`: None or ndarray - Location to store the gradient, shape matching coef. If None, a new array may be created.
+ - `hessian_out`: None or ndarray - Location to store the Hessian, shape (n_dof, n_dof) or (n_classes * n_dof, n_classes * n_dof). If None, a new array may be created.
+ - `grad_pointwise_out`: None or ndarray - Array to store pointwise gradients, shape (n_samples,) or (n_samples, n_classes).
+-- `hess_pointwise_out`: None or ndarray - Array to store pointwise Hessians, shape (n_samples,) or (n_samples, n_classes).
++- `hess_pointwise_out`: None or ndarray - Buffer passed as pointwise Hessians for nonmulticlass loss, or as class-probability storage to gradient_proba for multiclass loss, shape (n_samples,) or (n_samples, n_classes).
+ - `raw_prediction`: None or ndarray - Raw prediction values, shape (n_samples,) or (n_samples, n_classes). If None, it is calculated from X and coef.
+ 
+ Returns:
+ - `gradient`: ndarray - The gradient of the loss, shape matching coef.
+ - `hessian`: ndarray - The Hessian matrix, shape (n_dof, n_dof) or (n_classes * n_dof, n_classes * n_dof).
+-- `hessian_warning`: bool - True if more than 25% of the elements in the pointwise Hessian are non-positive.
++- `hessian_warning`: bool - For nonmulticlass loss, true when np.average(hess_pointwise <= 0, weights=sample_weight) > 0.25; false for multiclass loss.
+ 
+ Preconditions:
+ - `gradient_out` must have shape matching `coef` if provided.
+@@ -28,9 +28,9 @@
+ 
+ Postconditions:
+ - The gradient is computed and stored in `gradient` or `gradient_out`.
+-- The Hessian is computed and stored in `hessian` or `hessian_out`.
+-- If the pointwise Hessian has more than 25% non-positive elements, `hessian_warning` is set to True.
+-- The state of the input arrays is unchanged.
++- The Hessian is populated only when the nonmulticlass Hessian-warning early return is not taken. On that early return, the allocated Hessian is uninitialized, or a supplied Hessian buffer retains its prior contents.
++- The warning uses the sample-weighted proportion described in Returns on the nonmulticlass branch; it causes return after gradient assignment and before Hessian population.
++- Supplied gradient/Hessian and pointwise output buffers are written on the reached computation paths; pointwise gradients and nonmulticlass pointwise Hessians are divided by sw_sum in place. Pure data inputs are used for calculation.
+ 
+ Invariants:
+ - The shape of `gradient` is consistent with the shape of `coef`.
+--- original/scikit/28/label_binarize
++++ reviewed/scikit/28/label_binarize
+@@ -1,15 +1,15 @@
+ Functional Description:
+-The `label_binarize` function transforms a sequence of integer labels or multilabel data into a binary format using a one-vs-all scheme. It processes the input labels according to a specified set of classes and encodes them with specified positive and negative labels, optionally returning the result in a sparse format.
++The `label_binarize` function transforms a sequence of labels, including supported string labels or multilabel data into a binary format using a one-vs-all scheme. It processes the input labels according to a specified set of classes and encodes them with specified positive and negative labels, optionally returning the result in a sparse format.
+ 
+ Args:
+-- `y`: array-like or sparse matrix - The input sequence of integer labels or multilabel data to encode. It must not be empty.
++- `y`: array-like or sparse matrix - The input sequence of labels, including supported string labels or multilabel data to encode. It must not be empty.
+ - `classes`: array-like of shape (n_classes) - The unique labels for each class that will be used for binarization.
+ - `neg_label`: int, default=0 - The value used to encode negative labels. Must be strictly less than `pos_label`.
+ - `pos_label`: int, default=1 - The value used to encode positive labels. Must be greater than `neg_label`.
+ - `sparse_output`: bool, default=False - If True, the output binary array will be in CSR sparse format.
+ 
+ Returns:
+-- {ndarray, sparse matrix} of shape (n_samples, n_classes) - The function returns a binary matrix where each row corresponds to an input sample and each column corresponds to a class. The shape will be (n_samples, 1) for binary problems. If `sparse_output` is True, the result will be a sparse matrix in CSR format.
++- {ndarray, sparse matrix} of shape (n_samples, n_classes) - The function returns a binary matrix where each row corresponds to an input sample and each column corresponds to a class. For binary detected y with one or two supplied classes, output has one column (the last supplied class for the two-class case). With at least three supplied classes, binary detected y is processed as multiclass and returns n_classes columns. If `sparse_output` is True, the result will be a sparse matrix in CSR format.
+ 
+ Preconditions:
+ - `y` must not be empty.
+--- original/scikit/29/from_estimator
++++ reviewed/scikit/29/from_estimator
+@@ -8,7 +8,7 @@
+ - `sample_weight`: array-like of shape (n_samples,), default=None - Sample weights for calculating weighted means; ignored if `kind='individual'`.
+ - `categorical_features`: array-like of shape (n_features,) or shape (n_categorical_features,), dtype={bool, int, str}, default=None - Indicates categorical features.
+ - `feature_names`: array-like of shape (n_features,), dtype=str, default=None - Names of each feature.
+-- `target`: int, default=None - Specifies the class for which the PDPs should be computed in multiclass settings.
++- `target`: class label or output index, default=None - Required as a class label for multiclass classifiers or an output index for multioutput regressors.
+ - `response_method`: {'auto', 'predict_proba', 'decision_function'}, default='auto' - Specifies the method to use for target response.
+ - `n_cols`: int, default=3 - Maximum number of columns in the grid plot.
+ - `grid_resolution`: int, default=100 - Number of equally spaced points on the axes of the plots.
+@@ -24,19 +24,19 @@
+ - `ax`: Axes - Matplotlib axes for plotting.
+ - `kind`: str, default='average' - Type of plot to create.
+ - `centered`: bool, default=False - Whether to center the plots.
+-- `subsample`: int or float, default=1000 - Number of samples to use for computation.
++- `subsample`: int, float, or None, default=1000 - Controls the ICE lines sampled during plotting, not the rows used to calculate partial dependence.
+ - `random_state`: UNSPECIFIED - Seed for random number generation.
+ 
+ Returns:
+ PartialDependenceDisplay - An object containing the generated plots. The method returns a display object that visualizes the computed partial dependence and individual conditional expectation plots.
+ 
+ Preconditions:
+-- `features` must contain valid entries (int, str, or tuples of size 2).
++- features entries may be integer/string feature selectors or iterables containing one or two such selectors.
+ - If `categorical_features` is provided as a boolean array, it must match the shape of `X`.
+-- If `sample_weight` is not None, `method` is set to 'brute'.
++- Sample weights cause method='auto' to resolve to brute in partial_dependence; an explicitly requested recursion method with weights raises ValueError.
+ - If `subsample` is an integer, it must be positive.
+ - If `subsample` is a float, it must be in the range (0, 1).
+-- If `target` is specified, it must be within the range [0, n_tasks].
++- Multiclass target is looked up as a class label; only multioutput regressors use the explicit numeric range [0, n_tasks] check. Although that check admits the upper endpoint, downstream indexing can reject it.
+ 
+ Postconditions:
+ - The method computes predictions and/or averaged predictions based on the provided estimator and input data.
+@@ -49,8 +49,8 @@
+ - The `feature_names` list is validated and preserved.
+ 
+ Exception:
+-- Raises `ValueError` if `features` contains invalid entries (not int, str, or tuples of size 2).
++- Raises `ValueError` if `features` contains invalid entries (not supported scalar selectors or iterables of one or two selectors).
+ - Raises `ValueError` if the length of `kind` does not match the length of `features`.
+-- Raises `ValueError` if `categorical_features` is a boolean array but does not match the shape of `X`.
++- Raises `ValueError` if `categorical_features` is a boolean array but does not have n_features entries.
+ - Raises `ValueError` if `grid_resolution` is less than the minimum number of categories in targeted categorical features.
+ - Raises `ValueError` if `target` is specified but out of range for multi-output regressors.
+--- original/sktime/2/forward
++++ reviewed/sktime/2/forward
+@@ -2,7 +2,7 @@
+ The `forward` method in the `TimerS1ForPrediction` class is designed to perform forecasting predictions using a TimerS1 model. It processes input tensors, applies normalization if specified, and generates predictions based on the model's architecture, including handling attention mechanisms and optional caching of past key values.
+ 
+ Args:
+-- `input_ids` (torch.FloatTensor | None): Input tensor representing token IDs; affects the embedding layer and normalization
++- `input_ids` (torch.FloatTensor | None): Floating-point time-series input tensor (not discrete vocabulary IDs); affects the embedding layer and normalization
+ - `attention_mask` (torch.Tensor | None): Mask to avoid attending to padding tokens; influences the attention mechanism.
+ - `position_ids` (torch.LongTensor | None): Tensor for position encoding; affects the model's positional embeddings.
+ - `past_key_values` (Cache | tuple[tuple[torch.Tensor, torch.Tensor]] | None): Cached key and value tensors for attention; optimizes performance by reusing past computations.
+@@ -24,6 +24,8 @@
+ - The method generates predictions based on the processed inputs and model configuration.
+ - If `return_dict` is True, a `TimerS1CausalLMOutput` object is returned containing predictions, loss, and other model outputs.
+ - If `revin` is True, the predictions are adjusted based on the computed means and standard deviations.
++- return_dict=None is resolved from config.use_return_dict. loss remains None throughout this method. With num_mtp_tokens > 0 the requested output length is clamped to [0, output_patch_len + input_token_len * num_mtp_tokens] before filling; the final length handling follows the reached slicing operations.
++
+ Invariants:
+ None
+ Exception:
+--- original/sktime/4/forward
++++ reviewed/sktime/4/forward
+@@ -1,5 +1,5 @@
+ Functional Description:
+-Projects `hidden_states` into queries and chooses key/value states from cross-attention inputs, cached states, or projections of the current hidden states; in self-attention with a cache, it concatenates the cache with the new projections. It computes scaled-query attention scores, optionally adds an attention mask and applies a head mask, then applies softmax and dropout before combining values and applying `out_proj`. If `self.is_decoder` is true, it returns the selected or constructed key/value states as the cache.
++Projects `hidden_states` into queries and chooses key/value states from cross-attention inputs, cached states, or projections of the current hidden states; in self-attention with a cache, it concatenates the cache with the new projections. It computes scaled-query attention scores, optionally adds an attention mask, then applies softmax, the optional head mask, and dropout before combining values and applying `out_proj`. If `self.is_decoder` is true, it returns the selected or constructed key/value states as the cache.
+ Args:
+ - `self` (`TinyTimeMixerAttention`; no explicit annotation): Receiver providing the projections, dimensions, dropout setting, and decoder flag used by the method.
+ - `hidden_states` (`torch.Tensor`): Input projected to queries and, for self-attention, keys and values. Its first two dimensions are read as batch size and target length.
+--- original/sktime/6/forward
++++ reviewed/sktime/6/forward
+@@ -2,7 +2,7 @@
+ The `forward` method computes the attention output for a given set of hidden states, applying rotary embeddings and attention mechanisms. It processes the input tensors to generate query, key, and value states, applies attention weights, and optionally returns attention weights and cached key-value pairs.
+ 
+ Args:
+-- `hidden_states` (torch.Tensor): The input tensor containing hidden states, which
++- `hidden_states` (torch.Tensor): The input hidden-state tensor with shape (batch_size, query_length, hidden_size).
+ - `attention_mask` (Optional[torch.Tensor]): A tensor used to mask attention weights, expected to have a shape of (batch_size, 1, query_length, kv_sequence_length) or be sliceable to this shape.
+ - `position_ids` (Optional[torch.LongTensor]): A tensor containing position indices for rotary embeddings, required when using standard RoPE.
+ - `past_key_value` (Optional[Cache]): A cache object for storing past key-value pairs, which influences the computation of attention.
+@@ -13,10 +13,12 @@
+ Tuple[torch.Tensor, Optional[torch.Tensor], Optional[Tuple[torch.Tensor]]]: 
+ - The first element is a tensor representing the attention output with shape (batch_size, query_length, hidden_size).
+ - The second element is either the attention weights tensor or None, depending on the `output_attentions` flag.
+-- The third element is the updated `past_key_value`, which may be None.
++- The third element is the supplied cache object after update; ordinary execution with None fails at its earlier unguarded get_usable_length call.
+ 
+ Preconditions:
+ - If `past_key_value` is provided, `layer_idx` must be configured. CT-RoPE requires `time_values`; standard RoPE requires `position_ids`. Reached attention tensors and masks must match the explicitly checked shapes.
++- Despite the Optional annotation/default, past_key_value is dereferenced unconditionally before the guarded cache branch; a usable cache object is required to proceed past that call.
++
+ Postconditions:
+ - The method computes and returns the attention output based on the input hidden states and applies any provided attention mask.
+ - If `output_attentions` is False, the attention weights will be set to None.
+@@ -25,3 +27,4 @@
+ None
+ Exception:
+ - The explicit `ValueError` and `TypeError` checks escape for missing rotary inputs, unsupported rotary type, or mismatched attention/mask/output shapes.
++- AttributeError escapes for past_key_value=None when past_key_value.get_usable_length(None, self.layer_idx) is reached, before rotary-input and attention-shape checks.
+--- original/sktime/8/predict_batch
++++ reviewed/sktime/8/predict_batch
+@@ -12,16 +12,17 @@
+ - `sample_count` (int, optional): The number of samples to generate. Defaults to 1.
+ - `verbose` (bool, optional): A flag to control verbosity of the output. Defaults to True.
+ Returns:
+-List of pandas DataFrames - Each DataFrame contains the predicted OHLC values indexed by the corresponding `y_timestamp_list`. The number of DataFrames returned matches the length of `df_list`.
++List of pandas DataFrames - Each DataFrame contains price columns plus self.vol_col and self.amt_vol predictions indexed by the corresponding `y_timestamp_list`. The number of DataFrames returned matches the length of `df_list`.
+ 
+ Preconditions:
+ - `df_list`, `x_timestamp_list`, and `y_timestamp_list` must be of list or tuple types.
+ - The lengths of `df_list`, `x_timestamp_list`, and `y_timestamp_list` must be equal.
+ - Each DataFrame in `df_list` must be a valid pandas DataFrame and contain the required price columns.
+ - The length of each `y_timestamp` must equal `pred_len`.
++- At least one series is required, all processed historical lengths must match, and all prediction lengths must match. The explicit set-length check rejects an empty batch as well.
+ 
+ Postconditions:
+-- Each DataFrame in the returned list contains predicted values for the specified `pred_len`.
++- Each DataFrame uses y_timestamp_list[i] as its index and contains the generated, denormalized price/volume/amount values. Construction requires the generated row count to match that timestamp length; the generation helper slices its available decoded context rather than guaranteeing an arbitrary pred_len.
+ - The input DataFrames are not mutated, but new DataFrames are created for the predictions.
+ Invariants:
+ None
+@@ -31,3 +32,4 @@
+ - Raises `ValueError` if any DataFrame in `df_list` is not a pandas DataFrame or is missing required columns.
+ - Raises `ValueError` if any DataFrame contains NaN values in the relevant columns.
+ - Raises `ValueError` if the lengths of `x` and `x_stamp` are inconsistent or if `y_stamp` does not match `pred_len`.
++- ValueError is raised for inconsistent historical lengths, inconsistent prediction lengths, or an empty batch by the post-collection length checks.
+--- original/sktime/9/forward
++++ reviewed/sktime/9/forward
+@@ -19,4 +19,4 @@
+ Invariants:
+ None
+ Exception:
+-None
++- UnboundLocalError escapes if both use_lstm and use_cnn are false and the merge branch tries to read the unassigned x_cnn.
+--- original/sktime/11/build_network
++++ reviewed/sktime/11/build_network
+@@ -9,7 +9,7 @@
+ Preconditions:
+ None
+ Postconditions:
+-- `self.rp_dim` is assigned on every normal path: it is set to `0` when `self.use_rp` is false; otherwise it is assigned `floor(n_dims * self.rp_alpha / self.rp_group)`, except that values below `1` cause it to be set to `0`.
++- `self.rp_dim` is assigned on every normal path: it is set to `0` when `self.use_rp` is false; otherwise it is assigned floor(n_dims * self.rp_alpha / self.rp_group), set to 0 if below 1, or capped at n_dims when at least 1.
+ - If `self.use_rp` is true and the computed dimension is below `1`, the method emits a `UserWarning` and sets `self.use_rp` to false. Otherwise, the computed dimension is capped at `n_dims`.
+ - If `self.use_lstm` is true, `self.lstm_dim` is set to `128`, and an LSTM branch is included; attention is applied to that branch only when `self.use_att` is true.
+ - If `self.use_cnn` is true, a CNN branch is included. When `self.use_rp` is true at the CNN branch, it contains `self.rp_group` branches based on selections from `n_dims`; otherwise it processes `input_layer` directly. CNN attention is applied only when `self.use_att` is true.
+--- original/sktime/12/check_dask_frame
++++ reviewed/sktime/12/check_dask_frame
+@@ -29,4 +29,4 @@
+ Invariants:
+ None
+ Exception:
+-- `TypeError` from `_pandas_dtype_to_kind` can escape if `obj` is a Dask DataFrame, `scitype` is one of the three supported values, the index-column count is accepted, columns are unique, the index is monotonically increasing, and the frequency check does not return early; it occurs when either `dtypekind_dfip` or `feature_kind` is requested and a sliced feature dtype is not recognized by `_pandas_dtype_to_kind`.
++- `TypeError` from `_pandas_dtype_to_kind` can escape if `obj` is a Dask DataFrame, `scitype` is one of the three supported values, the index-column count is accepted and the requested dtype helper is reached; dtype metadata is computed before uniqueness, monotonicity, and frequency validation; it occurs when either `dtypekind_dfip` or `feature_kind` is requested and a sliced feature dtype is not recognized by `_pandas_dtype_to_kind`.
+--- original/sktime/16/forward
++++ reviewed/sktime/16/forward
+@@ -6,7 +6,7 @@
+ - `time_values` (Optional[torch.FloatTensor], optional): A tensor representing time values associated with the input data. Its role is to provide temporal context if the model is configured for time-aware processing.
+ - `attention_mask` (Optional[torch.Tensor], optional): A mask to prevent attention to certain positions in the input. Its shape is expected to be compatible with the input dimensions.
+ - `position_ids` (Optional[torch.LongTensor], optional): A tensor specifying the position of each input token. If None, it will be generated based on the input shape.
+-- `past_key_values` (Optional[List[torch.FloatTensor]], optional): Cached key and value tensors from previous decoder layers to optimize computation. If provided,
++- `past_key_values` (Optional[List[torch.FloatTensor]], optional): Cache input; when caching remains enabled a non-Cache value is converted via DynamicCache.from_legacy_cache, and its usable length informs positions.
+ - `inputs_embeds` (Optional[torch.FloatTensor], optional): Pre-computed input embeddings
+ - `use_cache` (Optional[bool], optional): A flag indicating whether to cache the outputs of the decoder layers for future use. Defaults to the model's configuration if not specified.
+ - `output_attentions` (Optional[bool], optional): A flag indicating whether to return attention weights. Defaults to the model's configuration if not specified.
+@@ -25,6 +25,8 @@
+ - If `output_attentions` is True, attention weights from each layer are collected.
+ - If `use_cache` is True, the next cache of key and value tensors is prepared for future use.
+ - The output format (tuple or dictionary) is determined by the `return_dict` parameter.
++- Rank-2 input_ids is mutated in place by unsqueeze_(dim=-1). Position generation uses cached length when applicable. Time values are normalized only when supplied and config.time_aware_rotary is true. Training with gradient checkpointing disables caching. The tuple return omits None values; router logits are collected from each decoder layer's final output element.
++
+ Invariants:
+ None
+ Exception:
+--- original/sktime/18/load_tsf_to_dataframe
++++ reviewed/sktime/18/load_tsf_to_dataframe
+@@ -7,16 +7,18 @@
+ - `value_column_name` (str, default="series_value"): The name of the column containing series values in the returning DataFrame
+ - `return_type` (str, default="pd_multiindex_hier"): Specifies the format of the returned data
+ Returns:
+-- (pd.DataFrame, dict): 
+-  - `loaded_data`: The converted DataFrame containing the time series.
++- (selected data mtype, dict): 
++  - `loaded_data`: Nested pandas DataFrame for return_type='default_tsf'; otherwise the result of hierarchical conversion and the requested mtype conversion, which need not be a DataFrame.
+   - `metadata`: A dictionary with keys "frequency", "forecast_horizon", "contain_missing_values", and "contain_equal_length", providing metadata for the forecasting problem.
+ 
+ Preconditions:
+-- The file content must contain the explicitly required metadata, attribute section, `@data` tag, and at least one valid series.
++- The file content must contain the explicitly required attribute section, `@data` tag, and at least one valid series.
+ Postconditions:
+ - A DataFrame (`loaded_data`) is created containing the time series data.
+ - A metadata dictionary is created containing information about the time series.
+-- If `return_type` is not "tsf_default", the DataFrame may be converted to a different format based on the specified return type.
++- If `return_type` is not "default_tsf", the DataFrame may be converted to a different format based on the specified return type.
++- Frequency, horizon, missing-value and equal-length metadata are initialized to None and remain None if their optional tags are absent. A nested DataFrame is built first before any requested output conversion.
++
+ Invariants:
+ None
+ Exception:
+--- original/sktime/20/get_cutoff
++++ reviewed/sktime/20/get_cutoff
+@@ -13,7 +13,7 @@
+ - If `obj` is not a pandas `Index`, and execution reaches the `check_input` branch with `check_input` truthy, `check_is_scitype` must return true for Series, Panel, or Hierarchical scitype; otherwise the function raises `ValueError`.
+ - If `obj` is not a pandas `Index`, and execution reaches the cutoff-index validation after optional checking and conversion, a pandas `Index` supplied as `cutoff` must have length 1; otherwise the function raises `ValueError`.
+ Postconditions:
+-- For array inputs with a nonzero first dimension, a 3D array uses its last-axis length and other positive-dimensional arrays use their first-axis length to compute the position as length plus `cutoff` minus one; when `reverse_order` is truthy, the position is `cutoff` instead.
++- For array inputs with a nonzero first dimension, a 3D array uses its last-axis length and one- and two-dimensional arrays use their first-axis length to compute the position as length plus `cutoff` minus one; when `reverse_order` is truthy, the position is `cutoff` instead.
+ - For pandas Series and flat, non-nested dataframes, the selected index position is `0` when `reverse_order` is truthy and `-1` otherwise. When returning an index, the local selection logic attempts to infer frequency if absent and preserves an existing frequency when different from the selected index’s frequency.
+ - For nested dataframes and lists, selected indices are combined using `min` when `reverse_order` is truthy and `max` otherwise.
+ - For multi-index dataframes, the function selects a row per group using position `0` or `-1`, then aggregates the final index-level values using `min` or `max`; when returning an index, it constructs a one-element index and assigns the final level’s frequency when that frequency is present.
+@@ -23,3 +23,4 @@
+ Exception:
+ - `ValueError` is raised if `check_input` is truthy, `obj` is not a pandas `Index`, execution reaches the scitype check, and `check_is_scitype` returns false.
+ - `ValueError` is raised if `obj` is not a pandas `Index`, execution reaches cutoff-index validation after optional checking and conversion, and `cutoff` is a pandas `Index` whose length is not 1.
++- With a nonempty ndarray of more than three dimensions, convert_input=False, and reverse_order false, cutoff_ind is not assigned and UnboundLocalError escapes when it is read. With reverse_order true, the later assignment to cutoff_ind bypasses that failure.
+--- original/sktime/21/forward
++++ reviewed/sktime/21/forward
+@@ -1,9 +1,9 @@
+ Functional Description:
+-The `forward` method processes input time series data to produce predictions using a TinyTimeMixer model. It handles past and future values, applies necessary transformations, and computes loss if target values are provided, returning structured output encapsulated in a `TinyTimeMixerForPredictionOutput` object.
++The `forward` method processes input time series data to produce predictions using a TinyTimeMixer model. It handles past and future values, applies necessary transformations, and computes loss if target values are provided, returning a TinyTimeMixerForPredictionOutput object or a fixed-position tuple according to resolved return_dict.
+ 
+ Args:
+ - `past_values` (torch.Tensor): Input tensor of shape `(batch_size, sequence_length, num_input_channels)` representing observed past time series values
+-- `future_values` (Optional[torch.Tensor]): Target tensor for forecasting, with shape depending on the task: `(batch_size, target_len, num_input_channels)` for forecasting, `(batch_size, num_targets)` for regression, or `(batch_size,)` for classification. None if not provided.
++- `future_values` (Optional[torch.Tensor]): Target tensor for forecasting, with forecasting shape (batch_size, target_len, channels); reached horizon/channel slicing and loss computation require compatible dimensions. None if not provided.
+ - `past_observed_mask` (Optional[torch.Tensor]): Boolean mask of shape `(batch_size, sequence_length, num_input_channels)` indicating observed past values. None if not provided.
+ - `future_observed_mask` (Optional[torch.Tensor]): Boolean mask of shape `(batch_size, prediction_length, num_targets)` indicating observed future values. None if not provided.
+ - `output_hidden_states` (Optional[bool]): Flag indicating whether to return hidden states. Defaults to False.
+@@ -13,26 +13,24 @@
+ - `static_categorical_values` (Optional[torch.Tensor]): Tensor of shape `(batch_size, number_of_categorical_variables)` for static categorical values. None if not provided.
+ - `metadata` (Optional[torch.Tensor]): Tensor containing metadata, currently unused. Defaults to None.
+ Returns:
+-TinyTimeMixerForPredictionOutput - An object containing:
+-- `loss`: Optional loss value if `future_values` is provided and `return_loss` is True.
+-- `prediction_outputs`: Tensor of shape `(batch_size, prediction_length, num_input_channels)` representing the model's predictions.
+-- `backbone_hidden_state`: Tensor of shape `(batch_size, num_input_channels, num_patches, d_model)` representing the backbone's hidden state.
+-- `decoder_hidden_state`: Tensor of shape `(batch_size, num_input_channels, num_patches, d_model)` representing the decoder's hidden state.
+-- `hidden_states`: Optional tuple of hidden states from the model.
+-- `loc`: Tensor of shape `(batch_size, 1, num_input_channels)` representing the input mean.
+-- `scale`: Tensor of shape `(batch_size, 1, num_input_channels)` representing the input standard deviation.
+-- `input_data`: Tensor of shape `(batch_size, sequence_length, num_input_channels)` representing the input past values.
+-- `forecast_groundtruth`: Tensor of shape `(batch_size, target_len, num_input_channels)` representing the ground truth future values.
+-- `quantile_outputs`: Tensor of quantile outputs, if applicable.
++- If resolved return_dict is true, returns TinyTimeMixerForPredictionOutput with loss, prediction_outputs, backbone_hidden_state, decoder_hidden_state, hidden_states, loc, scale, input_data, forecast_groundtruth, and quantile_outputs.
++- Otherwise returns exactly ten entries in that same order, retaining None entries.
++- Prediction channels and scaling statistics reflect prediction_channel_indices when configured. Quantile output is computed only with the multi-quantile head.
++- With config.light_mode, backbone/decoder/collected hidden states, loc, scale, input_data and forecast_groundtruth are set to None. Predictions and any computed loss/quantile output remain available.
+ 
+ Preconditions:
+ - `past_values` must have 3 dimensions of shape `(batch_size, sequence_length, num_input_channels)`. Violation raises ValueError.
+ 
+ Postconditions:
+-- The method returns a `TinyTimeMixerForPredictionOutput` object containing predictions and optionally the loss, hidden states, and other relevant tensors. If `return_loss` is True and `future_values` is provided, the loss is computed and included in the output.
++- past_values must be rank 3; its context dimension is trimmed from the left or zero-padded on the left to masked_context_length when configured, otherwise context_length. A supplied past_observed_mask is independently trimmed/padded the same way.
++- The backbone runs, optional decoder output is computed, and the head receives decoder output plus past/future values. Targets and masks are then sliced for a configured prediction filter length and channel selection under the explicit shape guards.
++- Loss is computed only if future_values is non-None, return_loss is exactly True, and the selected loss is non-None. The point prediction path applies a supplied observation mask; the multi-quantile loss path does not use that mask and adds the configured point-loss term.
++- Predictions and optional quantiles are inverse-scaled. The output format and light-mode fields follow Returns; metadata is not read.
++
+ Invariants:
+ None
+ Exception:
+ - ValueError: Raised if `past_values` does not have 3 dimensions.
+ - ValueError: Raised if an invalid loss function is specified in the configuration.
+ - Exception: Raised if NLL loss is attempted to be used, as it is not allowed.
++- A truthy distribution_output raises Exception('distribution_output: Deprecated workflow') unconditionally on reaching that branch. A multi-quantile head selects MultiPinballLoss before inspecting self.loss, so the NLL/invalid-loss checks apply only when that head is absent.
+--- original/sktime/22/forward
++++ reviewed/sktime/22/forward
+@@ -2,7 +2,7 @@
+ The `forward` method processes input data through a model to generate predictions, optionally applying an ODE extrapolation if certain conditions are met. It handles various input parameters, including attention masks and labels, and computes losses if labels are provided. The method collaborates with the model defined in the class and may utilize auxiliary loss functions.
+ 
+ Args:
+-- `input_ids` (torch.FloatTensor): Input token IDs for the model
++- `input_ids` (torch.FloatTensor): Floating-point time-series input values for the model, not discrete vocabulary IDs
+ - `time_values` (Optional[torch.FloatTensor]): Time values associated with the input; can be None.
+ - `next_target_time_values` (Optional[torch.FloatTensor]): Future time values used by the terminal-ODE branch when supplied.
+ - `attention_mask` (Optional[torch.Tensor]): Mask to avoid attending to padding tokens; can be None.
+--- original/sktime/23/load_from_tsfile_to_dataframe
++++ reviewed/sktime/23/load_from_tsfile_to_dataframe
+@@ -6,10 +6,11 @@
+ - `return_separate_X_and_y` (bool): Determines if X and Y values should be returned as separate DataFrames (X) and a numpy array (y). Defaults to True.
+ - `replace_missing_vals_with` (str): The value that missing values in the text file should be replaced with prior to parsing. Defaults to "NaN".
+ - `encoding` (str): The encoding used to read the file. Defaults to "utf-8".
+-- `y_dtype` (str): The data type to cast the y values to before returning. Defaults to "str".
++- `y_dtype` (str): Accepted but unused in this implementation; returned labels are not cast using this argument. Defaults to "str".
+ Returns:
+-- If `return_separate_X_and_y` is True, returns a tuple containing a DataFrame (X) and a numpy array (y) with the relevant time-series and corresponding class values.
++- If labels are enabled and return_separate_X_and_y is true, returns a tuple containing a DataFrame (X) and a numpy array (y) with the relevant time-series and corresponding class values.
+ - If `return_separate_X_and_y` is False, returns a single DataFrame containing all time-series and, if relevant, a column "class_vals" with the associated class values.
++- If labels are disabled, returns only the nested DataFrame regardless of return_separate_X_and_y.
+ 
+ Preconditions:
+ - The file content must follow the metadata-before-data ordering and the explicitly validated `.ts` metadata rules for normal completion.
+@@ -17,7 +18,10 @@
+ - A DataFrame is created from the parsed data, with dimensions corresponding to the input data.
+ - If class labels are present and `return_separate_X_and_y` is True, a numpy array of class values is returned alongside the DataFrame.
+ - If class labels are present and `return_separate_X_and_y` is False, the DataFrame includes a "class_vals" column.
++- Every line is stripped and lowercased before parsing, including class-label text. Nontimestamped labels are appended as strings without checking membership in the declared class list; timestamped labels use the explicit membership check.
++
+ Invariants:
+ None
+ Exception:
+ - `OSError`: Raised by explicit checks for malformed, incomplete, out-of-order, or missing `.ts` metadata/data content.
++- ValueError from float conversion of malformed nontimestamped numeric values propagates, and invalid datetime parsing may raise a pandas parsing error; these are not universally converted to OSError.
+--- original/sqlglot/0/to_node
++++ reviewed/sqlglot/0/to_node
+@@ -7,7 +7,7 @@
+ - `dialect: DialectType`: The SQL dialect to use for generating SQL representations
+ - `schema: Schema`: The schema of tables involved in the lineage
+ - `scope_name: str | None`: An optional name for the scope, used in node naming; defaults to None.
+-- `upstream: Node | None`: An optional upstream node to which the new node will be attached; defaults to None.
++- `upstream: Node | None`: An optional upstream node used for attachment, or reused directly in a set-operation branch; defaults to None.
+ - `source_name: str | None`: An optional name for the source of the column; defaults to None.
+ - `reference_node_name: str | None`: An optional name for a reference node; defaults to None.
+ - `trim_selects: bool`: A flag indicating whether to trim the select clause to only include relevant columns; defaults to True.
+@@ -15,16 +15,21 @@
+ - `_scope_meta: dict[int, tuple[bool, dict[str, exp.Expr]]] | None`: An optional cache for storing metadata about the scope; defaults to None.
+ - `on_node: t.Callable[[Node], None] | None`: An optional callback function invoked for each created node; defaults to None.
+ Returns:
+-- `Node`: A lineage node representing the specified column's source. The node may be retrieved from the cache if it exists, or a new node is created based on the current scope and column information.
++- `Node`: The cached node on a cache hit; the first recursive inner result for a subquery with inner scopes; the supplied upstream node (or a newly constructed set-operation node if absent) for a set operation; otherwise a new column node with downstream lineage.
+ 
+ Preconditions:
+-- If `column` is an integer, it must index an existing select expression in the current scope.
++- After a cache miss, an integer column is used as a Python sequence index into the selects; the explicit upper-bound check rejects `column >= len(selects)`. Negative indices are not generally rejected, although a set operation separately rejects index `-1`.
++
+ Postconditions:
+-- A new `Node` is created and returned, representing the lineage of the specified column.
+-- If `upstream` is provided, the new node is appended to its `downstream` list.
+-- If caching is enabled and the node is created for the first time, it is stored in `_cache` for future retrieval.
++- A cache hit returns the identical cached node, appends it to a truthy upstream's downstream list, and does not invoke `on_node` for that hit.
++- A subquery with inner scopes returns the first recursive result; with a cache, it stores that result only when it is not the passed upstream.
++- A set operation recursively adds operand lineage to the existing upstream or newly created set-operation node. Only a newly created set-operation node is cached under this call's key and passed to `on_node`.
++- The ordinary branch creates a node, attaches it to a truthy upstream, builds its downstream lineage, and caches it and invokes `on_node` when those options are supplied.
++- Cache keys use `(column, id(scope), scope_name, source_name, reference_node_name)`. Missing string selects fall back to a star for a star selectable or to the scope expression; a missing name is not a general error in the ordinary branch.
++
+ Invariants:
+ None
+ Exception:
+-- `SqlglotError`: Raised when an integer column index is outside the available selects.
+-- `ValueError`: Raised when the requested named column cannot be found in the scope expression.
++- After a cache miss, `SqlglotError` is raised when an integer column is at least the number of selects; an index below the valid negative-index range instead raises `IndexError` during indexing.
++- A reached set-operation branch raises `ValueError` if its resolved index is `-1`, including an explicit integer `-1` or a name with no matching alias or star. Earlier indexing errors take precedence.
++- Exceptions from recursive lineage, schema, and callback operations propagate when not handled by the corresponding operation.
+--- original/sqlglot/6/create_sql
++++ reviewed/sqlglot/6/create_sql
+@@ -7,7 +7,7 @@
+ Preconditions:
+ None
+ Postconditions:
+-- On normal completion, the returned string starts with `CREATE` and includes the assembled kind and target; enabled modifiers, located properties, expression, indexes, schema-binding clause, and clone text are included according to their respective conditions.
++- On normal completion, the assembled core statement starts with `CREATE`; the returned string may begin with a prepended `WITH` clause and includes the assembled kind and target; enabled modifiers, located properties, expression, indexes, schema-binding clause, and clone text are included according to their respective conditions.
+ - If the expression has a `with_` value that produces SQL, `prepend_ctes` places it before the assembled statement, separated using `self.sep()`.
+ Invariants:
+ None
+--- original/sqlglot/7/from_expression
++++ reviewed/sqlglot/7/from_expression
+@@ -14,7 +14,7 @@
+ - If a `GROUP BY` clause exists or a projection contains an aggregate function, the chain includes an aggregate step dependent on the preceding step. If a `HAVING` clause is present in this branch, its condition is assigned to the aggregate step, with aggregate-bearing expressions represented through an operand reference.
+ - For a `SELECT` with a truthy `distinct` argument, the chain includes a distinct aggregate step dependent on the preceding step.
+ - If an `ORDER BY` clause exists, the chain includes a sort step dependent on the preceding step, with its key set to the order expressions.
+-- The final step’s `projections` is assigned the computed projection list. If a `WHERE` clause exists, its expression is assigned as the condition on the base step. If a non-`ALL` limit exists, the final step’s `limit` is assigned the integer conversion of its expression text; if an offset exists, its `offset` is assigned the integer conversion of its expression text.
++- The final step’s `projections` is assigned the computed projection list. If a `WHERE` clause exists, its expression is assigned as the condition on the current step after join construction and before aggregation (a Join when joins are present, otherwise the base step). If a non-`ALL` limit exists, the final step’s `limit` is assigned the integer conversion of its expression text; if an offset exists, its `offset` is assigned the integer conversion of its expression text.
+ - During aggregate operand extraction and projection or condition processing, the method calls `replace` on selected expression nodes to substitute generated operand or group references.
+ Invariants:
+ - None
+--- original/sqlglot/10/projection_reachability
++++ reviewed/sqlglot/10/projection_reachability
+@@ -25,4 +25,4 @@
+ - `OptimizeError` is raised for star selections when the corresponding `Select` reaches the star check: on the fast path when `whole_query` is true, there is exactly one scope, and it is a `Select`; otherwise during the scope-registration loop.
+ - `OptimizeError` is raised when a set-operation scope reaches the column-count check, its operation is not BY NAME, and its operands have different output counts.
+ - `AssertionError` can escape from `owner` if a lookup reaches an unregistered expression node whose `parent` is `None`.
+-- `AssertionError` can escape when a `Subquery` scope has derived-table scopes and the function reaches the assertion that its child expression has a parent.
++- `AssertionError` can escape when processing any scope's `subquery_scopes` children and a child's expression has no parent; this is distinct from the subsequent derived-table loop for a `Subquery` expression.
+--- original/textual/0/css_lines
++++ reviewed/textual/0/css_lines
+@@ -8,7 +8,7 @@
+ - When `"layout"` is present in the rules returned by `self.get_rules()`, `self.layout` must be non-`None` to pass the explicit assertion.
+ Postconditions:
+ - On normal completion, declaration ordering in the returned list is lexicographic, regardless of the order declarations were appended.
+-- Combined scrollbar-size, alignment, content-alignment, and constrain declarations are used when their corresponding paired rule keys are both present; otherwise, the applicable individual declarations are emitted. For `scrollbar-size`, individual declarations are emitted only when `"scrollbar_size"` is absent.
++- Combined alignment, content-alignment, and constrain declarations are used when their corresponding paired rule keys are both present; otherwise the applicable individual declarations are emitted. The combined `scrollbar-size` declaration instead requires the aggregate `"scrollbar_size"` key. When that key is absent, present horizontal and vertical scrollbar-size keys emit separate declarations, even when both are present.
+ - No declaration is appended for a rule key whose check is false, except that a present `keyline` rule with type `"none"` also produces no declaration.
+ Invariants:
+ None
+--- original/textual/7/parse_rule_set
++++ reviewed/textual/7/parse_rule_set
+@@ -19,7 +19,7 @@
+ Invariants:
+ None
+ Exception:
+-- `StopIteration` escapes if the initial selector-processing loop reaches a token other than `declaration_set_start` and `next(tokens)` has no next item, or if the declaration-processing loop calls `next(tokens)` after entering that loop and the iterator is exhausted before `declaration_set_end` is encountered.
++- `RuntimeError` with a `StopIteration` cause escapes during generator iteration (PEP 479) if the initial selector-processing loop reaches a token other than `declaration_set_start` and `next(tokens)` has no next item, or if the declaration-processing loop calls `next(tokens)` after entering that loop and the iterator is exhausted before `declaration_set_end` is encountered.
+ - `IndexError` escapes if the selector-processing loop reaches a `pseudo_class` token while `selectors` is empty, because that branch accesses `selectors[-1]`.
+ - `IndexError` can escape while combining a nested selector if the nested selector list is non-empty and begins with type `NESTED`, but the enclosing selector list is empty, because that branch accesses `selectors1[-1]`.
+ - `IndexError` can escape during the enclosing rule set’s `_post_parse()` if selector parsing appended an empty selector list to `rule_selectors` (via `new_selector` while `selectors` is empty) and that empty list produces a `SelectorSet`; `_post_parse()` indexes its final selector.
