@@ -1,0 +1,145 @@
+{
+  "status": "unresolved_suite",
+  "key": "python/sktime/entry_019/attempt_01",
+  "actions": [
+    [
+      "model_b",
+      "repair",
+      "gpt-5.6-luna"
+    ]
+  ],
+  "suites": {
+    "model_a": "import numpy as np\nimport matplotlib.pyplot as plt\nimport pytest\n\nimport sktime.benchmarking.critical_difference as cd\n\n\ndef test_plot_critical_difference_returns_fig_when_return_fig_true(monkeypatch):\n    # Bypass dependency checks and Friedman test for stable plotting path\n    monkeypatch.setattr(cd, \"_check_soft_dependencies\", lambda dep: None)\n    monkeypatch.setattr(cd, \"_check_friedman\", lambda n_strategies, n_datasets, ranked_data, alpha: False)\n\n    scores = np.array(\n        [\n            [1.0, 2.0, 3.0],\n            [2.0, 1.0, 3.0],\n            [3.0, 2.0, 1.0],\n            [1.0, 3.0, 2.0],\n            [2.0, 3.0, 1.0],\n        ],\n        dtype=float,\n    )\n    labels = [\"A\", \"B\", \"C\"]\n\n    fig, ax = cd.plot_critical_difference(scores, labels, return_fig=True)\n\n    assert isinstance(fig, plt.Figure)\n    assert isinstance(ax, plt.Axes)\n\n\ndef test_plot_critical_difference_raises_value_error_for_too_few_strategies():\n    # With only 2 strategies, Friedman test helper should raise ValueError\n    scores = np.random.rand(5, 2)\n    labels = [\"A\", \"B\"]\n    with pytest.raises(ValueError):\n        cd.plot_critical_difference(scores, labels)\n\n\ndef test_plot_critical_difference_alpha_not_supported_raises_when_significant(monkeypatch):\n    # Simulate a significant Friedman result; alpha not in supported set should raise\n    monkeypatch.setattr(cd, \"_check_soft_dependencies\", lambda dep: None)\n    monkeypatch.setattr(cd, \"_check_friedman\", lambda n_strategies, n_datasets, ranked_data, alpha: True)\n\n    scores = np.array(\n        [\n            [1.0, 2.0, 3.0],\n            [2.0, 3.0, 1.0],\n            [3.0, 1.0, 2.0],\n            [1.0, 2.0, 3.0],\n            [2.0, 1.0, 3.0],\n        ],\n        dtype=float,\n    )\n    labels = [\"A\", \"B\", \"C\"]\n\n    with pytest.raises(ValueError):\n        cd.plot_critical_difference(scores, labels, alpha=0.02)\n\n\ndef test_plot_critical_difference_inconsistent_cliques_raises_when_not_significant(monkeypatch):\n    # Not significant but a non-all-one clique is provided -> should raise\n    monkeypatch.setattr(cd, \"_check_soft_dependencies\", lambda dep: None)\n    monkeypatch.setattr(cd, \"_check_friedman\", lambda n_strategies, n_datasets, ranked_data, alpha: False)\n\n    scores = np.array(\n        [\n            [1.0, 2.0, 3.0],\n            [2.0, 3.0, 1.0],\n            [3.0, 1.0, 2.0],\n        ],\n        dtype=float,\n    )\n    labels = [\"A\", \"B\", \"C\"]\n\n    with pytest.raises(ValueError):\n        cd.plot_critical_difference(scores, labels, cliques=[[1, 0, 1]])\n\n\ndef test_plot_critical_difference_not_significant_allows_all_one_clique_and_no_return(monkeypatch):\n    # Not significant and using all-one clique should plot (returning None)\n    plt.switch_backend(\"Agg\")  # Ensure no GUI required\n\n    monkeypatch.setattr(cd, \"_check_soft_dependencies\", lambda dep: None)\n    monkeypatch.setattr(cd, \"_check_friedman\", lambda n_strategies, n_datasets, ranked_data, alpha: False)\n\n    scores = np.random.rand(4, 3)\n    labels = [\"A\", \"B\", \"C\"]\n\n    result = cd.plot_critical_difference(scores, labels, cliques=[[1, 1, 1]])\n    assert result is None",
+    "model_b": "import numpy as np\nimport pytest\nimport matplotlib.pyplot as plt\n\nimport sktime.benchmarking.critical_difference as critical_difference\n\n\ndef _balanced_scores():\n    return np.array(\n        [\n            [1, 2, 3],\n            [2, 3, 1],\n            [3, 1, 2],\n            [1, 3, 2],\n            [2, 1, 3],\n            [3, 2, 1],\n        ],\n        dtype=float,\n    )\n\n\ndef _significant_scores(n_strategies=3, n_datasets=6):\n    return np.tile(np.arange(1, n_strategies + 1, dtype=float), (n_datasets, 1))\n\n\ndef _text_for_label(ax, label):\n    return next(text for text in ax.texts if text.get_text() == label)\n\n\ndef test_plot_critical_difference_returns_figure_and_axes_for_nonsignificant_data():\n    scores = _balanced_scores()\n    labels = [\"first\", \"second\", \"third\"]\n\n    try:\n        fig, ax = critical_difference.plot_critical_difference(\n            scores, labels, return_fig=True\n        )\n\n        assert isinstance(fig, plt.Figure)\n        assert ax in fig.axes\n        assert fig.get_facecolor()[:3] == (1.0, 1.0, 1.0)\n        assert ax.axison is False\n        assert all(label in {text.get_text() for text in ax.texts} for label in labels)\n    finally:\n        plt.close(\"all\")\n\n\ndef test_plot_critical_difference_uses_one_all_strategy_clique_when_not_significant():\n    scores = _balanced_scores()\n    labels = [\"first\", \"second\", \"third\"]\n\n    try:\n        fig, ax = critical_difference.plot_critical_difference(\n            scores, labels, return_fig=True\n        )\n\n        # One baseline, five scale ticks, three strategy connectors, and one clique.\n        assert len(ax.lines) >= 10\n    finally:\n        plt.close(\"all\")\n\n\ndef test_plot_critical_difference_calls_show_and_returns_none_by_default(monkeypatch):\n    scores = _balanced_scores()\n    labels = [\"first\", \"second\", \"third\"]\n    shown = []\n\n    monkeypatch.setattr(plt, \"show\", lambda: shown.append(True))\n\n    result = critical_difference.plot_critical_difference(scores, labels)\n\n    assert result is None\n    assert shown == [True]\n    plt.close(\"all\")\n\n\ndef test_plot_critical_difference_ranks_errors_and_nonerrors_in_opposite_directions():\n    scores = _significant_scores()\n    labels = [\"a\", \"b\", \"c\"]\n\n    try:\n        _, error_ax = critical_difference.plot_critical_difference(\n            scores, labels, is_errors=True, cliques=[[1, 1, 1]], return_fig=True\n        )\n        _, score_ax = critical_difference.plot_critical_difference(\n            scores, labels, is_errors=False, cliques=[[1, 1, 1]], return_fig=True\n        )\n\n        assert any(text.get_text() == \"1.0000\" for text in error_ax.texts)\n        assert any(text.get_text() == \"3.0000\" for text in score_ax.texts)\n    finally:\n        plt.close(\"all\")\n\n\ndef test_plot_critical_difference_reverse_controls_label_side():\n    scores = _significant_scores()\n    labels = [\"a\", \"b\", \"c\"]\n\n    try:\n        _, reverse_ax = critical_difference.plot_critical_difference(\n            scores, labels, cliques=[[1, 1, 1]], reverse=True, return_fig=True\n        )\n        _, normal_ax = critical_difference.plot_critical_difference(\n            scores, labels, cliques=[[1, 1, 1]], reverse=False, return_fig=True\n        )\n\n        assert _text_for_label(reverse_ax, \"a\").get_ha() == \"left\"\n        assert _text_for_label(reverse_ax, \"c\").get_ha() == \"right\"\n        assert _text_for_label(normal_ax, \"a\").get_ha() == \"right\"\n        assert _text_for_label(normal_ax, \"c\").get_ha() == \"left\"\n    finally:\n        plt.close(\"all\")\n\n\ndef test_plot_critical_difference_converts_width_and_textspace_to_float():\n    scores = _balanced_scores()\n    labels = [\"first\", \"second\", \"third\"]\n\n    try:\n        fig, _ = critical_difference.plot_critical_difference(\n            scores,\n            labels,\n            width=12,\n            textspace=3,\n            return_fig=True,\n        )\n\n        assert fig.get_size_inches()[0] == pytest.approx(12.0)\n    finally:\n        plt.close(\"all\")\n\n\ndef test_plot_critical_difference_accepts_supported_alpha_for_significant_data():\n    scores = _significant_scores()\n    labels = [\"first\", \"second\", \"third\"]\n\n    for alpha in (0.01, 0.05, 0.1):\n        try:\n            fig, ax = critical_difference.plot_critical_difference(\n                scores,\n                labels,\n                alpha=alpha,\n                return_fig=True,\n            )\n            assert isinstance(fig, plt.Figure)\n            assert ax in fig.axes\n        finally:\n            plt.close(\"all\")\n\n\ndef test_plot_critical_difference_rejects_unsupported_alpha_when_significant():\n    scores = _significant_scores()\n    labels = [\"first\", \"second\", \"third\"]\n\n    with pytest.raises(ValueError, match=\"alpha must be 0.01, 0.05 or 0.1\"):\n        critical_difference.plot_critical_difference(\n            scores, labels, alpha=0.2, return_fig=True\n        )\n\n    plt.close(\"all\")\n\n\ndef test_plot_critical_difference_rejects_invalid_clique_when_not_significant():\n    scores = _balanced_scores()\n    labels = [\"first\", \"second\", \"third\"]\n\n    with pytest.raises(ValueError, match=\"All strategies have to be in one clique\"):\n        critical_difference.plot_critical_difference(\n            scores,\n            labels,\n            cliques=[[1, 1, 0], [0, 1, 1]],\n            return_fig=True,\n        )\n\n    plt.close(\"all\")\n\n\ndef test_plot_critical_difference_accepts_all_strategy_clique_when_not_significant():\n    scores = _balanced_scores()\n    labels = [\"first\", \"second\", \"third\"]\n\n    try:\n        fig, ax = critical_difference.plot_critical_difference(\n            scores,\n            labels,\n            cliques=[[1, 1, 1]],\n            return_fig=True,\n        )\n\n        assert isinstance(fig, plt.Figure)\n        assert ax in fig.axes\n    finally:\n        plt.close(\"all\")\n\n\ndef test_plot_critical_difference_rejects_fewer_than_three_strategies():\n    scores = np.ones((6, 2))\n    labels = [\"first\", \"second\"]\n\n    with pytest.raises(ValueError, match=\"At least 3 sets of measurements\"):\n        critical_difference.plot_critical_difference(\n            scores, labels, return_fig=True\n        )\n\n    plt.close(\"all\")\n\n\ndef test_plot_critical_difference_raises_index_error_for_too_many_strategies():\n    scores = _significant_scores(n_strategies=10, n_datasets=6)\n    labels = [f\"strategy-{i}\" for i in range(10)]\n\n    with pytest.raises(IndexError):\n        critical_difference.plot_critical_difference(\n            scores, labels, alpha=0.05, return_fig=True\n        )\n\n    plt.close(\"all\")"
+  },
+  "results": {
+    "model_a": {
+      "buggy": {
+        "passed": true,
+        "total_cases": 5,
+        "target_execution": {
+          "source": "/testbed/sktime/benchmarking/critical_difference.py",
+          "loaded": true,
+          "calls": 5,
+          "observed_paths": [
+            "/testbed/sktime/benchmarking/critical_difference.py"
+          ]
+        },
+        "returncode": 0,
+        "output": "",
+        "tests": {
+          "report_present": true,
+          "collection_ok": true,
+          "executed": 5,
+          "passed": 5,
+          "failed": 0,
+          "errors": 0,
+          "skipped": 0,
+          "assertion_failures": [],
+          "runtime_errors": [],
+          "collection_errors": [],
+          "no_tests": false,
+          "clean": true
+        }
+      },
+      "original": {
+        "passed": true,
+        "total_cases": 5,
+        "target_execution": {
+          "source": "/testbed/sktime/benchmarking/critical_difference.py",
+          "loaded": true,
+          "calls": 5,
+          "observed_paths": [
+            "/testbed/sktime/benchmarking/critical_difference.py"
+          ]
+        },
+        "returncode": 0,
+        "output": "",
+        "tests": {
+          "report_present": true,
+          "collection_ok": true,
+          "executed": 5,
+          "passed": 5,
+          "failed": 0,
+          "errors": 0,
+          "skipped": 0,
+          "assertion_failures": [],
+          "runtime_errors": [],
+          "collection_errors": [],
+          "no_tests": false,
+          "clean": true
+        }
+      },
+      "status": "survived",
+      "covered": true
+    },
+    "model_b": {
+      "buggy": {
+        "passed": true,
+        "total_cases": 12,
+        "target_execution": {
+          "source": "/testbed/sktime/benchmarking/critical_difference.py",
+          "loaded": true,
+          "calls": 16,
+          "observed_paths": [
+            "/testbed/sktime/benchmarking/critical_difference.py"
+          ]
+        },
+        "returncode": 0,
+        "output": "",
+        "tests": {
+          "report_present": true,
+          "collection_ok": true,
+          "executed": 12,
+          "passed": 12,
+          "failed": 0,
+          "errors": 0,
+          "skipped": 0,
+          "assertion_failures": [],
+          "runtime_errors": [],
+          "collection_errors": [],
+          "no_tests": false,
+          "clean": true
+        }
+      },
+      "original": {
+        "passed": false,
+        "total_cases": 12,
+        "target_execution": {
+          "source": "/testbed/sktime/benchmarking/critical_difference.py",
+          "loaded": true,
+          "calls": 16,
+          "observed_paths": [
+            "/testbed/sktime/benchmarking/critical_difference.py"
+          ]
+        },
+        "returncode": 1,
+        "output": "Runtime/setup/teardown errors:\n[\n  {\n    \"nodeid\": \".adverbug_generated/model_b/test_plot_critical_difference_0.py::test_plot_critical_difference_raises_index_error_for_too_many_strategies\",\n    \"message\": \"E   Failed: DID NOT RAISE IndexError\"\n  }\n]",
+        "tests": {
+          "report_present": true,
+          "collection_ok": true,
+          "executed": 12,
+          "passed": 11,
+          "failed": 1,
+          "errors": 0,
+          "skipped": 0,
+          "assertion_failures": [],
+          "runtime_errors": [
+            {
+              "nodeid": ".adverbug_generated/model_b/test_plot_critical_difference_0.py::test_plot_critical_difference_raises_index_error_for_too_many_strategies",
+              "message": "E   Failed: DID NOT RAISE IndexError"
+            }
+          ],
+          "collection_errors": [],
+          "no_tests": false,
+          "clean": false
+        }
+      },
+      "status": "invalid_baseline",
+      "covered": true
+    }
+  },
+  "covered": true,
+  "validation": null,
+  "digest": "714d51edcb4797c0f8942ca504d078f2e6d311421bbe55d33bfdae0dba75bef7"
+}

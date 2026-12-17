@@ -1,0 +1,111 @@
+[
+  {
+    "name": "prepare",
+    "export_kind": null,
+    "exported_name": null,
+    "src_file": "src/scene/batching/batch-manager.js",
+    "test_file": "test/scene/batching/batch-manager/prepare.test.js",
+    "code": "prepare(meshInstances, dynamic, maxAabbSize = Number.POSITIVE_INFINITY, translucent) {\n        if (meshInstances.length === 0) return [];\n        const halfMaxAabbSize = maxAabbSize * 0.5;\n        const maxInstanceCount = 1024;\n\n        // maximum number of vertices that can be used in batch (do this for non-indexed as well,\n        // as in some cases (UI elements) non-indexed geometry gets batched into indexed)\n        const maxNumVertices = 0xffffffff;\n\n        const aabb = new BoundingBox();\n        const testAabb = new BoundingBox();\n        let skipTranslucentAabb = null;\n        let sf;\n\n        const lists = [];\n        let j = 0;\n        if (translucent) {\n            meshInstances.sort((a, b) => {\n                return a.drawOrder - b.drawOrder;\n            });\n        }\n        let meshInstancesLeftA = meshInstances;\n        let meshInstancesLeftB;\n\n        const skipMesh = translucent ? function (mi) {\n            if (skipTranslucentAabb) {\n                skipTranslucentAabb.add(mi.aabb);\n            } else {\n                skipTranslucentAabb = mi.aabb.clone();\n            }\n            meshInstancesLeftB.push(mi);\n        } : function (mi) {\n            meshInstancesLeftB.push(mi);\n        };\n\n        while (meshInstancesLeftA.length > 0) {\n            lists[j] = [meshInstancesLeftA[0]];\n            meshInstancesLeftB = [];\n            const material = meshInstancesLeftA[0].material;\n            const layer = meshInstancesLeftA[0].layer;\n            const defs = meshInstancesLeftA[0]._shaderDefs;\n            const params = meshInstancesLeftA[0].parameters;\n            const stencil = meshInstancesLeftA[0].stencilFront;\n            let vertCount = meshInstancesLeftA[0].mesh.vertexBuffer.getNumVertices();\n            const drawOrder = meshInstancesLeftA[0].drawOrder;\n            aabb.copy(meshInstancesLeftA[0].aabb);\n            const scaleSign = getScaleSign(meshInstancesLeftA[0]);\n            const vertexFormatBatchingHash = meshInstancesLeftA[0].mesh.vertexBuffer.format.batchingHash;\n            const indexed = meshInstancesLeftA[0].mesh.primitive[0].indexed;\n            const castShadow = meshInstancesLeftA[0].castShadow;\n            const shadowCascadeMask = meshInstancesLeftA[0].shadowCascadeMask;\n            skipTranslucentAabb = null;\n\n            for (let i = 1; i < meshInstancesLeftA.length; i++) {\n                const mi = meshInstancesLeftA[i];\n\n                // Split by instance number\n                if (dynamic && lists[j].length >= maxInstanceCount) {\n                    meshInstancesLeftB = meshInstancesLeftB.concat(meshInstancesLeftA.slice(i));\n                    break;\n                }\n\n                // Split by material, layer (legacy), vertex format & index compatibility, shader defines, static source, vert count, overlapping UI\n                if ((material !== mi.material) ||\n                    (layer !== mi.layer) ||\n                    (vertexFormatBatchingHash !== mi.mesh.vertexBuffer.format.batchingHash) ||\n                    (indexed !== mi.mesh.primitive[0].indexed) ||\n                    (defs !== mi._shaderDefs) ||\n                    (vertCount + mi.mesh.vertexBuffer.getNumVertices() > maxNumVertices)) {\n                    skipMesh(mi);\n                    continue;\n                }\n                // Split by AABB\n                testAabb.copy(aabb);\n                testAabb.add(mi.aabb);\n                if (testAabb.halfExtents.x > halfMaxAabbSize ||\n                    testAabb.halfExtents.y > halfMaxAabbSize ||\n                    testAabb.halfExtents.z > halfMaxAabbSize) {\n                    skipMesh(mi);\n                    continue;\n                }\n                // Split stencil mask (UI elements), both front and back expected to be the same\n                if (stencil) {\n                    if (!(sf = mi.stencilFront) || stencil.func !== sf.func || stencil.zpass !== sf.zpass) {\n                        skipMesh(mi);\n                        continue;\n                    }\n                }\n                // Split by negative scale\n                if (scaleSign !== getScaleSign(mi)) {\n                    skipMesh(mi);\n                    continue;\n                }\n\n                // Split by shadow casting — the batched MeshInstance exposes a single castShadow flag\n                if (castShadow !== mi.castShadow || shadowCascadeMask !== mi.shadowCascadeMask) {\n                    skipMesh(mi);\n                    continue;\n                }\n\n                // Split by parameters\n                if (!equalParamSets(params, mi.parameters)) {\n                    skipMesh(mi);\n                    continue;\n                }\n\n                if (translucent && skipTranslucentAabb && skipTranslucentAabb.intersects(mi.aabb) && mi.drawOrder !== drawOrder) {\n                    skipMesh(mi);\n                    continue;\n                }\n\n                aabb.add(mi.aabb);\n                vertCount += mi.mesh.vertexBuffer.getNumVertices();\n                lists[j].push(mi);\n            }\n\n            j++;\n            meshInstancesLeftA = meshInstancesLeftB;\n        }\n\n        return lists;\n    }",
+    "is_async": false,
+    "is_exported": true,
+    "type": "method",
+    "complexity": 30,
+    "lloc": 74,
+    "lloc_metric_version": "1.2-ts",
+    "cc_metric_version": "inclusive-1.1-ts",
+    "structural_metric_version": "inclusive-1.1-ts",
+    "complexity_metrics_source": "tree_sitter",
+    "mnd": 4,
+    "max_bpc": 6,
+    "param_count": 4,
+    "unique_callee_count": 18,
+    "callable_start_line": 483,
+    "callable_start_byte": 17662,
+    "callable_end_byte": 22819,
+    "outgoing_degree": 18,
+    "start_line": 483,
+    "end_line": 604,
+    "imports": [
+      "import { Debug } from '../../core/debug.js';",
+      "import { now } from '../../core/time.js';",
+      "import { Mat3 } from '../../core/math/mat3.js';",
+      "import { BoundingBox } from '../../core/shape/bounding-box.js';",
+      "import {\n    PRIMITIVE_TRIANGLES, PRIMITIVE_TRIFAN, PRIMITIVE_TRISTRIP,\n    SEMANTIC_POSITION, SEMANTIC_NORMAL, SEMANTIC_TANGENT, SEMANTIC_BLENDINDICES,\n    TYPE_FLOAT32,\n    typedArrayIndexFormats, typedArrayTypes, typedArrayTypesByteSize\n} from '../../platform/graphics/constants.js';",
+      "import { SPRITE_RENDERMODE_SIMPLE } from '../constants.js';",
+      "import { Mesh } from '../mesh.js';",
+      "import { MeshInstance } from '../mesh-instance.js';",
+      "import { Batch } from './batch.js';",
+      "import { BatchGroup } from './batch-group.js';",
+      "import { SkinBatchInstance } from './skin-batch-instance.js';"
+    ],
+    "has_variadic_params": false,
+    "class_hierarchy": [
+      "BatchManager"
+    ],
+    "class_name": "BatchManager",
+    "full_class_name": "BatchManager",
+    "class_constructor": [
+      "constructor(device, root, scene) {\n        this.device = device;\n        this.rootNode = root;\n        this.scene = scene;\n        this._init = false;\n\n        this._batchGroups = {};\n        this._batchGroupCounter = 0;\n        this._batchList = [];\n        this._dirtyGroups = [];\n\n        // #if _PROFILER\n        this._stats = {\n            createTime: 0,\n            updateLastFrameTime: 0\n        };\n        // #endif\n    }"
+    ],
+    "class_fields": [],
+    "class_is_anonymous": false,
+    "class_export_kind": "esm_named",
+    "class_exported_name": "BatchManager",
+    "resolved_project_callee_count": 5,
+    "loose_project_outgoing_degree": 5,
+    "broad_project_outgoing_degree": 15,
+    "unresolved_project_candidate_call_sites": 11,
+    "unresolved_supported_target_count": 0,
+    "unresolved_name_only_target_count": 10,
+    "legacy_like_project_outgoing_degree": 16,
+    "fanout_metric_version": "2.3-inclusive",
+    "project_outgoing_degree": 5,
+    "call_metrics_status": "ok",
+    "project_root": "/data/home/cjy/Adver_bug/projects/engine",
+    "cc_percentile": 0.69375,
+    "fanout_percentile": 0.59375,
+    "mnd_percentile": 0.60625,
+    "max_bpc_percentile": 0.95,
+    "complexity_score": 0.7109375,
+    "complexity_tier": "high",
+    "direct_callers": [
+      {
+        "file": "src/scene/batching/batch-manager.js",
+        "code": "/**\n     * Destroys all batches and creates new based on scene models. Hides original models. Called by\n     * engine automatically on app start, and if batchGroupIds on models are changed.\n     *\n     * @param {number[]} [groupIds] - Optional array of batch group IDs to update. Otherwise all\n     * groups are updated.\n     */\ngenerate(groupIds) {\n        const groupMeshInstances = {};\n\n        if (!groupIds) {\n            // Full scene. Object keys are strings, convert them back to the numeric ids used by\n            // the batches and the dirty groups, as these are compared using indexOf.\n            groupIds = Object.keys(this._batchGroups).map(Number);\n        }\n\n        // delete old batches with matching batchGroupId\n        const newBatchList = [];\n        for (let i = 0; i < this._batchList.length; i++) {\n            if (groupIds.indexOf(this._batchList[i].batchGroupId) < 0) {\n                newBatchList.push(this._batchList[i]);\n                continue;\n            }\n            this.destroyBatch(this._batchList[i]);\n        }\n        this._batchList = newBatchList;\n\n        // collect\n        this._collectAndRemoveMeshInstances(groupMeshInstances, groupIds);\n\n        if (groupIds === this._dirtyGroups) {\n            this._dirtyGroups.length = 0;\n        } else {\n            const newDirtyGroups = [];\n            for (let i = 0; i < this._dirtyGroups.length; i++) {\n                if (groupIds.indexOf(this._dirtyGroups[i]) < 0) newDirtyGroups.push(this._dirtyGroups[i]);\n            }\n            this._dirtyGroups = newDirtyGroups;\n        }\n\n        let group, lists, groupData, batch;\n        for (const groupId in groupMeshInstances) {\n            if (!groupMeshInstances.hasOwnProperty(groupId)) continue;\n            group = groupMeshInstances[groupId];\n\n            groupData = this._batchGroups[groupId];\n            if (!groupData) {\n                Debug.error(`batch group ${groupId} not found`);\n                continue;\n            }\n\n            lists = this.prepare(group, groupData.dynamic, groupData.maxAabbSize, groupData._ui || groupData._sprite);\n            for (let i = 0; i < lists.length; i++) {\n                batch = this.create(lists[i], groupData.dynamic, parseInt(groupId, 10));\n                if (batch) {\n                    batch.addToLayers(this.scene, groupData.layers);\n                }\n            }\n        }\n    }"
+      }
+    ],
+    "dependencies": [
+      {
+        "file": "src/core/shape/bounding-box.js",
+        "code": "/**\n     * Create a new BoundingBox instance. The bounding box is axis-aligned.\n     *\n     * @param {Vec3} [center] - Center of box. The constructor copies this parameter. Defaults to\n     * (0, 0, 0).\n     * @param {Vec3} [halfExtents] - Half the distance across the box in each axis. The constructor\n     * copies this parameter. Defaults to (0.5, 0.5, 0.5).\n     */\nconstructor(center, halfExtents) {\n        if (center) {\n            this.center.copy(center);\n        }\n        if (halfExtents) {\n            this.halfExtents.copy(halfExtents);\n        }\n    }"
+      },
+      {
+        "file": "src/core/shape/bounding-box.js",
+        "code": "/**\n     * Combines two bounding boxes into one, enclosing both.\n     *\n     * @param {BoundingBox} other - Bounding box to add.\n     */\nadd(other) {\n        const tc = this.center;\n        const tcx = tc.x;\n        const tcy = tc.y;\n        const tcz = tc.z;\n        const th = this.halfExtents;\n        const thx = th.x;\n        const thy = th.y;\n        const thz = th.z;\n        let tminx = tcx - thx;\n        let tmaxx = tcx + thx;\n        let tminy = tcy - thy;\n        let tmaxy = tcy + thy;\n        let tminz = tcz - thz;\n        let tmaxz = tcz + thz;\n\n        const oc = other.center;\n        const ocx = oc.x;\n        const ocy = oc.y;\n        const ocz = oc.z;\n        const oh = other.halfExtents;\n        const ohx = oh.x;\n        const ohy = oh.y;\n        const ohz = oh.z;\n        const ominx = ocx - ohx;\n        const omaxx = ocx + ohx;\n        const ominy = ocy - ohy;\n        const omaxy = ocy + ohy;\n        const ominz = ocz - ohz;\n        const omaxz = ocz + ohz;\n\n        if (ominx < tminx) tminx = ominx;\n        if (omaxx > tmaxx) tmaxx = omaxx;\n        if (ominy < tminy) tminy = ominy;\n        if (omaxy > tmaxy) tmaxy = omaxy;\n        if (ominz < tminz) tminz = ominz;\n        if (omaxz > tmaxz) tmaxz = omaxz;\n\n        tc.x = (tminx + tmaxx) * 0.5;\n        tc.y = (tminy + tmaxy) * 0.5;\n        tc.z = (tminz + tmaxz) * 0.5;\n        th.x = (tmaxx - tminx) * 0.5;\n        th.y = (tmaxy - tminy) * 0.5;\n        th.z = (tmaxz - tminz) * 0.5;\n    }"
+      },
+      {
+        "file": "src/core/shape/bounding-box.js",
+        "code": "/**\n     * Copies the contents of a source AABB.\n     *\n     * @param {BoundingBox} src - The AABB to copy from.\n     */\ncopy(src) {\n        this.center.copy(src.center);\n        this.halfExtents.copy(src.halfExtents);\n    }"
+      },
+      {
+        "file": "src/scene/batching/batch-manager.js",
+        "code": "function equalParamSets(params1, params2) {\n    if (params1.size !== params2.size) {\n        return false;\n    }\n    for (const [name, param] of params1) {\n        if (!paramsIdentical(param, params2.get(name))) {\n            return false;\n        }\n    }\n    return true;\n}"
+      },
+      {
+        "file": "src/scene/batching/batch-manager.js",
+        "code": "function getScaleSign(mi) {\n    return mi.node.worldTransform.scaleSign;\n}"
+      }
+    ],
+    "related_tests": [],
+    "related_types": [],
+    "class_context": [
+      {
+        "file": "src/scene/batching/batch-manager.js",
+        "code": "constructor(device, root, scene) {\n        this.device = device;\n        this.rootNode = root;\n        this.scene = scene;\n        this._init = false;\n\n        this._batchGroups = {};\n        this._batchGroupCounter = 0;\n        this._batchList = [];\n        this._dirtyGroups = [];\n\n        // #if _PROFILER\n        this._stats = {\n            createTime: 0,\n            updateLastFrameTime: 0\n        };\n        // #endif\n    }"
+      }
+    ],
+    "context_status": "ok",
+    "specification": "Functional Description:\n`prepare` partitions `meshInstances` into arrays of mesh instances that pass the method’s compatibility checks. When `translucent` is truthy, it first sorts the input array by `drawOrder`; for each group, it keeps the first item and adds later items only if they match its material, layer, vertex format, indexed status, shader definitions, stencil condition, scale sign, shadow settings, and parameters, and fit the AABB and instance-count limits. Items that fail a check are carried forward for consideration in a later group.\nArgs:\n- `meshInstances` — type UNSPECIFIED; array-like value whose `length`, indexed elements, and `sort` behavior are used. An empty value by `length` returns immediately; otherwise its elements are partitioned, and when `translucent` is truthy the value is sorted in place by `drawOrder`.\n- `dynamic` — type UNSPECIFIED; when truthy, limits each group to at most 1024 items; otherwise that count limit is not applied.\n- `maxAabbSize` — type UNSPECIFIED; defaults to `Number.POSITIVE_INFINITY`. The method halves this value and rejects a candidate when adding its AABB would make any tested half extent exceed that half-value.\n- `translucent` — type UNSPECIFIED; when truthy, enables sorting by `drawOrder` and an additional AABB intersection check that can reject a candidate when it intersects the accumulated skipped-item AABB and has a different `drawOrder`.\nReturns:\n- Array of arrays of mesh instances. If `meshInstances.length === 0`, returns `[]`. Otherwise, returns the groups formed by the loop; each group starts with the first remaining item, and later items are included or carried forward according to the checks described above.\nPreconditions:\nNone\nPostconditions:\n- If `translucent` is truthy, `meshInstances.sort` is called with a comparator that orders by ascending `drawOrder` before grouping.\n- Each produced group starts with the first item from the remaining input sequence at the start of that grouping pass.\n- A candidate rejected by a compatibility, AABB, stencil, scale, shadow, parameter, or translucent intersection check is placed in the remaining-item sequence for a later grouping pass. When the dynamic instance limit is reached, all unprocessed items from that pass are appended to that sequence.\n- The method returns the completed `lists` array after all remaining items have been processed.\nInvariants:\nNone\nException:\nNone",
+    "specification_status": "ok"
+  }
+]

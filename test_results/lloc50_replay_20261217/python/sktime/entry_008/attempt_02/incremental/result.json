@@ -1,0 +1,137 @@
+{
+  "status": "confirmed",
+  "key": "python/sktime/entry_008/attempt_02",
+  "actions": [],
+  "suites": {
+    "model_a": "import numpy as np\nimport pandas as pd\nimport pytest\n\n# Import the target class from the production code\nfrom sktime.libs.kronos.kronos import KronosPredictor\n\n# Create a lightweight test subclass that uses the real predict_batch\n# but provides a controlled generate method and minimal initialization.\nclass DummyKronosPredictor(KronosPredictor):\n    def __init__(self):\n        # Minimal configuration required by predict_batch\n        self.price_cols = [\"Open\", \"High\", \"Low\", \"Close\"]\n        self.vol_col = \"Volume\"\n        self.amt_vol = \"Amount_Vol\"\n        self.clip = 1e5  # large enough to avoid clipping in tests\n\n    def generate(self, x_batch, x_stamp_batch, y_stamp_batch, pred_len, T, top_k, top_p, sample_count, verbose):\n        # Produce deterministic pseudo-predictions of shape\n        # (num_series, pred_len, feature_count)\n        num_series = x_batch.shape[0]\n        feature_count = x_batch.shape[2]\n        preds = np.zeros((num_series, pred_len, feature_count), dtype=np.float32)\n        for i in range(num_series):\n            preds[i] = np.full((pred_len, feature_count), fill_value=float(i + 1))\n        return preds\n\n\n# Stub for calc_time_stamps to avoid depending on external implementation\ndef stub_calc_time_stamps(ts):\n    n = len(ts)\n    # Return a DataFrame with a single numeric column; .values will be (n, 1)\n    return pd.DataFrame(np.arange(n, dtype=float).reshape(-1, 1))\n\n\n# Global patch to replace calc_time_stamps with a predictable stub across tests\ntry:\n    import sktime.libs.kronos.kronos as kronos_mod\n    kronos_mod.calc_time_stamps = stub_calc_time_stamps\nexcept Exception:\n    pass\n\n\ndef test_predict_batch_basic_success(monkeypatch):\n    # Patch calc_time_stamps to a predictable stub (redundant due to global patch)\n    import sktime.libs.kronos.kronos as kronos_mod\n    monkeypatch.setattr(kronos_mod, \"calc_time_stamps\", stub_calc_time_stamps, raising=False)\n\n    predictor = DummyKronosPredictor()\n\n    # Prepare two valid data frames with required OHLC columns\n    df1 = pd.DataFrame({\n        \"Open\": [1.0, 2.0, 3.0, 4.0],\n        \"High\": [1.1, 2.1, 3.1, 4.1],\n        \"Low\": [0.5, 1.5, 2.5, 3.5],\n        \"Close\": [1.2, 2.2, 3.2, 4.2],\n    })\n    df2 = pd.DataFrame({\n        \"Open\": [5.0, 6.0, 7.0, 8.0],\n        \"High\": [5.5, 6.5, 7.5, 8.5],\n        \"Low\": [4.5, 5.5, 6.5, 7.5],\n        \"Close\": [5.2, 6.2, 7.2, 8.2],\n    })\n\n    df_list = [df1, df2]\n    x_timestamp_list = [[0, 1, 2, 3], [0, 1, 2, 3]]\n    y_timestamp_list = [\n        pd.date_range(\"2020-01-01\", periods=4, freq=\"D\"),\n        pd.date_range(\"2020-02-01\", periods=4, freq=\"D\"),\n    ]\n    pred_len = 4\n\n    preds = predictor.predict_batch(\n        df_list, x_timestamp_list, y_timestamp_list, pred_len, verbose=True\n    )\n\n    assert isinstance(preds, list)\n    assert len(preds) == 2\n\n    for i, pred_df in enumerate(preds):\n        assert isinstance(pred_df, pd.DataFrame)\n        expected_cols = predictor.price_cols + [predictor.vol_col, predictor.amt_vol]\n        assert list(pred_df.columns) == expected_cols\n        assert list(pred_df.index) == list(y_timestamp_list[i])\n        assert pred_df.shape[0] == pred_len\n        assert pred_df.shape[1] == len(predictor.price_cols) + 2\n\n\ndef test_predict_batch_invalid_input_types():\n    predictor = DummyKronosPredictor()\n    # df_list is of invalid type (not list/tuple)\n    with pytest.raises(ValueError):\n        predictor.predict_batch(\"notalist\", [], [], 3)\n\n\ndef test_predict_batch_inconsistent_lengths():\n    predictor = DummyKronosPredictor()\n\n    df1 = pd.DataFrame({\"Open\": [1, 2, 3, 4], \"High\": [1, 2, 3, 4], \"Low\": [1, 2, 3, 4], \"Close\": [1, 2, 3, 4]})\n    df2 = pd.DataFrame({\"Open\": [5, 6, 7, 8], \"High\": [5, 6, 7, 8], \"Low\": [5, 6, 7, 8], \"Close\": [5, 6, 7, 8]})\n\n    df_list = [df1, df2]\n    x_ts_list = [[0, 1, 2, 3], [0, 1, 2]]  # second one shorter\n    y_ts_list = [\n        pd.date_range(\"2020-01-01\", periods=4),\n        pd.date_range(\"2020-02-01\", periods=4),\n    ]\n    with pytest.raises(ValueError):\n        predictor.predict_batch(df_list, x_ts_list, y_ts_list, pred_len=4)\n\n\ndef test_predict_batch_missing_price_columns():\n    predictor = DummyKronosPredictor()\n    df_list = [\n        pd.DataFrame({\"Open\": [1, 2], \"High\": [1, 2]})  # missing Low and Close\n    ]\n    x_ts_list = [[0, 1]]\n    y_ts_list = [pd.date_range(\"2020-01-01\", periods=2)]\n    with pytest.raises(ValueError):\n        predictor.predict_batch(df_list, x_ts_list, y_ts_list, pred_len=2)\n\n\ndef test_predict_batch_nan_values():\n    predictor = DummyKronosPredictor()\n    df = pd.DataFrame({\n        \"Open\": [1.0, np.nan],\n        \"High\": [1.0, 1.0],\n        \"Low\": [0.0, 0.0],\n        \"Close\": [1.0, 1.0],\n    })\n    df_list = [df]\n    x_ts_list = [[0, 1]]\n    y_ts_list = [pd.date_range(\"2020-01-01\", periods=2)]\n    with pytest.raises(ValueError):\n        predictor.predict_batch(df_list, x_ts_list, y_ts_list, pred_len=2)\n\n\ndef test_predict_batch_y_timestamp_length_mismatch():\n    predictor = DummyKronosPredictor()\n    df = pd.DataFrame({\"Open\": [1, 2], \"High\": [1, 2], \"Low\": [1, 2], \"Close\": [1, 2]})\n    df_list = [df]\n    x_ts_list = [[0, 1]]\n    y_ts_list = [pd.date_range(\"2020-01-01\", periods=3)]\n    with pytest.raises(ValueError):\n        predictor.predict_batch(df_list, x_ts_list, y_ts_list, pred_len=4)\n\n\ndef test_predict_batch_inconsistent_historical_lengths():\n    predictor = DummyKronosPredictor()\n    df1 = pd.DataFrame({\"Open\": [1, 2, 3, 4], \"High\": [1, 2, 3, 4], \"Low\": [1, 2, 3, 4], \"Close\": [1, 2, 3, 4]})\n    df2 = pd.DataFrame({\"Open\": [5, 6, 7, 8], \"High\": [5, 6, 7, 8], \"Low\": [5, 6, 7, 8], \"Close\": [5, 6, 7, 8]})\n    df_list = [df1, df2]\n    x_ts_list = [[0, 1, 2, 3], [0, 1]]  # hist lengths 4 and 2\n    y_ts_list = [\n        pd.date_range(\"2020-01-01\", periods=4),\n        pd.date_range(\"2020-02-01\", periods=4),\n    ]\n    with pytest.raises(ValueError):\n        predictor.predict_batch(df_list, x_ts_list, y_ts_list, pred_len=4)\n\n\ndef test_predict_batch_empty_batch():\n    predictor = DummyKronosPredictor()\n    with pytest.raises(ValueError):\n        predictor.predict_batch([], [], [], pred_len=4)",
+    "model_b": "import numpy as np\nimport pandas as pd\nimport pytest\n\nfrom sktime.libs.kronos.kronos import KronosPredictor\n\n\nclass _DatetimeIndexWithDT(pd.DatetimeIndex):\n    @property\n    def dt(self):\n        return self.to_series().dt\n\n\ndef _timestamps(length, start=\"2024-01-01\"):\n    return _DatetimeIndexWithDT(\n        pd.date_range(start=start, periods=length, freq=\"h\")\n    )\n\n\ndef _frame(length=3, offset=0.0, include_volume=True, include_amount=True):\n    data = {\n        \"open\": np.arange(1, length + 1, dtype=float) + offset,\n        \"high\": np.arange(2, length + 2, dtype=float) + offset,\n        \"low\": np.arange(0, length, dtype=float) + offset,\n        \"close\": np.arange(1.5, length + 1.5, dtype=float) + offset,\n    }\n    if include_volume:\n        data[\"volume\"] = np.arange(10, 10 + length, dtype=float)\n    if include_amount:\n        data[\"amount\"] = np.arange(20, 20 + length, dtype=float)\n    return pd.DataFrame(data)\n\n\ndef _predictor(generate=None):\n    predictor = KronosPredictor.__new__(KronosPredictor)\n    predictor.price_cols = [\"open\", \"high\", \"low\", \"close\"]\n    predictor.vol_col = \"volume\"\n    predictor.amt_vol = \"amount\"\n    predictor.clip = 5\n    if generate is not None:\n        predictor.generate = generate\n    return predictor\n\n\ndef test_predict_batch_returns_denormalized_dataframes_and_preserves_inputs():\n    frames = [_frame(offset=0), _frame(offset=100)]\n    original_frames = [frame.copy(deep=True) for frame in frames]\n    captured = {}\n\n    def generate(x, x_stamp, y_stamp, pred_len, T, top_k, top_p, sample_count, verbose):\n        captured[\"x\"] = x\n        captured[\"x_stamp\"] = x_stamp\n        captured[\"y_stamp\"] = y_stamp\n        captured[\"args\"] = (pred_len, T, top_k, top_p, sample_count, verbose)\n        return np.zeros((2, pred_len, 6), dtype=np.float32)\n\n    predictor = _predictor(generate)\n    x_timestamps = [_timestamps(3), _timestamps(3, \"2024-02-01\")]\n    y_timestamps = [_timestamps(2, \"2024-03-01\"), _timestamps(2, \"2024-04-01\")]\n\n    result = predictor.predict_batch(\n        frames,\n        x_timestamps,\n        y_timestamps,\n        pred_len=2,\n        T=0.7,\n        top_k=4,\n        top_p=0.8,\n        sample_count=3,\n        verbose=False,\n    )\n\n    assert isinstance(result, list)\n    assert len(result) == 2\n    assert all(isinstance(frame, pd.DataFrame) for frame in result)\n    assert list(result[0].columns) == [\n        \"open\",\n        \"high\",\n        \"low\",\n        \"close\",\n        \"volume\",\n        \"amount\",\n    ]\n    assert result[0].index.equals(y_timestamps[0])\n    assert result[1].index.equals(y_timestamps[1])\n    assert result[0].shape == (2, 6)\n    assert result[1].shape == (2, 6)\n\n    for output, frame in zip(result, frames):\n        expected_means = frame[\n            [\"open\", \"high\", \"low\", \"close\", \"volume\", \"amount\"]\n        ].mean()\n        np.testing.assert_allclose(\n            output.to_numpy(), np.tile(expected_means.to_numpy(), (2, 1))\n        )\n\n    assert captured[\"x\"].shape == (2, 3, 6)\n    assert captured[\"x_stamp\"].shape == (2, 3, 5)\n    assert captured[\"y_stamp\"].shape == (2, 2, 5)\n    assert captured[\"args\"] == (2, 0.7, 4, 0.8, 3, False)\n\n    for original, current in zip(original_frames, frames):\n        pd.testing.assert_frame_equal(current, original)\n\n\ndef test_predict_batch_accepts_tuples_and_fills_missing_volume_and_amount():\n    frame = _frame(include_volume=False, include_amount=False)\n    captured = {}\n\n    def generate(x, x_stamp, y_stamp, pred_len, T, top_k, top_p, sample_count, verbose):\n        captured[\"x\"] = x\n        return np.zeros((1, pred_len, 6), dtype=np.float32)\n\n    predictor = _predictor(generate)\n    x_timestamp = _timestamps(3)\n    y_timestamp = _timestamps(1, \"2024-02-01\")\n\n    result = predictor.predict_batch(\n        (frame,),\n        (x_timestamp,),\n        (y_timestamp,),\n        pred_len=1,\n        verbose=False,\n    )\n\n    assert list(result[0].columns) == [\n        \"open\",\n        \"high\",\n        \"low\",\n        \"close\",\n        \"volume\",\n        \"amount\",\n    ]\n    assert result[0].iloc[0][\"volume\"] == 0\n    assert result[0].iloc[0][\"amount\"] == 0\n    assert captured[\"x\"].shape == (1, 3, 6)\n    assert \"volume\" not in frame.columns\n    assert \"amount\" not in frame.columns\n\n\n@pytest.mark.parametrize(\n    \"df_list,x_timestamp_list,y_timestamp_list\",\n    [\n        (_frame(), [_timestamps(3)], [_timestamps(1)]),\n        ([_frame()], _timestamps(3), [_timestamps(1)]),\n        ([_frame()], [_timestamps(3)], _timestamps(1)),\n    ],\n)\ndef test_predict_batch_rejects_non_collection_arguments(\n    df_list, x_timestamp_list, y_timestamp_list\n):\n    predictor = _predictor(lambda *args: None)\n\n    with pytest.raises(ValueError, match=\"must be list or tuple\"):\n        predictor.predict_batch(df_list, x_timestamp_list, y_timestamp_list, 1)\n\n\ndef test_predict_batch_rejects_inconsistent_collection_lengths():\n    predictor = _predictor(lambda *args: None)\n\n    with pytest.raises(ValueError, match=\"consistent lengths\"):\n        predictor.predict_batch(\n            [_frame(), _frame()],\n            [_timestamps(3)],\n            [_timestamps(1)],\n            1,\n        )\n\n\ndef test_predict_batch_rejects_empty_batch():\n    predictor = _predictor(lambda *args: None)\n\n    with pytest.raises(ValueError):\n        predictor.predict_batch([], [], [], 1)\n\n\ndef test_predict_batch_rejects_non_dataframe_item():\n    predictor = _predictor(lambda *args: None)\n\n    with pytest.raises(ValueError, match=\"index 0\"):\n        predictor.predict_batch(\n            [\"not a dataframe\"],\n            [_timestamps(3)],\n            [_timestamps(1)],\n            1,\n        )\n\n\ndef test_predict_batch_rejects_missing_price_column():\n    frame = _frame().drop(columns=[\"close\"])\n    predictor = _predictor(lambda *args: None)\n\n    with pytest.raises(ValueError, match=\"missing price columns\"):\n        predictor.predict_batch(\n            [frame],\n            [_timestamps(3)],\n            [_timestamps(1)],\n            1,\n        )\n\n\n@pytest.mark.parametrize(\"column\", [\"open\", \"volume\", \"amount\"])\ndef test_predict_batch_rejects_nan_in_relevant_columns(column):\n    frame = _frame()\n    frame.loc[1, column] = np.nan\n    predictor = _predictor(lambda *args: None)\n\n    with pytest.raises(ValueError, match=\"contains NaN\"):\n        predictor.predict_batch(\n            [frame],\n            [_timestamps(3)],\n            [_timestamps(1)],\n            1,\n        )\n\n\ndef test_predict_batch_rejects_mismatched_historical_and_timestamp_lengths():\n    predictor = _predictor(lambda *args: None)\n\n    with pytest.raises(ValueError, match=\"Inconsistent lengths\"):\n        predictor.predict_batch(\n            [_frame(3)],\n            [_timestamps(2)],\n            [_timestamps(1)],\n            1,\n        )\n\n\ndef test_predict_batch_rejects_prediction_timestamp_length_mismatch():\n    predictor = _predictor(lambda *args: None)\n\n    with pytest.raises(ValueError, match=\"should equal pred_len=2\"):\n        predictor.predict_batch(\n            [_frame(3)],\n            [_timestamps(3)],\n            [_timestamps(1)],\n            2,\n        )\n\n\ndef test_predict_batch_rejects_inconsistent_historical_lengths():\n    predictor = _predictor(lambda *args: None)\n\n    with pytest.raises(ValueError, match=\"consistent historical lengths\"):\n        predictor.predict_batch(\n            [_frame(3), _frame(4)],\n            [_timestamps(3), _timestamps(4)],\n            [_timestamps(1), _timestamps(1)],\n            1,\n        )\n\n\ndef test_predict_batch_rejects_inconsistent_prediction_lengths_before_batching():\n    predictor = _predictor(lambda *args: None)\n\n    with pytest.raises(ValueError, match=\"should equal pred_len=2\"):\n        predictor.predict_batch(\n            [_frame(3), _frame(3)],\n            [_timestamps(3), _timestamps(3)],\n            [_timestamps(2), _timestamps(1)],\n            2,\n        )\n\n\ndef test_predict_batch_passes_generation_parameters_and_calls_generate_once():\n    calls = []\n\n    def generate(*args):\n        calls.append(args)\n        return np.ones((1, 2, 6), dtype=np.float32)\n\n    predictor = _predictor(generate)\n\n    result = predictor.predict_batch(\n        [_frame(3)],\n        [_timestamps(3)],\n        [_timestamps(2)],\n        2,\n        T=2.0,\n        top_k=5,\n        top_p=0.6,\n        sample_count=4,\n        verbose=False,\n    )\n\n    assert len(calls) == 1\n    assert len(result) == 1\n    assert calls[0][3:] == (2, 2.0, 5, 0.6, 4, False)\n    assert calls[0][0].dtype == np.float32\n    assert calls[0][1].dtype == np.float32\n    assert calls[0][2].dtype == np.float32"
+  },
+  "results": {
+    "model_a": {
+      "buggy": {
+        "passed": true,
+        "total_cases": 8,
+        "target_execution": {
+          "source": "/testbed/sktime/libs/kronos/kronos.py",
+          "loaded": true,
+          "calls": 8,
+          "observed_paths": [
+            "/testbed/sktime/libs/kronos/kronos.py"
+          ]
+        },
+        "returncode": 0,
+        "output": "",
+        "tests": {
+          "report_present": true,
+          "collection_ok": true,
+          "executed": 8,
+          "passed": 8,
+          "failed": 0,
+          "errors": 0,
+          "skipped": 0,
+          "assertion_failures": [],
+          "runtime_errors": [],
+          "collection_errors": [],
+          "no_tests": false,
+          "clean": true
+        }
+      },
+      "original": {
+        "passed": true,
+        "total_cases": 8,
+        "target_execution": {
+          "source": "/testbed/sktime/libs/kronos/kronos.py",
+          "loaded": true,
+          "calls": 8,
+          "observed_paths": [
+            "/testbed/sktime/libs/kronos/kronos.py"
+          ]
+        },
+        "returncode": 0,
+        "output": "",
+        "tests": {
+          "report_present": true,
+          "collection_ok": true,
+          "executed": 8,
+          "passed": 8,
+          "failed": 0,
+          "errors": 0,
+          "skipped": 0,
+          "assertion_failures": [],
+          "runtime_errors": [],
+          "collection_errors": [],
+          "no_tests": false,
+          "clean": true
+        }
+      },
+      "status": "survived",
+      "covered": true
+    },
+    "model_b": {
+      "buggy": {
+        "passed": true,
+        "total_cases": 17,
+        "target_execution": {
+          "source": "/testbed/sktime/libs/kronos/kronos.py",
+          "loaded": true,
+          "calls": 17,
+          "observed_paths": [
+            "/testbed/sktime/libs/kronos/kronos.py"
+          ]
+        },
+        "returncode": 0,
+        "output": "",
+        "tests": {
+          "report_present": true,
+          "collection_ok": true,
+          "executed": 17,
+          "passed": 17,
+          "failed": 0,
+          "errors": 0,
+          "skipped": 0,
+          "assertion_failures": [],
+          "runtime_errors": [],
+          "collection_errors": [],
+          "no_tests": false,
+          "clean": true
+        }
+      },
+      "original": {
+        "passed": true,
+        "total_cases": 17,
+        "target_execution": {
+          "source": "/testbed/sktime/libs/kronos/kronos.py",
+          "loaded": true,
+          "calls": 17,
+          "observed_paths": [
+            "/testbed/sktime/libs/kronos/kronos.py"
+          ]
+        },
+        "returncode": 0,
+        "output": "",
+        "tests": {
+          "report_present": true,
+          "collection_ok": true,
+          "executed": 17,
+          "passed": 17,
+          "failed": 0,
+          "errors": 0,
+          "skipped": 0,
+          "assertion_failures": [],
+          "runtime_errors": [],
+          "collection_errors": [],
+          "no_tests": false,
+          "clean": true
+        }
+      },
+      "status": "survived",
+      "covered": true
+    }
+  },
+  "covered": true,
+  "validation": {
+    "is_valid_bug": true,
+    "reason": "Using np.stack(y_stamp_list, axis=1) changes the shape and ordering from (batch, pred_len, time_features) to (pred_len, batch, time_features). This supplies timestamps with the wrong batch/time dimensions to generate, causing incorrect predictions or runtime errors, especially when batch size differs from pred_len."
+  },
+  "digest": "1d4ded2acb0ba263a87dba2840f93a7bf8ae5630b95514a95d193307e46ee41f"
+}

@@ -1,0 +1,137 @@
+{
+  "status": "confirmed",
+  "key": "python/dowhy/entry_012/attempt_02",
+  "actions": [],
+  "suites": {
+    "model_a": "import numpy as np\nimport pandas as pd\nimport pytest\n\nfrom dowhy.datasets import linear_dataset\n\n\ndef test_linear_dataset_minimal_binary_treatments():\n    # Minimal configuration with two treatments and binary output not specified\n    np.random.seed(0)\n    res = linear_dataset(beta=[0.5, -0.2], num_common_causes=0, num_samples=3)\n    assert isinstance(res, dict)\n\n    df = res[\"df\"]\n    # Expect only two treatments and the outcome\n    expected_columns = [\"v0\", \"v1\", \"y\"]\n    assert list(df.columns) == expected_columns\n    assert df.shape == (3, 3)\n\n    # Treatments should be boolean due to binary treatment flag\n    assert pd.api.types.is_bool_dtype(df[\"v0\"])\n    assert pd.api.types.is_bool_dtype(df[\"v1\"])\n\n    # ATE should be a finite number\n    ate = res[\"ate\"]\n    assert isinstance(ate, (float, np.floating))\n    assert np.isfinite(ate)\n\n\ndef test_linear_dataset_treatments_resized():\n    # When num_treatments is specified and beta is shorter, resize should occur\n    np.random.seed(1)\n    res = linear_dataset(beta=[0.1], num_samples=2, num_treatments=3, num_common_causes=0)\n    df = res[\"df\"]\n\n    # Expect 3 treatments and an outcome\n    expected_columns = [\"v0\", \"v1\", \"v2\", \"y\"]\n    assert list(df.columns) == expected_columns\n    assert df.shape == (2, 4)\n\n    # All treatment columns should be boolean\n    for col in [\"v0\", \"v1\", \"v2\"]:\n        assert pd.api.types.is_bool_dtype(df[col])\n\n    assert isinstance(res[\"ate\"], (float, np.floating))\n    assert np.isfinite(res[\"ate\"])\n\n\ndef test_linear_dataset_invalid_flags_raise_value_error():\n    # Both binary and category flags set should raise ValueError\n    with pytest.raises(ValueError):\n        linear_dataset(\n            beta=[1.0],\n            num_samples=2,\n            treatment_is_binary=True,\n            treatment_is_category=True,\n            num_common_causes=0,\n        )\n\n\ndef test_linear_dataset_outcome_binary_casts():\n    # When outcome_is_binary is True, the outcome column should be boolean\n    np.random.seed(2)\n    res = linear_dataset(beta=[0.3, -0.7], num_samples=4, outcome_is_binary=True, num_common_causes=0)\n    df = res[\"df\"]\n\n    # With default settings, there are 2 treatments and 1 outcome\n    expected_columns = [\"v0\", \"v1\", \"y\"]\n    assert list(df.columns) == expected_columns\n    assert df.shape == (4, 3)\n\n    assert pd.api.types.is_bool_dtype(df[\"y\"])\n\n\ndef test_linear_dataset_frontdoor_and_instrument_columns_present():\n    # Ensure frontdoor and instrument columns appear when requested\n    np.random.seed(3)\n    res = linear_dataset(\n        beta=[0.7],\n        num_samples=4,\n        num_frontdoor_variables=1,\n        num_instruments=1,\n        num_common_causes=0,\n        num_effect_modifiers=0,\n    )\n    df = res[\"df\"]\n\n    # Order should be: FD0, Z0, v0, y\n    expected_columns = [\"FD0\", \"Z0\", \"v0\", \"y\"]\n    assert list(df.columns) == expected_columns\n    assert df.shape == (4, 4)\n\n    # Frontdoor and instrument names should be exposed correctly\n    assert res[\"frontdoor_variables_names\"] == [\"FD0\"]\n    assert isinstance(res[\"dot_graph\"], str)\n    assert isinstance(res[\"gml_graph\"], str)",
+    "model_b": "import numpy as np\nimport pandas as pd\nimport pytest\n\nfrom dowhy.datasets import linear_dataset\n\n\ndef test_linear_dataset_minimal_continuous_output_and_ate():\n    result = linear_dataset(\n        beta=[2.0, -1.0],\n        num_common_causes=0,\n        num_samples=12,\n        treatment_is_binary=False,\n        stddev_outcome_noise=0,\n    )\n\n    assert set(result) == {\n        \"df\",\n        \"treatment_name\",\n        \"outcome_name\",\n        \"common_causes_names\",\n        \"instrument_names\",\n        \"effect_modifier_names\",\n        \"frontdoor_variables_names\",\n        \"dot_graph\",\n        \"gml_graph\",\n        \"ate\",\n    }\n    assert result[\"df\"].shape == (12, 3)\n    assert list(result[\"df\"].columns) == [\"v0\", \"v1\", \"y\"]\n    assert result[\"treatment_name\"] == [\"v0\", \"v1\"]\n    assert result[\"outcome_name\"] == \"y\"\n    assert result[\"common_causes_names\"] == []\n    assert result[\"instrument_names\"] == []\n    assert result[\"effect_modifier_names\"] == []\n    assert result[\"frontdoor_variables_names\"] == []\n    assert np.allclose(\n        result[\"df\"][\"y\"].to_numpy(),\n        2 * result[\"df\"][\"v0\"].to_numpy() - result[\"df\"][\"v1\"].to_numpy(),\n    )\n    assert result[\"ate\"] == pytest.approx(1.0)\n\n\ndef test_linear_dataset_resizes_beta_to_requested_treatments():\n    result = linear_dataset(\n        beta=[1.0, 2.0, 3.0],\n        num_common_causes=0,\n        num_samples=7,\n        num_treatments=2,\n        treatment_is_binary=False,\n        stddev_outcome_noise=0,\n    )\n\n    assert result[\"treatment_name\"] == [\"v0\", \"v1\"]\n    assert list(result[\"df\"].columns) == [\"v0\", \"v1\", \"y\"]\n    assert result[\"df\"].shape == (7, 3)\n    assert result[\"ate\"] == pytest.approx(3.0)\n\n\ndef test_linear_dataset_binary_treatments_and_binary_outcome_have_bool_dtype():\n    result = linear_dataset(\n        beta=[1.0],\n        num_common_causes=0,\n        num_samples=40,\n        treatment_is_binary=True,\n        outcome_is_binary=True,\n        stochastic_discretization=False,\n    )\n\n    assert result[\"df\"][\"v0\"].dtype == bool\n    assert result[\"df\"][\"y\"].dtype == bool\n    assert set(result[\"df\"][\"v0\"].unique()).issubset({False, True})\n    assert set(result[\"df\"][\"y\"].unique()).issubset({False, True})\n\n\ndef test_linear_dataset_categorical_treatments_have_category_dtype():\n    result = linear_dataset(\n        beta=[1.0, -0.5],\n        num_common_causes=0,\n        num_samples=50,\n        treatment_is_binary=False,\n        treatment_is_category=True,\n    )\n\n    assert all(\n        isinstance(result[\"df\"][name].dtype, pd.CategoricalDtype)\n        for name in result[\"treatment_name\"]\n    )\n    for name in result[\"treatment_name\"]:\n        assert set(result[\"df\"][name].dropna().unique()).issubset({0, 1, 2})\n\n\ndef test_linear_dataset_rejects_conflicting_treatment_flags_before_generation():\n    np.random.seed(1234)\n    state_before = np.random.get_state()\n\n    with pytest.raises(ValueError):\n        linear_dataset(\n            beta=[1.0],\n            num_common_causes=2,\n            num_samples=10,\n            treatment_is_binary=True,\n            treatment_is_category=True,\n        )\n\n    state_after = np.random.get_state()\n    for before, after in zip(state_before, state_after):\n        assert np.array_equal(before, after)\n\n\ndef test_linear_dataset_all_variable_groups_have_expected_names_order_and_shape():\n    result = linear_dataset(\n        beta=[1.0, 2.0],\n        num_common_causes=2,\n        num_instruments=2,\n        num_effect_modifiers=2,\n        num_frontdoor_variables=1,\n        num_samples=9,\n        treatment_is_binary=False,\n    )\n\n    expected_columns = [\n        \"FD0\",\n        \"X0\",\n        \"X1\",\n        \"Z0\",\n        \"Z1\",\n        \"W0\",\n        \"W1\",\n        \"v0\",\n        \"v1\",\n        \"y\",\n    ]\n    assert list(result[\"df\"].columns) == expected_columns\n    assert result[\"df\"].shape == (9, len(expected_columns))\n    assert result[\"common_causes_names\"] == [\"W0\", \"W1\"]\n    assert result[\"instrument_names\"] == [\"Z0\", \"Z1\"]\n    assert result[\"effect_modifier_names\"] == [\"X0\", \"X1\"]\n    assert result[\"frontdoor_variables_names\"] == [\"FD0\"]\n    assert result[\"treatment_name\"] == [\"v0\", \"v1\"]\n    assert \"v0-> y;\" not in result[\"dot_graph\"]\n    assert \"v1-> y;\" not in result[\"dot_graph\"]\n    assert \"v0-> FD0;\" in result[\"dot_graph\"]\n    assert \"v1-> FD0;\" in result[\"dot_graph\"]\n    assert \"FD0-> y;\" in result[\"dot_graph\"]\n    assert 'target \"FD0\"' in result[\"gml_graph\"]\n\n\ndef test_linear_dataset_discrete_variables_without_one_hot_are_categorical():\n    result = linear_dataset(\n        beta=[1.0],\n        num_common_causes=3,\n        num_effect_modifiers=2,\n        num_discrete_common_causes=1,\n        num_discrete_effect_modifiers=1,\n        num_samples=16,\n        treatment_is_binary=False,\n    )\n\n    assert result[\"common_causes_names\"] == [\"W0\", \"W1\", \"W2\"]\n    assert result[\"effect_modifier_names\"] == [\"X0\", \"X1\"]\n    assert result[\"df\"].shape == (16, 3 + 2 + 1 + 1)\n    assert result[\"df\"][\"W0\"].dtype == np.dtype(\"float64\")\n    assert result[\"df\"][\"W1\"].dtype == np.dtype(\"float64\")\n    assert isinstance(result[\"df\"][\"W2\"].dtype, pd.CategoricalDtype)\n    assert result[\"df\"][\"X0\"].dtype == np.dtype(\"float64\")\n    assert isinstance(result[\"df\"][\"X1\"].dtype, pd.CategoricalDtype)\n    assert set(result[\"df\"][\"W2\"].cat.categories) == {0, 1, 2, 3}\n    assert set(result[\"df\"][\"X1\"].cat.categories) == {0, 1, 2, 3}\n\n\ndef test_linear_dataset_one_hot_encoding_expands_discrete_variable_columns():\n    result = linear_dataset(\n        beta=[1.0],\n        num_common_causes=2,\n        num_effect_modifiers=2,\n        num_discrete_common_causes=1,\n        num_discrete_effect_modifiers=1,\n        num_samples=11,\n        treatment_is_binary=False,\n        one_hot_encode=True,\n    )\n\n    expected_columns = [\n        \"X0\",\n        \"X1_0\",\n        \"X1_1\",\n        \"X1_2\",\n        \"X1_3\",\n        \"W0\",\n        \"W1_0\",\n        \"W1_1\",\n        \"W1_2\",\n        \"W1_3\",\n        \"v0\",\n        \"y\",\n    ]\n    assert list(result[\"df\"].columns) == expected_columns\n    assert result[\"df\"].shape == (11, len(expected_columns))\n    assert all(\n        result[\"df\"][name].dtype == np.dtype(\"float64\")\n        for name in expected_columns\n    )\n    assert set(result[\"df\"][\"W1_0\"].unique()).issubset({0.0, 1.0})\n    assert set(result[\"df\"][\"X1_3\"].unique()).issubset({0.0, 1.0})\n\n\ndef test_linear_dataset_frontdoor_path_uses_frontdoor_outcome_and_returns_ate():\n    result = linear_dataset(\n        beta=[7.0, -4.0],\n        num_common_causes=0,\n        num_samples=13,\n        num_frontdoor_variables=2,\n        treatment_is_binary=False,\n        stddev_outcome_noise=0,\n    )\n\n    assert result[\"df\"].shape == (13, 5)\n    assert list(result[\"df\"].columns) == [\"FD0\", \"FD1\", \"v0\", \"v1\", \"y\"]\n    assert result[\"frontdoor_variables_names\"] == [\"FD0\", \"FD1\"]\n    assert np.isfinite(result[\"ate\"])\n    assert result[\"ate\"] != pytest.approx(3.0)\n\n\ndef test_linear_dataset_num_discrete_instruments_is_unused():\n    kwargs = dict(\n        beta=[1.0, 2.0],\n        num_common_causes=1,\n        num_instruments=2,\n        num_effect_modifiers=1,\n        num_samples=8,\n        treatment_is_binary=False,\n    )\n\n    np.random.seed(2024)\n    first = linear_dataset(**kwargs, num_discrete_instruments=0)\n    np.random.seed(2024)\n    second = linear_dataset(**kwargs, num_discrete_instruments=2)\n\n    pd.testing.assert_frame_equal(first[\"df\"], second[\"df\"])\n    assert first[\"ate\"] == second[\"ate\"]\n    assert first[\"dot_graph\"] == second[\"dot_graph\"]\n    assert first[\"gml_graph\"] == second[\"gml_graph\"]\n\n\ndef test_linear_dataset_is_reproducible_when_numpy_seed_is_reset():\n    kwargs = dict(\n        beta=[0.5, -1.0],\n        num_common_causes=1,\n        num_instruments=1,\n        num_effect_modifiers=1,\n        num_samples=10,\n        treatment_is_binary=False,\n        stddev_outcome_noise=0.2,\n    )\n\n    np.random.seed(99)\n    first = linear_dataset(**kwargs)\n    np.random.seed(99)\n    second = linear_dataset(**kwargs)\n\n    pd.testing.assert_frame_equal(first[\"df\"], second[\"df\"])\n    assert first[\"ate\"] == second[\"ate\"]\n    assert first[\"dot_graph\"] == second[\"dot_graph\"]\n    assert first[\"gml_graph\"] == second[\"gml_graph\"]\n\n\ndef test_linear_dataset_zero_samples_preserves_schema():\n    result = linear_dataset(\n        beta=[1.0],\n        num_common_causes=0,\n        num_samples=0,\n        treatment_is_binary=False,\n    )\n\n    assert result[\"df\"].shape == (0, 2)\n    assert list(result[\"df\"].columns) == [\"v0\", \"y\"]\n    assert result[\"treatment_name\"] == [\"v0\"]\n    assert result[\"outcome_name\"] == \"y\""
+  },
+  "results": {
+    "model_a": {
+      "buggy": {
+        "passed": true,
+        "total_cases": 5,
+        "target_execution": {
+          "source": "/testbed/dowhy/datasets.py",
+          "loaded": true,
+          "calls": 5,
+          "observed_paths": [
+            "/testbed/dowhy/datasets.py"
+          ]
+        },
+        "returncode": 0,
+        "output": "",
+        "tests": {
+          "report_present": true,
+          "collection_ok": true,
+          "executed": 5,
+          "passed": 5,
+          "failed": 0,
+          "errors": 0,
+          "skipped": 0,
+          "assertion_failures": [],
+          "runtime_errors": [],
+          "collection_errors": [],
+          "no_tests": false,
+          "clean": true
+        }
+      },
+      "original": {
+        "passed": true,
+        "total_cases": 5,
+        "target_execution": {
+          "source": "/testbed/dowhy/datasets.py",
+          "loaded": true,
+          "calls": 5,
+          "observed_paths": [
+            "/testbed/dowhy/datasets.py"
+          ]
+        },
+        "returncode": 0,
+        "output": "",
+        "tests": {
+          "report_present": true,
+          "collection_ok": true,
+          "executed": 5,
+          "passed": 5,
+          "failed": 0,
+          "errors": 0,
+          "skipped": 0,
+          "assertion_failures": [],
+          "runtime_errors": [],
+          "collection_errors": [],
+          "no_tests": false,
+          "clean": true
+        }
+      },
+      "status": "survived",
+      "covered": true
+    },
+    "model_b": {
+      "buggy": {
+        "passed": true,
+        "total_cases": 12,
+        "target_execution": {
+          "source": "/testbed/dowhy/datasets.py",
+          "loaded": true,
+          "calls": 14,
+          "observed_paths": [
+            "/testbed/dowhy/datasets.py"
+          ]
+        },
+        "returncode": 0,
+        "output": "",
+        "tests": {
+          "report_present": true,
+          "collection_ok": true,
+          "executed": 12,
+          "passed": 12,
+          "failed": 0,
+          "errors": 0,
+          "skipped": 0,
+          "assertion_failures": [],
+          "runtime_errors": [],
+          "collection_errors": [],
+          "no_tests": false,
+          "clean": true
+        }
+      },
+      "original": {
+        "passed": true,
+        "total_cases": 12,
+        "target_execution": {
+          "source": "/testbed/dowhy/datasets.py",
+          "loaded": true,
+          "calls": 14,
+          "observed_paths": [
+            "/testbed/dowhy/datasets.py"
+          ]
+        },
+        "returncode": 0,
+        "output": "",
+        "tests": {
+          "report_present": true,
+          "collection_ok": true,
+          "executed": 12,
+          "passed": 12,
+          "failed": 0,
+          "errors": 0,
+          "skipped": 0,
+          "assertion_failures": [],
+          "runtime_errors": [],
+          "collection_errors": [],
+          "no_tests": false,
+          "clean": true
+        }
+      },
+      "status": "survived",
+      "covered": true
+    }
+  },
+  "covered": true,
+  "validation": {
+    "is_valid_bug": true,
+    "reason": "The mutation changes effect-modifier interactions from multiplying treatment values across each row (`np.prod(t, axis=1)`) to summing them (`np.sum(t, axis=1)`). With multiple treatments and effect modifiers, this changes generated outcomes and the computed ATE, producing an observable semantic difference."
+  },
+  "digest": "b5dfed06e99cb9c4456c50a0a540ed5908752feba902d1315f0ea2ee969bbc25"
+}

@@ -1,0 +1,103 @@
+{
+  "status": "confirmed",
+  "key": "javascript/pdf.js/entry_021/attempt_01",
+  "actions": [],
+  "suites": {
+    "model_a": "import { JpegImage } from \"../../../src/core/jpg.js\";\n\ndescribe(\"JpegImage.parse\", () => {\n  test(\"throws 'SOI not found' when the first marker is not SOI\", () => {\n    // First 16-bit marker is 0x0000, not 0xFFD8 (SOI)\n    const data = new Uint8Array([0x00, 0x00, 0xff, 0xd9]);\n    const img = new JpegImage();\n    expect(() => img.parse(data)).toThrow(/SOI not found/);\n  });\n\n  test(\"throws 'DQT - invalid table spec' for an invalid quantization table spec\", () => {\n    // SOI, followed by a DQT marker with an invalid upper nibble in the table spec\n    // 0xFFDB marker, length 0x0003, quantizationTableSpec 0x20 (upper nibble = 2)\n    const data = new Uint8Array([0xff, 0xd8, 0xff, 0xdb, 0x00, 0x03, 0x20]);\n    const img = new JpegImage();\n    expect(() => img.parse(data)).toThrow(/DQT - invalid table spec/);\n  });\n\n  test(\"throws 'no frame data found' when no frame (SOF) data is present before end of data\", () => {\n    // Only SOI followed by EOI, no SOF markers encountered\n    const data = new Uint8Array([0xff, 0xd8, 0xff, 0xd9]);\n    const img = new JpegImage();\n    expect(() => img.parse(data)).toThrow(/no frame data found/);\n  });\n});",
+    "model_b": "import { JpegImage } from \"../../../src/core/jpg.js\";\n\nfunction concat(...parts) {\n  const length = parts.reduce((total, part) => total + part.length, 0);\n  const result = new Uint8Array(length);\n  let offset = 0;\n\n  for (const part of parts) {\n    result.set(part, offset);\n    offset += part.length;\n  }\n  return result;\n}\n\nfunction marker(value) {\n  return new Uint8Array([0xff, value]);\n}\n\nfunction segment(markerValue, data) {\n  const length = data.length + 2;\n  return concat(\n    marker(markerValue),\n    new Uint8Array([(length >> 8) & 0xff, length & 0xff]),\n    data\n  );\n}\n\nfunction createDqt() {\n  return segment(\n    0xdb,\n    new Uint8Array([0, ...new Array(64).fill(1)])\n  );\n}\n\nfunction createSof({ height = 1, width = 1 } = {}) {\n  return segment(\n    0xc0,\n    new Uint8Array([\n      8,\n      (height >> 8) & 0xff,\n      height & 0xff,\n      (width >> 8) & 0xff,\n      width & 0xff,\n      1,\n      1,\n      0x11,\n      0,\n    ])\n  );\n}\n\nfunction createDht() {\n  const dcCounts = [1, ...new Array(15).fill(0)];\n  const acCounts = [1, ...new Array(15).fill(0)];\n\n  return segment(\n    0xc4,\n    new Uint8Array([\n      0,\n      ...dcCounts,\n      0,\n      0x10,\n      ...acCounts,\n      0,\n    ])\n  );\n}\n\nfunction createSos() {\n  return segment(0xda, new Uint8Array([1, 1, 0, 0, 63, 0]));\n}\n\nfunction createMinimalJpeg({ height = 1, width = 1, beforeFrame = [] } = {}) {\n  return concat(\n    marker(0xd8),\n    ...beforeFrame,\n    createDqt(),\n    createSof({ height, width }),\n    createDht(),\n    createSos(),\n    new Uint8Array([0]),\n    marker(0xd9)\n  );\n}\n\ndescribe(\"JpegImage.parse\", () => {\n  test(\"parses a minimal baseline grayscale JPEG and assigns image metadata\", () => {\n    const image = new JpegImage();\n\n    const result = image.parse(createMinimalJpeg({ height: 9, width: 13 }));\n\n    expect(result).toBeUndefined();\n    expect(image.width).toBe(13);\n    expect(image.height).toBe(9);\n    expect(image.jfif).toBeNull();\n    expect(image.adobe).toBeNull();\n    expect(image.numComponents).toBe(1);\n    expect(image.components).toHaveLength(1);\n\n    expect(image.components[0]).toEqual(\n      expect.objectContaining({\n        index: 1,\n        scaleX: 1,\n        scaleY: 1,\n        blocksPerLine: 2,\n        blocksPerColumn: 2,\n      })\n    );\n    expect(image.components[0].output).toBeInstanceOf(Int16Array);\n    expect(image.components[0].output.length).toBe(64 * 2 * 3);\n  });\n\n  test(\"parses JFIF and Adobe application metadata\", () => {\n    const jfifData = new Uint8Array([\n      0x4a,\n      0x46,\n      0x49,\n      0x46,\n      0,\n      1,\n      2,\n      1,\n      0,\n      72,\n      0,\n      36,\n      1,\n      1,\n      10,\n      20,\n      30,\n    ]);\n    const adobeData = new Uint8Array([\n      0x41,\n      0x64,\n      0x6f,\n      0x62,\n      0x65,\n      0,\n      0x65,\n      0x12,\n      0x34,\n      0x56,\n      0x78,\n      2,\n    ]);\n    const image = new JpegImage();\n\n    image.parse(\n      createMinimalJpeg({\n        beforeFrame: [segment(0xe0, jfifData), segment(0xee, adobeData)],\n      })\n    );\n\n    expect(image.jfif).toEqual({\n      version: { major: 1, minor: 2 },\n      densityUnits: 1,\n      xDensity: 72,\n      yDensity: 36,\n      thumbWidth: 1,\n      thumbHeight: 1,\n      thumbData: new Uint8Array([10, 20, 30]),\n    });\n    expect(image.adobe).toEqual({\n      version: 0x65,\n      flags0: 0x1234,\n      flags1: 0x5678,\n      transformCode: 2,\n    });\n  });\n\n  test(\"uses a truthy dnlScanLines value instead of the SOF height\", () => {\n    const image = new JpegImage();\n\n    image.parse(createMinimalJpeg({ height: 17, width: 8 }), {\n      dnlScanLines: 3,\n    });\n\n    expect(image.width).toBe(8);\n    expect(image.height).toBe(3);\n    expect(image.numComponents).toBe(1);\n  });\n\n  test(\"accepts a Uint8Array view with a non-zero byte offset\", () => {\n    const jpeg = createMinimalJpeg({ height: 2, width: 3 });\n    const wrapped = new Uint8Array(jpeg.length + 6);\n    wrapped.set(jpeg, 3);\n    const image = new JpegImage();\n\n    image.parse(wrapped.subarray(3, 3 + jpeg.length));\n\n    expect(image.width).toBe(3);\n    expect(image.height).toBe(2);\n  });\n\n  test(\"throws when the input does not start with SOI\", () => {\n    const image = new JpegImage();\n\n    expect(() => image.parse(new Uint8Array([0, 0, 0, 0]))).toThrow(\n      \"SOI not found\"\n    );\n  });\n\n  test(\"throws when the image contains no frame\", () => {\n    const image = new JpegImage();\n\n    expect(() => image.parse(concat(marker(0xd8), marker(0xd9)))).toThrow(\n      \"JpegImage.parse - no frame data found.\"\n    );\n  });\n\n  test(\"rejects an invalid DQT table specification\", () => {\n    const invalidDqt = concat(\n      marker(0xd8),\n      marker(0xdb),\n      new Uint8Array([0, 3, 0x20]),\n      marker(0xd9)\n    );\n    const image = new JpegImage();\n\n    expect(() => image.parse(invalidDqt)).toThrow(\n      \"DQT - invalid table spec\"\n    );\n  });\n\n  test(\"rejects JPEGs containing more than one frame\", () => {\n    const firstFrame = createSof({ height: 1, width: 1 });\n    const secondFrame = createSof({ height: 2, width: 2 });\n    const jpeg = concat(\n      marker(0xd8),\n      firstFrame,\n      secondFrame,\n      marker(0xd9)\n    );\n    const image = new JpegImage();\n\n    expect(() => image.parse(jpeg)).toThrow(\n      \"Only single frame JPEGs supported\"\n    );\n  });\n});"
+  },
+  "results": {
+    "model_a": {
+      "buggy": {
+        "returncode": 0,
+        "passed": true,
+        "total_cases": 3,
+        "target_execution": {
+          "source": "/testbed/src/core/jpg.js",
+          "reported": true,
+          "calls": 3
+        },
+        "tests": {
+          "0:JpegImage.parse throws 'SOI not found' when the first marker is not SOI": "passed",
+          "1:JpegImage.parse throws 'DQT - invalid table spec' for an invalid quantization table spec": "passed",
+          "2:JpegImage.parse throws 'no frame data found' when no frame (SOF) data is present before end of data": "passed"
+        },
+        "load_error": false,
+        "output": "(node:8) ExperimentalWarning: VM Modules is an experimental feature and might change at any time\n(Use `node --trace-warnings ...` to show where the warning was created)\nPASS test/core/jpg/parse.test.js\n  JpegImage.parse\n    ✓ throws 'SOI not found' when the first marker is not SOI (10 ms)\n    ✓ throws 'DQT - invalid table spec' for an invalid quantization table spec (1 ms)\n    ✓ throws 'no frame data found' when no frame (SOF) data is present before end of data\n\nTest Suites: 1 passed, 1 total\nTests:       3 passed, 3 total\nSnapshots:   0 total\nTime:        0.423 s\nRan all test suites within paths \"test/core/jpg/parse.test.js\".\nTest results written to: ../tmp/tmp5kqm_6vx/report.json"
+      },
+      "original": {
+        "returncode": 0,
+        "passed": true,
+        "total_cases": 3,
+        "target_execution": {
+          "source": "/testbed/src/core/jpg.js",
+          "reported": true,
+          "calls": 3
+        },
+        "tests": {
+          "0:JpegImage.parse throws 'SOI not found' when the first marker is not SOI": "passed",
+          "1:JpegImage.parse throws 'DQT - invalid table spec' for an invalid quantization table spec": "passed",
+          "2:JpegImage.parse throws 'no frame data found' when no frame (SOF) data is present before end of data": "passed"
+        },
+        "load_error": false,
+        "output": "(node:21) ExperimentalWarning: VM Modules is an experimental feature and might change at any time\n(Use `node --trace-warnings ...` to show where the warning was created)\nPASS test/core/jpg/parse.test.js\n  JpegImage.parse\n    ✓ throws 'SOI not found' when the first marker is not SOI (9 ms)\n    ✓ throws 'DQT - invalid table spec' for an invalid quantization table spec (1 ms)\n    ✓ throws 'no frame data found' when no frame (SOF) data is present before end of data\n\nTest Suites: 1 passed, 1 total\nTests:       3 passed, 3 total\nSnapshots:   0 total\nTime:        0.402 s\nRan all test suites within paths \"test/core/jpg/parse.test.js\".\nTest results written to: ../tmp/tmpkdonpia0/report.json"
+      },
+      "status": "survived",
+      "covered": true
+    },
+    "model_b": {
+      "buggy": {
+        "returncode": 0,
+        "passed": true,
+        "total_cases": 8,
+        "target_execution": {
+          "source": "/testbed/src/core/jpg.js",
+          "reported": true,
+          "calls": 8
+        },
+        "tests": {
+          "0:JpegImage.parse parses a minimal baseline grayscale JPEG and assigns image metadata": "passed",
+          "1:JpegImage.parse parses JFIF and Adobe application metadata": "passed",
+          "2:JpegImage.parse uses a truthy dnlScanLines value instead of the SOF height": "passed",
+          "3:JpegImage.parse accepts a Uint8Array view with a non-zero byte offset": "passed",
+          "4:JpegImage.parse throws when the input does not start with SOI": "passed",
+          "5:JpegImage.parse throws when the image contains no frame": "passed",
+          "6:JpegImage.parse rejects an invalid DQT table specification": "passed",
+          "7:JpegImage.parse rejects JPEGs containing more than one frame": "passed"
+        },
+        "load_error": false,
+        "output": "(node:34) ExperimentalWarning: VM Modules is an experimental feature and might change at any time\n(Use `node --trace-warnings ...` to show where the warning was created)\nPASS test/core/jpg/parse.test.js\n  JpegImage.parse\n    ✓ parses a minimal baseline grayscale JPEG and assigns image metadata (6 ms)\n    ✓ parses JFIF and Adobe application metadata (1 ms)\n    ✓ uses a truthy dnlScanLines value instead of the SOF height (1 ms)\n    ✓ accepts a Uint8Array view with a non-zero byte offset (1 ms)\n    ✓ throws when the input does not start with SOI (2 ms)\n    ✓ throws when the image contains no frame (1 ms)\n    ✓ rejects an invalid DQT table specification\n    ✓ rejects JPEGs containing more than one frame\n\nTest Suites: 1 passed, 1 total\nTests:       8 passed, 8 total\nSnapshots:   0 total\nTime:        0.398 s\nRan all test suites within paths \"test/core/jpg/parse.test.js\".\nTest results written to: ../tmp/tmpyt_gnin0/report.json"
+      },
+      "original": {
+        "returncode": 0,
+        "passed": true,
+        "total_cases": 8,
+        "target_execution": {
+          "source": "/testbed/src/core/jpg.js",
+          "reported": true,
+          "calls": 8
+        },
+        "tests": {
+          "0:JpegImage.parse parses a minimal baseline grayscale JPEG and assigns image metadata": "passed",
+          "1:JpegImage.parse parses JFIF and Adobe application metadata": "passed",
+          "2:JpegImage.parse uses a truthy dnlScanLines value instead of the SOF height": "passed",
+          "3:JpegImage.parse accepts a Uint8Array view with a non-zero byte offset": "passed",
+          "4:JpegImage.parse throws when the input does not start with SOI": "passed",
+          "5:JpegImage.parse throws when the image contains no frame": "passed",
+          "6:JpegImage.parse rejects an invalid DQT table specification": "passed",
+          "7:JpegImage.parse rejects JPEGs containing more than one frame": "passed"
+        },
+        "load_error": false,
+        "output": "(node:47) ExperimentalWarning: VM Modules is an experimental feature and might change at any time\n(Use `node --trace-warnings ...` to show where the warning was created)\nPASS test/core/jpg/parse.test.js\n  JpegImage.parse\n    ✓ parses a minimal baseline grayscale JPEG and assigns image metadata (14 ms)\n    ✓ parses JFIF and Adobe application metadata (2 ms)\n    ✓ uses a truthy dnlScanLines value instead of the SOF height (1 ms)\n    ✓ accepts a Uint8Array view with a non-zero byte offset (1 ms)\n    ✓ throws when the input does not start with SOI (3 ms)\n    ✓ throws when the image contains no frame\n    ✓ rejects an invalid DQT table specification\n    ✓ rejects JPEGs containing more than one frame (1 ms)\n\nTest Suites: 1 passed, 1 total\nTests:       8 passed, 8 total\nSnapshots:   0 total\nTime:        0.418 s\nRan all test suites within paths \"test/core/jpg/parse.test.js\".\nTest results written to: ../tmp/tmph17x7r8c/report.json"
+      },
+      "status": "survived",
+      "covered": true
+    }
+  },
+  "covered": true,
+  "validation": {
+    "is_valid_bug": true,
+    "reason": "The mutation changes scaleY for any JPEG containing an Adobe APP14 marker from component.v / frame.maxV to component.v / frame.maxH. JPEG sampling factors may legally have different horizontal and vertical maxima, so Adobe-marked images can receive incorrect component scaling. This is reachable and semantically observable."
+  },
+  "digest": "57ede1c15c48f0c8b86519b4aed24440e7d0667a9e3799d7d36ec1dcc2980e15"
+}

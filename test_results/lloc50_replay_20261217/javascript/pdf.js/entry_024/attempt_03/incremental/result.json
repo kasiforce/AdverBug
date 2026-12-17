@@ -1,0 +1,118 @@
+{
+  "status": "protected_test_change",
+  "key": "javascript/pdf.js/entry_024/attempt_03",
+  "actions": [
+    [
+      "model_b",
+      "repair",
+      "gpt-5.6-luna"
+    ]
+  ],
+  "suites": {
+    "model_a": "import { Type1Parser } from \"../../../src/core/type1_parser.js\";\nimport { StringStream } from \"../../../src/core/stream.js\";\n\ndescribe(\"Type1Parser.extractCidKeyedFontProgram\", () => {\n  test(\"returns null when there is no StartData block\", () => {\n    const stream = new StringStream(\"(Binary) 10 StartData\");\n    const parser = new Type1Parser(stream, false, false);\n    const program = parser.extractCidKeyedFontProgram({});\n    expect(program).toBeNull();\n  });\n\n  test(\"returns null for StartData with zero length\", () => {\n    const stream = new StringStream(\"(Binary) 0 StartData\");\n    const parser = new Type1Parser(stream, false, false);\n    const program = parser.extractCidKeyedFontProgram({});\n    expect(program).toBeNull();\n  });\n});",
+    "model_b": "import { Type1Parser } from \"../../../src/core/type1_parser.js\";\nimport { Stream } from \"../../../src/core/stream.js\";\n\nfunction createParser(header, binary = []) {\n  const headerBytes = new TextEncoder().encode(header);\n  const bytes = new Uint8Array(headerBytes.length + binary.length);\n  bytes.set(headerBytes);\n  bytes.set(binary, headerBytes.length);\n  return new Type1Parser(new Stream(bytes), false, false);\n}\n\nfunction createBinaryFont({\n  binary,\n  cidCount = 1,\n  cidMapOffset = 0,\n  fdBytes = 0,\n  gdBytes = 1,\n  subrMapOffset = 0,\n  sdBytes = 0,\n  subrCount = 0,\n  length = binary.length,\n  dataType = \"Binary\",\n  properties = \"\",\n}) {\n  const encodedData =\n    dataType === \"Hex\"\n      ? Array.from(binary, byte => byte.toString(16).padStart(2, \"0\")).join(\"\")\n      : \"\";\n  const data = dataType === \"Hex\" ? encodedData : binary;\n  const header = [\n    properties,\n    `/CIDCount ${cidCount}`,\n    `/CIDMapOffset ${cidMapOffset}`,\n    `/FDBytes ${fdBytes}`,\n    `/GDBytes ${gdBytes}`,\n    `/SubrMapOffset ${subrMapOffset}`,\n    `/SDBytes ${sdBytes}`,\n    `/SubrCount ${subrCount}`,\n    `/lenIV -1`,\n    `(${dataType}) ${length} StartData `,\n  ].join(\" \");\n\n  return createParser(header, typeof data === \"string\" ? [...new TextEncoder().encode(data)] : data);\n}\n\ndescribe(\"Type1Parser.extractCidKeyedFontProgram\", () => {\n  test(\"extracts a binary CID-keyed font program and its properties\", () => {\n    const parser = createBinaryFont({\n      binary: [1, 2, 14],\n      properties:\n        \"/FontMatrix [1 0 0 1 10 20] /FontBBox [-2 -3 4 5]\",\n    });\n    const properties = {};\n\n    const program = parser.extractCidKeyedFontProgram(properties);\n\n    expect(program).not.toBeNull();\n    expect(properties).toEqual({\n      fontMatrix: [1, 0, 0, 1, 10, 20],\n      ascent: 5,\n      descent: -3,\n      ascentScaled: true,\n    });\n    expect(program.properties.privateData.get(\"lenIV\")).toBe(-1);\n    expect(program.subrs).toEqual([]);\n    expect(program.charstrings).toHaveLength(1);\n    expect(program.charstrings[0]).toMatchObject({\n      glyphName: \".notdef\",\n      charstring: [14],\n      width: 0,\n      lsb: 0,\n    });\n  });\n\n  test(\"decodes hexadecimal StartData blocks\", () => {\n    const parser = createBinaryFont({\n      binary: [1, 2, 14],\n      dataType: \"Hex\",\n      length: 3,\n    });\n\n    const program = parser.extractCidKeyedFontProgram({});\n\n    expect(program).not.toBeNull();\n    expect(program.charstrings).toHaveLength(1);\n    expect(program.charstrings[0].charstring).toEqual([14]);\n  });\n\n  test(\"extracts subroutines and uses them while converting glyph charstrings\", () => {\n    // CID map: glyph data offsets 5 and 8.\n    // Subr map: subroutine offsets 5 and 6.\n    // Subroutine data: endchar.\n    // Glyph data: push subroutine 0, callsubr, endchar.\n    const binary = [5, 8, 5, 6, 14, 139, 10, 14];\n    const parser = createBinaryFont({\n      binary,\n      cidMapOffset: 0,\n      subrMapOffset: 2,\n      sdBytes: 1,\n      subrCount: 1,\n    });\n\n    const program = parser.extractCidKeyedFontProgram({});\n\n    expect(program.subrs).toHaveLength(1);\n    expect(Array.from(program.subrs[0])).toEqual([14]);\n    expect(program.charstrings[0]).toMatchObject({\n      glyphName: \".notdef\",\n      charstring: [14, 14],\n    });\n  });\n\n  test(\"keeps CID slots aligned and falls back to CID 0 for an empty interval\", () => {\n    // CID map offsets are 3, 4, and 4; the second CID has an empty interval.\n    const parser = createBinaryFont({\n      binary: [3, 4, 4, 14],\n      cidCount: 2,\n    });\n\n    const program = parser.extractCidKeyedFontProgram({});\n\n    expect(program.charstrings).toHaveLength(2);\n    expect(program.charstrings[0]).toMatchObject({\n      glyphName: \".notdef\",\n      charstring: [14],\n    });\n    expect(program.charstrings[1]).toMatchObject({\n      glyphName: \"cid1\",\n      charstring: [14],\n      width: 0,\n      lsb: 0,\n    });\n    expect(program.charstrings[1].charstring).not.toBe(\n      program.charstrings[0].charstring\n    );\n  });\n\n  test(\"uses the default fallback when CID 0 has no preceding glyph\", () => {\n    const parser = createBinaryFont({\n      binary: [3, 3, 3],\n      cidCount: 2,\n    });\n\n    const program = parser.extractCidKeyedFontProgram({});\n\n    expect(program.charstrings).toHaveLength(2);\n    expect(program.charstrings[0].charstring).toEqual([0x8b, 0x0e]);\n    expect(program.charstrings[1].charstring).toEqual([0x8b, 0x0e]);\n  });\n\n  test.each([\n    [\"missing StartData\", \"/CIDCount 1 /CIDMapOffset 0 /GDBytes 1\"],\n    [\n      \"invalid StartData metadata\",\n      \"/CIDCount 1 /CIDMapOffset 0 /GDBytes 1 (ASCII) 1 StartData \",\n    ],\n    [\n      \"zero StartData length\",\n      \"/CIDCount 1 /CIDMapOffset 0 /GDBytes 1 (Binary) 0 StartData \",\n    ],\n    [\n      \"missing required CID count\",\n      \"/CIDMapOffset 0 /GDBytes 1 (Binary) 1 StartData \",\n    ],\n    [\n      \"invalid GDBytes\",\n      \"/CIDCount 1 /CIDMapOffset 0 /GDBytes 0 (Binary) 1 StartData \",\n    ],\n    [\n      \"invalid FDBytes\",\n      \"/CIDCount 1 /CIDMapOffset 0 /FDBytes 5 /GDBytes 1 (Binary) 1 StartData \",\n    ],\n  ])(\"returns null for %s\", (_name, header) => {\n    const parser = createParser(header, [0]);\n\n    expect(parser.extractCidKeyedFontProgram({})).toBeNull();\n  });\n\n  test(\"returns null when the CID map extends beyond the decoded data\", () => {\n    const parser = createBinaryFont({\n      binary: [0],\n      cidCount: 2,\n      gdBytes: 1,\n    });\n\n    expect(parser.extractCidKeyedFontProgram({})).toBeNull();\n  });\n\n  test(\"returns null when a CID selects a nonzero font dictionary\", () => {\n    const parser = createBinaryFont({\n      binary: [1, 2, 14],\n      fdBytes: 1,\n      gdBytes: 1,\n    });\n\n    expect(parser.extractCidKeyedFontProgram({})).toBeNull();\n  });\n\n  test(\"returns null when the subroutine map is out of bounds\", () => {\n    const parser = createBinaryFont({\n      binary: [1, 2, 0],\n      subrMapOffset: 2,\n      sdBytes: 1,\n      subrCount: 1,\n    });\n\n    expect(parser.extractCidKeyedFontProgram({})).toBeNull();\n  });\n\n  test(\"returns null when hexadecimal data does not contain enough digits\", () => {\n    const parser = createBinaryFont({\n      binary: [0x0e],\n      dataType: \"Hex\",\n      length: 2,\n    });\n\n    expect(parser.extractCidKeyedFontProgram({})).toBeNull();\n  });\n});"
+  },
+  "results": {
+    "model_a": {
+      "buggy": {
+        "returncode": 0,
+        "passed": true,
+        "total_cases": 2,
+        "target_execution": {
+          "source": "/testbed/src/core/type1_parser.js",
+          "reported": true,
+          "calls": 2
+        },
+        "tests": {
+          "0:Type1Parser.extractCidKeyedFontProgram returns null when there is no StartData block": "passed",
+          "1:Type1Parser.extractCidKeyedFontProgram returns null for StartData with zero length": "passed"
+        },
+        "load_error": false,
+        "output": "(node:7) ExperimentalWarning: VM Modules is an experimental feature and might change at any time\n(Use `node --trace-warnings ...` to show where the warning was created)\nPASS test/core/type1_parser/extractCidKeyedFontProgram.test.js\n  Type1Parser.extractCidKeyedFontProgram\n    ✓ returns null when there is no StartData block (4 ms)\n    ✓ returns null for StartData with zero length\n\nTest Suites: 1 passed, 1 total\nTests:       2 passed, 2 total\nSnapshots:   0 total\nTime:        0.36 s\nRan all test suites within paths \"test/core/type1_parser/extractCidKeyedFontProgram.test.js\".\nTest results written to: ../tmp/tmp17m3z618/report.json"
+      },
+      "original": {
+        "returncode": 0,
+        "passed": true,
+        "total_cases": 2,
+        "target_execution": {
+          "source": "/testbed/src/core/type1_parser.js",
+          "reported": true,
+          "calls": 2
+        },
+        "tests": {
+          "0:Type1Parser.extractCidKeyedFontProgram returns null when there is no StartData block": "passed",
+          "1:Type1Parser.extractCidKeyedFontProgram returns null for StartData with zero length": "passed"
+        },
+        "load_error": false,
+        "output": "(node:21) ExperimentalWarning: VM Modules is an experimental feature and might change at any time\n(Use `node --trace-warnings ...` to show where the warning was created)\nPASS test/core/type1_parser/extractCidKeyedFontProgram.test.js\n  Type1Parser.extractCidKeyedFontProgram\n    ✓ returns null when there is no StartData block (4 ms)\n    ✓ returns null for StartData with zero length (5 ms)\n\nTest Suites: 1 passed, 1 total\nTests:       2 passed, 2 total\nSnapshots:   0 total\nTime:        0.441 s\nRan all test suites within paths \"test/core/type1_parser/extractCidKeyedFontProgram.test.js\".\nTest results written to: ../tmp/tmpb_wu_sl5/report.json"
+      },
+      "status": "survived",
+      "covered": true
+    },
+    "model_b": {
+      "buggy": {
+        "returncode": 1,
+        "passed": false,
+        "total_cases": 15,
+        "target_execution": {
+          "source": "/testbed/src/core/type1_parser.js",
+          "reported": true,
+          "calls": 15
+        },
+        "tests": {
+          "0:Type1Parser.extractCidKeyedFontProgram extracts a binary CID-keyed font program and its properties": "failed",
+          "1:Type1Parser.extractCidKeyedFontProgram decodes hexadecimal StartData blocks": "failed",
+          "2:Type1Parser.extractCidKeyedFontProgram extracts subroutines and uses them while converting glyph charstrings": "failed",
+          "3:Type1Parser.extractCidKeyedFontProgram keeps CID slots aligned and falls back to CID 0 for an empty interval": "passed",
+          "4:Type1Parser.extractCidKeyedFontProgram uses the default fallback when CID 0 has no preceding glyph": "passed",
+          "5:Type1Parser.extractCidKeyedFontProgram returns null for missing StartData": "passed",
+          "6:Type1Parser.extractCidKeyedFontProgram returns null for invalid StartData metadata": "passed",
+          "7:Type1Parser.extractCidKeyedFontProgram returns null for zero StartData length": "passed",
+          "8:Type1Parser.extractCidKeyedFontProgram returns null for missing required CID count": "passed",
+          "9:Type1Parser.extractCidKeyedFontProgram returns null for invalid GDBytes": "passed",
+          "10:Type1Parser.extractCidKeyedFontProgram returns null for invalid FDBytes": "passed",
+          "11:Type1Parser.extractCidKeyedFontProgram returns null when the CID map extends beyond the decoded data": "passed",
+          "12:Type1Parser.extractCidKeyedFontProgram returns null when a CID selects a nonzero font dictionary": "passed",
+          "13:Type1Parser.extractCidKeyedFontProgram returns null when the subroutine map is out of bounds": "passed",
+          "14:Type1Parser.extractCidKeyedFontProgram returns null when hexadecimal data does not contain enough digits": "passed"
+        },
+        "load_error": false,
+        "output": "\u001b[0m \u001b[90m 65 |\u001b[39m     expect(program\u001b[33m.\u001b[39msubrs)\u001b[33m.\u001b[39mtoEqual([])\u001b[33m;\u001b[39m\n     \u001b[90m 66 |\u001b[39m     expect(program\u001b[33m.\u001b[39mcharstrings)\u001b[33m.\u001b[39mtoHaveLength(\u001b[35m1\u001b[39m)\u001b[33m;\u001b[39m\n    \u001b[31m\u001b[1m>\u001b[22m\u001b[39m\u001b[90m 67 |\u001b[39m     expect(program\u001b[33m.\u001b[39mcharstrings[\u001b[35m0\u001b[39m])\u001b[33m.\u001b[39mtoMatchObject({\n     \u001b[90m    |\u001b[39m                                    \u001b[31m\u001b[1m^\u001b[22m\u001b[39m\n     \u001b[90m 68 |\u001b[39m       glyphName\u001b[33m:\u001b[39m \u001b[32m\".notdef\"\u001b[39m\u001b[33m,\u001b[39m\n     \u001b[90m 69 |\u001b[39m       charstring\u001b[33m:\u001b[39m [\u001b[35m14\u001b[39m]\u001b[33m,\u001b[39m\n     \u001b[90m 70 |\u001b[39m       width\u001b[33m:\u001b[39m \u001b[35m0\u001b[39m\u001b[33m,\u001b[39m\u001b[0m\n\n      at Object.<anonymous> (test/core/type1_parser/extractCidKeyedFontProgram.test.js:67:36)\n\n  ● Type1Parser.extractCidKeyedFontProgram › decodes hexadecimal StartData blocks\n\n    expect(received).toEqual(expected) // deep equality\n\n    - Expected  - 3\n    + Received  + 1\n\n    - Array [\n    -   14,\n    - ]\n    + Array []\n\n    \u001b[0m \u001b[90m 84 |\u001b[39m     expect(program)\u001b[33m.\u001b[39mnot\u001b[33m.\u001b[39mtoBeNull()\u001b[33m;\u001b[39m\n     \u001b[90m 85 |\u001b[39m     expect(program\u001b[33m.\u001b[39mcharstrings)\u001b[33m.\u001b[39mtoHaveLength(\u001b[35m1\u001b[39m)\u001b[33m;\u001b[39m\n    \u001b[31m\u001b[1m>\u001b[22m\u001b[39m\u001b[90m 86 |\u001b[39m     expect(program\u001b[33m.\u001b[39mcharstrings[\u001b[35m0\u001b[39m]\u001b[33m.\u001b[39mcharstring)\u001b[33m.\u001b[39mtoEqual([\u001b[35m14\u001b[39m])\u001b[33m;\u001b[39m\n     \u001b[90m    |\u001b[39m                                               \u001b[31m\u001b[1m^\u001b[22m\u001b[39m\n     \u001b[90m 87 |\u001b[39m   })\u001b[33m;\u001b[39m\n     \u001b[90m 88 |\u001b[39m\n     \u001b[90m 89 |\u001b[39m   test(\u001b[32m\"extracts subroutines and uses them while converting glyph charstrings\"\u001b[39m\u001b[33m,\u001b[39m () \u001b[33m=>\u001b[39m {\u001b[0m\n\n      at Object.<anonymous> (test/core/type1_parser/extractCidKeyedFontProgram.test.js:86:47)\n\n  ● Type1Parser.extractCidKeyedFontProgram › extracts subroutines and uses them while converting glyph charstrings\n\n    expect(received).toEqual(expected) // deep equality\n\n    - Expected  - 1\n    + Received  + 1\n\n      Array [\n    -   14,\n    +   139,\n      ]\n\n    \u001b[0m \u001b[90m 104 |\u001b[39m\n     \u001b[90m 105 |\u001b[39m     expect(program\u001b[33m.\u001b[39msubrs)\u001b[33m.\u001b[39mtoHaveLength(\u001b[35m1\u001b[39m)\u001b[33m;\u001b[39m\n    \u001b[31m\u001b[1m>\u001b[22m\u001b[39m\u001b[90m 106 |\u001b[39m     expect(\u001b[33mArray\u001b[39m\u001b[33m.\u001b[39m\u001b[36mfrom\u001b[39m(program\u001b[33m.\u001b[39msubrs[\u001b[35m0\u001b[39m]))\u001b[33m.\u001b[39mtoEqual([\u001b[35m14\u001b[39m])\u001b[33m;\u001b[39m\n     \u001b[90m     |\u001b[39m                                          \u001b[31m\u001b[1m^\u001b[22m\u001b[39m\n     \u001b[90m 107 |\u001b[39m     expect(program\u001b[33m.\u001b[39mcharstrings[\u001b[35m0\u001b[39m])\u001b[33m.\u001b[39mtoMatchObject({\n     \u001b[90m 108 |\u001b[39m       glyphName\u001b[33m:\u001b[39m \u001b[32m\".notdef\"\u001b[39m\u001b[33m,\u001b[39m\n     \u001b[90m 109 |\u001b[39m       charstring\u001b[33m:\u001b[39m [\u001b[35m14\u001b[39m\u001b[33m,\u001b[39m \u001b[35m14\u001b[39m]\u001b[33m,\u001b[39m\u001b[0m\n\n      at Object.<anonymous> (test/core/type1_parser/extractCidKeyedFontProgram.test.js:106:42)\n\nTest Suites: 1 failed, 1 total\nTests:       3 failed, 12 passed, 15 total\nSnapshots:   0 total\nTime:        0.541 s\nRan all test suites within paths \"test/core/type1_parser/extractCidKeyedFontProgram.test.js\".\nTest results written to: ../tmp/tmphtl3cyns/report.json"
+      },
+      "original": {
+        "returncode": 1,
+        "passed": false,
+        "total_cases": 15,
+        "target_execution": {
+          "source": "/testbed/src/core/type1_parser.js",
+          "reported": true,
+          "calls": 15
+        },
+        "tests": {
+          "0:Type1Parser.extractCidKeyedFontProgram extracts a binary CID-keyed font program and its properties": "failed",
+          "1:Type1Parser.extractCidKeyedFontProgram decodes hexadecimal StartData blocks": "failed",
+          "2:Type1Parser.extractCidKeyedFontProgram extracts subroutines and uses them while converting glyph charstrings": "failed",
+          "3:Type1Parser.extractCidKeyedFontProgram keeps CID slots aligned and falls back to CID 0 for an empty interval": "passed",
+          "4:Type1Parser.extractCidKeyedFontProgram uses the default fallback when CID 0 has no preceding glyph": "passed",
+          "5:Type1Parser.extractCidKeyedFontProgram returns null for missing StartData": "passed",
+          "6:Type1Parser.extractCidKeyedFontProgram returns null for invalid StartData metadata": "passed",
+          "7:Type1Parser.extractCidKeyedFontProgram returns null for zero StartData length": "passed",
+          "8:Type1Parser.extractCidKeyedFontProgram returns null for missing required CID count": "passed",
+          "9:Type1Parser.extractCidKeyedFontProgram returns null for invalid GDBytes": "passed",
+          "10:Type1Parser.extractCidKeyedFontProgram returns null for invalid FDBytes": "passed",
+          "11:Type1Parser.extractCidKeyedFontProgram returns null when the CID map extends beyond the decoded data": "passed",
+          "12:Type1Parser.extractCidKeyedFontProgram returns null when a CID selects a nonzero font dictionary": "passed",
+          "13:Type1Parser.extractCidKeyedFontProgram returns null when the subroutine map is out of bounds": "passed",
+          "14:Type1Parser.extractCidKeyedFontProgram returns null when hexadecimal data does not contain enough digits": "passed"
+        },
+        "load_error": false,
+        "output": "\u001b[0m \u001b[90m 65 |\u001b[39m     expect(program\u001b[33m.\u001b[39msubrs)\u001b[33m.\u001b[39mtoEqual([])\u001b[33m;\u001b[39m\n     \u001b[90m 66 |\u001b[39m     expect(program\u001b[33m.\u001b[39mcharstrings)\u001b[33m.\u001b[39mtoHaveLength(\u001b[35m1\u001b[39m)\u001b[33m;\u001b[39m\n    \u001b[31m\u001b[1m>\u001b[22m\u001b[39m\u001b[90m 67 |\u001b[39m     expect(program\u001b[33m.\u001b[39mcharstrings[\u001b[35m0\u001b[39m])\u001b[33m.\u001b[39mtoMatchObject({\n     \u001b[90m    |\u001b[39m                                    \u001b[31m\u001b[1m^\u001b[22m\u001b[39m\n     \u001b[90m 68 |\u001b[39m       glyphName\u001b[33m:\u001b[39m \u001b[32m\".notdef\"\u001b[39m\u001b[33m,\u001b[39m\n     \u001b[90m 69 |\u001b[39m       charstring\u001b[33m:\u001b[39m [\u001b[35m14\u001b[39m]\u001b[33m,\u001b[39m\n     \u001b[90m 70 |\u001b[39m       width\u001b[33m:\u001b[39m \u001b[35m0\u001b[39m\u001b[33m,\u001b[39m\u001b[0m\n\n      at Object.<anonymous> (test/core/type1_parser/extractCidKeyedFontProgram.test.js:67:36)\n\n  ● Type1Parser.extractCidKeyedFontProgram › decodes hexadecimal StartData blocks\n\n    expect(received).toEqual(expected) // deep equality\n\n    - Expected  - 3\n    + Received  + 1\n\n    - Array [\n    -   14,\n    - ]\n    + Array []\n\n    \u001b[0m \u001b[90m 84 |\u001b[39m     expect(program)\u001b[33m.\u001b[39mnot\u001b[33m.\u001b[39mtoBeNull()\u001b[33m;\u001b[39m\n     \u001b[90m 85 |\u001b[39m     expect(program\u001b[33m.\u001b[39mcharstrings)\u001b[33m.\u001b[39mtoHaveLength(\u001b[35m1\u001b[39m)\u001b[33m;\u001b[39m\n    \u001b[31m\u001b[1m>\u001b[22m\u001b[39m\u001b[90m 86 |\u001b[39m     expect(program\u001b[33m.\u001b[39mcharstrings[\u001b[35m0\u001b[39m]\u001b[33m.\u001b[39mcharstring)\u001b[33m.\u001b[39mtoEqual([\u001b[35m14\u001b[39m])\u001b[33m;\u001b[39m\n     \u001b[90m    |\u001b[39m                                               \u001b[31m\u001b[1m^\u001b[22m\u001b[39m\n     \u001b[90m 87 |\u001b[39m   })\u001b[33m;\u001b[39m\n     \u001b[90m 88 |\u001b[39m\n     \u001b[90m 89 |\u001b[39m   test(\u001b[32m\"extracts subroutines and uses them while converting glyph charstrings\"\u001b[39m\u001b[33m,\u001b[39m () \u001b[33m=>\u001b[39m {\u001b[0m\n\n      at Object.<anonymous> (test/core/type1_parser/extractCidKeyedFontProgram.test.js:86:47)\n\n  ● Type1Parser.extractCidKeyedFontProgram › extracts subroutines and uses them while converting glyph charstrings\n\n    expect(received).toEqual(expected) // deep equality\n\n    - Expected  - 1\n    + Received  + 1\n\n      Array [\n    -   14,\n    +   139,\n      ]\n\n    \u001b[0m \u001b[90m 104 |\u001b[39m\n     \u001b[90m 105 |\u001b[39m     expect(program\u001b[33m.\u001b[39msubrs)\u001b[33m.\u001b[39mtoHaveLength(\u001b[35m1\u001b[39m)\u001b[33m;\u001b[39m\n    \u001b[31m\u001b[1m>\u001b[22m\u001b[39m\u001b[90m 106 |\u001b[39m     expect(\u001b[33mArray\u001b[39m\u001b[33m.\u001b[39m\u001b[36mfrom\u001b[39m(program\u001b[33m.\u001b[39msubrs[\u001b[35m0\u001b[39m]))\u001b[33m.\u001b[39mtoEqual([\u001b[35m14\u001b[39m])\u001b[33m;\u001b[39m\n     \u001b[90m     |\u001b[39m                                          \u001b[31m\u001b[1m^\u001b[22m\u001b[39m\n     \u001b[90m 107 |\u001b[39m     expect(program\u001b[33m.\u001b[39mcharstrings[\u001b[35m0\u001b[39m])\u001b[33m.\u001b[39mtoMatchObject({\n     \u001b[90m 108 |\u001b[39m       glyphName\u001b[33m:\u001b[39m \u001b[32m\".notdef\"\u001b[39m\u001b[33m,\u001b[39m\n     \u001b[90m 109 |\u001b[39m       charstring\u001b[33m:\u001b[39m [\u001b[35m14\u001b[39m\u001b[33m,\u001b[39m \u001b[35m14\u001b[39m]\u001b[33m,\u001b[39m\u001b[0m\n\n      at Object.<anonymous> (test/core/type1_parser/extractCidKeyedFontProgram.test.js:106:42)\n\nTest Suites: 1 failed, 1 total\nTests:       3 failed, 12 passed, 15 total\nSnapshots:   0 total\nTime:        0.596 s\nRan all test suites within paths \"test/core/type1_parser/extractCidKeyedFontProgram.test.js\".\nTest results written to: ../tmp/tmp9u3ja6xi/report.json"
+      },
+      "status": "invalid_baseline",
+      "covered": true
+    }
+  },
+  "covered": true,
+  "validation": null,
+  "digest": "ce27f8d938e5c8aa1aab1b68b9e88ce26183796277161ffc7c2d90c5735b93f1"
+}

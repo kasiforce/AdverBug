@@ -1,0 +1,139 @@
+{
+  "status": "confirmed",
+  "key": "python/dowhy/entry_004/attempt_02",
+  "actions": [],
+  "suites": {
+    "model_a": "import pandas as pd\nimport numpy as np\nfrom typing import List\nfrom dowhy.causal_estimators.two_stage_regression_estimator import TwoStageRegressionEstimator\nfrom dowhy.causal_identifier import EstimandType\n\n\n# Lightweight stubs to simulate internal stage models and estimand targets\nclass TE:\n    def __init__(self):\n        self.outcome_variable = None\n        self.treatment_variable = None\n\n\nclass DummyStageModel:\n    def __init__(self, name: str = \"stage\"):\n        self.name = name\n        self._target_estimand = TE()\n        self.fit_calls = 0\n        self.last_fit_args = None\n\n    def fit(self, data, effect_modifier_names=None):\n        self.fit_calls += 1\n        self.last_fit_args = (data, effect_modifier_names)\n        return self\n\n\nclass DummyEstimandFrontdoor:\n    def __init__(self, treatment_variable=None, frontdoors=None):\n        self.treatment_variable = treatment_variable or []\n        self._frontdoors = frontdoors or []\n        self.identifier_method = \"frontdoor\"\n        self.outcome_variable = None\n        # Guard against environments where EstimandType.FRONTDOOR may not exist\n        try:\n            self.estimand_type = EstimandType.FRONTDOOR\n        except Exception:\n            self.estimand_type = \"FRONTDOOR\"\n\n    def get_frontdoor_variables(self):\n        return self._frontdoors\n\n\nclass DummyEstimandMediation:\n    def __init__(self, treatment_variable=None, mediators=None):\n        self.treatment_variable = treatment_variable or []\n        self._mediators = mediators or []\n        self.identifier_method = \"mediation\"\n        self.outcome_variable = None\n\n    def get_mediator_variables(self):\n        return self._mediators\n\n\nclass DummyEstimandIV:\n    def __init__(self, treatment_variable=None, instrumental_variables=None):\n        self.treatment_variable = treatment_variable or []\n        self._instrumental_variables = instrumental_variables or []\n        self.identifier_method = \"iv\"\n        self.outcome_variable = None\n        # Guard against environments where EstimandType.IV may not exist\n        try:\n            self.estimand_type = EstimandType.IV\n        except Exception:\n            self.estimand_type = \"IV\"\n\n    def get_instrumental_variables(self):\n        return self._instrumental_variables\n\n\n# Subclass the real estimator to avoid heavy initialization, but keep the fit logic intact\nclass MinimalTwoStageEstimator(TwoStageRegressionEstimator):\n    def __init__(self):\n        # Do not call super().__init__ to bypass heavy setup\n        self.logger = type(\"L\", (), {\"debug\": lambda *args, **kwargs: None,\n                                     \"error\": lambda *args, **kwargs: None})()\n        self.encoders_reset = False\n        self._effect_modifier_names_used = None\n\n        # Stage models with minimal scaffolding\n        self._first_stage_model = DummyStageModel(\"first\")\n        self._second_stage_model = DummyStageModel(\"second\")\n        self._second_stage_model_nde = DummyStageModel(\"nde\")\n\n        # Target estimand placeholder; tests set a concrete one later\n        self._target_estimand = None\n\n        # Placeholders for frontdoor/mediator/iv selections\n        self._frontdoor_variables_names = None\n        self._frontdoor_variables = None\n        self._mediators_names = None\n        self._mediators = None\n        self._instrumental_variables_names = None\n        self._instrumental_variables = None\n\n    def reset_encoders(self):\n        self.encoders_reset = True\n\n    def _set_effect_modifiers(self, data, effect_modifier_names):\n        self._effect_modifier_names_used = effect_modifier_names\n\n\ndef test_fit_frontdoor_success_sets_variables_and_calls_stages():\n    estimator = MinimalTwoStageEstimator()\n\n    # Prepare dummy estimand for frontdoor with a single front-door variable\n    frontdoor_vars = ['X']\n    estimator._target_estimand = DummyEstimandFrontdoor(treatment_variable=['T'], frontdoors=frontdoor_vars)\n\n    # Link stage models' estimands\n    estimator._first_stage_model._target_estimand = TE()\n    estimator._second_stage_model._target_estimand = TE()\n\n    # Data with the needed column\n    data = pd.DataFrame({'X': [1, 2, 3], 'T': [0, 1, 0]})\n\n    # Also ensure the frontdoor variables are derived from the estimand\n    estimator._target_estimand.get_frontdoor_variables = lambda: frontdoor_vars\n\n    # Call fit\n    estimator.fit(data, effect_modifier_names=['EM'])\n\n    # Assertions: encoders reset and effect-modifiers set\n    assert estimator.encoders_reset is True\n    assert estimator._effect_modifier_names_used == ['EM']\n\n    # Front-door specific expectations\n    assert estimator._frontdoor_variables_names == frontdoor_vars\n    assert estimator._frontdoor_variables is not None\n    # The first-stage and second-stage fits should have been called once each\n    assert estimator._first_stage_model.fit_calls == 1\n    assert estimator._second_stage_model.fit_calls == 1\n\n    # The estimator should have set outcome/treatment variables on stage model estimands\n    assert isinstance(estimator._first_stage_model._target_estimand.outcome_variable, (str, list, type(None)))\n    assert isinstance(estimator._second_stage_model._target_estimand.treatment_variable, (type(None), list, str))\n\n    # Optional: test NDE path if configured (depends on EstimandType)\n    # Not asserting here to keep this test focused on frontdoor flow\n\n\ndef test_fit_raises_on_multiple_treatments_frontdoor():\n    estimator = MinimalTwoStageEstimator()\n    # More than one treatment variable should raise\n    estimator._target_estimand = DummyEstimandFrontdoor(treatment_variable=['T1', 'T2'], frontdoors=['X'])\n\n    # Provide a minimal data frame\n    data = pd.DataFrame({'X': [1, 2], 'T1': [0, 1], 'T2': [1, 0]})\n\n    try:\n        estimator.fit(data, effect_modifier_names=None)\n        raised = False\n    except ValueError as e:\n        raised = True\n        assert \"cannot handle more than one treatment variable\" in str(e).lower()\n    assert raised\n\n\ndef test_fit_frontdoor_no_variable_present_raises():\n    estimator = MinimalTwoStageEstimator()\n    estimator._target_estimand = DummyEstimandFrontdoor(treatment_variable=['T'], frontdoors=[])\n\n    data = pd.DataFrame({'T': [0, 1]})\n    try:\n        estimator.fit(data, effect_modifier_names=None)\n        raised = False\n    except ValueError as e:\n        raised = True\n        assert \"No front-door variable present\" in str(e)\n    assert raised\n\n\ndef test_fit_iv_success_sets_instrumental_variables_and_calls_stages():\n    estimator = MinimalTwoStageEstimator()\n    # IV path with a single instrument\n    estimator._target_estimand = DummyEstimandIV(treatment_variable=['T'], instrumental_variables=['Z'])\n\n    # Hook stage estimands\n    estimator._first_stage_model._target_estimand = TE()\n    estimator._second_stage_model._target_estimand = TE()\n\n    data = pd.DataFrame({'Z': [10, 20, 30], 'T': [0, 1, 0]})\n\n    # Patch method to reflect iv path\n    estimator._target_estimand.get_instrumental_variables = lambda: ['Z']\n\n    estimator.fit(data, effect_modifier_names=None)\n\n    # After iv path, instrumental_variables should be set from data\n    assert estimator._instrumental_variables_names == ['Z']\n    assert estimator._instrumental_variables is not None\n    # Ensure the iv path caused stage models to be called\n    assert estimator._first_stage_model.fit_calls == 1\n    assert estimator._second_stage_model.fit_calls == 1",
+    "model_b": "import copy\nfrom types import SimpleNamespace\nfrom unittest.mock import MagicMock, call\n\nimport pandas as pd\nimport pytest\n\nfrom dowhy.causal_estimators.two_stage_regression_estimator import (\n    TwoStageRegressionEstimator,\n)\nfrom dowhy.causal_identifier import EstimandType\n\n\ndef make_estimator(\n    identifier_method,\n    treatment_variable=None,\n    frontdoor_variables=None,\n    mediator_variables=None,\n    instrumental_variables=None,\n    estimand_type=None,\n):\n    target_estimand = SimpleNamespace(\n        treatment_variable=[\"treatment\"] if treatment_variable is None else treatment_variable,\n        identifier_method=identifier_method,\n        estimand_type=estimand_type,\n        outcome_variable=[\"outcome\"],\n        get_frontdoor_variables=MagicMock(\n            return_value=[] if frontdoor_variables is None else frontdoor_variables\n        ),\n        get_mediator_variables=MagicMock(\n            return_value=[] if mediator_variables is None else mediator_variables\n        ),\n        get_instrumental_variables=MagicMock(\n            return_value=[]\n            if instrumental_variables is None\n            else instrumental_variables\n        ),\n    )\n\n    estimator = TwoStageRegressionEstimator.__new__(TwoStageRegressionEstimator)\n    estimator._target_estimand = target_estimand\n    estimator._first_stage_model = SimpleNamespace(\n        _target_estimand=SimpleNamespace(outcome_variable=[\"original\"]),\n        fit=MagicMock(),\n    )\n    estimator._second_stage_model = SimpleNamespace(\n        _target_estimand=SimpleNamespace(treatment_variable=[\"original\"]),\n        fit=MagicMock(),\n    )\n    estimator._second_stage_model_nde = SimpleNamespace(\n        _target_estimand=SimpleNamespace(identifier_method=\"original\"),\n        fit=MagicMock(),\n    )\n    estimator.reset_encoders = MagicMock()\n    estimator._set_effect_modifiers = MagicMock()\n    estimator.logger = MagicMock()\n    return estimator\n\n\ndef test_fit_frontdoor_configures_state_fits_both_stages_and_returns_self():\n    data = pd.DataFrame(\n        {\"treatment\": [0, 1], \"frontdoor\": [1.5, 2.5], \"outcome\": [3, 4]}\n    )\n    estimator = make_estimator(\"frontdoor\", frontdoor_variables=[\"frontdoor\"])\n    modifiers = [\"age\"]\n\n    result = estimator.fit(data, effect_modifier_names=modifiers, ignored=True)\n\n    assert result is estimator\n    estimator.reset_encoders.assert_called_once_with()\n    estimator._set_effect_modifiers.assert_called_once_with(data, modifiers)\n    assert estimator._frontdoor_variables_names == [\"frontdoor\"]\n    pd.testing.assert_frame_equal(\n        estimator._frontdoor_variables, data[[\"frontdoor\"]]\n    )\n    assert estimator._first_stage_model._target_estimand.outcome_variable == [\n        \"frontdoor\"\n    ]\n    assert estimator._second_stage_model._target_estimand.treatment_variable == [\n        \"frontdoor\"\n    ]\n    estimator._first_stage_model.fit.assert_called_once_with(\n        data, effect_modifier_names=modifiers\n    )\n    estimator._second_stage_model.fit.assert_called_once_with(\n        data, effect_modifier_names=modifiers\n    )\n\n\ndef test_fit_mediation_configures_mediator_state_and_fits_both_stages():\n    data = pd.DataFrame(\n        {\"treatment\": [0, 1], \"mediator\": [2, 3], \"outcome\": [4, 5]}\n    )\n    estimator = make_estimator(\"mediation\", mediator_variables=[\"mediator\"])\n\n    result = estimator.fit(data)\n\n    assert result is estimator\n    assert estimator._mediators_names == [\"mediator\"]\n    pd.testing.assert_frame_equal(estimator._mediators, data[[\"mediator\"]])\n    assert estimator._first_stage_model._target_estimand.outcome_variable == [\n        \"mediator\"\n    ]\n    assert estimator._second_stage_model._target_estimand.treatment_variable == [\n        \"mediator\"\n    ]\n    estimator._first_stage_model.fit.assert_called_once_with(\n        data, effect_modifier_names=None\n    )\n    estimator._second_stage_model.fit.assert_called_once_with(\n        data, effect_modifier_names=None\n    )\n\n\ndef test_fit_iv_stores_instruments_without_reassigning_stage_estimands():\n    data = pd.DataFrame(\n        {\"treatment\": [0, 1], \"instrument\": [1, 0], \"outcome\": [2, 3]}\n    )\n    estimator = make_estimator(\"iv\", instrumental_variables=[\"instrument\"])\n\n    result = estimator.fit(data, effect_modifier_names=[\"age\"])\n\n    assert result is estimator\n    assert estimator._instrumental_variables_names == [\"instrument\"]\n    pd.testing.assert_frame_equal(\n        estimator._instrumental_variables, data[[\"instrument\"]]\n    )\n    assert estimator._first_stage_model._target_estimand.outcome_variable == [\n        \"original\"\n    ]\n    assert estimator._second_stage_model._target_estimand.treatment_variable == [\n        \"original\"\n    ]\n    estimator._first_stage_model.fit.assert_called_once_with(\n        data, effect_modifier_names=[\"age\"]\n    )\n    estimator._second_stage_model.fit.assert_called_once_with(\n        data, effect_modifier_names=[\"age\"]\n    )\n\n\ndef test_fit_nonparametric_nde_fits_nde_stage_and_sets_backdoor_identifier():\n    data = pd.DataFrame({\"treatment\": [0, 1], \"mediator\": [1, 2], \"outcome\": [3, 4]})\n    estimator = make_estimator(\n        \"mediation\",\n        mediator_variables=[\"mediator\"],\n        estimand_type=EstimandType.NONPARAMETRIC_NDE,\n    )\n\n    result = estimator.fit(data, effect_modifier_names=[\"age\"])\n\n    assert result is estimator\n    estimator._second_stage_model_nde.fit.assert_called_once_with(\n        data, effect_modifier_names=[\"age\"]\n    )\n    assert estimator._second_stage_model_nde._target_estimand.identifier_method == (\n        \"backdoor\"\n    )\n\n\ndef test_fit_resets_and_sets_effect_modifiers_before_treatment_validation():\n    data = pd.DataFrame({\"treatment\": [0], \"outcome\": [1]})\n    estimator = make_estimator(\n        \"iv\",\n        treatment_variable=[\"treatment_one\", \"treatment_two\"],\n        instrumental_variables=[\"instrument\"],\n    )\n    events = []\n    estimator.reset_encoders.side_effect = lambda: events.append(\"reset\")\n    estimator._set_effect_modifiers.side_effect = (\n        lambda frame, names: events.append((\"modifiers\", frame, names))\n    )\n\n    with pytest.raises(ValueError, match=\"cannot handle more than one treatment\"):\n        estimator.fit(data, effect_modifier_names=[\"age\"])\n\n    assert events == [\"reset\", (\"modifiers\", data, [\"age\"])]\n    estimator._first_stage_model.fit.assert_not_called()\n    estimator._second_stage_model.fit.assert_not_called()\n\n\ndef test_fit_rejects_empty_frontdoor_variables_after_setup():\n    data = pd.DataFrame({\"treatment\": [0], \"outcome\": [1]})\n    estimator = make_estimator(\"frontdoor\", frontdoor_variables=[])\n\n    with pytest.raises(\n        ValueError, match=\"No front-door variable present\"\n    ):\n        estimator.fit(data)\n\n    estimator.reset_encoders.assert_called_once_with()\n    estimator._set_effect_modifiers.assert_called_once_with(data, None)\n    assert estimator._frontdoor_variables is None\n    estimator._first_stage_model.fit.assert_not_called()\n    estimator._second_stage_model.fit.assert_not_called()\n\n\ndef test_fit_rejects_multiple_frontdoor_variables():\n    data = pd.DataFrame(\n        {\"treatment\": [0], \"front_one\": [1], \"front_two\": [2], \"outcome\": [3]}\n    )\n    estimator = make_estimator(\n        \"frontdoor\", frontdoor_variables=[\"front_one\", \"front_two\"]\n    )\n\n    with pytest.raises(ValueError, match=\"singleton frontdoor\"):\n        estimator.fit(data)\n\n    estimator._first_stage_model.fit.assert_not_called()\n    estimator._second_stage_model.fit.assert_not_called()\n\n\ndef test_fit_rejects_empty_mediator_variables():\n    data = pd.DataFrame({\"treatment\": [0], \"outcome\": [1]})\n    estimator = make_estimator(\"mediation\", mediator_variables=[])\n\n    with pytest.raises(ValueError, match=\"No mediator variable present\"):\n        estimator.fit(data)\n\n    assert estimator._mediators is None\n    estimator._first_stage_model.fit.assert_not_called()\n    estimator._second_stage_model.fit.assert_not_called()\n\n\ndef test_fit_rejects_multiple_mediator_variables():\n    data = pd.DataFrame(\n        {\"treatment\": [0], \"mediator_one\": [1], \"mediator_two\": [2], \"outcome\": [3]}\n    )\n    estimator = make_estimator(\n        \"mediation\", mediator_variables=[\"mediator_one\", \"mediator_two\"]\n    )\n\n    with pytest.raises(ValueError, match=\"singleton mediator\"):\n        estimator.fit(data)\n\n    estimator._first_stage_model.fit.assert_not_called()\n    estimator._second_stage_model.fit.assert_not_called()\n\n\ndef test_fit_rejects_empty_instrumental_variables():\n    data = pd.DataFrame({\"treatment\": [0], \"outcome\": [1]})\n    estimator = make_estimator(\"iv\", instrumental_variables=[])\n\n    with pytest.raises(ValueError, match=\"No instrumental variable present\"):\n        estimator.fit(data)\n\n    assert estimator._instrumental_variables is None\n    estimator._first_stage_model.fit.assert_not_called()\n    estimator._second_stage_model.fit.assert_not_called()\n\n\ndef test_fit_propagates_first_stage_failure_without_fitting_second_stage():\n    data = pd.DataFrame({\"treatment\": [0, 1], \"instrument\": [1, 0]})\n    estimator = make_estimator(\"iv\", instrumental_variables=[\"instrument\"])\n    estimator._first_stage_model.fit.side_effect = RuntimeError(\"first stage failed\")\n\n    with pytest.raises(RuntimeError, match=\"first stage failed\"):\n        estimator.fit(data)\n\n    estimator._first_stage_model.fit.assert_called_once_with(\n        data, effect_modifier_names=None\n    )\n    estimator._second_stage_model.fit.assert_not_called()\n\n\ndef test_fit_propagates_unsupported_truthy_state_from_parse_state():\n    data = pd.DataFrame({(\"mediator\",): [1, 2], \"treatment\": [0, 1]})\n    estimator = make_estimator(\"mediation\", mediator_variables=(\"mediator\",))\n\n    with pytest.raises(TypeError, match=\"Input format\"):\n        estimator.fit(data)\n\n    estimator._first_stage_model.fit.assert_not_called()\n    estimator._second_stage_model.fit.assert_not_called()"
+  },
+  "results": {
+    "model_a": {
+      "buggy": {
+        "passed": true,
+        "total_cases": 4,
+        "target_execution": {
+          "source": "/testbed/dowhy/causal_estimators/two_stage_regression_estimator.py",
+          "loaded": true,
+          "calls": 4,
+          "observed_paths": [
+            "/testbed/.adverbug_generated/model_a/test_fit_0.py",
+            "/testbed/dowhy/causal_estimators/two_stage_regression_estimator.py"
+          ]
+        },
+        "returncode": 0,
+        "output": "",
+        "tests": {
+          "report_present": true,
+          "collection_ok": true,
+          "executed": 4,
+          "passed": 4,
+          "failed": 0,
+          "errors": 0,
+          "skipped": 0,
+          "assertion_failures": [],
+          "runtime_errors": [],
+          "collection_errors": [],
+          "no_tests": false,
+          "clean": true
+        }
+      },
+      "original": {
+        "passed": true,
+        "total_cases": 4,
+        "target_execution": {
+          "source": "/testbed/dowhy/causal_estimators/two_stage_regression_estimator.py",
+          "loaded": true,
+          "calls": 4,
+          "observed_paths": [
+            "/testbed/.adverbug_generated/model_a/test_fit_0.py",
+            "/testbed/dowhy/causal_estimators/two_stage_regression_estimator.py"
+          ]
+        },
+        "returncode": 0,
+        "output": "",
+        "tests": {
+          "report_present": true,
+          "collection_ok": true,
+          "executed": 4,
+          "passed": 4,
+          "failed": 0,
+          "errors": 0,
+          "skipped": 0,
+          "assertion_failures": [],
+          "runtime_errors": [],
+          "collection_errors": [],
+          "no_tests": false,
+          "clean": true
+        }
+      },
+      "status": "survived",
+      "covered": true
+    },
+    "model_b": {
+      "buggy": {
+        "passed": true,
+        "total_cases": 12,
+        "target_execution": {
+          "source": "/testbed/dowhy/causal_estimators/two_stage_regression_estimator.py",
+          "loaded": true,
+          "calls": 12,
+          "observed_paths": [
+            "/testbed/dowhy/causal_estimators/two_stage_regression_estimator.py"
+          ]
+        },
+        "returncode": 0,
+        "output": "",
+        "tests": {
+          "report_present": true,
+          "collection_ok": true,
+          "executed": 12,
+          "passed": 12,
+          "failed": 0,
+          "errors": 0,
+          "skipped": 0,
+          "assertion_failures": [],
+          "runtime_errors": [],
+          "collection_errors": [],
+          "no_tests": false,
+          "clean": true
+        }
+      },
+      "original": {
+        "passed": true,
+        "total_cases": 12,
+        "target_execution": {
+          "source": "/testbed/dowhy/causal_estimators/two_stage_regression_estimator.py",
+          "loaded": true,
+          "calls": 12,
+          "observed_paths": [
+            "/testbed/dowhy/causal_estimators/two_stage_regression_estimator.py"
+          ]
+        },
+        "returncode": 0,
+        "output": "",
+        "tests": {
+          "report_present": true,
+          "collection_ok": true,
+          "executed": 12,
+          "passed": 12,
+          "failed": 0,
+          "errors": 0,
+          "skipped": 0,
+          "assertion_failures": [],
+          "runtime_errors": [],
+          "collection_errors": [],
+          "no_tests": false,
+          "clean": true
+        }
+      },
+      "status": "survived",
+      "covered": true
+    }
+  },
+  "covered": true,
+  "validation": {
+    "is_valid_bug": true,
+    "reason": "For NONPARAMETRIC_NDE estimands, the mutation calls _second_stage_model_nde.fit before setting its identifier_method to \"backdoor\". Since fit may use the identifier method to configure estimation, this can change model behavior; the original sets it first."
+  },
+  "digest": "2d6146b825a21ff008444a6ba70b697f9fba35a200edfd5192cc8e087163c183"
+}

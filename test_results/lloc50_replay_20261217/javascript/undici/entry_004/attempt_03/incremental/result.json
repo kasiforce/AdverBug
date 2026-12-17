@@ -1,0 +1,134 @@
+{
+  "status": "confirmed",
+  "key": "javascript/undici/entry_004/attempt_03",
+  "actions": [
+    [
+      "model_a",
+      "repair",
+      "gpt-5-nano"
+    ],
+    [
+      "model_a",
+      "repair",
+      "gpt-5-nano"
+    ],
+    [
+      "model_b",
+      "generate",
+      "gpt-5.6-luna"
+    ],
+    [
+      "judge",
+      "validate",
+      "gpt-5.6-luna"
+    ]
+  ],
+  "suites": {
+    "model_a": "const { extractBody } = require('../../../../../lib/web/fetch/body');\n\ndescribe('extractBody', () => {\n  // Helper to read all bytes from a ReadableStream\n  async function readAllBytes (stream) {\n    const reader = stream.getReader();\n    const chunks = [];\n    while (true) {\n      const { done, value } = await reader.read();\n      if (done) break;\n      if (value) chunks.push(value);\n    }\n    const total = chunks.reduce((acc, c) => acc + c.length, 0);\n    const result = new Uint8Array(total);\n    let offset = 0;\n    for (const c of chunks) {\n      result.set(c, offset);\n      offset += c.length;\n    }\n    return result;\n  }\n\n  test('string input yields text/plain;charset=UTF-8 and streams content', async () => {\n    const [body, type] = extractBody('hello');\n    expect(type).toBe('text/plain;charset=UTF-8');\n    expect(body).toHaveProperty('stream');\n    expect(body.source).toBe('hello');\n    expect(body.length).toBe(Buffer.byteLength('hello'));\n\n    const data = await readAllBytes(body.stream);\n    const text = new TextDecoder('utf-8').decode(data);\n    expect(text).toBe('hello');\n  });\n\n  test('URLSearchParams input yields application/x-www-form-urlencoded;charset=UTF-8 and streams content', async () => {\n    const params = new URLSearchParams({ a: '1', b: '2' });\n    const [body, type] = extractBody(params);\n    expect(type).toBe('application/x-www-form-urlencoded;charset=UTF-8');\n    expect(body.source).toBe(params.toString());\n    expect(body.length).toBe(Buffer.byteLength(params.toString()));\n\n    const data = await readAllBytes(body.stream);\n    const text = new TextDecoder('utf-8').decode(data);\n    expect(text).toBe(params.toString());\n  });\n\n  test('Uint8Array (BufferSource) yields null type and copied bytes', async () => {\n    const input = new Uint8Array([1, 2, 3, 4]);\n    const [body, type] = extractBody(input);\n    expect(type).toBeNull();\n    expect(body.source).toBeInstanceOf(Uint8Array);\n    expect(body.length).toBe(input.length);\n\n    const data = await readAllBytes(body.stream);\n    expect(data).toEqual(input);\n  });\n\n  // Blob test: only run if Blob is available in the environment\n  const supportsBlob = typeof Blob !== 'undefined';\n  (supportsBlob ? test : test.skip)('Blob input yields its stream and correct length/type', async () => {\n    const blobBytes = new Uint8Array([5, 6, 7]);\n    const blob = new Blob([blobBytes], { type: 'application/octet-stream' });\n    const [body, type] = extractBody(blob);\n    expect(type).toBe('application/octet-stream');\n    expect(body.length).toBe(blob.size);\n\n    const data = await readAllBytes(body.stream);\n    expect(data).toEqual(blobBytes);\n  });\n\n  test('async iterator input with keepalive=false streams data from iterator', async () => {\n    const asyncIterable = {\n      async *[Symbol.asyncIterator]() {\n        yield new Uint8Array([65, 66]); // 'A','B'\n        yield new Uint8Array([67]);     // 'C'\n      }\n    };\n\n    const [body, type] = extractBody(asyncIterable, false);\n    // For this path, type should remain null\n    expect(type).toBeNull();\n    const data = await readAllBytes(body.stream);\n    // Expect bytes for 'ABC'\n    expect(Array.from(data)).toEqual([65, 66, 67]);\n  });\n\n  test('keepalive true with async iterator input throws TypeError', () => {\n    const asyncIterable = {\n      async *[Symbol.asyncIterator]() {\n        yield new Uint8Array([1]);\n      }\n    };\n    expect(() => extractBody(asyncIterable, true)).toThrow('keepalive');\n  });\n});",
+    "model_b": "const { extractBody } = require('../../../../../lib/web/fetch/body')\nconst { FormData } = require('../../../../../lib/web/fetch/formdata')\n\nasync function readStream (stream) {\n  const reader = stream.getReader()\n  const chunks = []\n\n  while (true) {\n    const { value, done } = await reader.read()\n    if (done) break\n    chunks.push(new Uint8Array(value))\n  }\n\n  const length = chunks.reduce((total, chunk) => total + chunk.length, 0)\n  const result = new Uint8Array(length)\n  let offset = 0\n\n  for (const chunk of chunks) {\n    result.set(chunk, offset)\n    offset += chunk.length\n  }\n\n  return result\n}\n\ndescribe('extractBody', () => {\n  test('extracts a string body with its UTF-8 length and content type', async () => {\n    const value = 'héllo'\n    const [body, type] = extractBody(value)\n\n    expect(body.source).toBe(value)\n    expect(body.length).toBe(Buffer.byteLength(value))\n    expect(type).toBe('text/plain;charset=UTF-8')\n    expect(body.stream).toBeInstanceOf(ReadableStream)\n\n    const bytes = await readStream(body.stream)\n    expect(Buffer.from(bytes).toString('utf8')).toBe(value)\n  })\n\n  test('extracts URLSearchParams using its serialized form', async () => {\n    const params = new URLSearchParams([\n      ['q', 'hello world'],\n      ['unicode', 'é']\n    ])\n    const [body, type] = extractBody(params)\n\n    expect(body.source).toBe('q=hello+world&unicode=%C3%A9')\n    expect(body.length).toBe(Buffer.byteLength(body.source))\n    expect(type).toBe('application/x-www-form-urlencoded;charset=UTF-8')\n\n    const bytes = await readStream(body.stream)\n    expect(Buffer.from(bytes).toString('utf8')).toBe(body.source)\n  })\n\n  test('copies buffer-source bytes before returning the body', async () => {\n    const input = new Uint8Array([1, 2, 3])\n    const [body, type] = extractBody(input)\n\n    input[0] = 9\n\n    expect(body.source).not.toBe(input)\n    expect(Array.from(body.source)).toEqual([1, 2, 3])\n    expect(body.length).toBe(3)\n    expect(type).toBeNull()\n\n    const bytes = await readStream(body.stream)\n    expect(Array.from(bytes)).toEqual([1, 2, 3])\n  })\n\n  test('uses a ReadableStream input directly', () => {\n    const stream = new ReadableStream({\n      start (controller) {\n        controller.close()\n      }\n    })\n\n    const [body, type] = extractBody(stream)\n\n    expect(body.stream).toBe(stream)\n    expect(body.source).toBeNull()\n    expect(body.length).toBeNull()\n    expect(type).toBeNull()\n  })\n\n  test('extracts a Blob with its size and MIME type', async () => {\n    const blob = new Blob(['payload'], { type: 'text/custom' })\n    const [body, type] = extractBody(blob)\n\n    expect(body.source).toBe(blob)\n    expect(body.length).toBe(blob.size)\n    expect(type).toBe('text/custom')\n    expect(body.stream).toBeInstanceOf(ReadableStream)\n\n    const bytes = await readStream(body.stream)\n    expect(Buffer.from(bytes).toString('utf8')).toBe('payload')\n  })\n\n  test('returns a null type for a Blob without a MIME type', () => {\n    const blob = new Blob(['payload'])\n    const [body, type] = extractBody(blob)\n\n    expect(body.source).toBe(blob)\n    expect(body.length).toBe(blob.size)\n    expect(type).toBeNull()\n  })\n\n  test('encodes FormData as multipart data with a generated boundary', async () => {\n    const form = new FormData()\n    form.append('name', 'Ada')\n    form.append('message', 'hello\\nworld')\n\n    const [body, type] = extractBody(form)\n    const boundaryMatch = /^multipart\\/form-data; boundary=(.+)$/.exec(type)\n\n    expect(body.source).toBe(form)\n    expect(boundaryMatch).not.toBeNull()\n    expect(boundaryMatch[1]).toBeTruthy()\n    expect(body.length).toEqual(expect.any(Number))\n\n    const bytes = await readStream(body.stream)\n    const encoded = Buffer.from(bytes).toString('utf8')\n\n    expect(encoded).toContain(`--${boundaryMatch[1]}`)\n    expect(encoded).toContain('name=\"name\"')\n    expect(encoded).toContain('Ada')\n    expect(encoded).toContain('name=\"message\"')\n    expect(encoded).toContain('hello\\r\\nworld')\n    expect(encoded.endsWith(`--${boundaryMatch[1]}--\\r\\n`)).toBe(true)\n    expect(bytes.length).toBe(body.length)\n  })\n\n  test('returns an empty body record for an otherwise unrecognized object', () => {\n    const object = {}\n    const [body, type] = extractBody(object)\n\n    expect(body.source).toBeNull()\n    expect(body.length).toBeNull()\n    expect(type).toBeNull()\n    expect(body.stream).toBeInstanceOf(ReadableStream)\n  })\n\n  test('rejects async-iterable bodies when keepalive is enabled', () => {\n    const object = {\n      async * [Symbol.asyncIterator] () {\n        yield 'data'\n      }\n    }\n\n    expect(() => extractBody(object, true)).toThrow(\n      new TypeError('keepalive')\n    )\n  })\n\n  test('rejects disturbed or locked async-iterable bodies', () => {\n    const object = {\n      locked: true,\n      async * [Symbol.asyncIterator] () {\n        yield 'data'\n      }\n    }\n\n    expect(() => extractBody(object)).toThrow(\n      new TypeError('Response body object should not be disturbed or locked')\n    )\n  })\n})"
+  },
+  "results": {
+    "model_a": {
+      "buggy": {
+        "returncode": 0,
+        "passed": true,
+        "total_cases": 6,
+        "target_execution": {
+          "source": "/testbed/lib/web/fetch/body.js",
+          "reported": true,
+          "calls": 6
+        },
+        "tests": {
+          "0:extractBody string input yields text/plain;charset=UTF-8 and streams content": "passed",
+          "1:extractBody URLSearchParams input yields application/x-www-form-urlencoded;charset=UTF-8 and streams content": "passed",
+          "2:extractBody Uint8Array (BufferSource) yields null type and copied bytes": "passed",
+          "3:extractBody Blob input yields its stream and correct length/type": "passed",
+          "4:extractBody async iterator input with keepalive=false streams data from iterator": "passed",
+          "5:extractBody keepalive true with async iterator input throws TypeError": "passed"
+        },
+        "load_error": false,
+        "output": "PASS test/lib/web/fetch/body/extractBody.test.js\n  extractBody\n    ✓ string input yields text/plain;charset=UTF-8 and streams content (6 ms)\n    ✓ URLSearchParams input yields application/x-www-form-urlencoded;charset=UTF-8 and streams content (1 ms)\n    ✓ Uint8Array (BufferSource) yields null type and copied bytes (2 ms)\n    ✓ Blob input yields its stream and correct length/type (2 ms)\n    ✓ async iterator input with keepalive=false streams data from iterator (7 ms)\n    ✓ keepalive true with async iterator input throws TypeError (5 ms)\n\nTest Suites: 1 passed, 1 total\nTests:       6 passed, 6 total\nSnapshots:   0 total\nTime:        0.366 s\nRan all test suites within paths \"test/lib/web/fetch/body/extractBody.test.js\".\nTest results written to: ../tmp/tmp6dak8913/report.json"
+      },
+      "original": {
+        "returncode": 0,
+        "passed": true,
+        "total_cases": 6,
+        "target_execution": {
+          "source": "/testbed/lib/web/fetch/body.js",
+          "reported": true,
+          "calls": 6
+        },
+        "tests": {
+          "0:extractBody string input yields text/plain;charset=UTF-8 and streams content": "passed",
+          "1:extractBody URLSearchParams input yields application/x-www-form-urlencoded;charset=UTF-8 and streams content": "passed",
+          "2:extractBody Uint8Array (BufferSource) yields null type and copied bytes": "passed",
+          "3:extractBody Blob input yields its stream and correct length/type": "passed",
+          "4:extractBody async iterator input with keepalive=false streams data from iterator": "passed",
+          "5:extractBody keepalive true with async iterator input throws TypeError": "passed"
+        },
+        "load_error": false,
+        "output": "PASS test/lib/web/fetch/body/extractBody.test.js\n  extractBody\n    ✓ string input yields text/plain;charset=UTF-8 and streams content (7 ms)\n    ✓ URLSearchParams input yields application/x-www-form-urlencoded;charset=UTF-8 and streams content (1 ms)\n    ✓ Uint8Array (BufferSource) yields null type and copied bytes (2 ms)\n    ✓ Blob input yields its stream and correct length/type (1 ms)\n    ✓ async iterator input with keepalive=false streams data from iterator (8 ms)\n    ✓ keepalive true with async iterator input throws TypeError (4 ms)\n\nTest Suites: 1 passed, 1 total\nTests:       6 passed, 6 total\nSnapshots:   0 total\nTime:        0.399 s\nRan all test suites within paths \"test/lib/web/fetch/body/extractBody.test.js\".\nTest results written to: ../tmp/tmpkj7v42pg/report.json"
+      },
+      "status": "survived",
+      "covered": true
+    },
+    "model_b": {
+      "buggy": {
+        "returncode": 0,
+        "passed": true,
+        "total_cases": 10,
+        "target_execution": {
+          "source": "/testbed/lib/web/fetch/body.js",
+          "reported": true,
+          "calls": 10
+        },
+        "tests": {
+          "0:extractBody extracts a string body with its UTF-8 length and content type": "passed",
+          "1:extractBody extracts URLSearchParams using its serialized form": "passed",
+          "2:extractBody copies buffer-source bytes before returning the body": "passed",
+          "3:extractBody uses a ReadableStream input directly": "passed",
+          "4:extractBody extracts a Blob with its size and MIME type": "passed",
+          "5:extractBody returns a null type for a Blob without a MIME type": "passed",
+          "6:extractBody encodes FormData as multipart data with a generated boundary": "passed",
+          "7:extractBody returns an empty body record for an otherwise unrecognized object": "passed",
+          "8:extractBody rejects async-iterable bodies when keepalive is enabled": "passed",
+          "9:extractBody rejects disturbed or locked async-iterable bodies": "passed"
+        },
+        "load_error": false,
+        "output": "PASS test/lib/web/fetch/body/extractBody.test.js\n  extractBody\n    ✓ extracts a string body with its UTF-8 length and content type (6 ms)\n    ✓ extracts URLSearchParams using its serialized form (1 ms)\n    ✓ copies buffer-source bytes before returning the body (3 ms)\n    ✓ uses a ReadableStream input directly (1 ms)\n    ✓ extracts a Blob with its size and MIME type (1 ms)\n    ✓ returns a null type for a Blob without a MIME type\n    ✓ encodes FormData as multipart data with a generated boundary (3 ms)\n    ✓ returns an empty body record for an otherwise unrecognized object (1 ms)\n    ✓ rejects async-iterable bodies when keepalive is enabled (5 ms)\n    ✓ rejects disturbed or locked async-iterable bodies (3 ms)\n\nTest Suites: 1 passed, 1 total\nTests:       10 passed, 10 total\nSnapshots:   0 total\nTime:        0.415 s\nRan all test suites within paths \"test/lib/web/fetch/body/extractBody.test.js\".\nTest results written to: ../tmp/tmpeifdkeca/report.json"
+      },
+      "original": {
+        "returncode": 0,
+        "passed": true,
+        "total_cases": 10,
+        "target_execution": {
+          "source": "/testbed/lib/web/fetch/body.js",
+          "reported": true,
+          "calls": 10
+        },
+        "tests": {
+          "0:extractBody extracts a string body with its UTF-8 length and content type": "passed",
+          "1:extractBody extracts URLSearchParams using its serialized form": "passed",
+          "2:extractBody copies buffer-source bytes before returning the body": "passed",
+          "3:extractBody uses a ReadableStream input directly": "passed",
+          "4:extractBody extracts a Blob with its size and MIME type": "passed",
+          "5:extractBody returns a null type for a Blob without a MIME type": "passed",
+          "6:extractBody encodes FormData as multipart data with a generated boundary": "passed",
+          "7:extractBody returns an empty body record for an otherwise unrecognized object": "passed",
+          "8:extractBody rejects async-iterable bodies when keepalive is enabled": "passed",
+          "9:extractBody rejects disturbed or locked async-iterable bodies": "passed"
+        },
+        "load_error": false,
+        "output": "PASS test/lib/web/fetch/body/extractBody.test.js\n  extractBody\n    ✓ extracts a string body with its UTF-8 length and content type (7 ms)\n    ✓ extracts URLSearchParams using its serialized form (1 ms)\n    ✓ copies buffer-source bytes before returning the body (2 ms)\n    ✓ uses a ReadableStream input directly (2 ms)\n    ✓ extracts a Blob with its size and MIME type (1 ms)\n    ✓ returns a null type for a Blob without a MIME type\n    ✓ encodes FormData as multipart data with a generated boundary (3 ms)\n    ✓ returns an empty body record for an otherwise unrecognized object (1 ms)\n    ✓ rejects async-iterable bodies when keepalive is enabled (5 ms)\n    ✓ rejects disturbed or locked async-iterable bodies (2 ms)\n\nTest Suites: 1 passed, 1 total\nTests:       10 passed, 10 total\nSnapshots:   0 total\nTime:        0.398 s\nRan all test suites within paths \"test/lib/web/fetch/body/extractBody.test.js\".\nTest results written to: ../tmp/tmpgy6a9jd_/report.json"
+      },
+      "status": "survived",
+      "covered": true
+    }
+  },
+  "covered": true,
+  "validation": {
+    "is_valid_bug": true,
+    "reason": "The mutation reverses the exception-check order for async-iterable inputs. When keepalive is true and the object is also disturbed or locked, the original correctly throws TypeError('keepalive'), but the mutant throws the disturbed/locked TypeError instead. This is a reachable semantic difference."
+  },
+  "digest": "4375367c78f40e5092a227146e83fcaa7453270e10965a89771fcf5b1fd04f3b"
+}

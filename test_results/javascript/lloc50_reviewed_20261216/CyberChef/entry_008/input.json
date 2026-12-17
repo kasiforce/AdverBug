@@ -1,0 +1,104 @@
+[
+  {
+    "name": "toJA4",
+    "export_kind": "esm_named",
+    "exported_name": "toJA4",
+    "src_file": "src/core/lib/JA4.mjs",
+    "test_file": "test/core/lib/JA4/toJA4.test.js",
+    "code": "function toJA4(bytes) {\n    let tlsr = {};\n    try {\n        tlsr = parseTLSRecord(bytes);\n        if (tlsr.handshake.value.handshakeType.value !== 0x01) {\n            throw new Error();\n        }\n    } catch (err) {\n        throw new OperationError(\"Data is not a valid TLS Client Hello. QUIC is not yet supported.\\n\" + err);\n    }\n\n    /* QUIC\n        “q” or “t”, which denotes whether the hello packet is for QUIC or TCP.\n        TODO: Implement QUIC\n    */\n    const ptype = \"t\";\n\n    /* TLS Version\n        TLS version is shown in 3 different places. If extension 0x002b exists (supported_versions), then the version\n        is the highest value in the extension. Remember to ignore GREASE values. If the extension doesn’t exist, then\n        the TLS version is the value of the Protocol Version. Handshake version (located at the top of the packet)\n        should be ignored.\n    */\n    let version = tlsr.handshake.value.helloVersion.value;\n    for (const ext of tlsr.handshake.value.extensions.value) {\n        if (ext.type.value === \"supported_versions\") {\n            version = parseHighestSupportedVersion(ext.value.data);\n            break;\n        }\n    }\n    version = tlsVersionMapper(version);\n\n    /* SNI\n        If the SNI extension (0x0000) exists, then the destination of the connection is a domain, or “d” in the fingerprint.\n        If the SNI does not exist, then the destination is an IP address, or “i”.\n    */\n    let sni = \"i\";\n    for (const ext of tlsr.handshake.value.extensions.value) {\n        if (ext.type.value === \"server_name\") {\n            sni = \"d\";\n            break;\n        }\n    }\n\n    /* Number of Ciphers\n        2 character number of cipher suites, so if there’s 6 cipher suites in the hello packet, then the value should be “06”.\n        If there’s > 99, which there should never be, then output “99”. Remember, ignore GREASE values. They don’t count.\n    */\n    let cipherLen = 0;\n    for (const cs of tlsr.handshake.value.cipherSuites.value) {\n        if (cs.value !== \"GREASE\") cipherLen++;\n    }\n    cipherLen = cipherLen > 99 ? \"99\" : cipherLen.toString().padStart(2, \"0\");\n\n    /* Number of Extensions\n        Same as counting ciphers. Ignore GREASE. Include SNI and ALPN.\n    */\n    let extLen = 0;\n    for (const ext of tlsr.handshake.value.extensions.value) {\n        if (ext.type.value !== \"GREASE\") extLen++;\n    }\n    extLen = extLen > 99 ? \"99\" : extLen.toString().padStart(2, \"0\");\n\n    /* ALPN Extension Value\n        The first and last characters of the ALPN (Application-Layer Protocol Negotiation) first value.\n        If there are no ALPN values or no ALPN extension then we print “00” as the value in the fingerprint.\n    */\n    let alpn = \"00\";\n    for (const ext of tlsr.handshake.value.extensions.value) {\n        if (ext.type.value === \"application_layer_protocol_negotiation\") {\n            alpn = alpnFingerprint(parseFirstALPNValue(ext.value.data));\n            break;\n        }\n    }\n\n    /* Cipher hash\n        A 12 character truncated sha256 hash of the list of ciphers sorted in hex order, first 12 characters.\n        The list is created using the 4 character hex values of the ciphers, lower case, comma delimited, ignoring GREASE.\n    */\n    const originalCiphersList = [];\n    for (const cs of tlsr.handshake.value.cipherSuites.value) {\n        if (cs.value !== \"GREASE\") {\n            originalCiphersList.push(toHexFast(cs.data));\n        }\n    }\n    const sortedCiphersList = [...originalCiphersList].sort();\n    const sortedCiphersRaw = sortedCiphersList.join(\",\");\n    const originalCiphersRaw = originalCiphersList.join(\",\");\n    const sortedCiphers = runHash(\n        \"sha256\",\n        Utils.strToArrayBuffer(sortedCiphersRaw)\n    ).substring(0, 12);\n    const originalCiphers = runHash(\n        \"sha256\",\n        Utils.strToArrayBuffer(originalCiphersRaw)\n    ).substring(0, 12);\n\n    /* Extension hash\n        A 12 character truncated sha256 hash of the list of extensions, sorted by hex value, followed by the list of signature\n        algorithms, in the order that they appear (not sorted).\n        The extension list is created using the 4 character hex values of the extensions, lower case, comma delimited, sorted\n        (not in the order they appear). Ignore the SNI extension (0000) and the ALPN extension (0010) as we’ve already captured\n        them in the a section of the fingerprint. These values are omitted so that the same application would have the same b\n        section of the fingerprint regardless of if it were going to a domain, IP, or changing ALPNs.\n    */\n    const originalExtensionsList = [];\n    let signatureAlgorithms = \"\";\n    for (const ext of tlsr.handshake.value.extensions.value) {\n        if (ext.type.value !== \"GREASE\") {\n            originalExtensionsList.push(toHexFast(ext.type.data));\n        }\n        if (ext.type.value === \"signature_algorithms\") {\n            signatureAlgorithms = toHexFast(ext.value.data.slice(2));\n            signatureAlgorithms = signatureAlgorithms.replace(/(.{4})/g, \"$1,\");\n            signatureAlgorithms = signatureAlgorithms.substring(0, signatureAlgorithms.length - 1);\n        }\n    }\n    const sortedExtensionsList = [...originalExtensionsList].filter(e => e !== \"0000\" && e !== \"0010\").sort();\n    const sortedExtensionsRaw = sortedExtensionsList.join(\",\") + \"_\" + signatureAlgorithms;\n    const originalExtensionsRaw = originalExtensionsList.join(\",\") + \"_\" + signatureAlgorithms;\n    const sortedExtensions = runHash(\n        \"sha256\",\n        Utils.strToArrayBuffer(sortedExtensionsRaw)\n    ).substring(0, 12);\n    const originalExtensions = runHash(\n        \"sha256\",\n        Utils.strToArrayBuffer(originalExtensionsRaw)\n    ).substring(0, 12);\n\n    return {\n        \"JA4\":    `${ptype}${version}${sni}${cipherLen}${extLen}${alpn}_${sortedCiphers}_${sortedExtensions}`,\n        \"JA4_o\":  `${ptype}${version}${sni}${cipherLen}${extLen}${alpn}_${originalCiphers}_${originalExtensions}`,\n        \"JA4_r\":  `${ptype}${version}${sni}${cipherLen}${extLen}${alpn}_${sortedCiphersRaw}_${sortedExtensionsRaw}`,\n        \"JA4_ro\": `${ptype}${version}${sni}${cipherLen}${extLen}${alpn}_${originalCiphersRaw}_${originalExtensionsRaw}`,\n    };\n}",
+    "is_async": false,
+    "is_exported": true,
+    "type": "function",
+    "complexity": 21,
+    "lloc": 58,
+    "lloc_metric_version": "1.2-ts",
+    "cc_metric_version": "inclusive-1.1-ts",
+    "structural_metric_version": "inclusive-1.1-ts",
+    "complexity_metrics_source": "tree_sitter",
+    "mnd": 2,
+    "max_bpc": 1,
+    "param_count": 1,
+    "unique_callee_count": 30,
+    "callable_start_line": 24,
+    "callable_start_byte": 581,
+    "callable_end_byte": 6824,
+    "outgoing_degree": 30,
+    "start_line": 24,
+    "end_line": 159,
+    "imports": [
+      "import OperationError from \"../errors/OperationError.mjs\";",
+      "import { parseTLSRecord, parseHighestSupportedVersion, parseFirstALPNValue } from \"./TLS.mjs\";",
+      "import { toHexFast } from \"./Hex.mjs\";",
+      "import { runHash } from \"./Hash.mjs\";",
+      "import Utils from \"../Utils.mjs\";"
+    ],
+    "has_variadic_params": false,
+    "resolved_project_callee_count": 9,
+    "loose_project_outgoing_degree": 9,
+    "broad_project_outgoing_degree": 13,
+    "unresolved_project_candidate_call_sites": 4,
+    "unresolved_supported_target_count": 0,
+    "unresolved_name_only_target_count": 4,
+    "legacy_like_project_outgoing_degree": 13,
+    "fanout_metric_version": "2.3-inclusive",
+    "project_outgoing_degree": 9,
+    "call_metrics_status": "ok",
+    "project_root": "/data/home/cjy/Adver_bug/projects/CyberChef",
+    "cc_percentile": 0.41025641025641024,
+    "fanout_percentile": 0.9487179487179487,
+    "mnd_percentile": 0.23076923076923078,
+    "max_bpc_percentile": 0.16666666666666666,
+    "complexity_score": 0.4391025641025641,
+    "complexity_tier": "low",
+    "direct_callers": [
+      {
+        "file": "src/core/operations/JA4Fingerprint.mjs",
+        "code": "/**\n     * @param {string} input\n     * @param {Object[]} args\n     * @returns {string}\n     */\nrun(input, args) {\n        const [inputFormat, outputFormat] = args;\n        input = Utils.convertToByteArray(input, inputFormat);\n        const ja4 = toJA4(new Uint8Array(input));\n\n        // Output\n        switch (outputFormat) {\n            case \"JA4\":\n                return ja4.JA4;\n            case \"JA4 Original Rendering\":\n                return ja4.JA4_o;\n            case \"JA4 Raw\":\n                return ja4.JA4_r;\n            case \"JA4 Raw Original Rendering\":\n                return ja4.JA4_ro;\n            case \"All\":\n            default:\n                return `JA4:    ${ja4.JA4}\nJA4_o:  ${ja4.JA4_o}\nJA4_r:  ${ja4.JA4_r}\nJA4_ro: ${ja4.JA4_ro}`;\n        }\n    }"
+      }
+    ],
+    "dependencies": [
+      {
+        "file": "src/core/Utils.mjs",
+        "code": "/**\n     * Converts a string to an ArrayBuffer.\n     * Treats the string as UTF-8 if any values are over 255.\n     *\n     * @param {string} str\n     * @returns {ArrayBuffer}\n     *\n     * @example\n     * // returns [72,101,108,108,111]\n     * Utils.strToArrayBuffer(\"Hello\");\n     *\n     * // returns [228,189,160,229,165,189]\n     * Utils.strToArrayBuffer(\"你好\");\n     */\nstatic strToArrayBuffer(str) {\n        log.debug(`Converting string[${str?.length}] to array buffer`);\n        if (!str) return new ArrayBuffer;\n\n        const arr = new Uint8Array(str.length);\n        let i = str.length, b;\n        while (i--) {\n            b = str.charCodeAt(i);\n            arr[i] = b;\n            // If any of the bytes are over 255, read as UTF-8\n            if (b > 255) return Utils.strToUtf8ArrayBuffer(str);\n        }\n        return arr.buffer;\n    }"
+      },
+      {
+        "file": "src/core/errors/OperationError.mjs",
+        "code": "/**\n     * Standard error constructor. Adds no new behaviour.\n     *\n     * @param args - Standard error args\n     */\nconstructor(...args) {\n        super(...args);\n\n        this.type = \"OperationError\";\n\n        if (Error.captureStackTrace) {\n            Error.captureStackTrace(this, OperationError);\n        }\n    }"
+      },
+      {
+        "file": "src/core/lib/Hash.mjs",
+        "code": "/**\n * Generic hash function.\n *\n * @param {string} name\n * @param {ArrayBuffer} input\n * @param {Object} [options={}]\n * @returns {string}\n */\nfunction runHash(name, input, options={}) {\n    const msg = Utils.arrayBufferToStr(input, false),\n        hasher = CryptoApi.getHasher(name, options);\n    hasher.update(msg);\n    return CryptoApi.encoder.toHex(hasher.finalize());\n}"
+      },
+      {
+        "file": "src/core/lib/Hex.mjs",
+        "code": "/**\n * Convert a byte array into a hex string as efficiently as possible with no options.\n *\n * @param {byteArray|Uint8Array|ArrayBuffer} data\n * @returns {string}\n *\n * @example\n * // returns \"0a141e\"\n * toHex([10,20,30]);\n */\nfunction toHexFast(data) {\n    if (!data) return \"\";\n    if (data instanceof ArrayBuffer) data = new Uint8Array(data);\n\n    const output = [];\n\n    for (let i = 0; i < data.length; i++) {\n        output.push((data[i] >>> 4).toString(16));\n        output.push((data[i] & 0x0f).toString(16));\n    }\n\n    return output.join(\"\");\n}"
+      },
+      {
+        "file": "src/core/lib/JA4.mjs",
+        "code": "/**\n * Takes a TLS version value and returns a JA4 TLS version string\n * @param {Uint8Array} version - Two byte array of version number\n * @returns {string}\n */\nfunction tlsVersionMapper(version) {\n    switch (version) {\n        case 0x0304: return \"13\"; // TLS 1.3\n        case 0x0303: return \"12\"; // TLS 1.2\n        case 0x0302: return \"11\"; // TLS 1.1\n        case 0x0301: return \"10\"; // TLS 1.0\n        case 0x0300: return \"s3\"; // SSL 3.0\n        case 0x0200: return \"s2\"; // SSL 2.0\n        case 0x0100: return \"s1\"; // SSL 1.0\n        default: return \"00\"; // Unknown\n    }\n}"
+      },
+      {
+        "file": "src/core/lib/JA4.mjs",
+        "code": "/**\n * Computes the 2-character ALPN fingerprint from raw ALPN bytes.\n * If both first and last bytes are ASCII alphanumeric, returns their characters.\n * Otherwise, returns first hex digit of first byte + last hex digit of last byte.\n * @param {Uint8Array|null} rawBytes\n * @returns {string}\n */\nfunction alpnFingerprint(rawBytes) {\n    if (!rawBytes || rawBytes.length === 0) return \"00\";\n    const firstByte = rawBytes[0];\n    const lastByte = rawBytes[rawBytes.length - 1];\n    if (isAlphanumeric(firstByte) && isAlphanumeric(lastByte)) {\n        return String.fromCharCode(firstByte) + String.fromCharCode(lastByte);\n    }\n    const firstHex = firstByte.toString(16).padStart(2, \"0\");\n    const lastHex = lastByte.toString(16).padStart(2, \"0\");\n    return firstHex[0] + lastHex[1];\n}"
+      },
+      {
+        "file": "src/core/lib/TLS.mjs",
+        "code": "/**\n * Parse a TLS Record\n * @param {Uint8Array} bytes\n * @returns {JSON}\n */\nfunction parseTLSRecord(bytes) {\n    const s = new Stream(bytes);\n    const b = s.clone();\n    const r = {};\n\n    // Content type\n    r.contentType = {\n        description: \"Content Type\",\n        length: 1,\n        data: b.getBytes(1),\n        value: s.readInt(1)\n    };\n    if (r.contentType.value !== 0x16)\n        throw new OperationError(\"Not handshake data.\");\n\n    // Version\n    r.version = {\n        description: \"Protocol Version\",\n        length: 2,\n        data: b.getBytes(2),\n        value: s.readInt(2)\n    };\n\n    // Length\n    r.length = {\n        description: \"Record Length\",\n        length: 2,\n        data: b.getBytes(2),\n        value: s.readInt(2)\n    };\n    if (s.length !== r.length.value + 5)\n        throw new OperationError(\"Incorrect handshake length.\");\n\n    // Handshake\n    r.handshake = {\n        description: \"Handshake\",\n        length: r.length.value,\n        data: b.getBytes(r.length.value),\n        value: parseHandshake(s.getBytes(r.length.value))\n    };\n\n    return r;\n}"
+      },
+      {
+        "file": "src/core/lib/TLS.mjs",
+        "code": "/**\n * Parses the supported_versions extension and returns the highest supported version.\n * @param {Uint8Array} bytes\n * @returns {number}\n */\nfunction parseHighestSupportedVersion(bytes) {\n    const s = new Stream(bytes);\n\n    // The Server Hello supported_versions extension simply contains the chosen version\n    if (s.length === 2) {\n        return s.readInt(2);\n    }\n\n    // Length\n    let i = s.readInt(1);\n\n    let highestVersion = 0;\n    while (s.hasMore() && i-- > 0) {\n        const v = s.readInt(2);\n        if (GREASE_VALUES.includes(v)) continue;\n        if (v > highestVersion) highestVersion = v;\n    }\n\n    return highestVersion;\n}"
+      },
+      {
+        "file": "src/core/lib/TLS.mjs",
+        "code": "/**\n * Parses the application_layer_protocol_negotiation extension and returns the first value as raw bytes.\n * @param {Uint8Array} bytes\n * @returns {Uint8Array|null}\n */\nfunction parseFirstALPNValue(bytes) {\n    const s = new Stream(bytes);\n    const alpnExtLen = s.readInt(2);\n    if (alpnExtLen < 2) return null;\n    const strLen = s.readInt(1);\n    if (strLen < 1) return null;\n    return s.getBytes(strLen);\n}"
+      }
+    ],
+    "related_tests": [],
+    "related_types": [],
+    "class_context": [],
+    "context_status": "ok",
+    "specification": "Functional Description:\n`toJA4` parses `bytes` as a TLS record and checks that the parsed handshake type is Client Hello. It then derives version, SNI presence, cipher and extension counts, ALPN fingerprint, and hashes from the parsed fields, and returns four JA4 representations using sorted or original cipher and extension order.\nArgs:\n- `bytes` — type and nullability: UNSPECIFIED. Role: input passed to `parseTLSRecord`. The parsed record’s handshake type must equal `0x01` to continue past the initial `try` block; otherwise the function throws an `OperationError`. Other input constraints are UNSPECIFIED.\nReturns:\n- Object with four string properties:\n  - `JA4`: fingerprint prefix, sorted cipher hash, and sorted extension hash.\n  - `JA4_o`: the same prefix, original-order cipher hash, and original-order extension hash.\n  - `JA4_r`: the same prefix, sorted raw cipher list, and sorted extension list followed by signature algorithms.\n  - `JA4_ro`: the same prefix, original-order raw cipher list, and original-order extension list followed by signature algorithms.\n- The prefix uses `\"t\"` for packet type; the mapped version; `\"d\"` if a `server_name` extension exists, otherwise `\"i\"`; two-character cipher and extension counts capped at `\"99\"`; and the ALPN fingerprint, defaulting to `\"00\"` when no ALPN extension is found.\nPreconditions:\nNone\nPostconditions:\n- If the initial parsing and handshake-type check complete successfully, the function returns the four properties described above.\n- Cipher counts and cipher lists omit entries whose value is `\"GREASE\"`. Extension counts omit extensions whose type value is `\"GREASE\"`.\n- The sorted extension hash and raw value omit extension identifiers `\"0000\"` and `\"0010\"` from the sorted extension list; the original-order extension hash and raw value include them when present. Both append the signature algorithm list extracted from the `signature_algorithms` extension, or an empty string if no such extension is encountered.\n- Cipher and extension hashes are the first 12 characters of SHA-256 results over their respective list strings.\nInvariants:\nNone\nException:\n- Throws `OperationError` with the message prefix `\"Data is not a valid TLS Client Hello. QUIC is not yet supported.\\n\"` followed by the caught error’s string representation if `parseTLSRecord(bytes)` throws, or if it returns and `tlsr.handshake.value.handshakeType.value !== 0x01`.",
+    "specification_status": "ok"
+  }
+]

@@ -1,0 +1,145 @@
+[
+  {
+    "name": "endGroup",
+    "export_kind": null,
+    "exported_name": null,
+    "src_file": "src/display/canvas.js",
+    "test_file": "test/display/canvas/endGroup.test.js",
+    "code": "endGroup(opIdx, group) {\n    if (!this.contentVisible) {\n      return;\n    }\n    this.groupLevel--;\n    const groupCtx = this.ctx;\n    const ctx = this.groupStack.pop();\n    const groupMeta = this.#groupStackMeta.pop();\n    // Restore the knockout level that was in effect before this group began.\n    // Simple groups (groupMeta === null) never modify the level, so skip them.\n    if (groupMeta) {\n      this.#knockoutGroupLevel = groupMeta.savedKnockoutLevel;\n    }\n    if (ctx === null) {\n      // Simple group: content was drawn directly on the parent canvas.\n      this.restore(opIdx);\n      return;\n    }\n\n    if (group.isGray) {\n      // The group color space is gray (a single component), so its rendered\n      // content must be converted to grayscale before being composited onto\n      // the parent canvas, see issue 7998.\n      this.#convertGroupToGray(groupCtx);\n    }\n\n    this.ctx = ctx;\n    // Turn off image smoothing to avoid sub pixel interpolation which can\n    // look kind of blurry for some pdfs.\n    this.ctx.imageSmoothingEnabled = false;\n\n    this.dependencyTracker?.popBaseTransform();\n\n    if (group.smask) {\n      this.tempSMask = this.smaskStack.pop();\n      this.restore(opIdx);\n      if (this.dependencyTracker) {\n        this.ctx.restore();\n        // beginSMaskMode() may have been called inside restore(opIdx) above\n        // (via checkSMaskState), creating a fresh scratch canvas. If so,\n        // the mirrored ctx.restore() just synced main's CTM but left the\n        // scratch at the stale CTM set by beginSMaskMode(). Re-sync it.\n        if (this.inSMaskMode) {\n          this.ctx.setTransform(this.suspendedCtx.getTransform());\n        }\n      }\n      this.#destroyKnockoutPools(groupMeta);\n    } else {\n      this.ctx.restore();\n      const currentMtx = getCurrentTransform(this.ctx);\n      this.restore(opIdx);\n      // Canvas filters run below; fallback maps must run here.\n      this.current.transferMapsFallback?.applyToCanvas(groupCtx);\n      this.ctx.save();\n      this.ctx.setTransform(...currentMtx);\n      const dirtyBox = F32_BBOX_INIT.slice();\n      Util.axialAlignedBoundingBox(\n        [0, 0, groupCtx.canvas.width, groupCtx.canvas.height],\n        currentMtx,\n        dirtyBox\n      );\n      const parentGroupMeta = this.#groupStackMeta.at(-1);\n      if (this.#knockoutGroupLevel > 0) {\n        // The subgroup is one element of the enclosing KO group, so\n        // composite it with KO semantics. Two coord systems below:\n        //  - `currentMtx` (`destTransform`) places the subgroup canvas in\n        //    the parent on the final draw, like the non-KO `drawImage`.\n        //  - `groupMeta.offsetX/Y` are the pixel origins beginGroup stored\n        //    when sizing the scratch; we use them (not `currentMtx[4]/[5]`,\n        //    which are PDF-transform components) to crop the backdrop.\n        if (groupMeta.hasInnerBackdrop) {\n          // Non-isolated subgroup inside a KO parent: blend the elements\n          // against the subgroup's own initial backdrop for colour, but use\n          // the elements-only scratch as the alpha mask so transparent\n          // areas don't erase the parent. `ctx` is the outer KO canvas\n          // (just popped); its pixels still match the subgroup's\n          // beginGroup state since the subgroup draws to its own scratch.\n          const { width, height } = groupCtx.canvas;\n          const colorEntry = this.canvasFactory.create(width, height);\n          const colorCtx = colorEntry.context;\n          colorCtx.drawImage(\n            ctx.canvas,\n            groupMeta.offsetX,\n            groupMeta.offsetY,\n            width,\n            height,\n            0,\n            0,\n            width,\n            height\n          );\n          colorCtx.globalCompositeOperation = \"source-over\";\n          colorCtx.drawImage(groupCtx.canvas, 0, 0);\n          // Clip colorEntry to the subgroup's element footprint so\n          // backdrop pixels outside the elements don't bleed onto the\n          // parent. Built with alpha=1 (no scaling) so the mask uses the\n          // subgroup's composited painted alpha directly as shape - its\n          // global gstate alpha gets applied at the final draw below. The\n          // mask is sized to the subgroup canvas, so we can't reuse the\n          // parent KO group's pooled mask here; allocate a fresh entry\n          // and reuse it for both the destination-in and the\n          // destination-out below.\n          const shapeMaskEntry = this.#createKnockoutMaskCanvas(\n            groupCtx.canvas\n          );\n          colorCtx.globalCompositeOperation = \"destination-in\";\n          colorCtx.drawImage(shapeMaskEntry.canvas, 0, 0);\n          // Inline the isolated-path compositing here so we can share\n          // shapeMaskEntry with the destination-in above.\n          const sourceCompositeOperation = this.ctx.globalCompositeOperation;\n          const sourceAlpha = this.ctx.globalAlpha;\n          const sourceFilter = this.ctx.filter;\n          this.ctx.save();\n          this.ctx.setTransform(...currentMtx);\n          this.ctx.globalAlpha = 1;\n          if (FeatureTest.isCanvasFilterSupported) {\n            this.ctx.filter = \"none\";\n          }\n          this.ctx.globalCompositeOperation = \"destination-out\";\n          this.ctx.drawImage(shapeMaskEntry.canvas, 0, 0);\n          this.ctx.globalCompositeOperation = sourceCompositeOperation;\n          this.ctx.globalAlpha = sourceAlpha;\n          if (FeatureTest.isCanvasFilterSupported) {\n            this.ctx.filter = sourceFilter ?? \"none\";\n          }\n          this.ctx.drawImage(colorEntry.canvas, 0, 0);\n          this.ctx.restore();\n          this.canvasFactory.destroy(shapeMaskEntry);\n          this.canvasFactory.destroy(colorEntry);\n        } else {\n          // For a non-isolated KO parent the backdrop lives one level up.\n          // Compound the parent's and subgroup's offsets to crop it.\n          const backdropCtx = parentGroupMeta?.backdropCtx ?? null;\n          this.#compositeKnockoutSurface(this.ctx, groupCtx.canvas, {\n            backdropCanvas: backdropCtx?.canvas ?? null,\n            destTransform: currentMtx,\n            backdropOffset: backdropCtx\n              ? [\n                  parentGroupMeta.offsetX + groupMeta.offsetX,\n                  parentGroupMeta.offsetY + groupMeta.offsetY,\n                ]\n              : [0, 0],\n            sourceAlpha: this.ctx.globalAlpha,\n            sourceFilter: this.ctx.filter,\n          });\n        }\n      } else {\n        if (groupMeta.replaceBackdrop) {\n          // \"copy\" clears the destination outside the source within the\n          // current clip, so limit it to the intermediate canvas bounds.\n          const clip = new Path2D();\n          clip.rect(0, 0, groupCtx.canvas.width, groupCtx.canvas.height);\n          this.ctx.clip(clip);\n          this.ctx.globalCompositeOperation = \"copy\";\n        }\n        this.ctx.drawImage(groupCtx.canvas, 0, 0);\n      }\n      this.ctx.restore();\n      this.canvasFactory.destroy({\n        canvas: groupCtx.canvas,\n        context: groupCtx,\n      });\n      this.#destroyKnockoutPools(groupMeta);\n      this.compose(dirtyBox);\n    }\n  }",
+    "is_async": false,
+    "is_exported": true,
+    "type": "method",
+    "complexity": 17,
+    "lloc": 74,
+    "lloc_metric_version": "1.2-ts",
+    "cc_metric_version": "inclusive-1.1-ts",
+    "structural_metric_version": "inclusive-1.1-ts",
+    "complexity_metrics_source": "tree_sitter",
+    "mnd": 4,
+    "max_bpc": 1,
+    "param_count": 2,
+    "unique_callee_count": 26,
+    "callable_start_line": 3577,
+    "callable_start_byte": 114817,
+    "callable_end_byte": 121995,
+    "outgoing_degree": 26,
+    "start_line": 3577,
+    "end_line": 3742,
+    "imports": [
+      "import {\n  CanvasNestedDependencyTracker,\n  Dependencies,\n} from \"./canvas_dependency_tracker.js\";",
+      "import {\n  convertBlackAndWhiteToRGBA,\n  convertRGBToRGBA,\n} from \"../shared/image_utils.js\";",
+      "import {\n  F32_BBOX_INIT,\n  FeatureTest,\n  FONT_IDENTITY_MATRIX,\n  ImageKind,\n  info,\n  makeArr,\n  makeMap,\n  OPS,\n  shadow,\n  TextRenderingMode,\n  unreachable,\n  Util,\n  warn,\n} from \"../shared/util.js\";",
+      "import {\n  getCurrentTransform,\n  getCurrentTransformInverse,\n  getRGBA,\n  makePathFromDrawOPS,\n  OutputScale,\n  PixelsPerInch,\n} from \"./display_utils.js\";",
+      "import {\n  getShadingPattern,\n  PathType,\n  TilingPattern,\n} from \"./pattern_helper.js\";",
+      "import { MathClamp } from \"../shared/math_clamp.js\";"
+    ],
+    "has_variadic_params": false,
+    "class_hierarchy": [
+      "CanvasGraphics"
+    ],
+    "class_name": "CanvasGraphics",
+    "full_class_name": "CanvasGraphics",
+    "class_constructor": [
+      "constructor(\n    canvasCtx,\n    commonObjs,\n    objs,\n    canvasFactory,\n    filterFactory,\n    {\n      optionalContentConfig,\n      markedContentStack = null,\n      pixelRatio = OutputScale.pixelRatio,\n    },\n    annotationCanvasMap,\n    pageColors,\n    dependencyTracker,\n    imagesTracker\n  ) {\n    this.ctx = canvasCtx;\n    this.current = new CanvasExtraState(\n      this.ctx.canvas.width,\n      this.ctx.canvas.height\n    );\n    this.stateStack = [];\n    this.pendingClip = null;\n    this.pendingEOFill = false;\n    this.commonObjs = commonObjs;\n    this.objs = objs;\n    this.canvasFactory = canvasFactory;\n    this.filterFactory = filterFactory;\n    this.groupStack = [];\n    // Patterns are painted relative to the initial page/form transform, see\n    // PDF spec 8.7.2 NOTE 1.\n    this.baseTransform = null;\n    this.baseTransformStack = [];\n    this.groupLevel = 0;\n    this.smaskStack = [];\n    this.tempSMask = null;\n    this.smaskGroupCanvases = [];\n    this.smaskPreparedEntry = null;\n    this.smaskPreparedFor = null;\n    this.smaskPreparedOffsetX = 0;\n    this.smaskPreparedOffsetY = 0;\n    // For mask-size prebakes with non-zero OOB alpha, the constant\n    // alpha applied to OOB pixels (dirty box outside the mask canvas)\n    // at compose time. Null when no compose-time OOB work is needed:\n    //   - layer-size prebake bakes OOB inline; or\n    //   - OOB alpha is 0 and destination-in's transparent source\n    //     samples clear OOB layer pixels for free.\n    // Compose-time behavior splits on this:\n    //   null         -> clip = full dirty box; OOB cleared or baked.\n    //   255          -> clip excludes OOB; OOB survives unchanged.\n    //   intermediate -> clip excludes OOB, then a fade pass applies\n    //                   this constant alpha.\n    this.smaskPreparedOOBAlpha = null;\n    this.suspendedCtx = null;\n    this.contentVisible = true;\n    this.markedContentStack = markedContentStack || [];\n    this.optionalContentConfig = optionalContentConfig;\n    this.pixelRatio = pixelRatio;\n    this.cachedPatterns = new Map();\n    this.annotationCanvasMap = annotationCanvasMap;\n    this.viewportScale = 1;\n    this.outputScaleX = 1;\n    this.outputScaleY = 1;\n    this.pageColors = pageColors;\n\n    this._cachedScaleForStroking = [-1, 0];\n    this._cachedBitmapsMap = new Map();\n\n    this.dependencyTracker = dependencyTracker ?? null;\n    this.imagesTracker = imagesTracker ?? null;\n  }"
+    ],
+    "class_fields": [],
+    "class_is_anonymous": false,
+    "class_export_kind": "esm_named",
+    "class_exported_name": "CanvasGraphics",
+    "resolved_project_callee_count": 4,
+    "loose_project_outgoing_degree": 4,
+    "broad_project_outgoing_degree": 11,
+    "unresolved_project_candidate_call_sites": 13,
+    "unresolved_supported_target_count": 0,
+    "unresolved_name_only_target_count": 7,
+    "legacy_like_project_outgoing_degree": 17,
+    "fanout_metric_version": "2.3-inclusive",
+    "project_outgoing_degree": 4,
+    "call_metrics_status": "ok",
+    "project_root": "/data/home/cjy/Adver_bug/projects/pdf.js",
+    "cc_percentile": 0.23118279569892472,
+    "fanout_percentile": 0.3924731182795699,
+    "mnd_percentile": 0.6236559139784946,
+    "max_bpc_percentile": 0.05913978494623656,
+    "complexity_score": 0.32661290322580644,
+    "complexity_tier": "low",
+    "direct_callers": [],
+    "dependencies": [
+      {
+        "file": "src/display/canvas.js",
+        "code": "compose(dirtyBox) {\n    if (!this.current.activeSMask) {\n      return;\n    }\n\n    // Don't mutate the caller's box -- callers (e.g. consumePath) may\n    // hold on to it.\n    dirtyBox = dirtyBox\n      ? [\n          Math.floor(dirtyBox[0]),\n          Math.floor(dirtyBox[1]),\n          Math.ceil(dirtyBox[2]),\n          Math.ceil(dirtyBox[3]),\n        ]\n      : [0, 0, this.ctx.canvas.width, this.ctx.canvas.height];\n    const smask = this.current.activeSMask;\n    const suspendedCtx = this.suspendedCtx;\n    const applySMaskInPlace =\n      this.#knockoutElementDepth > 0 && suspendedCtx === this.ctx;\n\n    this.composeSMask(\n      applySMaskInPlace ? null : suspendedCtx,\n      smask,\n      this.ctx,\n      dirtyBox\n    );\n    if (applySMaskInPlace) {\n      return;\n    }\n\n    // Clear the full scratch canvas, not just the dirty box. Pixels left\n    // outside dirtyBox can leak into a later compose() whose destination-in\n    // pass doesn't overwrite them, producing stale output -- this is what\n    // breaks `firefox-issue17779-partial` (issue #21276).\n    this.ctx.save();\n    this.ctx.setTransform(1, 0, 0, 1, 0, 0);\n    this.ctx.clearRect(0, 0, this.ctx.canvas.width, this.ctx.canvas.height);\n    this.ctx.restore();\n  }"
+      },
+      {
+        "file": "src/display/canvas.js",
+        "code": "restore(opIdx) {\n    this.dependencyTracker?.restore(opIdx);\n\n    if (this.stateStack.length === 0) {\n      if (this.inSMaskMode) {\n        this.endSMaskMode();\n      }\n      return;\n    }\n\n    this.current = this.stateStack.pop();\n    this.ctx.restore();\n    if (this.inSMaskMode) {\n      // Graphics state is stored on the main(suspended) canvas. Restore its\n      // state then copy it over to the temporary canvas.\n      copyCtxState(this.suspendedCtx, this.ctx);\n      // The scratch canvas may have been freshly created by beginSMaskMode\n      // (called from checkSMaskState during a previous endGroup), in which\n      // case its save/restore stack is empty and ctx.restore() above was a\n      // no-op. Explicitly sync the CTM from the main canvas so that any CTM\n      // change that the mirrored restore applied to the main canvas is also\n      // reflected on the scratch canvas.\n      this.ctx.setTransform(this.suspendedCtx.getTransform());\n    }\n    this.checkSMaskState(opIdx);\n\n    // Ensure that the clipping path is reset (fixes issue6413.pdf).\n    this.pendingClip = null;\n\n    this._cachedScaleForStroking[0] = -1;\n  }"
+      },
+      {
+        "file": "src/display/display_utils.js",
+        "code": "function getCurrentTransform(ctx) {\n  const { a, b, c, d, e, f } = ctx.getTransform();\n  return [a, b, c, d, e, f];\n}"
+      },
+      {
+        "file": "src/shared/util.js",
+        "code": "// Applies the transform to the rectangle and finds the minimum axially\n  // aligned bounding box.\nstatic axialAlignedBoundingBox(rect, transform, output) {\n    const m0 = transform[0];\n    const m1 = transform[1];\n    const m2 = transform[2];\n    const m3 = transform[3];\n    const m4 = transform[4];\n    const m5 = transform[5];\n    const r0 = rect[0];\n    const r1 = rect[1];\n    const r2 = rect[2];\n    const r3 = rect[3];\n\n    let a0 = m0 * r0 + m4;\n    let a2 = a0;\n    let a1 = m0 * r2 + m4;\n    let a3 = a1;\n    let b0 = m3 * r1 + m5;\n    let b2 = b0;\n    let b1 = m3 * r3 + m5;\n    let b3 = b1;\n\n    if (m1 !== 0 || m2 !== 0) {\n      // Non-scaling matrix: shouldn't be frequent.\n      const m1r0 = m1 * r0;\n      const m1r2 = m1 * r2;\n      const m2r1 = m2 * r1;\n      const m2r3 = m2 * r3;\n      a0 += m2r1;\n      a3 += m2r1;\n      a1 += m2r3;\n      a2 += m2r3;\n      b0 += m1r0;\n      b3 += m1r0;\n      b1 += m1r2;\n      b2 += m1r2;\n    }\n\n    output[0] = Math.min(output[0], a0, a1, a2, a3);\n    output[1] = Math.min(output[1], b0, b1, b2, b3);\n    output[2] = Math.max(output[2], a0, a1, a2, a3);\n    output[3] = Math.max(output[3], b0, b1, b2, b3);\n  }"
+      }
+    ],
+    "related_tests": [],
+    "related_types": [],
+    "class_context": [
+      {
+        "file": "src/display/canvas.js",
+        "code": "constructor(\n    canvasCtx,\n    commonObjs,\n    objs,\n    canvasFactory,\n    filterFactory,\n    {\n      optionalContentConfig,\n      markedContentStack = null,\n      pixelRatio = OutputScale.pixelRatio,\n    },\n    annotationCanvasMap,\n    pageColors,\n    dependencyTracker,\n    imagesTracker\n  ) {\n    this.ctx = canvasCtx;\n    this.current = new CanvasExtraState(\n      this.ctx.canvas.width,\n      this.ctx.canvas.height\n    );\n    this.stateStack = [];\n    this.pendingClip = null;\n    this.pendingEOFill = false;\n    this.commonObjs = commonObjs;\n    this.objs = objs;\n    this.canvasFactory = canvasFactory;\n    this.filterFactory = filterFactory;\n    this.groupStack = [];\n    // Patterns are painted relative to the initial page/form transform, see\n    // PDF spec 8.7.2 NOTE 1.\n    this.baseTransform = null;\n    this.baseTransformStack = [];\n    this.groupLevel = 0;\n    this.smaskStack = [];\n    this.tempSMask = null;\n    this.smaskGroupCanvases = [];\n    this.smaskPreparedEntry = null;\n    this.smaskPreparedFor = null;\n    this.smaskPreparedOffsetX = 0;\n    this.smaskPreparedOffsetY = 0;\n    // For mask-size prebakes with non-zero OOB alpha, the constant\n    // alpha applied to OOB pixels (dirty box outside the mask canvas)\n    // at compose time. Null when no compose-time OOB work is needed:\n    //   - layer-size prebake bakes OOB inline; or\n    //   - OOB alpha is 0 and destination-in's transparent source\n    //     samples clear OOB layer pixels for free.\n    // Compose-time behavior splits on this:\n    //   null         -> clip = full dirty box; OOB cleared or baked.\n    //   255          -> clip excludes OOB; OOB survives unchanged.\n    //   intermediate -> clip excludes OOB, then a fade pass applies\n    //                   this constant alpha.\n    this.smaskPreparedOOBAlpha = null;\n    this.suspendedCtx = null;\n    this.contentVisible = true;\n    this.markedContentStack = markedContentStack || [];\n    this.optionalContentConfig = optionalContentConfig;\n    this.pixelRatio = pixelRatio;\n    this.cachedPatterns = new Map();\n    this.annotationCanvasMap = annotationCanvasMap;\n    this.viewportScale = 1;\n    this.outputScaleX = 1;\n    this.outputScaleY = 1;\n    this.pageColors = pageColors;\n\n    this._cachedScaleForStroking = [-1, 0];\n    this._cachedBitmapsMap = new Map();\n\n    this.dependencyTracker = dependencyTracker ?? null;\n    this.imagesTracker = imagesTracker ?? null;\n  }"
+      },
+      {
+        "file": "src/display/canvas.js",
+        "code": "static #SCALE_MATRIX = null"
+      },
+      {
+        "file": "src/display/canvas.js",
+        "code": "static #pathCaches = new WeakMap()"
+      },
+      {
+        "file": "src/display/canvas.js",
+        "code": "#knockoutGroupLevel = 0"
+      },
+      {
+        "file": "src/display/canvas.js",
+        "code": "#knockoutElementDepth = 0"
+      },
+      {
+        "file": "src/display/canvas.js",
+        "code": "#knockoutTempCanvasEntry = null"
+      },
+      {
+        "file": "src/display/canvas.js",
+        "code": "#knockoutSavedCtx = null"
+      },
+      {
+        "file": "src/display/canvas.js",
+        "code": "#knockoutSavedSMaskCtx = null"
+      },
+      {
+        "file": "src/display/canvas.js",
+        "code": "#knockoutSavedGCO = null"
+      },
+      {
+        "file": "src/display/canvas.js",
+        "code": "#knockoutElementAlpha = 1"
+      },
+      {
+        "file": "src/display/canvas.js",
+        "code": "#knockoutFilterCache"
+      },
+      {
+        "file": "src/display/canvas.js",
+        "code": "#knockoutElementGroupMeta = null"
+      },
+      {
+        "file": "src/display/canvas.js",
+        "code": "#groupStackMeta = []"
+      }
+    ],
+    "context_status": "ok",
+    "specification": "Functional Description:\n`endGroup` returns immediately when `contentVisible` is false; otherwise it decrements `groupLevel`, pops the group context and metadata, and restores the saved knockout level when metadata is truthy. For a simple group (popped context is `null`), it calls `restore(opIdx)` and returns; otherwise it optionally converts gray group content, restores the parent context and graphics state, then composites the group through either the knockout, backdrop-replacement, or regular draw path, destroys group-related canvases/pools, and calls `compose(dirtyBox)` on the non-smask path.\n\nArgs:\n- `opIdx` — type UNSPECIFIED; passed to `restore` on the simple-group path and on the non-simple path (with additional restore behavior depending on `group.smask`). Constraints: UNSPECIFIED.\n- `group` — type UNSPECIFIED; `isGray` controls whether group content is converted to gray, and `smask` selects the smask branch. Constraints: UNSPECIFIED.\n\nReturns:\nNone - The function does not return a value.\n\nPreconditions:\nNone\n\nPostconditions:\n- If `contentVisible` is false, the function returns before changing state or calling collaborators.\n- If `contentVisible` is true, `groupLevel` is decremented, the top entries are popped from `groupStack` and `#groupStackMeta`, and, when the popped metadata is truthy, `#knockoutGroupLevel` is set to its `savedKnockoutLevel`.\n- If the popped group context is `null`, `restore(opIdx)` is called and no later group compositing logic runs.\n- For a non-null group context, `this.ctx` is set to the popped context; if `group.isGray` is truthy, `#convertGroupToGray(groupCtx)` is called.\n- For a non-null group context and truthy `group.smask`, `tempSMask` is set from the popped `smaskStack` entry, `restore(opIdx)` is called, and `#destroyKnockoutPools(groupMeta)` is called. If `dependencyTracker` is truthy, `ctx.restore()` is called; if `inSMaskMode` is then truthy, `ctx.setTransform(suspendedCtx.getTransform())` is also called.\n- For a non-null group context and falsy `group.smask`, the method restores the context, captures its current transform, calls `restore(opIdx)`, optionally applies `current.transferMapsFallback` to `groupCtx`, saves the context, and computes `dirtyBox` by applying `currentMtx` to the group canvas bounds. It then uses knockout compositing when `#knockoutGroupLevel > 0`; otherwise, if `groupMeta.replaceBackdrop` is truthy, it clips to the group canvas bounds and sets the composite operation to `\"copy\"`, then draws the group canvas. In this non-smask branch it subsequently restores the context, destroys the group canvas and knockout pools, and calls `compose(dirtyBox)`.\n- In the knockout path, if `groupMeta.hasInnerBackdrop` is truthy, it creates color and mask canvases, composites the backdrop and group into the color canvas, draws knockout mask and color content onto the destination, then destroys the created canvases. Otherwise it calls `#compositeKnockoutSurface` with the parent backdrop (if available), transform, offsets, alpha, and filter.\n\nInvariants:\nNone\n\nException:\nNone",
+    "specification_status": "ok"
+  }
+]

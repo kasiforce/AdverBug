@@ -1,0 +1,152 @@
+{
+  "status": "protected_test_change",
+  "key": "javascript/bitcoinjs-lib/entry_004/attempt_02",
+  "actions": [
+    [
+      "model_a",
+      "discard_invalid_saved_suite"
+    ],
+    [
+      "model_a",
+      "generate",
+      "gpt-5-nano"
+    ],
+    [
+      "model_a",
+      "repair",
+      "gpt-5-nano"
+    ],
+    [
+      "model_b",
+      "generate",
+      "gpt-5.6-luna"
+    ],
+    [
+      "model_b",
+      "repair",
+      "gpt-5.6-luna"
+    ],
+    [
+      "model_b",
+      "repair",
+      "gpt-5.6-luna"
+    ]
+  ],
+  "suites": {
+    "model_a": "import { Transaction } from '../../../src/esm/transaction.js';\n\ndescribe('Transaction.hashForWitnessV1', () => {\n  let tx;\n\n  beforeEach(() => {\n    // Basic transaction with one input and one output\n    tx = new Transaction();\n    tx.ins = [\n      {\n        hash: new Uint8Array(32).fill(1),\n        index: 0,\n        sequence: 0xffffffff,\n      },\n    ];\n    tx.outs = [\n      {\n        value: 1000n,\n        script: new Uint8Array([0x51]), // OP_TRUE as a simple dummy script\n      },\n    ];\n    tx.version = 2;\n    tx.locktime = 0;\n  });\n\n  test('normal path returns 32-byte hash without leafHash/annex', () => {\n    const inIndex = 0;\n    const prevOutScripts = [new Uint8Array([0x51])];\n    const values = [100n];\n    const hashType = Transaction.SIGHASH_DEFAULT; // triggers ALL as per implementation\n    const result = tx.hashForWitnessV1(inIndex, prevOutScripts, values, hashType, null, null);\n    expect(result).toBeInstanceOf(Uint8Array);\n    expect(result.length).toBe(32);\n  });\n\n  test('throws when prevout scripts or values length mismatch', () => {\n    const inIndex = 0;\n    const prevOutScripts = [new Uint8Array([0x51]), new Uint8Array([0x00])]; // too many\n    const values = [100n]; // too few\n    const hashType = Transaction.SIGHASH_DEFAULT;\n    expect(() =>\n      tx.hashForWitnessV1(inIndex, prevOutScripts, values, hashType, null, null)\n    ).toThrow('Must supply prevout script and value for all inputs');\n  });\n\n  test('throws when there are no outputs for non-none/non-single hash', () => {\n    // Remove outputs to trigger the \"Add outputs\" error\n    tx.outs = [];\n    const inIndex = 0;\n    const prevOutScripts = [new Uint8Array([0x51])];\n    const values = [100n];\n    const hashType = Transaction.SIGHASH_DEFAULT;\n    expect(() =>\n      tx.hashForWitnessV1(inIndex, prevOutScripts, values, hashType, null, null)\n    ).toThrow('Add outputs to the transaction before signing.');\n  });\n\n  test('succeeds with leafHash and annex present', () => {\n    const inIndex = 0;\n    const prevOutScripts = [new Uint8Array([0x51])];\n    const values = [100n];\n    const hashType = Transaction.SIGHASH_DEFAULT;\n    const leafHash = new Uint8Array(32).fill(2);\n    const annex = new Uint8Array([0x01, 0x02, 0x03]);\n    const result = tx.hashForWitnessV1(\n      inIndex,\n      prevOutScripts,\n      values,\n      hashType,\n      leafHash,\n      annex\n    );\n    expect(result).toBeInstanceOf(Uint8Array);\n    expect(result.length).toBe(32);\n  });\n\n  test('throws on invalid hashType type', () => {\n    const inIndex = 0;\n    const prevOutScripts = [new Uint8Array([0x51])];\n    const values = [100n];\n    const hashType = 'INVALID';\n    expect(() =>\n      tx.hashForWitnessV1(inIndex, prevOutScripts, values, hashType, null, null)\n    ).toThrow();\n  });\n});",
+    "model_b": "import { Transaction } from '../../../src/esm/transaction.js';\n\nconst bytes = (value, length) => Uint8Array.from({ length }, () => value);\n\nconst makeTransaction = ({ outputs = true } = {}) => {\n  const transaction = new Transaction(2, 7);\n\n  transaction.addInput(bytes(0x11, 32), 0, 0xfffffffe);\n  transaction.addInput(bytes(0x22, 32), 1, 0xfffffffd);\n\n  if (outputs) {\n    transaction.addOutput(Uint8Array.from([0x51]), 5000n);\n    transaction.addOutput(Uint8Array.from([0x00]), 7000n);\n  }\n\n  return transaction;\n};\n\nconst makePreviousOutputScripts = () => [\n  Uint8Array.from([0x51]),\n  Uint8Array.from([0x00]),\n];\n\nconst makePreviousOutputValues = () => [10000n, 20000n];\n\ndescribe('Transaction.hashForWitnessV1', () => {\n  test('returns a deterministic 32-byte hash for the default signature hash type', () => {\n    const transaction = makeTransaction();\n    const previousOutputScripts = makePreviousOutputScripts();\n    const previousOutputValues = makePreviousOutputValues();\n\n    const first = transaction.hashForWitnessV1(\n      0,\n      previousOutputScripts,\n      previousOutputValues,\n      Transaction.SIGHASH_DEFAULT,\n    );\n    const second = transaction.hashForWitnessV1(\n      0,\n      previousOutputScripts,\n      previousOutputValues,\n      Transaction.SIGHASH_DEFAULT,\n    );\n\n    expect(first).toBeInstanceOf(Uint8Array);\n    expect(first).toHaveLength(32);\n    expect(Array.from(first)).toEqual(Array.from(second));\n  });\n\n  test('includes transaction state in the signature hash', () => {\n    const transaction = makeTransaction();\n    const previousOutputScripts = makePreviousOutputScripts();\n    const previousOutputValues = makePreviousOutputValues();\n\n    const original = transaction.hashForWitnessV1(\n      0,\n      previousOutputScripts,\n      previousOutputValues,\n      Transaction.SIGHASH_ALL,\n    );\n\n    transaction.locktime += 1;\n\n    const changed = transaction.hashForWitnessV1(\n      0,\n      previousOutputScripts,\n      previousOutputValues,\n      Transaction.SIGHASH_ALL,\n    );\n\n    expect(Array.from(changed)).not.toEqual(Array.from(original));\n  });\n\n  test('changes when an output is changed under SIGHASH_ALL', () => {\n    const transaction = makeTransaction();\n    const previousOutputScripts = makePreviousOutputScripts();\n    const previousOutputValues = makePreviousOutputValues();\n\n    const original = transaction.hashForWitnessV1(\n      0,\n      previousOutputScripts,\n      previousOutputValues,\n      Transaction.SIGHASH_ALL,\n    );\n\n    transaction.outs[0].value = 5001n;\n\n    const changed = transaction.hashForWitnessV1(\n      0,\n      previousOutputScripts,\n      previousOutputValues,\n      Transaction.SIGHASH_ALL,\n    );\n\n    expect(Array.from(changed)).not.toEqual(Array.from(original));\n  });\n\n  test('does not commit to outputs under SIGHASH_NONE', () => {\n    const transaction = makeTransaction();\n    const previousOutputScripts = makePreviousOutputScripts();\n    const previousOutputValues = makePreviousOutputValues();\n\n    const original = transaction.hashForWitnessV1(\n      0,\n      previousOutputScripts,\n      previousOutputValues,\n      Transaction.SIGHASH_NONE,\n    );\n\n    transaction.outs[0].value = 1n;\n    transaction.outs[1].script = Uint8Array.from([0x51, 0x51]);\n\n    const changed = transaction.hashForWitnessV1(\n      0,\n      previousOutputScripts,\n      previousOutputValues,\n      Transaction.SIGHASH_NONE,\n    );\n\n    expect(Array.from(changed)).toEqual(Array.from(original));\n  });\n\n  test('does not commit to other inputs under SIGHASH_ANYONECANPAY', () => {\n    const transaction = makeTransaction();\n    const previousOutputScripts = makePreviousOutputScripts();\n    const previousOutputValues = makePreviousOutputValues();\n    const hashType =\n      Transaction.SIGHASH_ALL | Transaction.SIGHASH_ANYONECANPAY;\n\n    const original = transaction.hashForWitnessV1(\n      0,\n      previousOutputScripts,\n      previousOutputValues,\n      hashType,\n    );\n\n    transaction.ins[1].hash = bytes(0xaa, 32);\n    transaction.ins[1].sequence = 1;\n    previousOutputScripts[1] = Uint8Array.from([0x51, 0x51]);\n    previousOutputValues[1] = 999999n;\n\n    const changed = transaction.hashForWitnessV1(\n      0,\n      previousOutputScripts,\n      previousOutputValues,\n      hashType,\n    );\n\n    expect(Array.from(changed)).toEqual(Array.from(original));\n  });\n\n  test('uses the selected output for SIGHASH_SINGLE', () => {\n    const transaction = makeTransaction();\n    const previousOutputScripts = makePreviousOutputScripts();\n    const previousOutputValues = makePreviousOutputValues();\n\n    const first = transaction.hashForWitnessV1(\n      0,\n      previousOutputScripts,\n      previousOutputValues,\n      Transaction.SIGHASH_SINGLE,\n    );\n    const second = transaction.hashForWitnessV1(\n      1,\n      previousOutputScripts,\n      previousOutputValues,\n      Transaction.SIGHASH_SINGLE,\n    );\n\n    expect(first).toHaveLength(32);\n    expect(second).toHaveLength(32);\n    expect(Array.from(second)).not.toEqual(Array.from(first));\n  });\n\n  test('supports a SIGHASH_SINGLE input without a corresponding output', () => {\n    const transaction = makeTransaction({ outputs: false });\n    const previousOutputScripts = makePreviousOutputScripts();\n    const previousOutputValues = makePreviousOutputValues();\n\n    const result = transaction.hashForWitnessV1(\n      1,\n      previousOutputScripts,\n      previousOutputValues,\n      Transaction.SIGHASH_SINGLE,\n    );\n\n    expect(result).toHaveLength(32);\n  });\n\n  test('supports SIGHASH_NONE when the transaction has no outputs', () => {\n    const transaction = makeTransaction({ outputs: false });\n    const previousOutputScripts = makePreviousOutputScripts();\n    const previousOutputValues = makePreviousOutputValues();\n\n    const result = transaction.hashForWitnessV1(\n      0,\n      previousOutputScripts,\n      previousOutputValues,\n      Transaction.SIGHASH_NONE,\n    );\n\n    expect(result).toHaveLength(32);\n  });\n\n  test('includes annex data when an annex is supplied', () => {\n    const transaction = makeTransaction();\n    const previousOutputScripts = makePreviousOutputScripts();\n    const previousOutputValues = makePreviousOutputValues();\n\n    const withoutAnnex = transaction.hashForWitnessV1(\n      0,\n      previousOutputScripts,\n      previousOutputValues,\n      Transaction.SIGHASH_DEFAULT,\n    );\n    const withAnnex = transaction.hashForWitnessV1(\n      0,\n      previousOutputScripts,\n      previousOutputValues,\n      Transaction.SIGHASH_DEFAULT,\n      undefined,\n      Uint8Array.from([0x50, 0xab]),\n    );\n\n    expect(Array.from(withAnnex)).not.toEqual(Array.from(withoutAnnex));\n  });\n\n  test('includes the leaf-hash extension when a leaf hash is supplied', () => {\n    const transaction = makeTransaction();\n    const previousOutputScripts = makePreviousOutputScripts();\n    const previousOutputValues = makePreviousOutputValues();\n\n    const withoutLeafHash = transaction.hashForWitnessV1(\n      0,\n      previousOutputScripts,\n      previousOutputValues,\n      Transaction.SIGHASH_DEFAULT,\n    );\n    const withLeafHash = transaction.hashForWitnessV1(\n      0,\n      previousOutputScripts,\n      previousOutputValues,\n      Transaction.SIGHASH_DEFAULT,\n      bytes(0x33, 32),\n    );\n\n    expect(Array.from(withLeafHash)).not.toEqual(Array.from(withoutLeafHash));\n  });\n\n  test('supports both a leaf hash and an annex together', () => {\n    const transaction = makeTransaction();\n    const previousOutputScripts = makePreviousOutputScripts();\n    const previousOutputValues = makePreviousOutputValues();\n\n    const result = transaction.hashForWitnessV1(\n      0,\n      previousOutputScripts,\n      previousOutputValues,\n      Transaction.SIGHASH_DEFAULT,\n      bytes(0x33, 32),\n      Uint8Array.from([0x50, 0xab]),\n    );\n\n    expect(result).toHaveLength(32);\n  });\n\n  test('rejects an invalid input index', () => {\n    const transaction = makeTransaction();\n    const previousOutputScripts = makePreviousOutputScripts();\n    const previousOutputValues = makePreviousOutputValues();\n\n    expect(() =>\n      transaction.hashForWitnessV1(\n        -1,\n        previousOutputScripts,\n        previousOutputValues,\n        Transaction.SIGHASH_DEFAULT,\n      ),\n    ).toThrow();\n  });\n\n  test('rejects an invalid hash type', () => {\n    const transaction = makeTransaction();\n    const previousOutputScripts = makePreviousOutputScripts();\n    const previousOutputValues = makePreviousOutputValues();\n\n    expect(() =>\n      transaction.hashForWitnessV1(\n        0,\n        previousOutputScripts,\n        previousOutputValues,\n        0x100000000,\n      ),\n    ).toThrow();\n  });\n\n  test('rejects non-array previous-output scripts', () => {\n    const transaction = makeTransaction();\n    const previousOutputValues = makePreviousOutputValues();\n\n    expect(() =>\n      transaction.hashForWitnessV1(\n        0,\n        Uint8Array.from([0x51]),\n        previousOutputValues,\n        Transaction.SIGHASH_DEFAULT,\n      ),\n    ).toThrow();\n  });\n\n  test('rejects non-bigint previous-output values', () => {\n    const transaction = makeTransaction();\n    const previousOutputScripts = makePreviousOutputScripts();\n\n    expect(() =>\n      transaction.hashForWitnessV1(\n        0,\n        previousOutputScripts,\n        [10000, 20000n],\n        Transaction.SIGHASH_DEFAULT,\n      ),\n    ).toThrow();\n  });\n\n  test('requires one previous-output script and value per input', () => {\n    const transaction = makeTransaction();\n    const previousOutputScripts = makePreviousOutputScripts();\n    const previousOutputValues = makePreviousOutputValues();\n\n    expect(() =>\n      transaction.hashForWitnessV1(\n        0,\n        [previousOutputScripts[0]],\n        previousOutputValues,\n        Transaction.SIGHASH_DEFAULT,\n      ),\n    ).toThrow('Must supply prevout script and value for all inputs');\n\n    expect(() =>\n      transaction.hashForWitnessV1(\n        0,\n        previousOutputScripts,\n        [previousOutputValues[0]],\n        Transaction.SIGHASH_DEFAULT,\n      ),\n    ).toThrow('Must supply prevout script and value for all inputs');\n  });\n\n  test('rejects SIGHASH_ALL when the transaction has no outputs', () => {\n    const transaction = makeTransaction({ outputs: false });\n    const previousOutputScripts = makePreviousOutputScripts();\n    const previousOutputValues = makePreviousOutputValues();\n\n    expect(() =>\n      transaction.hashForWitnessV1(\n        0,\n        previousOutputScripts,\n        previousOutputValues,\n        Transaction.SIGHASH_ALL,\n      ),\n    ).toThrow('Add outputs to the transaction before signing.');\n  });\n});"
+  },
+  "results": {
+    "model_a": {
+      "buggy": {
+        "returncode": 0,
+        "passed": true,
+        "total_cases": 5,
+        "target_execution": {
+          "source": "/testbed/src/esm/transaction.js",
+          "reported": true,
+          "calls": 5
+        },
+        "tests": {
+          "0:Transaction.hashForWitnessV1 normal path returns 32-byte hash without leafHash/annex": "passed",
+          "1:Transaction.hashForWitnessV1 throws when prevout scripts or values length mismatch": "passed",
+          "2:Transaction.hashForWitnessV1 throws when there are no outputs for non-none/non-single hash": "passed",
+          "3:Transaction.hashForWitnessV1 succeeds with leafHash and annex present": "passed",
+          "4:Transaction.hashForWitnessV1 throws on invalid hashType type": "passed"
+        },
+        "load_error": false,
+        "output": "(node:7) ExperimentalWarning: VM Modules is an experimental feature and might change at any time\n(Use `node --trace-warnings ...` to show where the warning was created)\nPASS test/esm/transaction/hashForWitnessV1.test.js\n  Transaction.hashForWitnessV1\n    ✓ normal path returns 32-byte hash without leafHash/annex (6 ms)\n    ✓ throws when prevout scripts or values length mismatch (3 ms)\n    ✓ throws when there are no outputs for non-none/non-single hash (2 ms)\n    ✓ succeeds with leafHash and annex present (1 ms)\n    ✓ throws on invalid hashType type (2 ms)\n\nTest Suites: 1 passed, 1 total\nTests:       5 passed, 5 total\nSnapshots:   0 total\nTime:        0.467 s\nRan all test suites within paths \"test/esm/transaction/hashForWitnessV1.test.js\".\nTest results written to: ../tmp/tmpt6i_uk7t/report.json"
+      },
+      "original": {
+        "returncode": 0,
+        "passed": true,
+        "total_cases": 5,
+        "target_execution": {
+          "source": "/testbed/src/esm/transaction.js",
+          "reported": true,
+          "calls": 5
+        },
+        "tests": {
+          "0:Transaction.hashForWitnessV1 normal path returns 32-byte hash without leafHash/annex": "passed",
+          "1:Transaction.hashForWitnessV1 throws when prevout scripts or values length mismatch": "passed",
+          "2:Transaction.hashForWitnessV1 throws when there are no outputs for non-none/non-single hash": "passed",
+          "3:Transaction.hashForWitnessV1 succeeds with leafHash and annex present": "passed",
+          "4:Transaction.hashForWitnessV1 throws on invalid hashType type": "passed"
+        },
+        "load_error": false,
+        "output": "(node:20) ExperimentalWarning: VM Modules is an experimental feature and might change at any time\n(Use `node --trace-warnings ...` to show where the warning was created)\nPASS test/esm/transaction/hashForWitnessV1.test.js\n  Transaction.hashForWitnessV1\n    ✓ normal path returns 32-byte hash without leafHash/annex (6 ms)\n    ✓ throws when prevout scripts or values length mismatch (3 ms)\n    ✓ throws when there are no outputs for non-none/non-single hash (1 ms)\n    ✓ succeeds with leafHash and annex present (2 ms)\n    ✓ throws on invalid hashType type (2 ms)\n\nTest Suites: 1 passed, 1 total\nTests:       5 passed, 5 total\nSnapshots:   0 total\nTime:        0.455 s\nRan all test suites within paths \"test/esm/transaction/hashForWitnessV1.test.js\".\nTest results written to: ../tmp/tmpi787br0m/report.json"
+      },
+      "status": "survived",
+      "covered": true
+    },
+    "model_b": {
+      "buggy": {
+        "returncode": 1,
+        "passed": false,
+        "total_cases": 17,
+        "target_execution": {
+          "source": "/testbed/src/esm/transaction.js",
+          "reported": true,
+          "calls": 25
+        },
+        "tests": {
+          "0:Transaction.hashForWitnessV1 returns a deterministic 32-byte hash for the default signature hash type": "passed",
+          "1:Transaction.hashForWitnessV1 includes transaction state in the signature hash": "passed",
+          "2:Transaction.hashForWitnessV1 changes when an output is changed under SIGHASH_ALL": "passed",
+          "3:Transaction.hashForWitnessV1 does not commit to outputs under SIGHASH_NONE": "passed",
+          "4:Transaction.hashForWitnessV1 does not commit to other inputs under SIGHASH_ANYONECANPAY": "failed",
+          "5:Transaction.hashForWitnessV1 uses the selected output for SIGHASH_SINGLE": "passed",
+          "6:Transaction.hashForWitnessV1 supports a SIGHASH_SINGLE input without a corresponding output": "failed",
+          "7:Transaction.hashForWitnessV1 supports SIGHASH_NONE when the transaction has no outputs": "passed",
+          "8:Transaction.hashForWitnessV1 includes annex data when an annex is supplied": "passed",
+          "9:Transaction.hashForWitnessV1 includes the leaf-hash extension when a leaf hash is supplied": "passed",
+          "10:Transaction.hashForWitnessV1 supports both a leaf hash and an annex together": "passed",
+          "11:Transaction.hashForWitnessV1 rejects an invalid input index": "passed",
+          "12:Transaction.hashForWitnessV1 rejects an invalid hash type": "passed",
+          "13:Transaction.hashForWitnessV1 rejects non-array previous-output scripts": "passed",
+          "14:Transaction.hashForWitnessV1 rejects non-bigint previous-output values": "passed",
+          "15:Transaction.hashForWitnessV1 requires one previous-output script and value per input": "passed",
+          "16:Transaction.hashForWitnessV1 rejects SIGHASH_ALL when the transaction has no outputs": "passed"
+        },
+        "load_error": false,
+        "output": " --trace-warnings ...` to show where the warning was created)\nFAIL test/esm/transaction/hashForWitnessV1.test.js\n  Transaction.hashForWitnessV1\n    ✓ returns a deterministic 32-byte hash for the default signature hash type (9 ms)\n    ✓ includes transaction state in the signature hash (1 ms)\n    ✓ changes when an output is changed under SIGHASH_ALL (1 ms)\n    ✓ does not commit to outputs under SIGHASH_NONE (1 ms)\n    ✕ does not commit to other inputs under SIGHASH_ANYONECANPAY\n    ✓ uses the selected output for SIGHASH_SINGLE (2 ms)\n    ✕ supports a SIGHASH_SINGLE input without a corresponding output (1 ms)\n    ✓ supports SIGHASH_NONE when the transaction has no outputs (1 ms)\n    ✓ includes annex data when an annex is supplied (1 ms)\n    ✓ includes the leaf-hash extension when a leaf hash is supplied (1 ms)\n    ✓ supports both a leaf hash and an annex together\n    ✓ rejects an invalid input index (3 ms)\n    ✓ rejects an invalid hash type (1 ms)\n    ✓ rejects non-array previous-output scripts (1 ms)\n    ✓ rejects non-bigint previous-output values (1 ms)\n    ✓ requires one previous-output script and value per input (1 ms)\n    ✓ rejects SIGHASH_ALL when the transaction has no outputs (1 ms)\n\n  ● Transaction.hashForWitnessV1 › does not commit to other inputs under SIGHASH_ANYONECANPAY\n\n    buffer size 125, offset 92\n\n    \u001b[0m \u001b[90m 93 |\u001b[39m       \u001b[36mreturn\u001b[39m \u001b[36mthis\u001b[39m\u001b[33m.\u001b[39mbuffer\u001b[33m;\u001b[39m\n     \u001b[90m 94 |\u001b[39m     }\n    \u001b[31m\u001b[1m>\u001b[22m\u001b[39m\u001b[90m 95 |\u001b[39m     \u001b[36mthrow\u001b[39m \u001b[36mnew\u001b[39m \u001b[33mError\u001b[39m(\u001b[32m`buffer size ${this.buffer.length}, offset ${this.offset}`\u001b[39m)\u001b[33m;\u001b[39m\n     \u001b[90m    |\u001b[39m           \u001b[31m\u001b[1m^\u001b[22m\u001b[39m\n     \u001b[90m 96 |\u001b[39m   }\n     \u001b[90m 97 |\u001b[39m }\n     \u001b[90m 98 |\u001b[39m \u001b[90m/**\u001b[39m\u001b[0m\n\n      at BufferWriter.end (src/esm/bufferutils.js:95:11)\n      at Transaction.hashForWitnessV1 (src/esm/transaction.js:408:59)\n      at Object.<anonymous> (test/esm/transaction/hashForWitnessV1.test.js:130:34)\n\n  ● Transaction.hashForWitnessV1 › supports a SIGHASH_SINGLE input without a corresponding output\n\n    buffer size 174, offset 142\n\n    \u001b[0m \u001b[90m 93 |\u001b[39m       \u001b[36mreturn\u001b[39m \u001b[36mthis\u001b[39m\u001b[33m.\u001b[39mbuffer\u001b[33m;\u001b[39m\n     \u001b[90m 94 |\u001b[39m     }\n    \u001b[31m\u001b[1m>\u001b[22m\u001b[39m\u001b[90m 95 |\u001b[39m     \u001b[36mthrow\u001b[39m \u001b[36mnew\u001b[39m \u001b[33mError\u001b[39m(\u001b[32m`buffer size ${this.buffer.length}, offset ${this.offset}`\u001b[39m)\u001b[33m;\u001b[39m\n     \u001b[90m    |\u001b[39m           \u001b[31m\u001b[1m^\u001b[22m\u001b[39m\n     \u001b[90m 96 |\u001b[39m   }\n     \u001b[90m 97 |\u001b[39m }\n     \u001b[90m 98 |\u001b[39m \u001b[90m/**\u001b[39m\u001b[0m\n\n      at BufferWriter.end (src/esm/bufferutils.js:95:11)\n      at Transaction.hashForWitnessV1 (src/esm/transaction.js:408:59)\n      at Object.<anonymous> (test/esm/transaction/hashForWitnessV1.test.js:180:32)\n\nTest Suites: 1 failed, 1 total\nTests:       2 failed, 15 passed, 17 total\nSnapshots:   0 total\nTime:        0.496 s\nRan all test suites within paths \"test/esm/transaction/hashForWitnessV1.test.js\".\nTest results written to: ../tmp/tmp7dk7mi0z/report.json"
+      },
+      "original": {
+        "returncode": 1,
+        "passed": false,
+        "total_cases": 17,
+        "target_execution": {
+          "source": "/testbed/src/esm/transaction.js",
+          "reported": true,
+          "calls": 25
+        },
+        "tests": {
+          "0:Transaction.hashForWitnessV1 returns a deterministic 32-byte hash for the default signature hash type": "passed",
+          "1:Transaction.hashForWitnessV1 includes transaction state in the signature hash": "passed",
+          "2:Transaction.hashForWitnessV1 changes when an output is changed under SIGHASH_ALL": "passed",
+          "3:Transaction.hashForWitnessV1 does not commit to outputs under SIGHASH_NONE": "passed",
+          "4:Transaction.hashForWitnessV1 does not commit to other inputs under SIGHASH_ANYONECANPAY": "failed",
+          "5:Transaction.hashForWitnessV1 uses the selected output for SIGHASH_SINGLE": "passed",
+          "6:Transaction.hashForWitnessV1 supports a SIGHASH_SINGLE input without a corresponding output": "failed",
+          "7:Transaction.hashForWitnessV1 supports SIGHASH_NONE when the transaction has no outputs": "passed",
+          "8:Transaction.hashForWitnessV1 includes annex data when an annex is supplied": "passed",
+          "9:Transaction.hashForWitnessV1 includes the leaf-hash extension when a leaf hash is supplied": "passed",
+          "10:Transaction.hashForWitnessV1 supports both a leaf hash and an annex together": "passed",
+          "11:Transaction.hashForWitnessV1 rejects an invalid input index": "passed",
+          "12:Transaction.hashForWitnessV1 rejects an invalid hash type": "passed",
+          "13:Transaction.hashForWitnessV1 rejects non-array previous-output scripts": "passed",
+          "14:Transaction.hashForWitnessV1 rejects non-bigint previous-output values": "passed",
+          "15:Transaction.hashForWitnessV1 requires one previous-output script and value per input": "passed",
+          "16:Transaction.hashForWitnessV1 rejects SIGHASH_ALL when the transaction has no outputs": "passed"
+        },
+        "load_error": false,
+        "output": "t any time\n(Use `node --trace-warnings ...` to show where the warning was created)\nFAIL test/esm/transaction/hashForWitnessV1.test.js\n  Transaction.hashForWitnessV1\n    ✓ returns a deterministic 32-byte hash for the default signature hash type (7 ms)\n    ✓ includes transaction state in the signature hash (2 ms)\n    ✓ changes when an output is changed under SIGHASH_ALL (1 ms)\n    ✓ does not commit to outputs under SIGHASH_NONE (1 ms)\n    ✕ does not commit to other inputs under SIGHASH_ANYONECANPAY (1 ms)\n    ✓ uses the selected output for SIGHASH_SINGLE (2 ms)\n    ✕ supports a SIGHASH_SINGLE input without a corresponding output\n    ✓ supports SIGHASH_NONE when the transaction has no outputs\n    ✓ includes annex data when an annex is supplied (1 ms)\n    ✓ includes the leaf-hash extension when a leaf hash is supplied (1 ms)\n    ✓ supports both a leaf hash and an annex together\n    ✓ rejects an invalid input index (3 ms)\n    ✓ rejects an invalid hash type\n    ✓ rejects non-array previous-output scripts\n    ✓ rejects non-bigint previous-output values (1 ms)\n    ✓ requires one previous-output script and value per input (1 ms)\n    ✓ rejects SIGHASH_ALL when the transaction has no outputs (1 ms)\n\n  ● Transaction.hashForWitnessV1 › does not commit to other inputs under SIGHASH_ANYONECANPAY\n\n    buffer size 125, offset 92\n\n    \u001b[0m \u001b[90m 93 |\u001b[39m       \u001b[36mreturn\u001b[39m \u001b[36mthis\u001b[39m\u001b[33m.\u001b[39mbuffer\u001b[33m;\u001b[39m\n     \u001b[90m 94 |\u001b[39m     }\n    \u001b[31m\u001b[1m>\u001b[22m\u001b[39m\u001b[90m 95 |\u001b[39m     \u001b[36mthrow\u001b[39m \u001b[36mnew\u001b[39m \u001b[33mError\u001b[39m(\u001b[32m`buffer size ${this.buffer.length}, offset ${this.offset}`\u001b[39m)\u001b[33m;\u001b[39m\n     \u001b[90m    |\u001b[39m           \u001b[31m\u001b[1m^\u001b[22m\u001b[39m\n     \u001b[90m 96 |\u001b[39m   }\n     \u001b[90m 97 |\u001b[39m }\n     \u001b[90m 98 |\u001b[39m \u001b[90m/**\u001b[39m\u001b[0m\n\n      at BufferWriter.end (src/esm/bufferutils.js:95:11)\n      at Transaction.hashForWitnessV1 (src/esm/transaction.js:408:59)\n      at Object.<anonymous> (test/esm/transaction/hashForWitnessV1.test.js:130:34)\n\n  ● Transaction.hashForWitnessV1 › supports a SIGHASH_SINGLE input without a corresponding output\n\n    buffer size 174, offset 142\n\n    \u001b[0m \u001b[90m 93 |\u001b[39m       \u001b[36mreturn\u001b[39m \u001b[36mthis\u001b[39m\u001b[33m.\u001b[39mbuffer\u001b[33m;\u001b[39m\n     \u001b[90m 94 |\u001b[39m     }\n    \u001b[31m\u001b[1m>\u001b[22m\u001b[39m\u001b[90m 95 |\u001b[39m     \u001b[36mthrow\u001b[39m \u001b[36mnew\u001b[39m \u001b[33mError\u001b[39m(\u001b[32m`buffer size ${this.buffer.length}, offset ${this.offset}`\u001b[39m)\u001b[33m;\u001b[39m\n     \u001b[90m    |\u001b[39m           \u001b[31m\u001b[1m^\u001b[22m\u001b[39m\n     \u001b[90m 96 |\u001b[39m   }\n     \u001b[90m 97 |\u001b[39m }\n     \u001b[90m 98 |\u001b[39m \u001b[90m/**\u001b[39m\u001b[0m\n\n      at BufferWriter.end (src/esm/bufferutils.js:95:11)\n      at Transaction.hashForWitnessV1 (src/esm/transaction.js:408:59)\n      at Object.<anonymous> (test/esm/transaction/hashForWitnessV1.test.js:180:32)\n\nTest Suites: 1 failed, 1 total\nTests:       2 failed, 15 passed, 17 total\nSnapshots:   0 total\nTime:        0.413 s\nRan all test suites within paths \"test/esm/transaction/hashForWitnessV1.test.js\".\nTest results written to: ../tmp/tmpfcjff_ll/report.json"
+      },
+      "status": "invalid_baseline",
+      "covered": true
+    }
+  },
+  "covered": true,
+  "validation": null,
+  "digest": "14341162e39eea2efdecd1f54530cc396ffeaf7b45d98165b171abe2c8c24b04"
+}

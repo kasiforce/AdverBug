@@ -1,0 +1,110 @@
+{
+  "status": "protected_test_change",
+  "key": "javascript/pdf.js/entry_007/attempt_01",
+  "actions": [
+    [
+      "model_b",
+      "repair",
+      "gpt-5.6-luna"
+    ]
+  ],
+  "suites": {
+    "model_a": "import { PDFDocument } from \"../../../src/core/document.js\";\nimport { jest } from \"@jest/globals\";\n\njest.mock(\"../../../src/core/internal_viewer_utils.js\", () => ({\n  InternalViewerUtils: {\n    getContentTokens: jest.fn(),\n    groupIntoInstructions: jest.fn(() => ({ instructions: [], cmdNames: [] })),\n    tokenizeStream: jest.fn(() => []),\n    tokenizePSSource: jest.fn(() => []),\n    postScriptToJSCode: jest.fn(() => \"\")\n  }\n}));\n\ndescribe(\"PDFDocument.prototype.toJSObject\", () => {\n  test(\"null at top-level resolves to trailer content (firstCall = true)\", async () => {\n    const doc = Object.create(PDFDocument.prototype);\n    doc.xref = { trailer: 42, fetch: jest.fn() };\n\n    const result = await doc.toJSObject(null);\n    expect(result).toBe(42);\n  });\n\n  test(\"arrays are recursively converted element-wise\", async () => {\n    const doc = Object.create(PDFDocument.prototype);\n    doc.xref = { trailer: 0, fetch: jest.fn() };\n\n    const input = [1, 2, 3];\n    const result = await doc.toJSObject(input);\n    expect(result).toEqual([1, 2, 3]);\n  });\n\n  test(\"non-container values are returned unchanged\", async () => {\n    const doc = Object.create(PDFDocument.prototype);\n    doc.xref = { trailer: 0, fetch: jest.fn() };\n\n    const value = \"hello\";\n    const result = await doc.toJSObject(value);\n    expect(result).toBe(\"hello\");\n  });\n\n  test(\"undefined input is returned as undefined\", async () => {\n    const doc = Object.create(PDFDocument.prototype);\n    doc.xref = { trailer: 0, fetch: jest.fn() };\n\n    const result = await doc.toJSObject(undefined);\n    expect(result).toBeUndefined();\n  });\n});",
+    "model_b": "import { jest } from \"@jest/globals\";\nimport { PDFDocument } from \"../../../src/core/document.js\";\nimport { Dict, Ref, Name } from \"../../../src/core/primitives.js\";\nimport { Stream } from \"../../../src/core/stream.js\";\n\ndescribe(\"PDFDocument.toJSObject\", () => {\n  function createDocument(xref = {}) {\n    const document = Object.create(PDFDocument.prototype);\n    document.xref = xref;\n    return document;\n  }\n\n  test(\"returns primitive values unchanged\", async () => {\n    const document = createDocument();\n\n    await expect(document.toJSObject(undefined)).resolves.toBeUndefined();\n    await expect(document.toJSObject(false)).resolves.toBe(false);\n    await expect(document.toJSObject(0)).resolves.toBe(0);\n    await expect(document.toJSObject(\"value\")).resolves.toBe(\"value\");\n  });\n\n  test(\"converts arrays recursively, including empty arrays\", async () => {\n    const document = createDocument();\n\n    await expect(document.toJSObject([])).resolves.toEqual([]);\n    await expect(\n      document.toJSObject([1, \"text\", null, [true, 2]])\n    ).resolves.toEqual([1, \"text\", null, [true, 2]]);\n  });\n\n  test(\"converts dictionaries into null-prototype objects recursively\", async () => {\n    const nested = new Dict();\n    nested.set(\"answer\", 42);\n\n    const dictionary = new Dict();\n    dictionary.set(\"name\", \"example\");\n    dictionary.set(\"nested\", nested);\n    dictionary.set(\"values\", [1, false, \"three\"]);\n\n    const result = await createDocument().toJSObject(dictionary);\n\n    expect(Object.getPrototypeOf(result)).toBeNull();\n    expect(Object.getPrototypeOf(result.nested)).toBeNull();\n    expect(result).toEqual({\n      name: \"example\",\n      nested: { answer: 42 },\n      values: [1, false, \"three\"],\n    });\n  });\n\n  test(\"represents nested references without fetching them\", async () => {\n    const reference = Ref.fromString(\"12R3\");\n    const dictionary = new Dict();\n    dictionary.set(\"object\", reference);\n\n    const fetch = jest.fn();\n    const result = await createDocument({ fetch }).toJSObject(dictionary);\n\n    expect(result.object).toEqual({ num: 12, gen: 3 });\n    expect(Object.getPrototypeOf(result.object)).toBeNull();\n    expect(fetch).not.toHaveBeenCalled();\n  });\n\n  test(\"fetches and converts a reference at the top level\", async () => {\n    const reference = Ref.fromString(\"7R0\");\n    const fetched = new Dict();\n    fetched.set(\"value\", \"resolved\");\n\n    const fetch = jest.fn(() => fetched);\n    const result = await createDocument({ fetch }).toJSObject(reference);\n\n    expect(fetch).toHaveBeenCalledWith(reference);\n    expect(result).toEqual({ value: \"resolved\" });\n    expect(Object.getPrototypeOf(result)).toBeNull();\n  });\n\n  test(\"converts the trailer when the initial value is null\", async () => {\n    const trailer = new Dict();\n    trailer.set(\"Size\", 25);\n\n    const document = createDocument({ trailer });\n    const result = await document.toJSObject(null);\n\n    expect(result).toEqual({ Size: 25 });\n    expect(Object.getPrototypeOf(result)).toBeNull();\n  });\n\n  test(\"does not resolve null when it is encountered recursively\", async () => {\n    const dictionary = new Dict();\n    dictionary.set(\"empty\", null);\n\n    const document = createDocument({\n      trailer: new Dict(),\n    });\n    const result = await document.toJSObject(dictionary);\n\n    expect(result.empty).toBeNull();\n  });\n\n  test(\"converts a regular stream to bytes and its dictionary\", async () => {\n    const dictionary = new Dict();\n    dictionary.set(\"Length\", 3);\n    const stream = new Stream(new Uint8Array([65, 66, 67]), 0, 3, dictionary);\n\n    const result = await createDocument().toJSObject(stream);\n\n    expect(Object.getPrototypeOf(result)).toBeNull();\n    expect(result.dict).toEqual({ Length: 3 });\n    expect(result.bytes).toBe(\"ABC\");\n    expect(Object.hasOwn(result, \"imageData\")).toBe(false);\n    expect(Object.hasOwn(result, \"contentStream\")).toBe(false);\n    expect(Object.hasOwn(result, \"psFunction\")).toBe(false);\n  });\n\n  test(\"preserves stream dictionary values while converting the stream\", async () => {\n    const dictionary = new Dict();\n    dictionary.set(\"Subtype\", Name.get(\"Unknown\"));\n    dictionary.set(\"Metadata\", [1, 2]);\n\n    const stream = new Stream(new Uint8Array([120]), 0, 1, dictionary);\n    const result = await createDocument().toJSObject(stream);\n\n    expect(result.dict).toEqual({\n      Subtype: Name.get(\"Unknown\"),\n      Metadata: [1, 2],\n    });\n    expect(result.bytes).toBe(\"x\");\n  });\n});"
+  },
+  "results": {
+    "model_a": {
+      "buggy": {
+        "returncode": 0,
+        "passed": true,
+        "total_cases": 4,
+        "target_execution": {
+          "source": "/testbed/src/core/document.js",
+          "reported": true,
+          "calls": 8
+        },
+        "tests": {
+          "0:PDFDocument.prototype.toJSObject null at top-level resolves to trailer content (firstCall = true)": "passed",
+          "1:PDFDocument.prototype.toJSObject arrays are recursively converted element-wise": "passed",
+          "2:PDFDocument.prototype.toJSObject non-container values are returned unchanged": "passed",
+          "3:PDFDocument.prototype.toJSObject undefined input is returned as undefined": "passed"
+        },
+        "load_error": false,
+        "output": "(node:7) ExperimentalWarning: VM Modules is an experimental feature and might change at any time\n(Use `node --trace-warnings ...` to show where the warning was created)\nPASS test/core/document/toJSObject.test.js\n  PDFDocument.prototype.toJSObject\n    ✓ null at top-level resolves to trailer content (firstCall = true) (5 ms)\n    ✓ arrays are recursively converted element-wise (2 ms)\n    ✓ non-container values are returned unchanged\n    ✓ undefined input is returned as undefined\n\nTest Suites: 1 passed, 1 total\nTests:       4 passed, 4 total\nSnapshots:   0 total\nTime:        0.717 s\nRan all test suites within paths \"test/core/document/toJSObject.test.js\".\nTest results written to: ../tmp/tmpzy7nefop/report.json"
+      },
+      "original": {
+        "returncode": 0,
+        "passed": true,
+        "total_cases": 4,
+        "target_execution": {
+          "source": "/testbed/src/core/document.js",
+          "reported": true,
+          "calls": 8
+        },
+        "tests": {
+          "0:PDFDocument.prototype.toJSObject null at top-level resolves to trailer content (firstCall = true)": "passed",
+          "1:PDFDocument.prototype.toJSObject arrays are recursively converted element-wise": "passed",
+          "2:PDFDocument.prototype.toJSObject non-container values are returned unchanged": "passed",
+          "3:PDFDocument.prototype.toJSObject undefined input is returned as undefined": "passed"
+        },
+        "load_error": false,
+        "output": "(node:21) ExperimentalWarning: VM Modules is an experimental feature and might change at any time\n(Use `node --trace-warnings ...` to show where the warning was created)\nPASS test/core/document/toJSObject.test.js\n  PDFDocument.prototype.toJSObject\n    ✓ null at top-level resolves to trailer content (firstCall = true) (8 ms)\n    ✓ arrays are recursively converted element-wise (2 ms)\n    ✓ non-container values are returned unchanged\n    ✓ undefined input is returned as undefined\n\nTest Suites: 1 passed, 1 total\nTests:       4 passed, 4 total\nSnapshots:   0 total\nTime:        0.652 s\nRan all test suites within paths \"test/core/document/toJSObject.test.js\".\nTest results written to: ../tmp/tmpsdnes4a8/report.json"
+      },
+      "status": "survived",
+      "covered": true
+    },
+    "model_b": {
+      "buggy": {
+        "returncode": 1,
+        "passed": false,
+        "total_cases": 9,
+        "target_execution": {
+          "source": "/testbed/src/core/document.js",
+          "reported": true,
+          "calls": 38
+        },
+        "tests": {
+          "0:PDFDocument.toJSObject returns primitive values unchanged": "passed",
+          "1:PDFDocument.toJSObject converts arrays recursively, including empty arrays": "passed",
+          "2:PDFDocument.toJSObject converts dictionaries into null-prototype objects recursively": "passed",
+          "3:PDFDocument.toJSObject represents nested references without fetching them": "passed",
+          "4:PDFDocument.toJSObject fetches and converts a reference at the top level": "failed",
+          "5:PDFDocument.toJSObject converts the trailer when the initial value is null": "passed",
+          "6:PDFDocument.toJSObject does not resolve null when it is encountered recursively": "passed",
+          "7:PDFDocument.toJSObject converts a regular stream to bytes and its dictionary": "passed",
+          "8:PDFDocument.toJSObject preserves stream dictionary values while converting the stream": "passed"
+        },
+        "load_error": false,
+        "output": "(node:34) ExperimentalWarning: VM Modules is an experimental feature and might change at any time\n(Use `node --trace-warnings ...` to show where the warning was created)\nFAIL test/core/document/toJSObject.test.js\n  PDFDocument.toJSObject\n    ✓ returns primitive values unchanged (6 ms)\n    ✓ converts arrays recursively, including empty arrays (2 ms)\n    ✓ converts dictionaries into null-prototype objects recursively (1 ms)\n    ✓ represents nested references without fetching them (1 ms)\n    ✕ fetches and converts a reference at the top level (2 ms)\n    ✓ converts the trailer when the initial value is null (1 ms)\n    ✓ does not resolve null when it is encountered recursively (1 ms)\n    ✓ converts a regular stream to bytes and its dictionary (1 ms)\n    ✓ preserves stream dictionary values while converting the stream (1 ms)\n\n  ● PDFDocument.toJSObject › fetches and converts a reference at the top level\n\n    expect(jest.fn()).toHaveBeenCalledWith(...expected)\n\n    Expected: null\n\n    Number of calls: 0\n\n    \u001b[0m \u001b[90m 70 |\u001b[39m     \u001b[36mconst\u001b[39m result \u001b[33m=\u001b[39m \u001b[36mawait\u001b[39m createDocument({ fetch })\u001b[33m.\u001b[39mtoJSObject(reference)\u001b[33m;\u001b[39m\n     \u001b[90m 71 |\u001b[39m\n    \u001b[31m\u001b[1m>\u001b[22m\u001b[39m\u001b[90m 72 |\u001b[39m     expect(fetch)\u001b[33m.\u001b[39mtoHaveBeenCalledWith(reference)\u001b[33m;\u001b[39m\n     \u001b[90m    |\u001b[39m                   \u001b[31m\u001b[1m^\u001b[22m\u001b[39m\n     \u001b[90m 73 |\u001b[39m     expect(result)\u001b[33m.\u001b[39mtoEqual({ value\u001b[33m:\u001b[39m \u001b[32m\"resolved\"\u001b[39m })\u001b[33m;\u001b[39m\n     \u001b[90m 74 |\u001b[39m     expect(\u001b[33mObject\u001b[39m\u001b[33m.\u001b[39mgetPrototypeOf(result))\u001b[33m.\u001b[39mtoBeNull()\u001b[33m;\u001b[39m\n     \u001b[90m 75 |\u001b[39m   })\u001b[33m;\u001b[39m\u001b[0m\n\n      at Object.<anonymous> (test/core/document/toJSObject.test.js:72:19)\n\nTest Suites: 1 failed, 1 total\nTests:       1 failed, 8 passed, 9 total\nSnapshots:   0 total\nTime:        0.871 s\nRan all test suites within paths \"test/core/document/toJSObject.test.js\".\nTest results written to: ../tmp/tmp3kflwfda/report.json"
+      },
+      "original": {
+        "returncode": 1,
+        "passed": false,
+        "total_cases": 9,
+        "target_execution": {
+          "source": "/testbed/src/core/document.js",
+          "reported": true,
+          "calls": 38
+        },
+        "tests": {
+          "0:PDFDocument.toJSObject returns primitive values unchanged": "passed",
+          "1:PDFDocument.toJSObject converts arrays recursively, including empty arrays": "passed",
+          "2:PDFDocument.toJSObject converts dictionaries into null-prototype objects recursively": "passed",
+          "3:PDFDocument.toJSObject represents nested references without fetching them": "passed",
+          "4:PDFDocument.toJSObject fetches and converts a reference at the top level": "failed",
+          "5:PDFDocument.toJSObject converts the trailer when the initial value is null": "passed",
+          "6:PDFDocument.toJSObject does not resolve null when it is encountered recursively": "passed",
+          "7:PDFDocument.toJSObject converts a regular stream to bytes and its dictionary": "passed",
+          "8:PDFDocument.toJSObject preserves stream dictionary values while converting the stream": "passed"
+        },
+        "load_error": false,
+        "output": "(node:47) ExperimentalWarning: VM Modules is an experimental feature and might change at any time\n(Use `node --trace-warnings ...` to show where the warning was created)\nFAIL test/core/document/toJSObject.test.js\n  PDFDocument.toJSObject\n    ✓ returns primitive values unchanged (6 ms)\n    ✓ converts arrays recursively, including empty arrays (1 ms)\n    ✓ converts dictionaries into null-prototype objects recursively (1 ms)\n    ✓ represents nested references without fetching them (1 ms)\n    ✕ fetches and converts a reference at the top level (2 ms)\n    ✓ converts the trailer when the initial value is null\n    ✓ does not resolve null when it is encountered recursively\n    ✓ converts a regular stream to bytes and its dictionary (1 ms)\n    ✓ preserves stream dictionary values while converting the stream (1 ms)\n\n  ● PDFDocument.toJSObject › fetches and converts a reference at the top level\n\n    expect(jest.fn()).toHaveBeenCalledWith(...expected)\n\n    Expected: null\n\n    Number of calls: 0\n\n    \u001b[0m \u001b[90m 70 |\u001b[39m     \u001b[36mconst\u001b[39m result \u001b[33m=\u001b[39m \u001b[36mawait\u001b[39m createDocument({ fetch })\u001b[33m.\u001b[39mtoJSObject(reference)\u001b[33m;\u001b[39m\n     \u001b[90m 71 |\u001b[39m\n    \u001b[31m\u001b[1m>\u001b[22m\u001b[39m\u001b[90m 72 |\u001b[39m     expect(fetch)\u001b[33m.\u001b[39mtoHaveBeenCalledWith(reference)\u001b[33m;\u001b[39m\n     \u001b[90m    |\u001b[39m                   \u001b[31m\u001b[1m^\u001b[22m\u001b[39m\n     \u001b[90m 73 |\u001b[39m     expect(result)\u001b[33m.\u001b[39mtoEqual({ value\u001b[33m:\u001b[39m \u001b[32m\"resolved\"\u001b[39m })\u001b[33m;\u001b[39m\n     \u001b[90m 74 |\u001b[39m     expect(\u001b[33mObject\u001b[39m\u001b[33m.\u001b[39mgetPrototypeOf(result))\u001b[33m.\u001b[39mtoBeNull()\u001b[33m;\u001b[39m\n     \u001b[90m 75 |\u001b[39m   })\u001b[33m;\u001b[39m\u001b[0m\n\n      at Object.<anonymous> (test/core/document/toJSObject.test.js:72:19)\n\nTest Suites: 1 failed, 1 total\nTests:       1 failed, 8 passed, 9 total\nSnapshots:   0 total\nTime:        0.871 s\nRan all test suites within paths \"test/core/document/toJSObject.test.js\".\nTest results written to: ../tmp/tmpayteqt7e/report.json"
+      },
+      "status": "invalid_baseline",
+      "covered": true
+    }
+  },
+  "covered": true,
+  "validation": null,
+  "digest": "e980ca466dec0ee34b82d9d6073656b3dfdb9cd18cde9958173624224adb6eef"
+}

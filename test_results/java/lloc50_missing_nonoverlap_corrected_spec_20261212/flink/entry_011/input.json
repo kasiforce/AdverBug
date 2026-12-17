@@ -1,0 +1,487 @@
+[
+  {
+    "name": "translateToPlanInternal",
+    "method_key": "translateToPlanInternal(\n            PlannerBase planner, ExecNodeConfig config)",
+    "src_file": "flink-table/flink-table-planner/src/main/java/org/apache/flink/table/planner/plan/nodes/exec/batch/BatchExecMultipleInput.java",
+    "code": "@Override\n    protected Transformation<RowData> translateToPlanInternal(\n            PlannerBase planner, ExecNodeConfig config) {\n        List<Transformation<?>> inputTransforms = new ArrayList<>();\n        for (ExecEdge inputEdge : getInputEdges()) {\n            inputTransforms.add(inputEdge.translateToPlan(planner));\n        }\n        final Transformation<?> outputTransform = rootNode.translateToPlan(planner);\n        final int[] readOrders =\n                getInputProperties().stream()\n                        .map(InputProperty::getPriority)\n                        .mapToInt(i -> i)\n                        .toArray();\n\n        StreamOperatorFactory<RowData> operatorFactory;\n        int parallelism;\n        int maxParallelism;\n        long memoryBytes;\n        ResourceSpec minResources = null;\n        ResourceSpec preferredResources = null;\n\n        boolean fusionCodegenEnabled = config.get(TABLE_EXEC_OPERATOR_FUSION_CODEGEN_ENABLED);\n        // multiple operator fusion codegen\n        if (fusionCodegenEnabled && allSupportFusionCodegen()) {\n            final List<InputSelectionSpec> inputSelectionSpecs = new ArrayList<>();\n            int i = 0;\n            for (ExecEdge inputEdge : originalEdges) {\n                int multipleInputId = i + 1;\n                BatchExecNode<RowData> source = (BatchExecNode<RowData>) inputEdge.getSource();\n                BatchExecInputAdapter inputAdapter =\n                        new BatchExecInputAdapter(\n                                multipleInputId,\n                                TableConfig.getDefault(),\n                                InputProperty.builder().priority(readOrders[i]).build(),\n                                source.getOutputType(),\n                                \"BatchInputAdapter\");\n                inputAdapter.setInputEdges(\n                        Collections.singletonList(\n                                ExecEdge.builder().source(source).target(inputAdapter).build()));\n\n                BatchExecNode<RowData> target = (BatchExecNode<RowData>) inputEdge.getTarget();\n                int edgeIdxInTargetNode = target.getInputEdges().indexOf(inputEdge);\n                checkArgument(edgeIdxInTargetNode >= 0);\n\n                target.replaceInputEdge(\n                        edgeIdxInTargetNode,\n                        ExecEdge.builder().source(inputAdapter).target(target).build());\n\n                // The input id and read order\n                inputSelectionSpecs.add(new InputSelectionSpec(multipleInputId, readOrders[i]));\n                i++;\n            }\n\n            // Create a parent CodeGeneratorContext to ensure that all codes in multiple operator\n            // fusion codegen share the same ancestors CodeGeneratorContext. This way, we can\n            // avoid naming conflicts.\n            CodeGeneratorContext parentCtx =\n                    new CodeGeneratorContext(config, planner.getFlinkContext().getClassLoader());\n\n            OpFusionCodegenSpecGenerator inputGenerator =\n                    rootNode.translateToFusionCodegenSpec(planner, parentCtx);\n            // wrap output operator spec generator of fusion codegen\n            OpFusionCodegenSpecGenerator outputGenerator =\n                    new OneInputOpFusionCodegenSpecGenerator(\n                            inputGenerator,\n                            0L,\n                            (RowType) getOutputType(),\n                            new OutputFusionCodegenSpec(\n                                    new CodeGeneratorContext(\n                                            config,\n                                            planner.getFlinkContext().getClassLoader(),\n                                            parentCtx)));\n            inputGenerator.addOutput(1, outputGenerator);\n\n            // generate fusion operator\n            Tuple2<OperatorFusionCodegenFactory<RowData>, Object> multipleOperatorTuple =\n                    FusionCodegenUtil.generateFusionOperator(\n                            outputGenerator, inputSelectionSpecs, parentCtx);\n            operatorFactory = multipleOperatorTuple._1;\n\n            Pair<Integer, Integer> parallelismPair = getInputMaxParallelism(inputTransforms);\n            parallelism = parallelismPair.getLeft();\n            maxParallelism = parallelismPair.getRight();\n            memoryBytes = (long) multipleOperatorTuple._2;\n        } else {\n            final TableOperatorWrapperGenerator generator =\n                    new TableOperatorWrapperGenerator(inputTransforms, outputTransform, readOrders);\n            generator.generate();\n\n            final List<Pair<Transformation<?>, InputSpec>> inputTransformAndInputSpecPairs =\n                    generator.getInputTransformAndInputSpecPairs();\n            operatorFactory =\n                    new BatchMultipleInputStreamOperatorFactory(\n                            inputTransformAndInputSpecPairs.stream()\n                                    .map(Pair::getValue)\n                                    .collect(Collectors.toList()),\n                            generator.getHeadWrappers(),\n                            generator.getTailWrapper());\n\n            parallelism = generator.getParallelism();\n            maxParallelism = generator.getMaxParallelism();\n            final int memoryWeight = generator.getManagedMemoryWeight();\n            memoryBytes = (long) memoryWeight << 20;\n\n            minResources = generator.getMinResources();\n            preferredResources = generator.getPreferredResources();\n            // here set the all elements of InputTransformation and its id index indicates the order\n            inputTransforms =\n                    inputTransformAndInputSpecPairs.stream()\n                            .map(Pair::getKey)\n                            .collect(Collectors.toList());\n        }\n\n        final MultipleInputTransformation<RowData> multipleInputTransform =\n                new MultipleInputTransformation<>(\n                        createTransformationName(config),\n                        operatorFactory,\n                        InternalTypeInfo.of(getOutputType()),\n                        parallelism,\n                        false);\n        multipleInputTransform.setDescription(createTransformationDescription(config));\n        if (maxParallelism > 0) {\n            multipleInputTransform.setMaxParallelism(maxParallelism);\n        }\n\n        for (Transformation input : inputTransforms) {\n            multipleInputTransform.addInput(input);\n        }\n\n        // set resources\n        if (minResources != null && preferredResources != null) {\n            multipleInputTransform.setResources(minResources, preferredResources);\n        }\n\n        multipleInputTransform.setDescription(createTransformationDescription(config));\n        ExecNodeUtil.setManagedMemoryWeight(multipleInputTransform, memoryBytes);\n\n        // set chaining strategy for source chaining\n        multipleInputTransform.setChainingStrategy(ChainingStrategy.HEAD_WITH_SOURCES);\n\n        return multipleInputTransform;\n    }",
+    "is_static": false,
+    "is_abstract": false,
+    "is_simple_accessor": false,
+    "is_private": false,
+    "is_protected": true,
+    "is_public": false,
+    "lloc": 60,
+    "lloc_metric_version": "1.2-ts",
+    "complexity": 9,
+    "param_count": 2,
+    "complexity_metrics_source": "tree_sitter_inclusive",
+    "cc_metric_version": "inclusive-1.1-ts-annotation-free",
+    "structural_metric_version": "inclusive-1.1-ts-annotation-free",
+    "mnd": 2,
+    "max_bpc": 2,
+    "outgoing_degree": 72,
+    "unique_callee_count": 72,
+    "is_async": false,
+    "type": "method",
+    "class_name": "BatchExecMultipleInput",
+    "full_class_name": "org.apache.flink.table.planner.plan.nodes.exec.batch.BatchExecMultipleInput",
+    "modifiers": [
+      "protected"
+    ],
+    "imports": [
+      "import org.apache.flink.annotation.VisibleForTesting;",
+      "import org.apache.flink.api.common.operators.ResourceSpec;",
+      "import org.apache.flink.api.dag.Transformation;",
+      "import org.apache.flink.configuration.ReadableConfig;",
+      "import org.apache.flink.streaming.api.operators.ChainingStrategy;",
+      "import org.apache.flink.streaming.api.operators.StreamOperatorFactory;",
+      "import org.apache.flink.streaming.api.transformations.MultipleInputTransformation;",
+      "import org.apache.flink.table.api.TableConfig;",
+      "import org.apache.flink.table.data.RowData;",
+      "import org.apache.flink.table.planner.codegen.CodeGeneratorContext;",
+      "import org.apache.flink.table.planner.delegation.PlannerBase;",
+      "import org.apache.flink.table.planner.plan.fusion.FusionCodegenUtil;",
+      "import org.apache.flink.table.planner.plan.fusion.OpFusionCodegenSpecGenerator;",
+      "import org.apache.flink.table.planner.plan.fusion.generator.OneInputOpFusionCodegenSpecGenerator;",
+      "import org.apache.flink.table.planner.plan.fusion.spec.OutputFusionCodegenSpec;",
+      "import org.apache.flink.table.planner.plan.nodes.exec.ExecEdge;",
+      "import org.apache.flink.table.planner.plan.nodes.exec.ExecNode;",
+      "import org.apache.flink.table.planner.plan.nodes.exec.ExecNodeBase;",
+      "import org.apache.flink.table.planner.plan.nodes.exec.ExecNodeConfig;",
+      "import org.apache.flink.table.planner.plan.nodes.exec.ExecNodeContext;",
+      "import org.apache.flink.table.planner.plan.nodes.exec.InputProperty;",
+      "import org.apache.flink.table.planner.plan.nodes.exec.SingleTransformationTranslator;",
+      "import org.apache.flink.table.planner.plan.nodes.exec.utils.ExecNodeUtil;",
+      "import org.apache.flink.table.runtime.operators.fusion.OperatorFusionCodegenFactory;",
+      "import org.apache.flink.table.runtime.operators.multipleinput.BatchMultipleInputStreamOperatorFactory;",
+      "import org.apache.flink.table.runtime.operators.multipleinput.TableOperatorWrapperGenerator;",
+      "import org.apache.flink.table.runtime.operators.multipleinput.input.InputSelectionSpec;",
+      "import org.apache.flink.table.runtime.operators.multipleinput.input.InputSpec;",
+      "import org.apache.flink.table.runtime.typeutils.InternalTypeInfo;",
+      "import org.apache.flink.table.types.logical.RowType;",
+      "import org.apache.commons.lang3.tuple.Pair;",
+      "import java.util.ArrayList;",
+      "import java.util.Collections;",
+      "import java.util.List;",
+      "import java.util.stream.Collectors;",
+      "import scala.Tuple2;",
+      "import static org.apache.flink.table.api.config.ExecutionConfigOptions.TABLE_EXEC_OPERATOR_FUSION_CODEGEN_ENABLED;",
+      "import static org.apache.flink.util.Preconditions.checkArgument;"
+    ],
+    "start_line": 118,
+    "end_line": 259,
+    "class_constructor": [
+      "public BatchExecMultipleInput(\n            ReadableConfig tableConfig,\n            List<InputProperty> inputProperties,\n            ExecNode<?> rootNode,\n            List<ExecNode<?>> memberExecNodes,\n            List<ExecEdge> originalEdges,\n            String description) {\n        super(\n                ExecNodeContext.newNodeId(),\n                ExecNodeContext.newContext(BatchExecMultipleInput.class),\n                ExecNodeContext.newPersistedConfig(BatchExecMultipleInput.class, tableConfig),\n                inputProperties,\n                rootNode.getOutputType(),\n                description);\n        this.rootNode = rootNode;\n        this.memberExecNodes = memberExecNodes;\n        checkArgument(inputProperties.size() == originalEdges.size());\n        this.originalEdges = originalEdges;\n    }"
+    ],
+    "class_fields": [],
+    "resolved_project_callee_count": 37,
+    "loose_project_outgoing_degree": 38,
+    "broad_project_outgoing_degree": 65,
+    "unresolved_project_candidate_call_sites": 36,
+    "unresolved_supported_target_count": 1,
+    "unresolved_name_only_target_count": 27,
+    "legacy_like_project_outgoing_degree": 73,
+    "fanout_metric_version": "2.3-inclusive",
+    "project_outgoing_degree": 37,
+    "call_metrics_status": "ok",
+    "cc_percentile": 0.057692307692307696,
+    "fanout_percentile": 0.9326923076923077,
+    "mnd_percentile": 0.17307692307692307,
+    "max_bpc_percentile": 0.6730769230769231,
+    "complexity_score": 0.4591346153846154,
+    "complexity_tier": "medium",
+    "project_root": "/data/home/cjy/Adver_bug/projects/flink",
+    "test_file": "flink-table/flink-table-planner/src/test/java/org/apache/flink/table/planner/plan/nodes/exec/batch/BatchExecMultipleInputTranslateToPlanInternalTests.java",
+    "context": {
+      "target_function": {
+        "file": "flink-table/flink-table-planner/src/main/java/org/apache/flink/table/planner/plan/nodes/exec/batch/BatchExecMultipleInput.java",
+        "code": "@Override\n    protected Transformation<RowData> translateToPlanInternal(\n            PlannerBase planner, ExecNodeConfig config) {\n        List<Transformation<?>> inputTransforms = new ArrayList<>();\n        for (ExecEdge inputEdge : getInputEdges()) {\n            inputTransforms.add(inputEdge.translateToPlan(planner));\n        }\n        final Transformation<?> outputTransform = rootNode.translateToPlan(planner);\n        final int[] readOrders =\n                getInputProperties().stream()\n                        .map(InputProperty::getPriority)\n                        .mapToInt(i -> i)\n                        .toArray();\n\n        StreamOperatorFactory<RowData> operatorFactory;\n        int parallelism;\n        int maxParallelism;\n        long memoryBytes;\n        ResourceSpec minResources = null;\n        ResourceSpec preferredResources = null;\n\n        boolean fusionCodegenEnabled = config.get(TABLE_EXEC_OPERATOR_FUSION_CODEGEN_ENABLED);\n        // multiple operator fusion codegen\n        if (fusionCodegenEnabled && allSupportFusionCodegen()) {\n            final List<InputSelectionSpec> inputSelectionSpecs = new ArrayList<>();\n            int i = 0;\n            for (ExecEdge inputEdge : originalEdges) {\n                int multipleInputId = i + 1;\n                BatchExecNode<RowData> source = (BatchExecNode<RowData>) inputEdge.getSource();\n                BatchExecInputAdapter inputAdapter =\n                        new BatchExecInputAdapter(\n                                multipleInputId,\n                                TableConfig.getDefault(),\n                                InputProperty.builder().priority(readOrders[i]).build(),\n                                source.getOutputType(),\n                                \"BatchInputAdapter\");\n                inputAdapter.setInputEdges(\n                        Collections.singletonList(\n                                ExecEdge.builder().source(source).target(inputAdapter).build()));\n\n                BatchExecNode<RowData> target = (BatchExecNode<RowData>) inputEdge.getTarget();\n                int edgeIdxInTargetNode = target.getInputEdges().indexOf(inputEdge);\n                checkArgument(edgeIdxInTargetNode >= 0);\n\n                target.replaceInputEdge(\n                        edgeIdxInTargetNode,\n                        ExecEdge.builder().source(inputAdapter).target(target).build());\n\n                // The input id and read order\n                inputSelectionSpecs.add(new InputSelectionSpec(multipleInputId, readOrders[i]));\n                i++;\n            }\n\n            // Create a parent CodeGeneratorContext to ensure that all codes in multiple operator\n            // fusion codegen share the same ancestors CodeGeneratorContext. This way, we can\n            // avoid naming conflicts.\n            CodeGeneratorContext parentCtx =\n                    new CodeGeneratorContext(config, planner.getFlinkContext().getClassLoader());\n\n            OpFusionCodegenSpecGenerator inputGenerator =\n                    rootNode.translateToFusionCodegenSpec(planner, parentCtx);\n            // wrap output operator spec generator of fusion codegen\n            OpFusionCodegenSpecGenerator outputGenerator =\n                    new OneInputOpFusionCodegenSpecGenerator(\n                            inputGenerator,\n                            0L,\n                            (RowType) getOutputType(),\n                            new OutputFusionCodegenSpec(\n                                    new CodeGeneratorContext(\n                                            config,\n                                            planner.getFlinkContext().getClassLoader(),\n                                            parentCtx)));\n            inputGenerator.addOutput(1, outputGenerator);\n\n            // generate fusion operator\n            Tuple2<OperatorFusionCodegenFactory<RowData>, Object> multipleOperatorTuple =\n                    FusionCodegenUtil.generateFusionOperator(\n                            outputGenerator, inputSelectionSpecs, parentCtx);\n            operatorFactory = multipleOperatorTuple._1;\n\n            Pair<Integer, Integer> parallelismPair = getInputMaxParallelism(inputTransforms);\n            parallelism = parallelismPair.getLeft();\n            maxParallelism = parallelismPair.getRight();\n            memoryBytes = (long) multipleOperatorTuple._2;\n        } else {\n            final TableOperatorWrapperGenerator generator =\n                    new TableOperatorWrapperGenerator(inputTransforms, outputTransform, readOrders);\n            generator.generate();\n\n            final List<Pair<Transformation<?>, InputSpec>> inputTransformAndInputSpecPairs =\n                    generator.getInputTransformAndInputSpecPairs();\n            operatorFactory =\n                    new BatchMultipleInputStreamOperatorFactory(\n                            inputTransformAndInputSpecPairs.stream()\n                                    .map(Pair::getValue)\n                                    .collect(Collectors.toList()),\n                            generator.getHeadWrappers(),\n                            generator.getTailWrapper());\n\n            parallelism = generator.getParallelism();\n            maxParallelism = generator.getMaxParallelism();\n            final int memoryWeight = generator.getManagedMemoryWeight();\n            memoryBytes = (long) memoryWeight << 20;\n\n            minResources = generator.getMinResources();\n            preferredResources = generator.getPreferredResources();\n            // here set the all elements of InputTransformation and its id index indicates the order\n            inputTransforms =\n                    inputTransformAndInputSpecPairs.stream()\n                            .map(Pair::getKey)\n                            .collect(Collectors.toList());\n        }\n\n        final MultipleInputTransformation<RowData> multipleInputTransform =\n                new MultipleInputTransformation<>(\n                        createTransformationName(config),\n                        operatorFactory,\n                        InternalTypeInfo.of(getOutputType()),\n                        parallelism,\n                        false);\n        multipleInputTransform.setDescription(createTransformationDescription(config));\n        if (maxParallelism > 0) {\n            multipleInputTransform.setMaxParallelism(maxParallelism);\n        }\n\n        for (Transformation input : inputTransforms) {\n            multipleInputTransform.addInput(input);\n        }\n\n        // set resources\n        if (minResources != null && preferredResources != null) {\n            multipleInputTransform.setResources(minResources, preferredResources);\n        }\n\n        multipleInputTransform.setDescription(createTransformationDescription(config));\n        ExecNodeUtil.setManagedMemoryWeight(multipleInputTransform, memoryBytes);\n\n        // set chaining strategy for source chaining\n        multipleInputTransform.setChainingStrategy(ChainingStrategy.HEAD_WITH_SOURCES);\n\n        return multipleInputTransform;\n    }",
+        "imports": [
+          "import org.apache.flink.api.common.operators.ResourceSpec;",
+          "import org.apache.flink.api.dag.Transformation;",
+          "import org.apache.flink.streaming.api.operators.ChainingStrategy;",
+          "import org.apache.flink.streaming.api.operators.StreamOperatorFactory;",
+          "import org.apache.flink.streaming.api.transformations.MultipleInputTransformation;",
+          "import org.apache.flink.table.api.TableConfig;",
+          "import org.apache.flink.table.data.RowData;",
+          "import org.apache.flink.table.planner.codegen.CodeGeneratorContext;",
+          "import org.apache.flink.table.planner.delegation.PlannerBase;",
+          "import org.apache.flink.table.planner.plan.fusion.FusionCodegenUtil;",
+          "import org.apache.flink.table.planner.plan.fusion.OpFusionCodegenSpecGenerator;",
+          "import org.apache.flink.table.planner.plan.fusion.generator.OneInputOpFusionCodegenSpecGenerator;",
+          "import org.apache.flink.table.planner.plan.fusion.spec.OutputFusionCodegenSpec;",
+          "import org.apache.flink.table.planner.plan.nodes.exec.ExecEdge;",
+          "import org.apache.flink.table.planner.plan.nodes.exec.ExecNodeConfig;",
+          "import org.apache.flink.table.planner.plan.nodes.exec.InputProperty;",
+          "import org.apache.flink.table.planner.plan.nodes.exec.utils.ExecNodeUtil;",
+          "import org.apache.flink.table.runtime.operators.fusion.OperatorFusionCodegenFactory;",
+          "import org.apache.flink.table.runtime.operators.multipleinput.BatchMultipleInputStreamOperatorFactory;",
+          "import org.apache.flink.table.runtime.operators.multipleinput.TableOperatorWrapperGenerator;",
+          "import org.apache.flink.table.runtime.operators.multipleinput.input.InputSelectionSpec;",
+          "import org.apache.flink.table.runtime.operators.multipleinput.input.InputSpec;",
+          "import org.apache.flink.table.runtime.typeutils.InternalTypeInfo;",
+          "import org.apache.flink.table.types.logical.RowType;",
+          "import org.apache.commons.lang3.tuple.Pair;",
+          "import java.util.ArrayList;",
+          "import java.util.Collections;",
+          "import java.util.List;",
+          "import java.util.stream.Collectors;",
+          "import scala.Tuple2;",
+          "import static org.apache.flink.table.api.config.ExecutionConfigOptions.TABLE_EXEC_OPERATOR_FUSION_CODEGEN_ENABLED;",
+          "import static org.apache.flink.util.Preconditions.checkArgument;"
+        ]
+      },
+      "related_tests": [],
+      "direct_callers": [],
+      "dependencies": [
+        {
+          "file": "flink-core/src/main/java/org/apache/flink/api/dag/Transformation.java",
+          "code": "/** Changes the description of this {@code Transformation}. */\npublic void setDescription(String description) {\n        this.description = checkNotNull(description);\n    }"
+        },
+        {
+          "file": "flink-core/src/main/java/org/apache/flink/api/dag/Transformation.java",
+          "code": "/**\n     * Sets the maximum parallelism for this stream transformation.\n     *\n     * @param maxParallelism Maximum parallelism for this stream transformation.\n     */\npublic void setMaxParallelism(int maxParallelism) {\n        OperatorValidationUtils.validateMaxParallelism(maxParallelism, UPPER_BOUND_MAX_PARALLELISM);\n        this.maxParallelism = maxParallelism;\n    }"
+        },
+        {
+          "file": "flink-core/src/main/java/org/apache/flink/api/dag/Transformation.java",
+          "code": "/**\n     * Sets the minimum and preferred resources for this stream transformation.\n     *\n     * @param minResources The minimum resource of this transformation.\n     * @param preferredResources The preferred resource of this transformation.\n     */\npublic void setResources(ResourceSpec minResources, ResourceSpec preferredResources) {\n        OperatorValidationUtils.validateMinAndPreferredResources(minResources, preferredResources);\n        this.minResources = minResources;\n        this.preferredResources = preferredResources;\n    }"
+        },
+        {
+          "file": "flink-core/src/main/java/org/apache/flink/util/Preconditions.java",
+          "code": "/**\n     * Checks the given boolean condition, and throws an {@code IllegalArgumentException} if the\n     * condition is not met (evaluates to {@code false}).\n     *\n     * @param condition The condition to check\n     * @throws IllegalArgumentException Thrown, if the condition is violated.\n     */\npublic static void checkArgument(boolean condition) {\n        if (!condition) {\n            throw new IllegalArgumentException();\n        }\n    }"
+        },
+        {
+          "file": "flink-runtime/src/main/java/org/apache/flink/streaming/api/transformations/AbstractMultipleInputTransformation.java",
+          "code": "@Override\n    public final void setChainingStrategy(ChainingStrategy strategy) {\n        operatorFactory.setChainingStrategy(strategy);\n    }"
+        },
+        {
+          "file": "flink-runtime/src/main/java/org/apache/flink/streaming/api/transformations/MultipleInputTransformation.java",
+          "code": "public MultipleInputTransformation(\n            String name,\n            StreamOperatorFactory<OUT> operatorFactory,\n            TypeInformation<OUT> outputType,\n            int parallelism,\n            boolean parallelismConfigured) {\n        super(name, operatorFactory, outputType, parallelism, parallelismConfigured);\n    }"
+        },
+        {
+          "file": "flink-runtime/src/main/java/org/apache/flink/streaming/api/transformations/MultipleInputTransformation.java",
+          "code": "public MultipleInputTransformation<OUT> addInput(Transformation<?> input) {\n        inputs.add(input);\n        return this;\n    }"
+        },
+        {
+          "file": "flink-table/flink-table-api-java/src/main/java/org/apache/flink/table/api/TableConfig.java",
+          "code": "public static TableConfig getDefault() {\n        return new TableConfig();\n    }"
+        },
+        {
+          "file": "flink-table/flink-table-planner/src/main/java/org/apache/flink/table/planner/plan/fusion/OpFusionCodegenSpecGenerator.java",
+          "code": "/**\n     * Add the specific {@link OpFusionCodegenSpecGenerator} as the output of current operator spec\n     * generator, one {@link OpFusionCodegenSpecGenerator} may have multiple outputs that form a\n     * DAG.\n     *\n     * @param inputIdOfOutput This is numbered starting from 1, and `1` indicates the first input of\n     *     output {@link OpFusionCodegenSpecGenerator}.\n     * @param output The {@link OpFusionCodegenSpecGenerator} as output of current spec generator.\n     */\npublic abstract void addOutput(int inputIdOfOutput, OpFusionCodegenSpecGenerator output);"
+        },
+        {
+          "file": "flink-table/flink-table-planner/src/main/java/org/apache/flink/table/planner/plan/nodes/exec/ExecEdge.java",
+          "code": "public ExecNode<?> getSource() {\n        return source;\n    }"
+        },
+        {
+          "file": "flink-table/flink-table-planner/src/main/java/org/apache/flink/table/planner/plan/nodes/exec/ExecEdge.java",
+          "code": "public ExecNode<?> getTarget() {\n        return target;\n    }"
+        },
+        {
+          "file": "flink-table/flink-table-planner/src/main/java/org/apache/flink/table/planner/plan/nodes/exec/ExecEdge.java",
+          "code": "public static Builder builder() {\n        return new Builder();\n    }"
+        },
+        {
+          "file": "flink-table/flink-table-planner/src/main/java/org/apache/flink/table/planner/plan/nodes/exec/ExecEdge.java",
+          "code": "/**\n     * Translates this edge into a Flink operator.\n     *\n     * @param planner The {@link Planner} of the translated Table.\n     */\npublic Transformation<?> translateToPlan(Planner planner) {\n        return source.translateToPlan(planner);\n    }"
+        },
+        {
+          "file": "flink-table/flink-table-planner/src/main/java/org/apache/flink/table/planner/plan/nodes/exec/ExecNode.java",
+          "code": "/**\n     * Returns the output {@link LogicalType} of this node, this type should be consistent with the\n     * type parameter {@link T}.\n     *\n     * <p>Such as, if T is {@link RowData}, the output type should be {@link RowType}. please refer\n     * to the JavaDoc of {@link RowData} for more info about mapping of logical types to internal\n     * data structures.\n     */\n@JsonProperty(value = FIELD_NAME_OUTPUT_TYPE)\n    LogicalType getOutputType();"
+        },
+        {
+          "file": "flink-table/flink-table-planner/src/main/java/org/apache/flink/table/planner/plan/nodes/exec/ExecNode.java",
+          "code": "/**\n     * Returns a list of this node's input {@link ExecEdge}s.\n     *\n     * <p>NOTE: If there are no inputs, returns an empty list, not null.\n     */\n@JsonIgnore\n    List<ExecEdge> getInputEdges();"
+        },
+        {
+          "file": "flink-table/flink-table-planner/src/main/java/org/apache/flink/table/planner/plan/nodes/exec/ExecNode.java",
+          "code": "/**\n     * Replaces the <code>ordinalInParent</code><sup>th</sup> input edge.\n     *\n     * @param index Position of the child input edge, 0 is the first.\n     * @param newInputEdge New edge that should be put at position `index`.\n     */\nvoid replaceInputEdge(int index, ExecEdge newInputEdge);"
+        },
+        {
+          "file": "flink-table/flink-table-planner/src/main/java/org/apache/flink/table/planner/plan/nodes/exec/ExecNodeBase.java",
+          "code": "@Override\n    public void setInputEdges(List<ExecEdge> inputEdges) {\n        checkNotNull(inputEdges, \"inputEdges should not be null.\");\n        this.inputEdges = new ArrayList<>(inputEdges);\n    }"
+        },
+        {
+          "file": "flink-table/flink-table-planner/src/main/java/org/apache/flink/table/planner/plan/nodes/exec/ExecNodeConfig.java",
+          "code": "@Override\n    public <T> T get(ConfigOption<T> option) {\n        return nodeConfig.getOptional(option).orElseGet(() -> tableConfig.get(option));\n    }"
+        },
+        {
+          "file": "flink-table/flink-table-planner/src/main/java/org/apache/flink/table/planner/plan/nodes/exec/ExecNodeTranslator.java",
+          "code": "/**\n     * Translates this node into a {@link Transformation}.\n     *\n     * <p>NOTE: This method should return same translate result if called multiple times.\n     *\n     * @param planner The {@link Planner} of the translated graph.\n     */\nTransformation<T> translateToPlan(Planner planner);"
+        },
+        {
+          "file": "flink-table/flink-table-planner/src/main/java/org/apache/flink/table/planner/plan/nodes/exec/FusionCodegenExecNode.java",
+          "code": "/**\n     * Translates this node into a {@link OpFusionCodegenSpecGenerator}.\n     *\n     * <p>NOTE: This method should return same spec generator result if called multiple times.\n     *\n     * @param planner The {@link Planner} of the translated graph.\n     * @param parentCtx Parent CodeGeneratorContext.\n     */\nOpFusionCodegenSpecGenerator translateToFusionCodegenSpec(\n            Planner planner, CodeGeneratorContext parentCtx);"
+        },
+        {
+          "file": "flink-table/flink-table-planner/src/main/java/org/apache/flink/table/planner/plan/nodes/exec/InputProperty.java",
+          "code": "public static Builder builder() {\n        return new Builder();\n    }"
+        },
+        {
+          "file": "flink-table/flink-table-planner/src/main/java/org/apache/flink/table/planner/plan/nodes/exec/batch/BatchExecInputAdapter.java",
+          "code": "public BatchExecInputAdapter(\n            int multipleInputId,\n            ReadableConfig tableConfig,\n            InputProperty inputProperty,\n            LogicalType outputType,\n            String description) {\n        super(\n                ExecNodeContext.newNodeId(),\n                ExecNodeContext.newContext(BatchExecInputAdapter.class),\n                ExecNodeContext.newPersistedConfig(BatchExecInputAdapter.class, tableConfig),\n                Collections.singletonList(inputProperty),\n                outputType,\n                description);\n        this.multipleInputId = multipleInputId;\n    }"
+        },
+        {
+          "file": "flink-table/flink-table-planner/src/main/java/org/apache/flink/table/planner/plan/nodes/exec/batch/BatchExecMultipleInput.java",
+          "code": "private boolean allSupportFusionCodegen() {\n        return memberExecNodes.stream()\n                .map(ExecNode::supportFusionCodegen)\n                .reduce(true, (n1, n2) -> n1 && n2);\n    }"
+        },
+        {
+          "file": "flink-table/flink-table-planner/src/main/java/org/apache/flink/table/planner/plan/nodes/exec/batch/BatchExecMultipleInput.java",
+          "code": "private Pair<Integer, Integer> getInputMaxParallelism(\n            List<Transformation<?>> inputTransformations) {\n        int parallelism = -1;\n        int maxParallelism = -1;\n        for (Transformation<?> transform : inputTransformations) {\n            parallelism = Math.max(parallelism, transform.getParallelism());\n            maxParallelism = Math.max(maxParallelism, transform.getMaxParallelism());\n        }\n        return Pair.of(parallelism, maxParallelism);\n    }"
+        },
+        {
+          "file": "flink-table/flink-table-planner/src/main/java/org/apache/flink/table/planner/plan/nodes/exec/utils/ExecNodeUtil.java",
+          "code": "/**\n     * Sets {Transformation#declareManagedMemoryUseCaseAtOperatorScope(ManagedMemoryUseCase, int)}\n     * using the given bytes for {@link ManagedMemoryUseCase#OPERATOR}.\n     */\npublic static <T> void setManagedMemoryWeight(\n            Transformation<T> transformation, long memoryBytes) {\n        if (memoryBytes > 0) {\n            final int weightInMebibyte = Math.max(1, (int) (memoryBytes >> 20));\n            final Optional<Integer> previousWeight =\n                    transformation.declareManagedMemoryUseCaseAtOperatorScope(\n                            ManagedMemoryUseCase.OPERATOR, weightInMebibyte);\n            if (previousWeight.isPresent()) {\n                throw new TableException(\n                        \"Managed memory weight has been set, this should not happen.\");\n            }\n        }\n    }"
+        },
+        {
+          "file": "flink-table/flink-table-runtime/src/main/java/org/apache/flink/table/runtime/operators/multipleinput/BatchMultipleInputStreamOperatorFactory.java",
+          "code": "public BatchMultipleInputStreamOperatorFactory(\n            List<InputSpec> inputSpecs,\n            List<TableOperatorWrapper<?>> headWrappers,\n            TableOperatorWrapper<?> tailWrapper) {\n        this.inputSpecs = inputSpecs;\n        this.headWrappers = headWrappers;\n        this.tailWrapper = tailWrapper;\n    }"
+        },
+        {
+          "file": "flink-table/flink-table-runtime/src/main/java/org/apache/flink/table/runtime/operators/multipleinput/TableOperatorWrapperGenerator.java",
+          "code": "public TableOperatorWrapperGenerator(\n            List<Transformation<?>> inputTransforms,\n            Transformation<?> tailTransform,\n            int[] readOrders) {\n        this.inputTransforms = inputTransforms;\n        this.tailTransform = tailTransform;\n        this.readOrders = readOrders;\n        this.inputTransformAndInputSpecPairs = new ArrayList<>();\n        this.headWrappers = new ArrayList<>();\n        this.visitedTransforms = new IdentityHashMap<>();\n\n        this.parallelism = -1;\n        this.maxParallelism = -1;\n    }"
+        },
+        {
+          "file": "flink-table/flink-table-runtime/src/main/java/org/apache/flink/table/runtime/operators/multipleinput/TableOperatorWrapperGenerator.java",
+          "code": "public void generate() {\n        tailWrapper = visit(tailTransform);\n        checkState(inputTransforms.size() == inputTransformAndInputSpecPairs.size());\n        calculateManagedMemoryFraction();\n    }"
+        },
+        {
+          "file": "flink-table/flink-table-runtime/src/main/java/org/apache/flink/table/runtime/operators/multipleinput/TableOperatorWrapperGenerator.java",
+          "code": "public List<Pair<Transformation<?>, InputSpec>> getInputTransformAndInputSpecPairs() {\n        return inputTransformAndInputSpecPairs;\n    }"
+        },
+        {
+          "file": "flink-table/flink-table-runtime/src/main/java/org/apache/flink/table/runtime/operators/multipleinput/TableOperatorWrapperGenerator.java",
+          "code": "public List<TableOperatorWrapper<?>> getHeadWrappers() {\n        return headWrappers;\n    }"
+        },
+        {
+          "file": "flink-table/flink-table-runtime/src/main/java/org/apache/flink/table/runtime/operators/multipleinput/TableOperatorWrapperGenerator.java",
+          "code": "public TableOperatorWrapper<?> getTailWrapper() {\n        return tailWrapper;\n    }"
+        },
+        {
+          "file": "flink-table/flink-table-runtime/src/main/java/org/apache/flink/table/runtime/operators/multipleinput/TableOperatorWrapperGenerator.java",
+          "code": "public int getParallelism() {\n        return parallelism;\n    }"
+        },
+        {
+          "file": "flink-table/flink-table-runtime/src/main/java/org/apache/flink/table/runtime/operators/multipleinput/TableOperatorWrapperGenerator.java",
+          "code": "public int getMaxParallelism() {\n        return maxParallelism;\n    }"
+        },
+        {
+          "file": "flink-table/flink-table-runtime/src/main/java/org/apache/flink/table/runtime/operators/multipleinput/TableOperatorWrapperGenerator.java",
+          "code": "public ResourceSpec getMinResources() {\n        return minResources;\n    }"
+        },
+        {
+          "file": "flink-table/flink-table-runtime/src/main/java/org/apache/flink/table/runtime/operators/multipleinput/TableOperatorWrapperGenerator.java",
+          "code": "public ResourceSpec getPreferredResources() {\n        return preferredResources;\n    }"
+        },
+        {
+          "file": "flink-table/flink-table-runtime/src/main/java/org/apache/flink/table/runtime/operators/multipleinput/TableOperatorWrapperGenerator.java",
+          "code": "public int getManagedMemoryWeight() {\n        return managedMemoryWeight;\n    }"
+        },
+        {
+          "file": "flink-table/flink-table-runtime/src/main/java/org/apache/flink/table/runtime/operators/multipleinput/input/InputSelectionSpec.java",
+          "code": "public InputSelectionSpec(int multipleInputId, int readOrder) {\n        this.multipleInputId = multipleInputId;\n        this.readOrder = readOrder;\n    }"
+        }
+      ],
+      "class_context": [
+        {
+          "file": "flink-table/flink-table-planner/src/main/java/org/apache/flink/table/planner/plan/nodes/exec/batch/BatchExecMultipleInput.java",
+          "code": "public BatchExecMultipleInput(\n            ReadableConfig tableConfig,\n            List<InputProperty> inputProperties,\n            ExecNode<?> rootNode,\n            List<ExecNode<?>> memberExecNodes,\n            List<ExecEdge> originalEdges,\n            String description) {\n        super(\n                ExecNodeContext.newNodeId(),\n                ExecNodeContext.newContext(BatchExecMultipleInput.class),\n                ExecNodeContext.newPersistedConfig(BatchExecMultipleInput.class, tableConfig),\n                inputProperties,\n                rootNode.getOutputType(),\n                description);\n        this.rootNode = rootNode;\n        this.memberExecNodes = memberExecNodes;\n        checkArgument(inputProperties.size() == originalEdges.size());\n        this.originalEdges = originalEdges;\n    }"
+        },
+        {
+          "file": "flink-table/flink-table-planner/src/main/java/org/apache/flink/table/planner/plan/nodes/exec/batch/BatchExecMultipleInput.java",
+          "code": "private final ExecNode<?> rootNode;"
+        },
+        {
+          "file": "flink-table/flink-table-planner/src/main/java/org/apache/flink/table/planner/plan/nodes/exec/batch/BatchExecMultipleInput.java",
+          "code": "private final List<ExecNode<?>> memberExecNodes;"
+        },
+        {
+          "file": "flink-table/flink-table-planner/src/main/java/org/apache/flink/table/planner/plan/nodes/exec/batch/BatchExecMultipleInput.java",
+          "code": "private final List<ExecEdge> originalEdges;"
+        }
+      ],
+      "related_types": [
+        {
+          "name": "ExecNodeConfig",
+          "qualified_name": "ExecNodeConfig",
+          "language": "java",
+          "file": "flink-table/flink-table-planner/src/main/java/org/apache/flink/table/planner/plan/nodes/exec/ExecNodeConfig.java",
+          "kind": "class_declaration",
+          "start_line": 44,
+          "end_line": 128,
+          "code": "@Internal\npublic final class ExecNodeConfig implements ReadableConfig {\n\n    private final ReadableConfig tableConfig;\n\n    private final ReadableConfig nodeConfig;\n\n    private final boolean isCompiled;\n\n    private ExecNodeConfig(\n            ReadableConfig tableConfig, ReadableConfig nodeConfig, boolean isCompiled) {\n        this.nodeConfig = nodeConfig;\n        this.tableConfig = tableConfig;\n        this.isCompiled = isCompiled;\n    }\n\n    static ExecNodeConfig of(\n            TableConfig tableConfig, ReadableConfig nodeConfig, boolean isCompiled) {\n        return new ExecNodeConfig(tableConfig, nodeConfig, isCompiled);\n    }\n\n    public static ExecNodeConfig ofNodeConfig(ReadableConfig nodeConfig, boolean isCompiled) {\n        return new ExecNodeConfig(new Configuration(), nodeConfig, isCompiled);\n    }\n\n    @VisibleForTesting\n    public static ExecNodeConfig ofTableConfig(TableConfig tableConfig, boolean isCompiled) {\n        return new ExecNodeConfig(tableConfig, TableConfig.getDefault(), isCompiled);\n    }\n\n    @Override\n    public <T> T get(ConfigOption<T> option) {\n        return nodeConfig.getOptional(option).orElseGet(() -> tableConfig.get(option));\n    }\n\n    @Override\n    public <T> Optional<T> getOptional(ConfigOption<T> option) {\n        final Optional<T> tableValue = nodeConfig.getOptional(option);\n        if (tableValue.isPresent()) {\n            return tableValue;\n        }\n        return tableConfig.getOptional(option);\n    }\n\n    @Override\n    @Internal\n    public Map<String, String> toMap() {\n        Map<String, String> nodeConfigMap = nodeConfig.toMap();\n        Map<String, String> tableConfigMap = tableConfig.toMap();\n        tableConfigMap.putAll(nodeConfigMap);\n        return tableConfigMap;\n    }\n\n    /**\n     * @return The duration until state which was not updated will be retained.\n     */\n    public long getStateRetentionTime() {\n        return get(ExecutionConfigOptions.IDLE_STATE_RETENTION).toMillis();\n    }\n\n    /**\n     * @return Whether the {@link ExecNode} translation happens as part of a plan compilation.\n     */\n    public boolean isCompiled() {\n        return isCompiled;\n    }\n\n    /**\n     * @return Whether transformations should set a UID.\n     */\n    public boolean shouldSetUid() {\n        final UidGeneration uidGeneration = get(ExecutionConfigOptions.TABLE_EXEC_UID_GENERATION);\n        switch (uidGeneration) {\n            case PLAN_ONLY:\n                return isCompiled;\n            case ALWAYS:\n                return true;\n            case DISABLED:\n                return false;\n            default:\n                throw new IllegalArgumentException(\n                        \"Unknown UID generation strategy: \" + uidGeneration);\n        }\n    }\n}",
+          "relation_evidence": "type appears explicitly in target parameter/return annotations"
+        }
+      ]
+    },
+    "direct_callers": [],
+    "dependencies": [
+      {
+        "file": "flink-core/src/main/java/org/apache/flink/api/dag/Transformation.java",
+        "code": "/** Changes the description of this {@code Transformation}. */\npublic void setDescription(String description) {\n        this.description = checkNotNull(description);\n    }"
+      },
+      {
+        "file": "flink-core/src/main/java/org/apache/flink/api/dag/Transformation.java",
+        "code": "/**\n     * Sets the maximum parallelism for this stream transformation.\n     *\n     * @param maxParallelism Maximum parallelism for this stream transformation.\n     */\npublic void setMaxParallelism(int maxParallelism) {\n        OperatorValidationUtils.validateMaxParallelism(maxParallelism, UPPER_BOUND_MAX_PARALLELISM);\n        this.maxParallelism = maxParallelism;\n    }"
+      },
+      {
+        "file": "flink-core/src/main/java/org/apache/flink/api/dag/Transformation.java",
+        "code": "/**\n     * Sets the minimum and preferred resources for this stream transformation.\n     *\n     * @param minResources The minimum resource of this transformation.\n     * @param preferredResources The preferred resource of this transformation.\n     */\npublic void setResources(ResourceSpec minResources, ResourceSpec preferredResources) {\n        OperatorValidationUtils.validateMinAndPreferredResources(minResources, preferredResources);\n        this.minResources = minResources;\n        this.preferredResources = preferredResources;\n    }"
+      },
+      {
+        "file": "flink-core/src/main/java/org/apache/flink/util/Preconditions.java",
+        "code": "/**\n     * Checks the given boolean condition, and throws an {@code IllegalArgumentException} if the\n     * condition is not met (evaluates to {@code false}).\n     *\n     * @param condition The condition to check\n     * @throws IllegalArgumentException Thrown, if the condition is violated.\n     */\npublic static void checkArgument(boolean condition) {\n        if (!condition) {\n            throw new IllegalArgumentException();\n        }\n    }"
+      },
+      {
+        "file": "flink-runtime/src/main/java/org/apache/flink/streaming/api/transformations/AbstractMultipleInputTransformation.java",
+        "code": "@Override\n    public final void setChainingStrategy(ChainingStrategy strategy) {\n        operatorFactory.setChainingStrategy(strategy);\n    }"
+      },
+      {
+        "file": "flink-runtime/src/main/java/org/apache/flink/streaming/api/transformations/MultipleInputTransformation.java",
+        "code": "public MultipleInputTransformation(\n            String name,\n            StreamOperatorFactory<OUT> operatorFactory,\n            TypeInformation<OUT> outputType,\n            int parallelism,\n            boolean parallelismConfigured) {\n        super(name, operatorFactory, outputType, parallelism, parallelismConfigured);\n    }"
+      },
+      {
+        "file": "flink-runtime/src/main/java/org/apache/flink/streaming/api/transformations/MultipleInputTransformation.java",
+        "code": "public MultipleInputTransformation<OUT> addInput(Transformation<?> input) {\n        inputs.add(input);\n        return this;\n    }"
+      },
+      {
+        "file": "flink-table/flink-table-api-java/src/main/java/org/apache/flink/table/api/TableConfig.java",
+        "code": "public static TableConfig getDefault() {\n        return new TableConfig();\n    }"
+      },
+      {
+        "file": "flink-table/flink-table-planner/src/main/java/org/apache/flink/table/planner/plan/fusion/OpFusionCodegenSpecGenerator.java",
+        "code": "/**\n     * Add the specific {@link OpFusionCodegenSpecGenerator} as the output of current operator spec\n     * generator, one {@link OpFusionCodegenSpecGenerator} may have multiple outputs that form a\n     * DAG.\n     *\n     * @param inputIdOfOutput This is numbered starting from 1, and `1` indicates the first input of\n     *     output {@link OpFusionCodegenSpecGenerator}.\n     * @param output The {@link OpFusionCodegenSpecGenerator} as output of current spec generator.\n     */\npublic abstract void addOutput(int inputIdOfOutput, OpFusionCodegenSpecGenerator output);"
+      },
+      {
+        "file": "flink-table/flink-table-planner/src/main/java/org/apache/flink/table/planner/plan/nodes/exec/ExecEdge.java",
+        "code": "public ExecNode<?> getSource() {\n        return source;\n    }"
+      },
+      {
+        "file": "flink-table/flink-table-planner/src/main/java/org/apache/flink/table/planner/plan/nodes/exec/ExecEdge.java",
+        "code": "public ExecNode<?> getTarget() {\n        return target;\n    }"
+      },
+      {
+        "file": "flink-table/flink-table-planner/src/main/java/org/apache/flink/table/planner/plan/nodes/exec/ExecEdge.java",
+        "code": "public static Builder builder() {\n        return new Builder();\n    }"
+      },
+      {
+        "file": "flink-table/flink-table-planner/src/main/java/org/apache/flink/table/planner/plan/nodes/exec/ExecEdge.java",
+        "code": "/**\n     * Translates this edge into a Flink operator.\n     *\n     * @param planner The {@link Planner} of the translated Table.\n     */\npublic Transformation<?> translateToPlan(Planner planner) {\n        return source.translateToPlan(planner);\n    }"
+      },
+      {
+        "file": "flink-table/flink-table-planner/src/main/java/org/apache/flink/table/planner/plan/nodes/exec/ExecNode.java",
+        "code": "/**\n     * Returns the output {@link LogicalType} of this node, this type should be consistent with the\n     * type parameter {@link T}.\n     *\n     * <p>Such as, if T is {@link RowData}, the output type should be {@link RowType}. please refer\n     * to the JavaDoc of {@link RowData} for more info about mapping of logical types to internal\n     * data structures.\n     */\n@JsonProperty(value = FIELD_NAME_OUTPUT_TYPE)\n    LogicalType getOutputType();"
+      },
+      {
+        "file": "flink-table/flink-table-planner/src/main/java/org/apache/flink/table/planner/plan/nodes/exec/ExecNode.java",
+        "code": "/**\n     * Returns a list of this node's input {@link ExecEdge}s.\n     *\n     * <p>NOTE: If there are no inputs, returns an empty list, not null.\n     */\n@JsonIgnore\n    List<ExecEdge> getInputEdges();"
+      },
+      {
+        "file": "flink-table/flink-table-planner/src/main/java/org/apache/flink/table/planner/plan/nodes/exec/ExecNode.java",
+        "code": "/**\n     * Replaces the <code>ordinalInParent</code><sup>th</sup> input edge.\n     *\n     * @param index Position of the child input edge, 0 is the first.\n     * @param newInputEdge New edge that should be put at position `index`.\n     */\nvoid replaceInputEdge(int index, ExecEdge newInputEdge);"
+      },
+      {
+        "file": "flink-table/flink-table-planner/src/main/java/org/apache/flink/table/planner/plan/nodes/exec/ExecNodeBase.java",
+        "code": "@Override\n    public void setInputEdges(List<ExecEdge> inputEdges) {\n        checkNotNull(inputEdges, \"inputEdges should not be null.\");\n        this.inputEdges = new ArrayList<>(inputEdges);\n    }"
+      },
+      {
+        "file": "flink-table/flink-table-planner/src/main/java/org/apache/flink/table/planner/plan/nodes/exec/ExecNodeConfig.java",
+        "code": "@Override\n    public <T> T get(ConfigOption<T> option) {\n        return nodeConfig.getOptional(option).orElseGet(() -> tableConfig.get(option));\n    }"
+      },
+      {
+        "file": "flink-table/flink-table-planner/src/main/java/org/apache/flink/table/planner/plan/nodes/exec/ExecNodeTranslator.java",
+        "code": "/**\n     * Translates this node into a {@link Transformation}.\n     *\n     * <p>NOTE: This method should return same translate result if called multiple times.\n     *\n     * @param planner The {@link Planner} of the translated graph.\n     */\nTransformation<T> translateToPlan(Planner planner);"
+      },
+      {
+        "file": "flink-table/flink-table-planner/src/main/java/org/apache/flink/table/planner/plan/nodes/exec/FusionCodegenExecNode.java",
+        "code": "/**\n     * Translates this node into a {@link OpFusionCodegenSpecGenerator}.\n     *\n     * <p>NOTE: This method should return same spec generator result if called multiple times.\n     *\n     * @param planner The {@link Planner} of the translated graph.\n     * @param parentCtx Parent CodeGeneratorContext.\n     */\nOpFusionCodegenSpecGenerator translateToFusionCodegenSpec(\n            Planner planner, CodeGeneratorContext parentCtx);"
+      },
+      {
+        "file": "flink-table/flink-table-planner/src/main/java/org/apache/flink/table/planner/plan/nodes/exec/InputProperty.java",
+        "code": "public static Builder builder() {\n        return new Builder();\n    }"
+      },
+      {
+        "file": "flink-table/flink-table-planner/src/main/java/org/apache/flink/table/planner/plan/nodes/exec/batch/BatchExecInputAdapter.java",
+        "code": "public BatchExecInputAdapter(\n            int multipleInputId,\n            ReadableConfig tableConfig,\n            InputProperty inputProperty,\n            LogicalType outputType,\n            String description) {\n        super(\n                ExecNodeContext.newNodeId(),\n                ExecNodeContext.newContext(BatchExecInputAdapter.class),\n                ExecNodeContext.newPersistedConfig(BatchExecInputAdapter.class, tableConfig),\n                Collections.singletonList(inputProperty),\n                outputType,\n                description);\n        this.multipleInputId = multipleInputId;\n    }"
+      },
+      {
+        "file": "flink-table/flink-table-planner/src/main/java/org/apache/flink/table/planner/plan/nodes/exec/batch/BatchExecMultipleInput.java",
+        "code": "private boolean allSupportFusionCodegen() {\n        return memberExecNodes.stream()\n                .map(ExecNode::supportFusionCodegen)\n                .reduce(true, (n1, n2) -> n1 && n2);\n    }"
+      },
+      {
+        "file": "flink-table/flink-table-planner/src/main/java/org/apache/flink/table/planner/plan/nodes/exec/batch/BatchExecMultipleInput.java",
+        "code": "private Pair<Integer, Integer> getInputMaxParallelism(\n            List<Transformation<?>> inputTransformations) {\n        int parallelism = -1;\n        int maxParallelism = -1;\n        for (Transformation<?> transform : inputTransformations) {\n            parallelism = Math.max(parallelism, transform.getParallelism());\n            maxParallelism = Math.max(maxParallelism, transform.getMaxParallelism());\n        }\n        return Pair.of(parallelism, maxParallelism);\n    }"
+      },
+      {
+        "file": "flink-table/flink-table-planner/src/main/java/org/apache/flink/table/planner/plan/nodes/exec/utils/ExecNodeUtil.java",
+        "code": "/**\n     * Sets {Transformation#declareManagedMemoryUseCaseAtOperatorScope(ManagedMemoryUseCase, int)}\n     * using the given bytes for {@link ManagedMemoryUseCase#OPERATOR}.\n     */\npublic static <T> void setManagedMemoryWeight(\n            Transformation<T> transformation, long memoryBytes) {\n        if (memoryBytes > 0) {\n            final int weightInMebibyte = Math.max(1, (int) (memoryBytes >> 20));\n            final Optional<Integer> previousWeight =\n                    transformation.declareManagedMemoryUseCaseAtOperatorScope(\n                            ManagedMemoryUseCase.OPERATOR, weightInMebibyte);\n            if (previousWeight.isPresent()) {\n                throw new TableException(\n                        \"Managed memory weight has been set, this should not happen.\");\n            }\n        }\n    }"
+      },
+      {
+        "file": "flink-table/flink-table-runtime/src/main/java/org/apache/flink/table/runtime/operators/multipleinput/BatchMultipleInputStreamOperatorFactory.java",
+        "code": "public BatchMultipleInputStreamOperatorFactory(\n            List<InputSpec> inputSpecs,\n            List<TableOperatorWrapper<?>> headWrappers,\n            TableOperatorWrapper<?> tailWrapper) {\n        this.inputSpecs = inputSpecs;\n        this.headWrappers = headWrappers;\n        this.tailWrapper = tailWrapper;\n    }"
+      },
+      {
+        "file": "flink-table/flink-table-runtime/src/main/java/org/apache/flink/table/runtime/operators/multipleinput/TableOperatorWrapperGenerator.java",
+        "code": "public TableOperatorWrapperGenerator(\n            List<Transformation<?>> inputTransforms,\n            Transformation<?> tailTransform,\n            int[] readOrders) {\n        this.inputTransforms = inputTransforms;\n        this.tailTransform = tailTransform;\n        this.readOrders = readOrders;\n        this.inputTransformAndInputSpecPairs = new ArrayList<>();\n        this.headWrappers = new ArrayList<>();\n        this.visitedTransforms = new IdentityHashMap<>();\n\n        this.parallelism = -1;\n        this.maxParallelism = -1;\n    }"
+      },
+      {
+        "file": "flink-table/flink-table-runtime/src/main/java/org/apache/flink/table/runtime/operators/multipleinput/TableOperatorWrapperGenerator.java",
+        "code": "public void generate() {\n        tailWrapper = visit(tailTransform);\n        checkState(inputTransforms.size() == inputTransformAndInputSpecPairs.size());\n        calculateManagedMemoryFraction();\n    }"
+      },
+      {
+        "file": "flink-table/flink-table-runtime/src/main/java/org/apache/flink/table/runtime/operators/multipleinput/TableOperatorWrapperGenerator.java",
+        "code": "public List<Pair<Transformation<?>, InputSpec>> getInputTransformAndInputSpecPairs() {\n        return inputTransformAndInputSpecPairs;\n    }"
+      },
+      {
+        "file": "flink-table/flink-table-runtime/src/main/java/org/apache/flink/table/runtime/operators/multipleinput/TableOperatorWrapperGenerator.java",
+        "code": "public List<TableOperatorWrapper<?>> getHeadWrappers() {\n        return headWrappers;\n    }"
+      },
+      {
+        "file": "flink-table/flink-table-runtime/src/main/java/org/apache/flink/table/runtime/operators/multipleinput/TableOperatorWrapperGenerator.java",
+        "code": "public TableOperatorWrapper<?> getTailWrapper() {\n        return tailWrapper;\n    }"
+      },
+      {
+        "file": "flink-table/flink-table-runtime/src/main/java/org/apache/flink/table/runtime/operators/multipleinput/TableOperatorWrapperGenerator.java",
+        "code": "public int getParallelism() {\n        return parallelism;\n    }"
+      },
+      {
+        "file": "flink-table/flink-table-runtime/src/main/java/org/apache/flink/table/runtime/operators/multipleinput/TableOperatorWrapperGenerator.java",
+        "code": "public int getMaxParallelism() {\n        return maxParallelism;\n    }"
+      },
+      {
+        "file": "flink-table/flink-table-runtime/src/main/java/org/apache/flink/table/runtime/operators/multipleinput/TableOperatorWrapperGenerator.java",
+        "code": "public ResourceSpec getMinResources() {\n        return minResources;\n    }"
+      },
+      {
+        "file": "flink-table/flink-table-runtime/src/main/java/org/apache/flink/table/runtime/operators/multipleinput/TableOperatorWrapperGenerator.java",
+        "code": "public ResourceSpec getPreferredResources() {\n        return preferredResources;\n    }"
+      },
+      {
+        "file": "flink-table/flink-table-runtime/src/main/java/org/apache/flink/table/runtime/operators/multipleinput/TableOperatorWrapperGenerator.java",
+        "code": "public int getManagedMemoryWeight() {\n        return managedMemoryWeight;\n    }"
+      },
+      {
+        "file": "flink-table/flink-table-runtime/src/main/java/org/apache/flink/table/runtime/operators/multipleinput/input/InputSelectionSpec.java",
+        "code": "public InputSelectionSpec(int multipleInputId, int readOrder) {\n        this.multipleInputId = multipleInputId;\n        this.readOrder = readOrder;\n    }"
+      }
+    ],
+    "related_tests": [],
+    "related_types": [
+      {
+        "name": "ExecNodeConfig",
+        "qualified_name": "ExecNodeConfig",
+        "language": "java",
+        "file": "flink-table/flink-table-planner/src/main/java/org/apache/flink/table/planner/plan/nodes/exec/ExecNodeConfig.java",
+        "kind": "class_declaration",
+        "start_line": 44,
+        "end_line": 128,
+        "code": "@Internal\npublic final class ExecNodeConfig implements ReadableConfig {\n\n    private final ReadableConfig tableConfig;\n\n    private final ReadableConfig nodeConfig;\n\n    private final boolean isCompiled;\n\n    private ExecNodeConfig(\n            ReadableConfig tableConfig, ReadableConfig nodeConfig, boolean isCompiled) {\n        this.nodeConfig = nodeConfig;\n        this.tableConfig = tableConfig;\n        this.isCompiled = isCompiled;\n    }\n\n    static ExecNodeConfig of(\n            TableConfig tableConfig, ReadableConfig nodeConfig, boolean isCompiled) {\n        return new ExecNodeConfig(tableConfig, nodeConfig, isCompiled);\n    }\n\n    public static ExecNodeConfig ofNodeConfig(ReadableConfig nodeConfig, boolean isCompiled) {\n        return new ExecNodeConfig(new Configuration(), nodeConfig, isCompiled);\n    }\n\n    @VisibleForTesting\n    public static ExecNodeConfig ofTableConfig(TableConfig tableConfig, boolean isCompiled) {\n        return new ExecNodeConfig(tableConfig, TableConfig.getDefault(), isCompiled);\n    }\n\n    @Override\n    public <T> T get(ConfigOption<T> option) {\n        return nodeConfig.getOptional(option).orElseGet(() -> tableConfig.get(option));\n    }\n\n    @Override\n    public <T> Optional<T> getOptional(ConfigOption<T> option) {\n        final Optional<T> tableValue = nodeConfig.getOptional(option);\n        if (tableValue.isPresent()) {\n            return tableValue;\n        }\n        return tableConfig.getOptional(option);\n    }\n\n    @Override\n    @Internal\n    public Map<String, String> toMap() {\n        Map<String, String> nodeConfigMap = nodeConfig.toMap();\n        Map<String, String> tableConfigMap = tableConfig.toMap();\n        tableConfigMap.putAll(nodeConfigMap);\n        return tableConfigMap;\n    }\n\n    /**\n     * @return The duration until state which was not updated will be retained.\n     */\n    public long getStateRetentionTime() {\n        return get(ExecutionConfigOptions.IDLE_STATE_RETENTION).toMillis();\n    }\n\n    /**\n     * @return Whether the {@link ExecNode} translation happens as part of a plan compilation.\n     */\n    public boolean isCompiled() {\n        return isCompiled;\n    }\n\n    /**\n     * @return Whether transformations should set a UID.\n     */\n    public boolean shouldSetUid() {\n        final UidGeneration uidGeneration = get(ExecutionConfigOptions.TABLE_EXEC_UID_GENERATION);\n        switch (uidGeneration) {\n            case PLAN_ONLY:\n                return isCompiled;\n            case ALWAYS:\n                return true;\n            case DISABLED:\n                return false;\n            default:\n                throw new IllegalArgumentException(\n                        \"Unknown UID generation strategy: \" + uidGeneration);\n        }\n    }\n}",
+        "relation_evidence": "type appears explicitly in target parameter/return annotations"
+      }
+    ],
+    "context_status": "ok",
+    "specification": "Functional Description:\nTranslates the node’s input edges and root node to transformations, then builds a `MultipleInputTransformation<RowData>`. If fusion code generation is enabled and all member nodes support it, it creates fusion input adapters and a fusion operator; otherwise it uses `TableOperatorWrapperGenerator` to build a multiple-input operator and obtain its configuration. It then attaches the selected inputs and applies available parallelism, resource, managed-memory, description, and chaining settings.\nArgs:\n- `planner` (`PlannerBase`): Passed to input-edge and root-node translation, and to fusion-codegen translation in the fusion branch. Constraints: UNSPECIFIED.\n- `config` (`ExecNodeConfig`): Used to read the fusion-codegen setting and to create the output transformation’s name, description, and code-generation contexts. Constraints: UNSPECIFIED.\nReturns:\n- `Transformation<RowData>`: The created `MultipleInputTransformation<RowData>`, configured with the selected operator factory and input transformations.\nPreconditions:\n- If fusion code generation is enabled and all member nodes support it, each original edge’s target must contain that edge in its input-edge list; otherwise the method’s `checkArgument` call fails.\nPostconditions:\n- On normal completion, the returned transformation has the created operator factory, output type from `getOutputType()`, selected parallelism, and the description produced by `createTransformationDescription(config)`. Its chaining strategy is set to `HEAD_WITH_SOURCES`.\n- If the selected max parallelism is greater than zero, it is set on the returned transformation; otherwise this method does not set it.\n- Each selected input transformation is added to the returned transformation. In the fusion branch, these are the initially translated input-edge transformations. In the non-fusion branch, they are the transformation keys from the generator’s input-transform/input-spec pairs.\n- In the fusion branch, the method creates an input adapter for each original edge and replaces that edge in its target node with an edge from the adapter. It also derives parallelism, max parallelism, and memory bytes from the initial input transformations and generated fusion operator.\n- In the non-fusion branch, the method uses the wrapper generator’s operator factory, parallelism, max parallelism, and managed-memory weight; it sets resources on the returned transformation only if both resource values are non-null.\n- The method calls `ExecNodeUtil.setManagedMemoryWeight` with the selected memory bytes.\nInvariants:\nNone\nException:\n- `IllegalArgumentException`: If fusion code generation is enabled and all member nodes support it, and an original edge’s index in its target node’s input-edge list is less than zero, the `checkArgument` call throws.\n- `TableException`: If the selected memory byte value is greater than zero and `ExecNodeUtil.setManagedMemoryWeight` finds that an operator-scope managed-memory weight was already declared for the returned transformation.",
+    "specification_status": "ok"
+  }
+]

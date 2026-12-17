@@ -1,0 +1,233 @@
+[
+  {
+    "name": "doWrite",
+    "method_key": "doWrite(final ByteBuffer[] srcs, int offset, int length)",
+    "src_file": "core/src/main/java/io/undertow/conduits/ChunkedStreamSinkConduit.java",
+    "code": "long doWrite(final ByteBuffer[] srcs, int offset, int length) throws IOException {\n        if (anyAreSet(state, FLAG_WRITES_SHUTDOWN)) {\n            throw new ClosedChannelException();\n        }\n        // Write as many buffers as possible without a chunk-size overflowing an integer.\n        long totalRemaining = 0;\n        for (int i = 0; i < length; i++) {\n            ByteBuffer buf = srcs[i + offset];\n            int remaining = buf.remaining();\n            if (totalRemaining + remaining > Integer.MAX_VALUE) {\n                // Avoid producing chunks too large for clients by reducing the number of buffers\n                // until total remaining fits within a 32-bit signed integer value. This is safe\n                // because a single java ByteBuffer has a capacity represented by an integer.\n                length = i;\n                break;\n            }\n            totalRemaining += remaining;\n        }\n        if(totalRemaining == 0) {\n            return 0;\n        }\n        int remaining = (int) totalRemaining;\n        this.state |= FLAG_FIRST_DATA_WRITTEN;\n        int oldLimit = srcs[length - 1].limit();\n        boolean dataRemaining = false; //set to true if there is data in src that still needs to be written out\n        if (chunkleft == 0 && !chunkingSepBuffer.hasRemaining()) {\n            chunkingBuffer.clear();\n            putIntAsHexString(chunkingBuffer, remaining);\n            chunkingBuffer.put(CRLF);\n            chunkingBuffer.flip();\n            chunkingSepBuffer.clear();\n            chunkingSepBuffer.put(CRLF);\n            chunkingSepBuffer.flip();\n            state |= FLAG_WRITTEN_FIRST_CHUNK;\n            chunkleft = remaining;\n        } else {\n            int maxRemaining = chunkleft;\n            for (int i = 0; i < length; i++) {\n                ByteBuffer buf = srcs[offset + i];\n                int bufRemaining = buf.remaining();\n                if (bufRemaining >= maxRemaining) {\n                    length = i + 1;\n                    oldLimit = buf.limit();\n                    dataRemaining = true;\n                    buf.limit(buf.position() + maxRemaining);\n                    break;\n                }\n                maxRemaining -= bufRemaining;\n            }\n        }\n        try {\n            int chunkingSize = chunkingBuffer.remaining();\n            int chunkingSepSize = chunkingSepBuffer.remaining();\n            if (chunkingSize > 0 || chunkingSepSize > 0 || lastChunkBuffer != null) {\n                int originalRemaining = (int) Buffers.remaining(srcs, offset, length);\n                long result;\n                if (lastChunkBuffer == null || dataRemaining) {\n                    // chunkingBuffer\n                    // srcs (taking into account offset+length)\n                    // chunkingSepBuffer\n                    final ByteBuffer[] buf = new ByteBuffer[2 + length];\n                    buf[0] = chunkingBuffer;\n                    System.arraycopy(srcs, offset , buf, 1, length);\n                    buf[length + 1] = chunkingSepBuffer;\n                    result = next.write(buf, 0, buf.length);\n                } else {\n                    // chunkingBuffer\n                    // srcs (taking into account offset+length)\n                    // lastChunkBuffer\n                    final ByteBuffer[] buf = new ByteBuffer[2 + length];\n                    buf[0] = chunkingBuffer;\n                    System.arraycopy(srcs, offset , buf, 1, length);\n                    buf[length + 1] = lastChunkBuffer.getBuffer();\n                    if (anyAreSet(state, CONF_FLAG_PASS_CLOSE)) {\n                        result = next.writeFinal(buf, 0, buf.length);\n                    } else {\n                        result = next.write(buf, 0, buf.length);\n                    }\n                    if (Buffers.remaining(srcs, offset, length) == 0) {\n                        state |= FLAG_WRITES_SHUTDOWN;\n                    }\n                    if (!lastChunkBuffer.getBuffer().hasRemaining()) {\n                        state |= FLAG_NEXT_SHUTDOWN;\n                        lastChunkBuffer.close();\n                    }\n                }\n                int srcWritten = originalRemaining - (int) Buffers.remaining(srcs, offset, length);\n                chunkleft -= srcWritten;\n                if (result < chunkingSize) {\n                    return 0;\n                } else {\n                    return srcWritten;\n                }\n            } else {\n                long result = next.write(srcs, offset, length);\n                chunkleft -= result;\n                return result;\n\n            }\n        } finally {\n            srcs[length - 1].limit(oldLimit);\n        }\n    }",
+    "is_static": false,
+    "is_abstract": false,
+    "is_simple_accessor": false,
+    "is_private": false,
+    "is_protected": false,
+    "is_public": false,
+    "lloc": 70,
+    "lloc_metric_version": "1.2-ts",
+    "complexity": 18,
+    "param_count": 3,
+    "complexity_metrics_source": "tree_sitter_inclusive",
+    "cc_metric_version": "inclusive-1.1-ts-annotation-free",
+    "structural_metric_version": "inclusive-1.1-ts-annotation-free",
+    "mnd": 4,
+    "max_bpc": 3,
+    "outgoing_degree": 23,
+    "unique_callee_count": 23,
+    "is_async": false,
+    "type": "method",
+    "class_name": "ChunkedStreamSinkConduit",
+    "full_class_name": "io.undertow.conduits.ChunkedStreamSinkConduit",
+    "modifiers": [],
+    "imports": [
+      "import java.io.IOException;",
+      "import java.io.UnsupportedEncodingException;",
+      "import java.nio.ByteBuffer;",
+      "import java.nio.channels.ClosedChannelException;",
+      "import java.nio.channels.FileChannel;",
+      "import java.nio.charset.StandardCharsets;",
+      "import java.util.concurrent.TimeUnit;",
+      "import java.util.function.Supplier;",
+      "import io.undertow.UndertowLogger;",
+      "import io.undertow.server.protocol.http.HttpAttachments;",
+      "import io.undertow.util.Attachable;",
+      "import io.undertow.util.AttachmentKey;",
+      "import io.undertow.util.HeaderMap;",
+      "import io.undertow.util.HeaderValues;",
+      "import io.undertow.util.Headers;",
+      "import io.undertow.util.ImmediatePooledByteBuffer;",
+      "import org.xnio.Buffers;",
+      "import org.xnio.IoUtils;",
+      "import io.undertow.connector.ByteBufferPool;",
+      "import io.undertow.connector.PooledByteBuffer;",
+      "import org.xnio.channels.StreamSourceChannel;",
+      "import org.xnio.conduits.AbstractStreamSinkConduit;",
+      "import org.xnio.conduits.ConduitWritableByteChannel;",
+      "import org.xnio.conduits.Conduits;",
+      "import org.xnio.conduits.StreamSinkConduit;",
+      "import static org.xnio.Bits.allAreClear;",
+      "import static org.xnio.Bits.anyAreSet;"
+    ],
+    "start_line": 132,
+    "end_line": 234,
+    "class_constructor": [
+      "public ChunkedStreamSinkConduit(final StreamSinkConduit next, final ByteBufferPool bufferPool, final boolean configurable, final boolean passClose, HeaderMap responseHeaders, final ConduitListener<? super ChunkedStreamSinkConduit> finishListener, final Attachable attachable) {\n        super(next);\n        this.bufferPool = bufferPool;\n        this.responseHeaders = responseHeaders;\n        this.finishListener = finishListener;\n        this.attachable = attachable;\n        config = (configurable ? CONF_FLAG_CONFIGURABLE : 0) | (passClose ? CONF_FLAG_PASS_CLOSE : 0);\n        chunkingSepBuffer = ByteBuffer.allocate(2);\n        chunkingSepBuffer.flip();\n    }"
+    ],
+    "class_fields": [],
+    "resolved_project_callee_count": 3,
+    "loose_project_outgoing_degree": 3,
+    "broad_project_outgoing_degree": 12,
+    "unresolved_project_candidate_call_sites": 11,
+    "unresolved_supported_target_count": 0,
+    "unresolved_name_only_target_count": 9,
+    "legacy_like_project_outgoing_degree": 14,
+    "fanout_metric_version": "2.3-inclusive",
+    "project_outgoing_degree": 3,
+    "call_metrics_status": "ok",
+    "cc_percentile": 0.18421052631578946,
+    "fanout_percentile": 0.17543859649122806,
+    "mnd_percentile": 0.32456140350877194,
+    "max_bpc_percentile": 0.8157894736842105,
+    "complexity_score": 0.375,
+    "complexity_tier": "low",
+    "project_root": "/data/home/cjy/Adver_bug/projects/undertow",
+    "test_file": "core/src/test/java/io/undertow/conduits/ChunkedStreamSinkConduitDoWriteTests.java",
+    "context": {
+      "target_function": {
+        "file": "core/src/main/java/io/undertow/conduits/ChunkedStreamSinkConduit.java",
+        "code": "long doWrite(final ByteBuffer[] srcs, int offset, int length) throws IOException {\n        if (anyAreSet(state, FLAG_WRITES_SHUTDOWN)) {\n            throw new ClosedChannelException();\n        }\n        // Write as many buffers as possible without a chunk-size overflowing an integer.\n        long totalRemaining = 0;\n        for (int i = 0; i < length; i++) {\n            ByteBuffer buf = srcs[i + offset];\n            int remaining = buf.remaining();\n            if (totalRemaining + remaining > Integer.MAX_VALUE) {\n                // Avoid producing chunks too large for clients by reducing the number of buffers\n                // until total remaining fits within a 32-bit signed integer value. This is safe\n                // because a single java ByteBuffer has a capacity represented by an integer.\n                length = i;\n                break;\n            }\n            totalRemaining += remaining;\n        }\n        if(totalRemaining == 0) {\n            return 0;\n        }\n        int remaining = (int) totalRemaining;\n        this.state |= FLAG_FIRST_DATA_WRITTEN;\n        int oldLimit = srcs[length - 1].limit();\n        boolean dataRemaining = false; //set to true if there is data in src that still needs to be written out\n        if (chunkleft == 0 && !chunkingSepBuffer.hasRemaining()) {\n            chunkingBuffer.clear();\n            putIntAsHexString(chunkingBuffer, remaining);\n            chunkingBuffer.put(CRLF);\n            chunkingBuffer.flip();\n            chunkingSepBuffer.clear();\n            chunkingSepBuffer.put(CRLF);\n            chunkingSepBuffer.flip();\n            state |= FLAG_WRITTEN_FIRST_CHUNK;\n            chunkleft = remaining;\n        } else {\n            int maxRemaining = chunkleft;\n            for (int i = 0; i < length; i++) {\n                ByteBuffer buf = srcs[offset + i];\n                int bufRemaining = buf.remaining();\n                if (bufRemaining >= maxRemaining) {\n                    length = i + 1;\n                    oldLimit = buf.limit();\n                    dataRemaining = true;\n                    buf.limit(buf.position() + maxRemaining);\n                    break;\n                }\n                maxRemaining -= bufRemaining;\n            }\n        }\n        try {\n            int chunkingSize = chunkingBuffer.remaining();\n            int chunkingSepSize = chunkingSepBuffer.remaining();\n            if (chunkingSize > 0 || chunkingSepSize > 0 || lastChunkBuffer != null) {\n                int originalRemaining = (int) Buffers.remaining(srcs, offset, length);\n                long result;\n                if (lastChunkBuffer == null || dataRemaining) {\n                    // chunkingBuffer\n                    // srcs (taking into account offset+length)\n                    // chunkingSepBuffer\n                    final ByteBuffer[] buf = new ByteBuffer[2 + length];\n                    buf[0] = chunkingBuffer;\n                    System.arraycopy(srcs, offset , buf, 1, length);\n                    buf[length + 1] = chunkingSepBuffer;\n                    result = next.write(buf, 0, buf.length);\n                } else {\n                    // chunkingBuffer\n                    // srcs (taking into account offset+length)\n                    // lastChunkBuffer\n                    final ByteBuffer[] buf = new ByteBuffer[2 + length];\n                    buf[0] = chunkingBuffer;\n                    System.arraycopy(srcs, offset , buf, 1, length);\n                    buf[length + 1] = lastChunkBuffer.getBuffer();\n                    if (anyAreSet(state, CONF_FLAG_PASS_CLOSE)) {\n                        result = next.writeFinal(buf, 0, buf.length);\n                    } else {\n                        result = next.write(buf, 0, buf.length);\n                    }\n                    if (Buffers.remaining(srcs, offset, length) == 0) {\n                        state |= FLAG_WRITES_SHUTDOWN;\n                    }\n                    if (!lastChunkBuffer.getBuffer().hasRemaining()) {\n                        state |= FLAG_NEXT_SHUTDOWN;\n                        lastChunkBuffer.close();\n                    }\n                }\n                int srcWritten = originalRemaining - (int) Buffers.remaining(srcs, offset, length);\n                chunkleft -= srcWritten;\n                if (result < chunkingSize) {\n                    return 0;\n                } else {\n                    return srcWritten;\n                }\n            } else {\n                long result = next.write(srcs, offset, length);\n                chunkleft -= result;\n                return result;\n\n            }\n        } finally {\n            srcs[length - 1].limit(oldLimit);\n        }\n    }",
+        "imports": [
+          "import java.io.IOException;",
+          "import java.nio.ByteBuffer;",
+          "import java.nio.channels.ClosedChannelException;",
+          "import org.xnio.Buffers;",
+          "import static org.xnio.Bits.anyAreSet;"
+        ]
+      },
+      "related_tests": [],
+      "direct_callers": [
+        {
+          "file": "core/src/main/java/io/undertow/conduits/ChunkedStreamSinkConduit.java",
+          "code": "@Override\n    public long write(final ByteBuffer[] srcs, final int offset, final int length) throws IOException {\n        return doWrite(srcs, offset, length);\n    }"
+        }
+      ],
+      "dependencies": [
+        {
+          "file": "core/src/main/java/io/undertow/conduits/ChunkedStreamSinkConduit.java",
+          "code": "private static void putIntAsHexString(final ByteBuffer buf, final int v) {\n        byte int3 = (byte) (v >> 24);\n        byte int2 = (byte) (v >> 16);\n        byte int1 = (byte) (v >>  8);\n        byte int0 = (byte) (v      );\n        boolean nonZeroFound = false;\n        if (int3 != 0) {\n            buf.put(DIGITS[(0xF0 & int3) >>> 4])\n               .put(DIGITS[0x0F & int3]);\n            nonZeroFound = true;\n        }\n        if (nonZeroFound || int2 != 0) {\n            buf.put(DIGITS[(0xF0 & int2) >>> 4])\n               .put(DIGITS[0x0F & int2]);\n            nonZeroFound = true;\n        }\n        if (nonZeroFound || int1 != 0) {\n            buf.put(DIGITS[(0xF0 & int1) >>> 4])\n               .put(DIGITS[0x0F & int1]);\n        }\n        buf.put(DIGITS[(0xF0 & int0) >>> 4])\n           .put(DIGITS[0x0F & int0]);\n    }"
+        },
+        {
+          "file": "core/src/main/java/io/undertow/connector/PooledByteBuffer.java",
+          "code": "ByteBuffer getBuffer();"
+        },
+        {
+          "file": "core/src/main/java/io/undertow/connector/PooledByteBuffer.java",
+          "code": "void close();"
+        }
+      ],
+      "class_context": [
+        {
+          "file": "core/src/main/java/io/undertow/conduits/ChunkedStreamSinkConduit.java",
+          "code": "public ChunkedStreamSinkConduit(final StreamSinkConduit next, final ByteBufferPool bufferPool, final boolean configurable, final boolean passClose, HeaderMap responseHeaders, final ConduitListener<? super ChunkedStreamSinkConduit> finishListener, final Attachable attachable) {\n        super(next);\n        this.bufferPool = bufferPool;\n        this.responseHeaders = responseHeaders;\n        this.finishListener = finishListener;\n        this.attachable = attachable;\n        config = (configurable ? CONF_FLAG_CONFIGURABLE : 0) | (passClose ? CONF_FLAG_PASS_CLOSE : 0);\n        chunkingSepBuffer = ByteBuffer.allocate(2);\n        chunkingSepBuffer.flip();\n    }"
+        },
+        {
+          "file": "core/src/main/java/io/undertow/conduits/ChunkedStreamSinkConduit.java",
+          "code": "@Deprecated\n    public static final AttachmentKey<HeaderMap> TRAILERS = HttpAttachments.RESPONSE_TRAILERS;"
+        },
+        {
+          "file": "core/src/main/java/io/undertow/conduits/ChunkedStreamSinkConduit.java",
+          "code": "private final HeaderMap responseHeaders;"
+        },
+        {
+          "file": "core/src/main/java/io/undertow/conduits/ChunkedStreamSinkConduit.java",
+          "code": "private final ConduitListener<? super ChunkedStreamSinkConduit> finishListener;"
+        },
+        {
+          "file": "core/src/main/java/io/undertow/conduits/ChunkedStreamSinkConduit.java",
+          "code": "private final int config;"
+        },
+        {
+          "file": "core/src/main/java/io/undertow/conduits/ChunkedStreamSinkConduit.java",
+          "code": "private final ByteBufferPool bufferPool;"
+        },
+        {
+          "file": "core/src/main/java/io/undertow/conduits/ChunkedStreamSinkConduit.java",
+          "code": "private static final byte[] LAST_CHUNK = new byte[] {(byte) 48, (byte) 13, (byte) 10};"
+        },
+        {
+          "file": "core/src/main/java/io/undertow/conduits/ChunkedStreamSinkConduit.java",
+          "code": "private static final byte[] CRLF = new byte[] {(byte) 13, (byte) 10};"
+        },
+        {
+          "file": "core/src/main/java/io/undertow/conduits/ChunkedStreamSinkConduit.java",
+          "code": "private final Attachable attachable;"
+        },
+        {
+          "file": "core/src/main/java/io/undertow/conduits/ChunkedStreamSinkConduit.java",
+          "code": "private int state;"
+        },
+        {
+          "file": "core/src/main/java/io/undertow/conduits/ChunkedStreamSinkConduit.java",
+          "code": "private int chunkleft = 0;"
+        },
+        {
+          "file": "core/src/main/java/io/undertow/conduits/ChunkedStreamSinkConduit.java",
+          "code": "private final ByteBuffer chunkingBuffer = ByteBuffer.allocate(12);"
+        },
+        {
+          "file": "core/src/main/java/io/undertow/conduits/ChunkedStreamSinkConduit.java",
+          "code": "private final ByteBuffer chunkingSepBuffer;"
+        },
+        {
+          "file": "core/src/main/java/io/undertow/conduits/ChunkedStreamSinkConduit.java",
+          "code": "private PooledByteBuffer lastChunkBuffer;"
+        },
+        {
+          "file": "core/src/main/java/io/undertow/conduits/ChunkedStreamSinkConduit.java",
+          "code": "private static final int CONF_FLAG_CONFIGURABLE = 1 << 0;"
+        },
+        {
+          "file": "core/src/main/java/io/undertow/conduits/ChunkedStreamSinkConduit.java",
+          "code": "private static final int CONF_FLAG_PASS_CLOSE = 1 << 1;"
+        },
+        {
+          "file": "core/src/main/java/io/undertow/conduits/ChunkedStreamSinkConduit.java",
+          "code": "private static final int FLAG_WRITES_SHUTDOWN = 1;"
+        },
+        {
+          "file": "core/src/main/java/io/undertow/conduits/ChunkedStreamSinkConduit.java",
+          "code": "private static final int FLAG_NEXT_SHUTDOWN = 1 << 2;"
+        },
+        {
+          "file": "core/src/main/java/io/undertow/conduits/ChunkedStreamSinkConduit.java",
+          "code": "private static final int FLAG_WRITTEN_FIRST_CHUNK = 1 << 3;"
+        },
+        {
+          "file": "core/src/main/java/io/undertow/conduits/ChunkedStreamSinkConduit.java",
+          "code": "private static final int FLAG_FIRST_DATA_WRITTEN = 1 << 4;"
+        },
+        {
+          "file": "core/src/main/java/io/undertow/conduits/ChunkedStreamSinkConduit.java",
+          "code": "private static final int FLAG_FINISHED = 1 << 5;"
+        },
+        {
+          "file": "core/src/main/java/io/undertow/conduits/ChunkedStreamSinkConduit.java",
+          "code": "private static final byte[] DIGITS = new byte[] {\n        (byte) 48, (byte) 49, (byte) 50, (byte) 51, (byte) 52, (byte) 53,\n        (byte) 54, (byte) 55, (byte) 56, (byte) 57, (byte) 97, (byte) 98,\n        (byte) 99, (byte) 100, (byte) 101, (byte) 102};"
+        }
+      ],
+      "related_types": []
+    },
+    "direct_callers": [
+      {
+        "file": "core/src/main/java/io/undertow/conduits/ChunkedStreamSinkConduit.java",
+        "code": "@Override\n    public long write(final ByteBuffer[] srcs, final int offset, final int length) throws IOException {\n        return doWrite(srcs, offset, length);\n    }"
+      }
+    ],
+    "dependencies": [
+      {
+        "file": "core/src/main/java/io/undertow/conduits/ChunkedStreamSinkConduit.java",
+        "code": "private static void putIntAsHexString(final ByteBuffer buf, final int v) {\n        byte int3 = (byte) (v >> 24);\n        byte int2 = (byte) (v >> 16);\n        byte int1 = (byte) (v >>  8);\n        byte int0 = (byte) (v      );\n        boolean nonZeroFound = false;\n        if (int3 != 0) {\n            buf.put(DIGITS[(0xF0 & int3) >>> 4])\n               .put(DIGITS[0x0F & int3]);\n            nonZeroFound = true;\n        }\n        if (nonZeroFound || int2 != 0) {\n            buf.put(DIGITS[(0xF0 & int2) >>> 4])\n               .put(DIGITS[0x0F & int2]);\n            nonZeroFound = true;\n        }\n        if (nonZeroFound || int1 != 0) {\n            buf.put(DIGITS[(0xF0 & int1) >>> 4])\n               .put(DIGITS[0x0F & int1]);\n        }\n        buf.put(DIGITS[(0xF0 & int0) >>> 4])\n           .put(DIGITS[0x0F & int0]);\n    }"
+      },
+      {
+        "file": "core/src/main/java/io/undertow/connector/PooledByteBuffer.java",
+        "code": "ByteBuffer getBuffer();"
+      },
+      {
+        "file": "core/src/main/java/io/undertow/connector/PooledByteBuffer.java",
+        "code": "void close();"
+      }
+    ],
+    "related_tests": [],
+    "related_types": [],
+    "context_status": "ok",
+    "specification": "Functional Description:\nThe method rejects writes when the conduit’s writes-shutdown flag is set, then totals the remaining bytes in the requested buffers, limiting the selected prefix so its total fits in an `int`. For nonzero input, it updates chunk state and either writes the source buffers directly to `next` or assembles a write with chunk framing (and, in some branches, a final-chunk buffer), then adjusts state based on the write result.\nArgs:\n- `srcs` (`ByteBuffer[]`): Source buffers to write; entries are accessed starting at `offset`. Constraints: UNSPECIFIED.\n- `offset` (`int`): Starting index in `srcs`; constraints: UNSPECIFIED.\n- `length` (`int`): Maximum number of source buffers considered from `offset`; the method may reduce this count if the aggregate remaining bytes would exceed `Integer.MAX_VALUE`. Constraints: UNSPECIFIED.\nReturns:\n- `long`: Returns `0` if the selected buffers have no remaining bytes.\n- If chunk framing or a `lastChunkBuffer` is involved, returns `0` when the downstream write result is less than the chunking-header buffer’s remaining byte count; otherwise returns the number of source bytes consumed by that downstream write.\n- If neither chunking buffer has remaining bytes and `lastChunkBuffer` is `null`, returns the result of `next.write(srcs, offset, length)`.\nPreconditions:\n- The writes-shutdown flag must not be set for the method to proceed; if it is set, the method throws `ClosedChannelException` before processing the buffers.\nPostconditions:\n- If the selected buffers have no remaining bytes, the method returns `0` without setting `FLAG_FIRST_DATA_WRITTEN`.\n- For nonzero selected data, the method sets `FLAG_FIRST_DATA_WRITTEN`.\n- If `chunkleft == 0` and `chunkingSepBuffer` has no remaining bytes, the method prepares a hexadecimal chunk-size header followed by CRLF, prepares a CRLF separator, sets `FLAG_WRITTEN_FIRST_CHUNK`, and sets `chunkleft` to the selected byte count.\n- In the framed-write branch, the method subtracts the number of source bytes consumed from `chunkleft`. In the direct-write branch, it subtracts the downstream write result from `chunkleft`.\n- In the framed branch using `lastChunkBuffer`, if no source bytes remain after the downstream write, the method sets `FLAG_WRITES_SHUTDOWN`. If the last-chunk buffer is then empty, it sets `FLAG_NEXT_SHUTDOWN` and calls `lastChunkBuffer.close()`.\n- On normal completion after entering the `try` block, the method restores the saved limit of `srcs[length - 1]`.\nInvariants:\nNone.\nException:\n- `ClosedChannelException` is thrown immediately if `FLAG_WRITES_SHUTDOWN` is set when the method begins.",
+    "specification_status": "ok"
+  }
+]

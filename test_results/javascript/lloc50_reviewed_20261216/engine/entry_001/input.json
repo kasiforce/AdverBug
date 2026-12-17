@@ -1,0 +1,235 @@
+[
+  {
+    "name": "setCameraUniforms",
+    "export_kind": null,
+    "exported_name": null,
+    "src_file": "src/scene/renderer/renderer.js",
+    "test_file": "test/scene/renderer/renderer/setCameraUniforms.test.js",
+    "code": "setCameraUniforms(camera, target) {\n\n        // flipping proj matrix\n        const flipY = target?.flipY;\n\n        // a session's views arrive with its first XR frame, so the camera can be in a session with\n        // none yet, which renders as a single view (as renderForwardInternal treats it): an empty\n        // list would bind no view bind group at all\n        let viewList = null;\n        if (camera.xrActive && camera.xrViews.length) {\n            viewList = camera.xrViews;\n\n            // refresh the derived per-view matrices for all views\n            camera.updateViewTransforms();\n        } else {\n\n            // Projection Matrix\n            let projMat = camera.projectionMatrix;\n            if (camera.calculateProjection) {\n                camera.calculateProjection(projMat, VIEW_CENTER);\n            }\n            let projMatSkybox = camera.getProjectionMatrixSkybox();\n\n            const webgpu = this.device.isWebGPU;\n            projMat = Camera.applyShaderProjectionTransform(projMat, _tempProjMat0, flipY, webgpu);\n            projMatSkybox = Camera.applyShaderProjectionTransform(projMatSkybox, _tempProjMat1, flipY, webgpu);\n\n            // camera jitter\n            const { jitter } = camera;\n            let jitterX = 0;\n            let jitterY = 0;\n            if (jitter > 0) {\n\n                // render target size\n                const targetWidth = target ? target.width : this.device.width;\n                const targetHeight = target ? target.height : this.device.height;\n\n                // offsets\n                const offset = _haltonSequence[this.device.renderVersion % _haltonSequence.length];\n                jitterX = jitter * (offset.x * 2 - 1) / targetWidth;\n                jitterY = jitter * (offset.y * 2 - 1) / targetHeight;\n\n                // apply jitter to projection matrix, on top of any off-center projection offset\n                projMat = _tempProjMat4.copy(projMat);\n                projMat.data[8] += jitterX;\n                projMat.data[9] += jitterY;\n\n                // apply jitter to skybox projection matrix\n                projMatSkybox = _tempProjMat5.copy(projMatSkybox);\n                projMatSkybox.data[8] += jitterX;\n                projMatSkybox.data[9] += jitterY;\n\n                // blue noise vec4 - only use when jitter is enabled\n                if (this.blueNoiseJitterVersion !== this.device.renderVersion) {\n                    this.blueNoiseJitterVersion = this.device.renderVersion;\n                    this.blueNoise.vec4(this.blueNoiseJitterVec);\n                }\n            }\n\n            this.projId.setValue(projMat.data);\n            this.projSkyboxId.setValue(projMatSkybox.data);\n\n            // ViewInverse Matrix\n            if (camera.calculateTransform) {\n                camera.calculateTransform(viewInvMat, VIEW_CENTER);\n            } else {\n                const pos = camera._node.getPosition();\n                const rot = camera._node.getRotation();\n                viewInvMat.setTRS(pos, rot, Vec3.ONE);\n            }\n            this.viewInvId.setValue(viewInvMat.data);\n\n            // View Matrix\n            viewMat.copy(viewInvMat).invert();\n            this.viewId.setValue(viewMat.data);\n\n            // View 3x3\n            viewMat3.setFromMat4(viewMat);\n            this.viewId3.setValue(viewMat3.data);\n\n            // ViewProjection Matrix\n            viewProjMat.mul2(projMat, viewMat);\n            this.viewProjId.setValue(viewProjMat.data);\n\n            // store matrices needed by TAA\n            camera._storeShaderMatrices(viewProjMat, jitterX, jitterY, this.device.renderVersion);\n\n            // View Position (world space)\n            this.dispatchViewPos(camera._node.getPosition());\n\n            camera.frustum.setFromMat4(viewProjMat);\n        }\n\n        // set for all passes including XR, to keep the uniform fresh per render pass - it is\n        // consumed by shaders of any pass (e.g. screen-space UI, gsplat rasterization)\n        this.flipYId.setValue(flipY ? -1 : 1);\n\n        // Sign for the derivative-based TBN (see TBN.js). It compensates for the Y flip applied to\n        // the projection matrix when rendering with flipY. On WebGPU there is an additional inherent\n        // flip because screen-space dpdy has the opposite sign to WebGL's dFdy (framebuffer space is\n        // Y-down), so the backend is XORed into the sign to keep normal mapping consistent (#5735).\n        this.tbnBasis.setValue((this.device.isWebGPU !== !!flipY) ? -1 : 1);\n\n        // blue noise jitter, zero unless the camera jitters, which it does not in XR - set for all\n        // passes including XR, as it is part of the view uniform buffer\n        const jitterVec = (!camera.xrActive && camera.jitter > 0) ? this.blueNoiseJitterVec : Vec4.ZERO;\n        this.blueNoiseJitterData[0] = jitterVec.x;\n        this.blueNoiseJitterData[1] = jitterVec.y;\n        this.blueNoiseJitterData[2] = jitterVec.z;\n        this.blueNoiseJitterData[3] = jitterVec.w;\n        this.blueNoiseJitterId.setValue(this.blueNoiseJitterData);\n\n        // camera params\n        this.cameraParamsId.setValue(camera.fillShaderParams(this.cameraParams));\n\n        // the clipping planes of the camera, see Camera#clippingPlanes. The planes are in world\n        // space, so all views share them\n        const clipPlanes = camera._clipPlanes;\n        this.cameraClipPlanesId.setValue(clipPlanes.planesData ?? _noClipPlanes);\n        this.cameraClipParamsId.setValue(clipPlanes.paramsData ?? _noClipParams);\n\n        // viewport size. In stereo XR the XR session reports the per-eye viewport directly,\n        // which is correct for both side-by-side single-texture and multi-pass per-eye-view\n        // layouts — preferred over inferring from target.width.\n        const xrView = camera.xrActive ? (camera.xrViews[0] ?? null) : null;\n        let viewportWidth = xrView ? xrView.viewport.z : (target ? target.width : this.device.width);\n        let viewportHeight = xrView ? xrView.viewport.w : (target ? target.height : this.device.height);\n        viewportWidth *= camera.rect.z;\n        viewportHeight *= camera.rect.w;\n\n        this.viewportSize[0] = viewportWidth;\n        this.viewportSize[1] = viewportHeight;\n        this.viewportSize[2] = 1 / viewportWidth;\n        this.viewportSize[3] = 1 / viewportHeight;\n        this.viewportSizeId.setValue(this.viewportSize);\n\n        // exposure, scaled by the effects adapting it to the scene\n        this.exposureId.setValue((this.scene.physicalUnits ? camera.getExposure() : this.scene.exposure) * camera.exposureScale);\n\n        return viewList;\n    }",
+    "is_async": false,
+    "is_exported": true,
+    "type": "method",
+    "complexity": 22,
+    "lloc": 71,
+    "lloc_metric_version": "1.2-ts",
+    "cc_metric_version": "inclusive-1.1-ts",
+    "structural_metric_version": "inclusive-1.1-ts",
+    "complexity_metrics_source": "tree_sitter",
+    "mnd": 3,
+    "max_bpc": 2,
+    "param_count": 2,
+    "unique_callee_count": 34,
+    "callable_start_line": 494,
+    "callable_start_byte": 16779,
+    "callable_end_byte": 23383,
+    "outgoing_degree": 34,
+    "start_line": 494,
+    "end_line": 634,
+    "imports": [
+      "import { Debug, DebugHelper } from '../../core/debug.js';",
+      "import { now } from '../../core/time.js';",
+      "import { BlueNoise } from '../../core/math/blue-noise.js';",
+      "import { Vec2 } from '../../core/math/vec2.js';",
+      "import { Vec3 } from '../../core/math/vec3.js';",
+      "import { Vec4 } from '../../core/math/vec4.js';",
+      "import { Mat3 } from '../../core/math/mat3.js';",
+      "import { Mat4 } from '../../core/math/mat4.js';",
+      "import {\n    CLEARFLAG_COLOR, CLEARFLAG_DEPTH, CLEARFLAG_STENCIL,\n    BINDGROUP_MESH, BINDGROUP_VIEW,\n    UNIFORMTYPE_MAT4, UNIFORMTYPE_MAT3, UNIFORMTYPE_VEC4, UNIFORMTYPE_VEC3, UNIFORMTYPE_IVEC3, UNIFORMTYPE_VEC2, UNIFORMTYPE_FLOAT, UNIFORMTYPE_INT, UNIFORMTYPE_UINT,\n    CULLFACE_NONE,\n    BINDGROUP_MESH_UB, BINDGROUP_MATERIAL,\n    FRONTFACE_CCW,\n    FRONTFACE_CW\n} from '../../platform/graphics/constants.js';",
+      "import { DebugGraphics } from '../../platform/graphics/debug-graphics.js';",
+      "import { UniformBuffer } from '../../platform/graphics/uniform-buffer.js';",
+      "import { BindGroup, DynamicBindGroup } from '../../platform/graphics/bind-group.js';",
+      "import { UniformFormat, UniformBufferFormat } from '../../platform/graphics/uniform-buffer-format.js';",
+      "import {\n    VIEW_CENTER, LIGHTTYPE_DIRECTIONAL, MASK_AFFECT_DYNAMIC, MASK_AFFECT_LIGHTMAPPED, MASK_BAKE\n} from '../constants.js';",
+      "import { LightCube } from '../graphics/light-cube.js';",
+      "import { getBlueNoiseTexture } from '../graphics/noise-textures.js';",
+      "import { LightSlotUniforms } from '../lighting/light-slot-uniforms.js';",
+      "import { LightTextureAtlas } from '../lighting/light-texture-atlas.js';",
+      "import { Material } from '../materials/material.js';",
+      "import { ShadowMapCache } from './shadow-map-cache.js';",
+      "import { ShadowRendererLocal } from './shadow-renderer-local.js';",
+      "import { ShadowRendererDirectional } from './shadow-renderer-directional.js';",
+      "import { ShadowRenderer } from './shadow-renderer.js';",
+      "import { WorldClustersAllocator } from './world-clusters-allocator.js';",
+      "import { FramePassUpdateClustered } from './frame-pass-update-clustered.js';",
+      "import { Culler } from './culler.js';",
+      "import { MeshInstanceSorter } from './mesh-instance-sorter.js';",
+      "import { Camera } from '../camera.js';",
+      "import { MAX_CLIP_PLANES } from '../clip-planes.js';"
+    ],
+    "has_variadic_params": false,
+    "class_hierarchy": [
+      "Renderer"
+    ],
+    "class_name": "Renderer",
+    "full_class_name": "Renderer",
+    "class_constructor": [
+      "constructor(graphicsDevice, scene) {\n        this.device = graphicsDevice;\n        this.scene = scene;\n\n        // TODO: allocate only when the scene has clustered lighting enabled\n        this.worldClustersAllocator = new WorldClustersAllocator(graphicsDevice);\n\n        // texture atlas managing shadow map / cookie texture atlassing for omni and spot lights\n        this.lightTextureAtlas = new LightTextureAtlas(graphicsDevice);\n\n        // shadows\n        this.shadowMapCache = new ShadowMapCache();\n        this.shadowRenderer = new ShadowRenderer(this, this.lightTextureAtlas);\n        this._shadowRendererLocal = new ShadowRendererLocal(this, this.shadowRenderer);\n        this._shadowRendererDirectional = new ShadowRendererDirectional(this, this.shadowRenderer);\n\n        // visibility culling (lights, mesh instances, shadow casters)\n        this.culler = new Culler(this);\n\n        // clustered passes\n        if (this.scene.clusteredLightingEnabled) {\n            this._renderPassUpdateClustered = new FramePassUpdateClustered(this.device, this, this.shadowRenderer,\n                this._shadowRendererLocal, this.lightTextureAtlas);\n        }\n\n        // timing\n        this._skinTime = 0;\n        this._morphTime = 0;\n        this._cullTime = 0;\n        this._shadowMapTime = 0;\n        this._lightClustersTime = 0;\n        this._layerCompositionUpdateTime = 0;\n\n        // stats\n        this._shadowDrawCalls = 0;\n        this._skinDrawCalls = 0;\n        this._instancedDrawCalls = 0;\n        this._shadowMapUpdates = 0;\n        this._numDrawCallsCulled = 0;\n        this._camerasRendered = 0;\n        this._lightClusters = 0;\n        this._gsplatCount = 0;\n\n        // Uniforms\n        const scope = graphicsDevice.scope;\n        this.boneTextureId = scope.resolve('texture_poseMap');\n\n        this.modelMatrixId = scope.resolve('matrix_model');\n        this.normalMatrixId = scope.resolve('matrix_normal');\n        this.viewInvId = scope.resolve('matrix_viewInverse');\n        this.viewPos = new Float32Array(3);\n        this.viewPosId = scope.resolve('view_position');\n        this.projId = scope.resolve('matrix_projection');\n        this.projSkyboxId = scope.resolve('matrix_projectionSkybox');\n        this.viewId = scope.resolve('matrix_view');\n        this.viewId3 = scope.resolve('matrix_view3');\n        this.viewProjId = scope.resolve('matrix_viewProjection');\n        this.flipYId = scope.resolve('projectionFlipY');\n        this.tbnBasis = scope.resolve('tbnBasis');\n        this.cameraParams = new Float32Array(4);\n        this.cameraParamsId = scope.resolve('camera_params');\n        this.cameraClipPlanesId = scope.resolve('camera_clipPlanes[0]');\n        this.cameraClipParamsId = scope.resolve('camera_clipParams');\n        this.viewportSize = new Float32Array(4);\n        this.viewportSizeId = scope.resolve('viewport_size');\n        this.viewIndexId = scope.resolve('view_index');\n        this.viewIndexId.setValue(0);\n\n        this.blueNoiseJitterVersion = 0;\n        this.blueNoiseJitterVec = new Vec4();\n        this.blueNoiseJitterData = new Float32Array(4);\n        this.blueNoiseJitterId = scope.resolve('blueNoiseJitter');\n        this.blueNoiseTextureId = scope.resolve('blueNoiseTex32');\n\n        this.alphaTestId = scope.resolve('alpha_ref');\n\n        this.exposureId = scope.resolve('exposure');\n\n        this.morphPositionTex = scope.resolve('morphPositionTex');\n        this.morphNormalTex = scope.resolve('morphNormalTex');\n        this.morphTexParams = scope.resolve('morph_tex_params');\n\n        // a single instance of light cube\n        this.lightCube = new LightCube();\n        this.constantLightCube = scope.resolve('lightCube[0]');\n    }"
+    ],
+    "class_fields": [
+      "clustersDebugRendered = false",
+      "scene",
+      "culler",
+      "meshInstanceSorter = new MeshInstanceSorter()",
+      "worldClustersAllocator",
+      "lights = []",
+      "localLights = []",
+      "cameraLastPasses = new Map()",
+      "blueNoise = new BlueNoise(123)",
+      "gsplatDirector = null"
+    ],
+    "class_is_anonymous": false,
+    "class_export_kind": "esm_named",
+    "class_exported_name": "Renderer",
+    "resolved_project_callee_count": 2,
+    "loose_project_outgoing_degree": 2,
+    "broad_project_outgoing_degree": 34,
+    "unresolved_project_candidate_call_sites": 33,
+    "unresolved_supported_target_count": 0,
+    "unresolved_name_only_target_count": 32,
+    "legacy_like_project_outgoing_degree": 35,
+    "fanout_metric_version": "2.3-inclusive",
+    "project_outgoing_degree": 2,
+    "call_metrics_status": "ok",
+    "project_root": "/data/home/cjy/Adver_bug/projects/engine",
+    "cc_percentile": 0.4875,
+    "fanout_percentile": 0.24375,
+    "mnd_percentile": 0.34375,
+    "max_bpc_percentile": 0.46875,
+    "complexity_score": 0.3859375,
+    "complexity_tier": "low",
+    "direct_callers": [],
+    "dependencies": [
+      {
+        "file": "src/scene/camera.js",
+        "code": "/**\n     * Builds the projection matrix matching shader `matrix_projection` after optional flip-Y\n     * for render targets and optional WebGPU clip-depth range adjustment.\n     *\n     * @param {Mat4} projection - Source projection ({@link Camera#projectionMatrix}).\n     * @param {Mat4} out - Receives the transformed matrix.\n     * @param {boolean} flipY - When true, apply render-target Y flip first.\n     * @param {boolean} applyWebGpuDepthRange - When true, map clip Z from -1..1 to 0..1.\n     * @returns {Mat4} out\n     */\nstatic applyShaderProjectionTransform(projection, out, flipY, applyWebGpuDepthRange) {\n        if (!flipY && !applyWebGpuDepthRange) {\n            out.copy(projection);\n            return out;\n        }\n        if (flipY && applyWebGpuDepthRange) {\n            const scratch = Camera._applyShaderProjectionScratch;\n            scratch.mul2(Camera._flipYProjectionMatrix, projection);\n            out.mul2(Camera._webGpuDepthRangeMatrix, scratch);\n            return out;\n        }\n        if (flipY) {\n            out.mul2(Camera._flipYProjectionMatrix, projection);\n            return out;\n        }\n        out.mul2(Camera._webGpuDepthRangeMatrix, projection);\n        return out;\n    }"
+      },
+      {
+        "file": "src/scene/renderer/renderer.js",
+        "code": "// sets Vec3 camera position uniform\ndispatchViewPos(position) {\n        const vp = this.viewPos;    // note that this reuses an array\n        vp[0] = position.x;\n        vp[1] = position.y;\n        vp[2] = position.z;\n        this.viewPosId.setValue(vp);\n    }"
+      }
+    ],
+    "related_tests": [],
+    "related_types": [],
+    "class_context": [
+      {
+        "file": "src/scene/renderer/renderer.js",
+        "code": "constructor(graphicsDevice, scene) {\n        this.device = graphicsDevice;\n        this.scene = scene;\n\n        // TODO: allocate only when the scene has clustered lighting enabled\n        this.worldClustersAllocator = new WorldClustersAllocator(graphicsDevice);\n\n        // texture atlas managing shadow map / cookie texture atlassing for omni and spot lights\n        this.lightTextureAtlas = new LightTextureAtlas(graphicsDevice);\n\n        // shadows\n        this.shadowMapCache = new ShadowMapCache();\n        this.shadowRenderer = new ShadowRenderer(this, this.lightTextureAtlas);\n        this._shadowRendererLocal = new ShadowRendererLocal(this, this.shadowRenderer);\n        this._shadowRendererDirectional = new ShadowRendererDirectional(this, this.shadowRenderer);\n\n        // visibility culling (lights, mesh instances, shadow casters)\n        this.culler = new Culler(this);\n\n        // clustered passes\n        if (this.scene.clusteredLightingEnabled) {\n            this._renderPassUpdateClustered = new FramePassUpdateClustered(this.device, this, this.shadowRenderer,\n                this._shadowRendererLocal, this.lightTextureAtlas);\n        }\n\n        // timing\n        this._skinTime = 0;\n        this._morphTime = 0;\n        this._cullTime = 0;\n        this._shadowMapTime = 0;\n        this._lightClustersTime = 0;\n        this._layerCompositionUpdateTime = 0;\n\n        // stats\n        this._shadowDrawCalls = 0;\n        this._skinDrawCalls = 0;\n        this._instancedDrawCalls = 0;\n        this._shadowMapUpdates = 0;\n        this._numDrawCallsCulled = 0;\n        this._camerasRendered = 0;\n        this._lightClusters = 0;\n        this._gsplatCount = 0;\n\n        // Uniforms\n        const scope = graphicsDevice.scope;\n        this.boneTextureId = scope.resolve('texture_poseMap');\n\n        this.modelMatrixId = scope.resolve('matrix_model');\n        this.normalMatrixId = scope.resolve('matrix_normal');\n        this.viewInvId = scope.resolve('matrix_viewInverse');\n        this.viewPos = new Float32Array(3);\n        this.viewPosId = scope.resolve('view_position');\n        this.projId = scope.resolve('matrix_projection');\n        this.projSkyboxId = scope.resolve('matrix_projectionSkybox');\n        this.viewId = scope.resolve('matrix_view');\n        this.viewId3 = scope.resolve('matrix_view3');\n        this.viewProjId = scope.resolve('matrix_viewProjection');\n        this.flipYId = scope.resolve('projectionFlipY');\n        this.tbnBasis = scope.resolve('tbnBasis');\n        this.cameraParams = new Float32Array(4);\n        this.cameraParamsId = scope.resolve('camera_params');\n        this.cameraClipPlanesId = scope.resolve('camera_clipPlanes[0]');\n        this.cameraClipParamsId = scope.resolve('camera_clipParams');\n        this.viewportSize = new Float32Array(4);\n        this.viewportSizeId = scope.resolve('viewport_size');\n        this.viewIndexId = scope.resolve('view_index');\n        this.viewIndexId.setValue(0);\n\n        this.blueNoiseJitterVersion = 0;\n        this.blueNoiseJitterVec = new Vec4();\n        this.blueNoiseJitterData = new Float32Array(4);\n        this.blueNoiseJitterId = scope.resolve('blueNoiseJitter');\n        this.blueNoiseTextureId = scope.resolve('blueNoiseTex32');\n\n        this.alphaTestId = scope.resolve('alpha_ref');\n\n        this.exposureId = scope.resolve('exposure');\n\n        this.morphPositionTex = scope.resolve('morphPositionTex');\n        this.morphNormalTex = scope.resolve('morphNormalTex');\n        this.morphTexParams = scope.resolve('morph_tex_params');\n\n        // a single instance of light cube\n        this.lightCube = new LightCube();\n        this.constantLightCube = scope.resolve('lightCube[0]');\n    }"
+      },
+      {
+        "file": "src/scene/renderer/renderer.js",
+        "code": "clustersDebugRendered = false"
+      },
+      {
+        "file": "src/scene/renderer/renderer.js",
+        "code": "scene"
+      },
+      {
+        "file": "src/scene/renderer/renderer.js",
+        "code": "culler"
+      },
+      {
+        "file": "src/scene/renderer/renderer.js",
+        "code": "meshInstanceSorter = new MeshInstanceSorter()"
+      },
+      {
+        "file": "src/scene/renderer/renderer.js",
+        "code": "worldClustersAllocator"
+      },
+      {
+        "file": "src/scene/renderer/renderer.js",
+        "code": "lights = []"
+      },
+      {
+        "file": "src/scene/renderer/renderer.js",
+        "code": "localLights = []"
+      },
+      {
+        "file": "src/scene/renderer/renderer.js",
+        "code": "cameraLastPasses = new Map()"
+      },
+      {
+        "file": "src/scene/renderer/renderer.js",
+        "code": "_viewUniformFormats = [new Map(), new Map()]"
+      },
+      {
+        "file": "src/scene/renderer/renderer.js",
+        "code": "_lightSlotUniforms = []"
+      },
+      {
+        "file": "src/scene/renderer/renderer.js",
+        "code": "_viewUniformBuffers = new WeakMap()"
+      },
+      {
+        "file": "src/scene/renderer/renderer.js",
+        "code": "_viewTextureBindGroups = []"
+      },
+      {
+        "file": "src/scene/renderer/renderer.js",
+        "code": "_viewPass = 0"
+      },
+      {
+        "file": "src/scene/renderer/renderer.js",
+        "code": "_passViewCount = 0"
+      },
+      {
+        "file": "src/scene/renderer/renderer.js",
+        "code": "_passViewUniformBuffers = []"
+      },
+      {
+        "file": "src/scene/renderer/renderer.js",
+        "code": "_boundViewBindGroupFormat = null"
+      },
+      {
+        "file": "src/scene/renderer/renderer.js",
+        "code": "_emptyMeshBindGroupBound = false"
+      },
+      {
+        "file": "src/scene/renderer/renderer.js",
+        "code": "_emptyMeshUniformBufferBound = false"
+      },
+      {
+        "file": "src/scene/renderer/renderer.js",
+        "code": "_meshInstanceStorageVersion = -1"
+      },
+      {
+        "file": "src/scene/renderer/renderer.js",
+        "code": "_dynamicViewBindGroup = new DynamicBindGroup()"
+      },
+      {
+        "file": "src/scene/renderer/renderer.js",
+        "code": "_passDynamicViewBindGroups = []"
+      },
+      {
+        "file": "src/scene/renderer/renderer.js",
+        "code": "_passDynamicViewOffsets = []"
+      },
+      {
+        "file": "src/scene/renderer/renderer.js",
+        "code": "_viewBindGroups = []"
+      },
+      {
+        "file": "src/scene/renderer/renderer.js",
+        "code": "_viewBindGroupOffsets = []"
+      },
+      {
+        "file": "src/scene/renderer/renderer.js",
+        "code": "_viewOffsetScratch = new Uint32Array(1)"
+      },
+      {
+        "file": "src/scene/renderer/renderer.js",
+        "code": "blueNoise = new BlueNoise(123)"
+      },
+      {
+        "file": "src/scene/renderer/renderer.js",
+        "code": "gsplatDirector = null"
+      },
+      {
+        "file": "src/scene/renderer/renderer.js",
+        "code": "_boundMaterialBindGroup = null"
+      }
+    ],
+    "context_status": "ok",
+    "specification": "Functional Description:\n`setCameraUniforms(camera, target)` updates renderer uniforms used by rendering passes, including projection and view matrices, camera parameters, clipping data, viewport size, and exposure. When the camera is XR active and has views, it updates their view transforms and returns that view list; otherwise, it builds single view matrices, optionally applies projection jitter, and returns `null`.\nArgs:\n- `camera` — Type: UNSPECIFIED. Supplies XR state and views, projection and view data, jitter, rectangle, clipping planes, camera parameters, and exposure values used to update uniforms. Constraints: UNSPECIFIED.\n- `target` — Type: UNSPECIFIED. Its `flipY`, `width`, and `height` properties affect projection transforms, jitter scaling, and viewport size; when absent or falsy, device dimensions are used for those sizes. Constraints: UNSPECIFIED.\nReturns:\n- `camera.xrActive && camera.xrViews.length` is truthy: returns `camera.xrViews`.\n- Otherwise: returns `null`.\nPreconditions:\nNone\nPostconditions:\n- If `camera.xrActive && camera.xrViews.length` is truthy, calls `camera.updateViewTransforms()` and skips the single view matrix calculations.\n- Otherwise, calculates or uses the camera projection, applies shader projection transforms using `target?.flipY` and `this.device.isWebGPU`, and writes projection, skybox projection, view inverse, view, view 3×3, and view projection data to their corresponding uniform IDs.\n- In the non-XR-view branch, if `camera.jitter > 0`, computes jitter offsets using the selected Halton sequence entry and target or device dimensions, adds them to both projection matrices, and refreshes the blue noise vector when `this.blueNoiseJitterVersion !== this.device.renderVersion`.\n- In the non-XR-view branch, stores shader matrices on the camera, dispatches the camera node position, and sets the camera frustum from the view projection matrix.\n- On all paths, sets the flip-Y and TBN basis uniforms, copies either the blue noise jitter vector or `Vec4.ZERO` into `blueNoiseJitterData` and sets its uniform, sets camera parameter and clipping uniforms, computes and sets viewport dimensions, and sets exposure to the selected scene or camera exposure multiplied by `camera.exposureScale`.\nInvariants:\nNone\nException:\nNone",
+    "specification_status": "ok"
+  }
+]

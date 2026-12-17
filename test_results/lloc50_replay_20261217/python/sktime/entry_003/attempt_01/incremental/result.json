@@ -1,0 +1,137 @@
+{
+  "status": "confirmed",
+  "key": "python/sktime/entry_003/attempt_01",
+  "actions": [],
+  "suites": {
+    "model_a": "import sys\nimport types\nimport pytest\nimport pandas as pd\nfrom types import SimpleNamespace\n\n# Ensure compatibility with numpy 2.0 where np.asfarray was removed\nimport numpy as np\nif not hasattr(np, \"asfarray\"):\n    def _asfarray(x, dtype=None, order=None):\n        return np.asarray(x, dtype=dtype, order=order)\n    np.asfarray = _asfarray\n\n# Import target class from the actual implementation\nfrom sktime.benchmarking.evaluation import Evaluator\nfrom sktime.exceptions import NotEvaluatedError\n\n# Define fake figure/axes classes to validate return types without requiring a real GUI\nclass FakeFigure:\n    pass\n\nclass FakeAxes:\n    def __getattr__(self, name):\n        def _noop(*args, **kwargs):\n            return None\n        return _noop\n\n# Helper to install a minimal, non-GUI matplotlib.pyplot module\ndef _install_fake_matplotlib(monkeypatch):\n    fake_plt = types.ModuleType(\"matplotlib.pyplot\")\n    \n    def fake_subplots(n=1):\n        return (FakeFigure(), FakeAxes())\n    \n    fake_plt.subplots = fake_subplots\n    fake_plt.plot = lambda *args, **kwargs: None\n    fake_plt.text = lambda *args, **kwargs: None\n    fake_plt.show = lambda *args, **kwargs: None\n\n    monkeypatch.setitem(sys.modules, \"matplotlib.pyplot\", fake_plt)\n\n\ndef test_plot_critical_difference_diagram_valid_alphas_returns_fig_ax(monkeypatch):\n    # Install fake matplotlib to avoid GUI requirements\n    _install_fake_matplotlib(monkeypatch)\n\n    # Patch soft dependency check to do nothing\n    import importlib\n    ev_module = importlib.import_module(\"sktime.benchmarking.evaluation\")\n    monkeypatch.setattr(ev_module, \"_check_soft_dependencies\", lambda *args, **kwargs: None)\n\n    # Create an Evaluator-like instance without calling __init__\n    e = Evaluator.__new__(Evaluator)\n\n    # Minimal state to satisfy the method's expectations\n    e._check_is_evaluated = lambda: None\n    e._validate_metric_name = lambda m=None: \"my_metric\" if m is None else m\n    e._get_column_name = lambda metric_name, suffix: f\"{metric_name}_{suffix}\"\n    e._metrics_by_strategy_dataset = pd.DataFrame({\n        \"dataset\": [\"ds1\", \"ds2\", \"ds1\", \"ds2\"],\n        \"strategy\": [\"A\", \"A\", \"B\", \"B\"],\n        \"my_metric_mean\": [0.5, 0.7, 0.6, 0.8],\n    })\n    e.results = SimpleNamespace(strategy_names=[\"A\", \"B\"])\n\n    # Expect a (fig, ax) pair corresponding to the fake matplotlib objects\n    for alpha in (0.01, 0.05, 0.1):\n        fig, ax = e.plot_critical_difference_diagram(metric_name=None, alpha=alpha)\n        assert isinstance(fig, FakeFigure)\n        assert isinstance(ax, FakeAxes)\n\n\ndef test_plot_critical_difference_diagram_not_evaluated_raises(monkeypatch):\n    # Install fake matplotlib to avoid GUI requirements\n    _install_fake_matplotlib(monkeypatch)\n\n    # Patch soft dependency check to do nothing\n    import importlib\n    ev_module = importlib.import_module(\"sktime.benchmarking.evaluation\")\n    monkeypatch.setattr(ev_module, \"_check_soft_dependencies\", lambda *args, **kwargs: None)\n\n    # Create an Evaluator-like instance without calling __init__\n    e = Evaluator.__new__(Evaluator)\n\n    # Simulate not evaluated state\n    def raise_not_evaluated():\n        raise NotEvaluatedError(\"Not evaluated\")\n    e._check_is_evaluated = raise_not_evaluated\n\n    # Minimal valid state for other methods, though they won't be invoked\n    e._validate_metric_name = lambda m=None: \"my_metric\"\n    e._get_column_name = lambda metric_name, suffix: f\"{metric_name}_{suffix}\"\n    e._metrics_by_strategy_dataset = pd.DataFrame({\n        \"dataset\": [\"ds1\"],\n        \"strategy\": [\"A\"],\n        \"my_metric_mean\": [0.5],\n    })\n    e.results = SimpleNamespace(strategy_names=[\"A\"])\n\n    with pytest.raises(NotEvaluatedError):\n        e.plot_critical_difference_diagram(metric_name=None, alpha=0.05)\n\n\ndef test_plot_critical_difference_diagram_invalid_alpha_raises(monkeypatch):\n    # Install fake matplotlib to avoid GUI requirements\n    _install_fake_matplotlib(monkeypatch)\n\n    # Patch soft dependency check to do nothing\n    import importlib\n    ev_module = importlib.import_module(\"sktime.benchmarking.evaluation\")\n    monkeypatch.setattr(ev_module, \"_check_soft_dependencies\", lambda *args, **kwargs: None)\n\n    # Create an Evaluator-like instance without calling __init__\n    e = Evaluator.__new__(Evaluator)\n    e._check_is_evaluated = lambda: None\n    e._validate_metric_name = lambda m=None: \"my_metric\"\n    e._get_column_name = lambda metric_name, suffix: f\"{metric_name}_{suffix}\"\n    e._metrics_by_strategy_dataset = pd.DataFrame({\n        \"dataset\": [\"ds1\", \"ds2\"],\n        \"strategy\": [\"A\", \"B\"],\n        \"my_metric_mean\": [0.5, 0.6],\n    })\n    e.results = SimpleNamespace(strategy_names=[\"A\", \"B\"])\n\n    with pytest.raises(ValueError):\n        e.plot_critical_difference_diagram(metric_name=None, alpha=0.02)\n\n\ndef test_plot_critical_difference_diagram_invalid_metric_name_raises(monkeypatch):\n    # Install fake matplotlib to avoid GUI requirements\n    _install_fake_matplotlib(monkeypatch)\n\n    # Patch soft dependency check to do nothing\n    import importlib\n    ev_module = importlib.import_module(\"sktime.benchmarking.evaluation\")\n    monkeypatch.setattr(ev_module, \"_check_soft_dependencies\", lambda *args, **kwargs: None)\n\n    # Create an Evaluator-like instance without calling __init__\n    e = Evaluator.__new__(Evaluator)\n    e._check_is_evaluated = lambda: None\n\n    # Return a bad metric name that should trigger validation error\n    e._validate_metric_name = lambda m=None: (_ for _ in ()).throw(ValueError(\"Invalid metric name\"))\n    e._get_column_name = lambda metric_name, suffix: f\"{metric_name}_{suffix}\"\n    e._metrics_by_strategy_dataset = pd.DataFrame({\n        \"dataset\": [\"ds1\"],\n        \"strategy\": [\"A\"],\n        \"invalid_metric_mean\": [0.5],\n    })\n    e.results = SimpleNamespace(strategy_names=[\"A\"])\n\n    with pytest.raises(ValueError):\n        e.plot_critical_difference_diagram(metric_name=\"invalid\", alpha=0.05)",
+    "model_b": "import matplotlib.pyplot as plt\nimport numpy as np\nimport pandas as pd\nimport pytest\n\nfrom sktime.benchmarking.base import BaseResults\nfrom sktime.benchmarking.evaluation import Evaluator\nfrom sktime.exceptions import NotEvaluatedError\n\n\nif not hasattr(np, \"asfarray\"):\n    np.asfarray = np.asarray\n\n\nclass DummyResults(BaseResults):\n    def save_predictions(self, *args, **kwargs):\n        raise NotImplementedError\n\n    def load_predictions(self, *args, **kwargs):\n        raise NotImplementedError\n\n    def check_predictions_exist(self, *args, **kwargs):\n        raise NotImplementedError\n\n    def save_fitted_strategy(self, *args, **kwargs):\n        raise NotImplementedError\n\n    def load_fitted_strategy(self, *args, **kwargs):\n        raise NotImplementedError\n\n    def check_fitted_strategy_exists(self, *args, **kwargs):\n        raise NotImplementedError\n\n    def _generate_key(self, *args, **kwargs):\n        raise NotImplementedError\n\n\ndef _make_evaluator(metric_names=(\"accuracy\",)):\n    results = DummyResults()\n    results.strategy_names = [\"strategy_a\", \"strategy_b\", \"strategy_c\"]\n    results.dataset_names = [\"dataset_1\", \"dataset_2\", \"dataset_3\"]\n\n    evaluator = Evaluator(results)\n    evaluator._metric_names = list(metric_names)\n\n    rows = []\n    values = {\n        \"dataset_1\": [0.90, 0.80, 0.70],\n        \"dataset_2\": [0.85, 0.75, 0.65],\n        \"dataset_3\": [0.88, 0.78, 0.68],\n    }\n    for dataset, dataset_values in values.items():\n        for strategy, value in zip(results.strategy_names, dataset_values):\n            row = {\"dataset\": dataset, \"strategy\": strategy}\n            for metric_name in metric_names:\n                row[f\"{metric_name}_mean\"] = value\n            rows.append(row)\n\n    evaluator._metrics_by_strategy_dataset = pd.DataFrame(rows)\n    return evaluator\n\n\ndef test_plot_critical_difference_diagram_returns_figure_and_axes(monkeypatch):\n    evaluator = _make_evaluator()\n    shown = []\n    monkeypatch.setattr(plt, \"show\", lambda: shown.append(True))\n\n    fig, ax = evaluator.plot_critical_difference_diagram()\n\n    assert isinstance(fig, plt.Figure)\n    assert ax in fig.axes\n    assert shown == [True]\n    assert ax.get_xlim() == (-0.5, 1.5)\n    assert ax.get_ylim() == (0.0, 140.0)\n    assert not ax.axison\n    assert any(text.get_text() == \"CD\" for text in ax.texts)\n    for strategy in evaluator.results.strategy_names:\n        assert any(text.get_text() == strategy for text in ax.texts)\n\n    plt.close(fig)\n\n\n@pytest.mark.parametrize(\"alpha\", [0.01, 0.05, 0.1])\ndef test_plot_critical_difference_diagram_accepts_supported_alpha(\n    alpha, monkeypatch\n):\n    evaluator = _make_evaluator()\n    monkeypatch.setattr(plt, \"show\", lambda: None)\n\n    fig, ax = evaluator.plot_critical_difference_diagram(alpha=alpha)\n\n    assert isinstance(fig, plt.Figure)\n    assert ax in fig.axes\n    plt.close(fig)\n\n\ndef test_plot_critical_difference_diagram_uses_last_metric_when_metric_name_is_none(\n    monkeypatch,\n):\n    evaluator = _make_evaluator(metric_names=(\"loss\", \"accuracy\"))\n    monkeypatch.setattr(plt, \"show\", lambda: None)\n\n    fig, ax = evaluator.plot_critical_difference_diagram(metric_name=None)\n\n    assert isinstance(fig, plt.Figure)\n    assert ax in fig.axes\n    plt.close(fig)\n\n\ndef test_plot_critical_difference_diagram_accepts_explicit_evaluated_metric(\n    monkeypatch,\n):\n    evaluator = _make_evaluator(metric_names=(\"accuracy\",))\n    monkeypatch.setattr(plt, \"show\", lambda: None)\n\n    fig, ax = evaluator.plot_critical_difference_diagram(metric_name=\"accuracy\")\n\n    assert isinstance(fig, plt.Figure)\n    assert ax in fig.axes\n    plt.close(fig)\n\n\n@pytest.mark.parametrize(\"alpha\", [0, 0.001, 0.2, 1, np.nan, \"0.1\"])\ndef test_plot_critical_difference_diagram_rejects_unsupported_alpha(\n    alpha, monkeypatch\n):\n    evaluator = _make_evaluator()\n    monkeypatch.setattr(plt, \"show\", lambda: None)\n\n    with pytest.raises(ValueError, match=\"alpha must be 0.01, 0.05 or 0.1\"):\n        evaluator.plot_critical_difference_diagram(alpha=alpha)\n\n\n@pytest.mark.parametrize(\"metric_name\", [\"unknown\", \"\", 123])\ndef test_plot_critical_difference_diagram_rejects_unevaluated_metric(metric_name):\n    evaluator = _make_evaluator()\n\n    with pytest.raises(ValueError, match=\"has not been evaluated yet\"):\n        evaluator.plot_critical_difference_diagram(metric_name=metric_name)\n\n\ndef test_plot_critical_difference_diagram_requires_evaluation():\n    evaluator = Evaluator(DummyResults())\n\n    with pytest.raises(NotEvaluatedError):\n        evaluator.plot_critical_difference_diagram()\n\n\ndef test_plot_critical_difference_diagram_does_not_display_when_validation_fails(\n    monkeypatch,\n):\n    evaluator = _make_evaluator()\n    shown = []\n    monkeypatch.setattr(plt, \"show\", lambda: shown.append(True))\n\n    with pytest.raises(ValueError):\n        evaluator.plot_critical_difference_diagram(metric_name=\"missing\")\n\n    assert shown == []\n\n\ndef test_plot_critical_difference_diagram_preserves_evaluator_data(monkeypatch):\n    evaluator = _make_evaluator()\n    original = evaluator._metrics_by_strategy_dataset.copy(deep=True)\n    monkeypatch.setattr(plt, \"show\", lambda: None)\n\n    fig, _ = evaluator.plot_critical_difference_diagram()\n\n    pd.testing.assert_frame_equal(\n        evaluator._metrics_by_strategy_dataset,\n        original,\n    )\n    plt.close(fig)"
+  },
+  "results": {
+    "model_a": {
+      "buggy": {
+        "passed": true,
+        "total_cases": 4,
+        "target_execution": {
+          "source": "/testbed/sktime/benchmarking/evaluation.py",
+          "loaded": true,
+          "calls": 6,
+          "observed_paths": [
+            "/testbed/sktime/benchmarking/evaluation.py"
+          ]
+        },
+        "returncode": 0,
+        "output": "",
+        "tests": {
+          "report_present": true,
+          "collection_ok": true,
+          "executed": 4,
+          "passed": 4,
+          "failed": 0,
+          "errors": 0,
+          "skipped": 0,
+          "assertion_failures": [],
+          "runtime_errors": [],
+          "collection_errors": [],
+          "no_tests": false,
+          "clean": true
+        }
+      },
+      "original": {
+        "passed": true,
+        "total_cases": 4,
+        "target_execution": {
+          "source": "/testbed/sktime/benchmarking/evaluation.py",
+          "loaded": true,
+          "calls": 6,
+          "observed_paths": [
+            "/testbed/sktime/benchmarking/evaluation.py"
+          ]
+        },
+        "returncode": 0,
+        "output": "",
+        "tests": {
+          "report_present": true,
+          "collection_ok": true,
+          "executed": 4,
+          "passed": 4,
+          "failed": 0,
+          "errors": 0,
+          "skipped": 0,
+          "assertion_failures": [],
+          "runtime_errors": [],
+          "collection_errors": [],
+          "no_tests": false,
+          "clean": true
+        }
+      },
+      "status": "survived",
+      "covered": true
+    },
+    "model_b": {
+      "buggy": {
+        "passed": true,
+        "total_cases": 18,
+        "target_execution": {
+          "source": "/testbed/sktime/benchmarking/evaluation.py",
+          "loaded": true,
+          "calls": 18,
+          "observed_paths": [
+            "/testbed/sktime/benchmarking/evaluation.py"
+          ]
+        },
+        "returncode": 0,
+        "output": "",
+        "tests": {
+          "report_present": true,
+          "collection_ok": true,
+          "executed": 18,
+          "passed": 18,
+          "failed": 0,
+          "errors": 0,
+          "skipped": 0,
+          "assertion_failures": [],
+          "runtime_errors": [],
+          "collection_errors": [],
+          "no_tests": false,
+          "clean": true
+        }
+      },
+      "original": {
+        "passed": true,
+        "total_cases": 18,
+        "target_execution": {
+          "source": "/testbed/sktime/benchmarking/evaluation.py",
+          "loaded": true,
+          "calls": 18,
+          "observed_paths": [
+            "/testbed/sktime/benchmarking/evaluation.py"
+          ]
+        },
+        "returncode": 0,
+        "output": "",
+        "tests": {
+          "report_present": true,
+          "collection_ok": true,
+          "executed": 18,
+          "passed": 18,
+          "failed": 0,
+          "errors": 0,
+          "skipped": 0,
+          "assertion_failures": [],
+          "runtime_errors": [],
+          "collection_errors": [],
+          "no_tests": false,
+          "clean": true
+        }
+      },
+      "status": "survived",
+      "covered": true
+    }
+  },
+  "covered": true,
+  "validation": {
+    "is_valid_bug": true,
+    "reason": "Changing the clique condition from `< cd` to `<= cd` changes the diagram when two strategies' average-rank difference is exactly the critical difference. Such boundary cases become statistically similar only in the mutated version, affecting clique grouping and plotted annotations."
+  },
+  "digest": "8b1a033f128ade4dbac4bb73fedbc368dff571c133e1e7781fd67d61afb462db"
+}

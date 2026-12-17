@@ -1,0 +1,153 @@
+[
+  {
+    "name": "c",
+    "export_kind": null,
+    "exported_name": null,
+    "src_file": "packages/imba/src/compiler/nodes.mjs",
+    "test_file": "test/packages/imba/src/compiler/nodes/c.test.js",
+    "code": "c() {\n    var fn, fn1;\n    if (this.option(\"struct\")) {\n      return;\n    }\n    if (this.isExcluded()) {\n      return;\n    }\n\n    let up = STACK.current();\n    let tsc = STACK.tsc();\n    let out;\n\n    if (up instanceof ClassBody) {\n      // return if isPlain\n      let prefix = this.isStatic()\n        ? \"\" + M(\"static\", this.option(\"static\")) + \" \"\n        : \"\";\n      let name =\n        this._name instanceof IdentifierExpression\n          ? this._name.asObjectKey()\n          : this._name.c({ as: \"field\" });\n      let cls = STACK.up(ClassDeclaration);\n      let typ = STACK.tsc() && this.datatype();\n\n      if (this.wrapper()) {\n        let meta = (this._metaname = this._name.metaIdentifier());\n        let slot = this._vslot;\n        let metasym = this._fslot;\n        let inner;\n        let context = null;\n\n        if (this.isStatic()) {\n          context = cls.classReference().c();\n        } else {\n          context = \"\" + cls.classReference().c() + \".prototype\";\n        }\n\n        let op = OP(\".\", LIT(\"this\"), meta);\n        let args = \"this,\" + slot + \",\" + this._name.c({ as: \"value\" });\n        this._getter = LIT(\"()\\{ return \" + op.c() + \".$get(\" + args + \") \\}\");\n        this._setter = LIT(\"(val)\\{ \" + op.c() + \".$set(val,\" + args + \") \\}\");\n\n        if (tsc) {\n          this._getter = LIT(\n            \"():ReturnType<typeof \" +\n              op.c() +\n              \".$get> \\{ return \" +\n              op.c() +\n              \".$get(\" +\n              args +\n              \") \\}\",\n          );\n          this._setter = LIT(\n            \"(val:Parameters<typeof \" +\n              op.c() +\n              \".$set>[0])\\{ \" +\n              op.c() +\n              \".$set(val,\" +\n              args +\n              \") \\}\",\n          );\n\n          let pars = [\n            this.wrapper().c({ expression: true }),\n            args,\n            metasym,\n            context,\n          ];\n          let extending = cls.option(\"extension\");\n\n          let slf = \"const self = this\";\n\n          if (extending) {\n            let clsname = cls._className;\n            let iface = null;\n            if (clsname instanceof Identifier && !clsname._variable) {\n              // Identifier should not have this much responsibility - it should be wrapped in an VarOrAccess?\n              iface = GLOBAL_INTERFACES[clsname._value];\n            }\n\n            if (clsname) {\n              let gen = clsname && clsname.option(\"generics\");\n              let suptyp = clsname.c();\n\n              if (gen) {\n                suptyp += String(gen);\n              }\n\n              // slf = (iface and iface:thistype ? LIT(\"const self = null as any as {iface:thistype}\") : LIT(\"const self = this as (this & {suptyp})\"))\n\n              slf =\n                iface && iface.thistype\n                  ? LIT(\"const self = null as any as \" + iface.thistype)\n                  : LIT(\"const self = this as unknown as (\" + suptyp + \")\");\n            }\n          }\n          // const slf = {context};\n          inner =\n            \"\" +\n            slf +\n            \";return \" +\n            this.runtime().accessor +\n            \"(\" +\n            pars.join(\",\") +\n            \")\";\n\n          if (this.wrapper()._callback) {\n            // set self value for this?\n            inner += \".$function(\" + this.wrapper()._callback.c() + \")\";\n          }\n        } else {\n          inner =\n            \"return this[\" +\n            metasym +\n            \"] || \" +\n            this.runtime().accessor +\n            \"(\" +\n            this.wrapper().c({ expression: true }) +\n            \",\" +\n            args +\n            \",\" +\n            metasym +\n            \",\" +\n            context +\n            \")\";\n          // inner = STACK.tsc ? \"return {inner}\" : \"return this[{metasym}] || {inner}\"\n        }\n        this._handler = LIT(\n          \"\" + M(meta.c({ as: \"field\" }), this._name) + \"()\\{ \" + inner + \" \\}\",\n        );\n      }\n\n      if (tsc) {\n        let vars = {\n          name: this._name,\n          static: this.option(\"static\"),\n          declare: this.option(\"declareOnly\"),\n          protected: this.option(\"protected\"),\n          type: this.datatype(),\n          value: this.value(),\n        };\n        let tpl;\n        if (this.wrapper()) {\n          // vars:getter = self.getter.c(keyword: '')\n          // vars:setter = self.setter.c(keyword: '')\n\n          let getter =\n            \"\" +\n            this.mo(\"protected\", true) +\n            \" \" +\n            prefix +\n            \"get \" +\n            M(this._name) +\n            this.getter().c({ keyword: \"\" });\n          let setter =\n            \"\" +\n            this.mo(\"protected\", true) +\n            \" \" +\n            prefix +\n            \"set \" +\n            M(this._name) +\n            this.setter().c({ keyword: \"\" });\n          // console.log @name,setter,getter,name\n          if (typ) {\n            getter = \"\" + getter + \":\" + typ.c();\n          }\n\n          out =\n            \"\" +\n            getter +\n            \"\\n\" +\n            setter +\n            \"\\n\" +\n            prefix +\n            \"get \" +\n            this._handler.c();\n\n          // if !isStatic\n          // \t# how would this fare with class extensions?\n          // \tout += \"\\nstatic get {M(@metaname.c(as: 'field'),@name)}()\\{ return {OP('.',LIT('this.prototype'),@metaname).c} \\}\"\n\n          return out;\n        } else if (\n          this instanceof ClassAttribute ||\n          (this._decorators && this._decorators.length)\n        ) {\n          let sym = this.osym();\n          out = \"declare \" + prefix + \" \" + M(name, this._name);\n          if (typ) {\n            out = \"\" + out + \":\" + C(typ);\n          }\n          return out;\n        } else {\n          tpl = \"@declare @protected @static @name@{:@type} @{ = @value}\";\n          out = \"\" + prefix + M(name, this._name); // the value scope?\n          if (typ) {\n            out += \":\" + C(typ);\n          }\n          if (this.value()) {\n            out += \" = \" + this.value().c();\n          }\n        }\n\n        if (tpl) {\n          return TPL(vars, tpl);\n        }\n      } else if (\n        this instanceof ClassAttribute ||\n        (this._decorators && this._decorators.length > 0 && false) ||\n        this.wrapper()\n      ) {\n        let setter =\n          \"\" + prefix + \"set \" + name + this.setter().c({ keyword: \"\" });\n        let getter =\n          \"\" + prefix + \"get \" + name + this.getter().c({ keyword: \"\" });\n        out = \"\" + setter + \"\\n\" + getter;\n\n        if (this.wrapper()) {\n          // let wr = \"{runtime:property}({wrapper.c}).accessor()\"\n          out += \"\\n\" + prefix + \"get \" + this._handler.c();\n        }\n      }\n\n      return out;\n    }\n\n    if (STACK.tsc()) {\n      return;\n    }\n\n    if (this.isStatic() && up instanceof ClassInitBlock) {\n      if (this._vscope) {\n        if ((fn = STACK.up(Func))) {\n          this._vscope.mergeScopeInto(fn._scope);\n        }\n      }\n      out =\n        OP(\"=\", OP(\".\", THIS, this._name), this.value() || UNDEFINED).c() +\n        \";\\n\";\n    } else if (!this.isStatic() && up instanceof ClassInitBlock) {\n      return \"\";\n    } else if (!this.isStatic() && up instanceof InstanceInitBlock) {\n      if (this._vscope) {\n        if ((fn1 = STACK.up(Func))) {\n          this._vscope.mergeScopeInto(fn1._scope);\n        }\n      }\n\n      let key = this._name;\n      if (this._name instanceof Identifier) {\n        key = this._name.toStr();\n      }\n\n      let ctor = up.option(\"ctor\");\n      let opts = up.option(\"opts\");\n      let val = this.value() || UNDEFINED;\n\n      let paramIndex = this.option(\"paramIndex\");\n      let restIndex = this.option(\"restIndex\");\n      let access;\n      let rest;\n\n      if (up instanceof InstancePatchBlock) {\n        // Dropped the patch block now\n        rest = ctor._params.at(restIndex, true, \"$$\", LIT(\"{}\"));\n        access = OP(\".\", rest, this._name);\n        access.cache({ reuse: true, name: \"vsds\", safe: true });\n\n        let right = OP(\"=\", OP(\".\", THIS, this._name), access);\n\n        if (this.wrapper()) {\n          right = CALL(OP(\".\", OP(\".\", THIS, this._fname), STR(\"$init\")), [\n            access,\n            THIS,\n            this._vslot,\n            LIT(this._name.c({ as: \"value\" })),\n            rest,\n          ]);\n        }\n        out = OP(\"&&\", OP(\"!==\", access, UNDEFINED), right);\n      } else if (paramIndex != undefined) {\n        let name = this.option(\"paramName\");\n        access = ctor._params.at(paramIndex, true, name);\n        if (this.value()) {\n          val = If.ternary(OP(\"!==\", access, UNDEFINED), access, val);\n        } else {\n          val = access;\n        }\n      } else if (restIndex != undefined) {\n        rest = ctor._params.at(restIndex, true, \"$$\", LIT(\"null\"));\n        access = OP(\".\", rest, this._name);\n\n        if (this.value()) {\n          access.cache({ reuse: true, name: \"v\", safe: true });\n          val = If.ternary(\n            OP(\"&&\", rest, OP(\"!==\", access, UNDEFINED)),\n            access,\n            val,\n          );\n        } else {\n          val = If.ternary(rest, access, UNDEFINED);\n        }\n      }\n\n      if (this instanceof ClassAttribute && !this.value()) {\n        return;\n      }\n\n      if (this.wrapper()) {\n        if (!(up instanceof InstancePatchBlock)) {\n          out = CALL(OP(\".\", OP(\".\", THIS, this._fname), STR(\"$init\")), [\n            val,\n            THIS,\n            this._vslot,\n            LIT(this._name.c({ as: \"value\" })),\n            rest,\n          ]);\n        }\n        out = OP(\"&&\", LIT(\"fields\"), out);\n      }\n\n      out || (out = OP(\"=\", OP(\".\", THIS, this._name), val));\n      out = out.c() + \";\\n\";\n\n      if (this.watchBody()) {\n        this._descriptor ||\n          (this._descriptor = STACK.root().declare(\n            \"\" + this.oid() + \"$Prop\",\n            this.util().watcher(this.storageSymbol(), this.watcherSymbol()),\n            { type: \"const\", system: true },\n          ));\n        out =\n          \"Object.defineProperty(this,\" +\n          key.c() +\n          \",\" +\n          this._descriptor.c() +\n          \");\\n\" +\n          out;\n      }\n    }\n\n    return out;\n  }",
+    "is_async": false,
+    "is_exported": true,
+    "type": "method",
+    "complexity": 62,
+    "lloc": 135,
+    "lloc_metric_version": "1.2-ts",
+    "cc_metric_version": "inclusive-1.1-ts",
+    "structural_metric_version": "inclusive-1.1-ts",
+    "complexity_metrics_source": "tree_sitter",
+    "mnd": 6,
+    "max_bpc": 5,
+    "param_count": 0,
+    "unique_callee_count": 58,
+    "callable_start_line": 3548,
+    "callable_start_byte": 73401,
+    "callable_end_byte": 83465,
+    "outgoing_degree": 58,
+    "start_line": 3548,
+    "end_line": 3891,
+    "imports": [
+      "import { defineStyleNodes } from \"./ast/style.mjs\";",
+      "import * as helpers from \"./helpers.mjs\";",
+      "import * as constants from \"./constants.mjs\";",
+      "import * as fspath from \"path\";",
+      "import { conv } from \"../../vendor/colors.mjs\";",
+      "import { colord } from \"./colord.mjs\";",
+      "import { ImbaParseError, ImbaTraverseError } from \"./errors.mjs\";",
+      "import { Token as Token } from \"./token.mjs\";",
+      "import { SourceMap as SourceMap } from \"./sourcemap.mjs\";",
+      "import { StyleRule, StyleTheme, Color, StyleSheet, parseColorString } from \"./styler.mjs\";",
+      "import { Compilation } from \"./compilation.mjs\";",
+      "import { SourceMapper } from \"./sourcemapper.mjs\";",
+      "import { ClassFlags as ClassFlags } from \"../imba/runtime.mjs\";",
+      "import { extractGenericNames } from \"./utils.mjs\";"
+    ],
+    "has_variadic_params": false,
+    "class_hierarchy": [
+      "ClassField"
+    ],
+    "class_name": "ClassField",
+    "full_class_name": "ClassField",
+    "class_constructor": [
+      "constructor(name) {\n    super(...arguments);\n\n    this._name = name;\n  }"
+    ],
+    "class_fields": [],
+    "class_is_anonymous": false,
+    "class_export_kind": "esm_named",
+    "class_exported_name": "ClassField",
+    "resolved_project_callee_count": 16,
+    "loose_project_outgoing_degree": 16,
+    "broad_project_outgoing_degree": 55,
+    "unresolved_project_candidate_call_sites": 72,
+    "unresolved_supported_target_count": 0,
+    "unresolved_name_only_target_count": 39,
+    "legacy_like_project_outgoing_degree": 88,
+    "fanout_metric_version": "2.3-inclusive",
+    "project_outgoing_degree": 16,
+    "call_metrics_status": "ok",
+    "project_root": "/data/home/cjy/Adver_bug/projects/imba",
+    "cc_percentile": 0.765625,
+    "fanout_percentile": 0.90625,
+    "mnd_percentile": 0.875,
+    "max_bpc_percentile": 0.828125,
+    "complexity_score": 0.84375,
+    "complexity_tier": "high",
+    "direct_callers": [],
+    "dependencies": [
+      {
+        "file": "packages/imba/src/compiler/nodes.mjs",
+        "code": "function (vars, string, o, d) {\n  if (o === undefined) o = {};\n  if (d === undefined) d = 0;\n  return STACK.call({ template: string }, function () {\n    string = string.replace(/\\%/g, \"@\");\n\n    // lazy to use regex but it works for these simple templates\n    string = string.replace(NESTED_TPL_REGEX, function (m, g, cond, subtpl) {\n      if (cond) {\n        if (cond[0] == \"!\") {\n          if (vars[cond.slice(1)]) {\n            return \"εε\";\n          }\n        } else {\n          if (!vars[cond]) {\n            return \"εε\";\n          }\n        }\n      }\n\n      let o = {};\n      let sub = TPL(vars, subtpl, o, d + 1);\n      return o.replaced || cond ? sub : \"εε\";\n    });\n\n    string = string.replace(/\\@([\\w\\-]+)\\|?/g, function (m, k) {\n      if (k == \"ts-ignore\") {\n        return \"@ts-ignore\";\n      }\n\n      let v = vars[k];\n\n      if (v === true) {\n        o.replaced = true;\n        return k;\n      }\n\n      if (v) {\n        v = M(v);\n      }\n      if (v) {\n        o.replaced = true;\n      }\n\n      return v || \"εε\";\n    });\n\n    string = string.replace(/(\\n\\s*)(εε)\\s*(?=\\n)/g, \"\"); // .replace(/εε/g,'')\n    string = string.replace(/(^|\\s)(εε[ ]?)*/gm, \"$1\").replace(/εε/g, \"\");\n    string = string.replace(/(^[ ]+)/gm, \"\");\n    if (d == 0) {\n      string = string.trim();\n    }\n    return string;\n  });\n}"
+      },
+      {
+        "file": "packages/imba/src/compiler/nodes.mjs",
+        "code": "// Helpers for operators\nfunction (op, l, r) {\n  var o = String(op);\n\n  switch (o) {\n    case \".\":\n    case \"?.\": {\n      if (l instanceof Super && !l._member) {\n        ((l._member = r), l);\n        return l;\n      }\n\n      if (typeof r == \"string\" || r instanceof String) {\n        r = new Identifier(r);\n      }\n      // r = r.value if r isa VarOrAccess\n\n      // if r.@value and r.@value.@value == 'new'\n      //\t# TODO remove support for this\n      //\treturn New.new(l).set(keyword: r)\n\n      return new Access(op, l, r);\n      break;\n    }\n    case \"=\": {\n      return new Assign(op, l, r);\n      break;\n    }\n    case \"~=\": {\n      return OP(\"&=\", l, OP(\"~\", r));\n      break;\n    }\n    case \"||=\":\n    case \"&&=\":\n    case \"??=\": {\n      return new ConditionalAssign(op, l, r);\n      break;\n    }\n    case \"+=\":\n    case \"-=\":\n    case \"*=\":\n    case \"/=\":\n    case \"^=\":\n    case \"%=\":\n    case \"**=\": {\n      return new CompoundAssign(op, l, r);\n      break;\n    }\n    case \"instanceof\":\n    case \"isa\": {\n      return new InstanceOf(op, l, r);\n      break;\n    }\n    case \"in\": {\n      return new In(op, l, r);\n      break;\n    }\n    case \"typeof\": {\n      return new TypeOf(op, l, r);\n      break;\n    }\n    case \"delete\": {\n      return new Delete(op, l, r);\n      break;\n    }\n    case \"--\":\n    case \"++\":\n    case \"!\":\n    case \"√\":\n    case \"not\":\n    case \"!!\": {\n      return new UnaryOp(op, l, r);\n      break;\n    }\n    case \">\":\n    case \"<\":\n    case \">=\":\n    case \"<=\":\n    case \"==\":\n    case \"===\":\n    case \"!=\":\n    case \"!==\": {\n      return new ComparisonOp(op, l, r);\n      break;\n    }\n    case \"..\":\n    case \"...\": {\n      return new Range(op, l, r);\n      break;\n    }\n    default:\n      return new Op(op, l, r);\n  }\n}"
+      },
+      {
+        "file": "packages/imba/src/compiler/nodes.mjs",
+        "code": "function (node, opts) {\n  return typeof node == \"string\" || typeof node == \"number\"\n    ? node\n    : node.c(opts);\n}"
+      },
+      {
+        "file": "packages/imba/src/compiler/nodes.mjs",
+        "code": "function (val, mark, o) {\n  if (mark == undefined) {\n    mark = val;\n    o || (o = { mark: false });\n  }\n\n  if (mark && mark.startLoc) {\n    val = C(val, o);\n    if (!MARK_SOURCE) {\n      return val;\n    }\n\n    // what if the value itself creates a location?\n    let ref = STACK.incr(\"sourcePair\");\n    let start = mark.startLoc();\n    let end = mark.endLoc();\n\n    let m0 = \"\";\n    let m1 = \"\";\n\n    if (\n      start === MPREV[0] &&\n      end === MPREV[1] &&\n      ref == MPREV[2] + 1 &&\n      val.startsWith(\"/*%\")\n    ) {\n      if (true) {\n        // val.indexOf(\"/*%{start}|{MPREV[2]}\") >= 0 and false\n        STACK.decr(\"sourcePair\");\n        // only if the value contains this, no?\n        return val;\n      }\n    }\n\n    if (start == 0 || start > 0) {\n      m0 =\n        end >= start\n          ? \"/*%\" + start + \"|\" + ref + \"$*/\"\n          : \"/*%\" + start + \"$*/\";\n    }\n\n    if (end == 0 || end > 0) {\n      m1 = start >= 0 ? \"/*%\" + end + \"|\" + ref + \"$*/\" : \"/*%\" + end + \"$*/\";\n    }\n\n    MPREV = [start, end, ref];\n    return m0 + val + m1;\n  }\n\n  return C(val, o);\n}"
+      },
+      {
+        "file": "packages/imba/src/compiler/nodes.mjs",
+        "code": "function (val, src) {\n  if (src) {\n    return new MappedString(val, src);\n  }\n  return val instanceof RawScript ? val : new RawScript(val);\n}"
+      },
+      {
+        "file": "packages/imba/src/compiler/nodes.mjs",
+        "code": "function (val) {\n  if (val instanceof Str) {\n    return val;\n  }\n  return new Str(helpers.singlequote(String(val)));\n}"
+      },
+      {
+        "file": "packages/imba/src/compiler/nodes.mjs",
+        "code": "function (callee, pars) {\n  // possibly return instead(!)\n  if (pars === undefined) pars = [];\n  return new Call(callee, pars);\n}"
+      },
+      {
+        "file": "packages/imba/src/compiler/nodes.mjs",
+        "code": "isExcluded() {\n    if (STACK.tsc()) {\n      return (\n        (this._envs &&\n          this._envs.find(function (_0) {\n            return _0._key == \"JS\";\n          })) ||\n        false\n      );\n    }\n\n    if (this._envs) {\n      return !this._envs.find(function (_0) {\n        return _0.isTruthy();\n      });\n    }\n    return false;\n  }"
+      },
+      {
+        "file": "packages/imba/src/compiler/nodes.mjs",
+        "code": "value() {\n    return this.option(\"value\");\n  }"
+      },
+      {
+        "file": "packages/imba/src/compiler/nodes.mjs",
+        "code": "storageSymbol() {\n    return this.symbolRef(\"#\" + this._name.c({ as: \"symbolpart\" }));\n  }"
+      },
+      {
+        "file": "packages/imba/src/compiler/nodes.mjs",
+        "code": "watcherSymbol() {\n    return this.symbolRef(\"#\" + this._name.c({ as: \"symbolpart\" }) + \"DidSet\");\n  }"
+      },
+      {
+        "file": "packages/imba/src/compiler/nodes.mjs",
+        "code": "isStatic() {\n    return this.option(\"static\");\n  }"
+      },
+      {
+        "file": "packages/imba/src/compiler/nodes.mjs",
+        "code": "watchBody() {\n    return this.option(\"watch\");\n  }"
+      },
+      {
+        "file": "packages/imba/src/compiler/nodes.mjs",
+        "code": "wrapper() {\n    return this.option(\"wrapper\");\n  }"
+      },
+      {
+        "file": "packages/imba/src/compiler/nodes.mjs",
+        "code": "getter() {\n    return (\n      this._getter ||\n      (this._getter =\n        true &&\n        (this.wrapper()\n          ? LIT(\n              \"()\\{ return this.__\" +\n                this._name.c() +\n                \".$get(this,\" +\n                this._name.toStr().c() +\n                \",\" +\n                this.osym() +\n                \") \\}\",\n            )\n          : this.parseTemplate(\"(){ return $get$; }\")))\n    );\n  }"
+      },
+      {
+        "file": "packages/imba/src/compiler/nodes.mjs",
+        "code": "setter() {\n    return (\n      this._setter || (this._setter = this.parseTemplate(\"(value){ $set$; }\"))\n    );\n  }"
+      }
+    ],
+    "related_tests": [],
+    "related_types": [],
+    "class_context": [
+      {
+        "file": "packages/imba/src/compiler/nodes.mjs",
+        "code": "constructor(name) {\n    super(...arguments);\n\n    this._name = name;\n  }"
+      }
+    ],
+    "context_status": "ok",
+    "specification": "Functional Description:\nThe function `c` generates code for class fields, including getters and setters, based on the context of the class body and various options set on the instance. It checks for certain conditions such as whether the class is structured or excluded, and constructs the appropriate output based on the type of class and its attributes.\n\nArgs:\n- None\nReturns:\n- String - The generated code for class fields, getters, and setters, or an empty string if no code is generated. The output is influenced by the class context, options set on the instance, and whether the class is static or not.\n\nPreconditions:\nNone\nPostconditions:\n- The generated code is returned as a string, which may include getter and setter methods, or class field declarations based on the class context and options. If certain conditions are met (e.g., class is static), the output may vary accordingly.\nInvariants:\nNone\nException:\nNone",
+    "specification_status": "ok"
+  }
+]

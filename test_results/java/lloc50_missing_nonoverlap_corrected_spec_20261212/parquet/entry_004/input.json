@@ -1,0 +1,477 @@
+[
+  {
+    "name": "readPage",
+    "method_key": "readPage()",
+    "src_file": "parquet-hadoop/src/main/java/org/apache/parquet/hadoop/ColumnChunkPageReadStore.java",
+    "code": "@Override\n    public DataPage readPage() {\n      final DataPage compressedPage = compressedPages.poll();\n      if (compressedPage == null) {\n        return null;\n      }\n      final int currentPageIndex = pageIndex++;\n\n      if (null != blockDecryptor) {\n        AesCipher.quickUpdatePageAAD(dataPageAAD, getPageOrdinal(currentPageIndex));\n      }\n\n      return compressedPage.accept(new DataPage.Visitor<DataPage>() {\n        @Override\n        public DataPage visit(DataPageV1 dataPageV1) {\n          try {\n            BytesInput bytes = dataPageV1.getBytes();\n            BytesInput decompressed;\n\n            if (options.getAllocator().isDirect() && options.useOffHeapDecryptBuffer()) {\n              ByteBuffer byteBuffer = bytes.toByteBuffer(releaser);\n              if (!byteBuffer.isDirect()) {\n                throw new ParquetDecodingException(\"Expected a direct buffer\");\n              }\n              if (blockDecryptor != null) {\n                byteBuffer = blockDecryptor.decrypt(byteBuffer, dataPageAAD);\n              }\n              long compressedSize = byteBuffer.limit();\n\n              ByteBuffer decompressedBuffer =\n                  options.getAllocator().allocate(dataPageV1.getUncompressedSize());\n              releaser.releaseLater(decompressedBuffer);\n              long start = System.nanoTime();\n              decompressor.decompress(\n                  byteBuffer,\n                  (int) compressedSize,\n                  decompressedBuffer,\n                  dataPageV1.getUncompressedSize());\n              setDecompressMetrics(bytes, start);\n              decompressedBuffer.flip();\n              decompressed = BytesInput.from(decompressedBuffer);\n            } else { // use on-heap buffer\n              if (null != blockDecryptor) {\n                bytes = BytesInput.from(blockDecryptor.decrypt(bytes.toByteArray(), dataPageAAD));\n              }\n              long start = System.nanoTime();\n              decompressed = decompressor.decompress(bytes, dataPageV1.getUncompressedSize());\n              setDecompressMetrics(bytes, start);\n            }\n\n            final DataPageV1 decompressedPage;\n            if (offsetIndex == null) {\n              decompressedPage = new DataPageV1(\n                  decompressed,\n                  dataPageV1.getValueCount(),\n                  dataPageV1.getUncompressedSize(),\n                  dataPageV1.getStatistics(),\n                  dataPageV1.getRlEncoding(),\n                  dataPageV1.getDlEncoding(),\n                  dataPageV1.getValueEncoding());\n            } else {\n              long firstRowIndex = offsetIndex.getFirstRowIndex(currentPageIndex);\n              decompressedPage = new DataPageV1(\n                  decompressed,\n                  dataPageV1.getValueCount(),\n                  dataPageV1.getUncompressedSize(),\n                  firstRowIndex,\n                  Math.toIntExact(offsetIndex.getLastRowIndex(currentPageIndex, rowCount)\n                      - firstRowIndex\n                      + 1),\n                  dataPageV1.getStatistics(),\n                  dataPageV1.getRlEncoding(),\n                  dataPageV1.getDlEncoding(),\n                  dataPageV1.getValueEncoding());\n            }\n            if (dataPageV1.getCrc().isPresent()) {\n              decompressedPage.setCrc(dataPageV1.getCrc().getAsInt());\n            }\n            return decompressedPage;\n          } catch (IOException e) {\n            throw new ParquetDecodingException(\"could not decompress page\", e);\n          }\n        }\n\n        @Override\n        public DataPage visit(DataPageV2 dataPageV2) {\n          if (!dataPageV2.isCompressed() && offsetIndex == null && null == blockDecryptor) {\n            return dataPageV2;\n          }\n          BytesInput pageBytes = dataPageV2.getData();\n          try {\n            if (options.getAllocator().isDirect() && options.useOffHeapDecryptBuffer()) {\n              ByteBuffer byteBuffer = pageBytes.toByteBuffer(releaser);\n              if (!byteBuffer.isDirect()) {\n                throw new ParquetDecodingException(\"Expected a direct buffer\");\n              }\n              if (blockDecryptor != null) {\n                byteBuffer = blockDecryptor.decrypt(byteBuffer, dataPageAAD);\n              }\n              long compressedSize = byteBuffer.limit();\n              if (dataPageV2.isCompressed()) {\n                int uncompressedSize = Math.toIntExact(dataPageV2.getUncompressedSize()\n                    - dataPageV2.getDefinitionLevels().size()\n                    - dataPageV2.getRepetitionLevels().size());\n                ByteBuffer decompressedBuffer =\n                    options.getAllocator().allocate(uncompressedSize);\n                releaser.releaseLater(decompressedBuffer);\n                long start = System.nanoTime();\n                decompressor.decompress(\n                    byteBuffer, (int) compressedSize, decompressedBuffer, uncompressedSize);\n                setDecompressMetrics(pageBytes, start);\n                decompressedBuffer.flip();\n                pageBytes = BytesInput.from(decompressedBuffer);\n              } else {\n                pageBytes = BytesInput.from(byteBuffer);\n              }\n            } else {\n              if (null != blockDecryptor) {\n                pageBytes =\n                    BytesInput.from(blockDecryptor.decrypt(pageBytes.toByteArray(), dataPageAAD));\n              }\n              if (dataPageV2.isCompressed()) {\n                int uncompressedSize = Math.toIntExact(dataPageV2.getUncompressedSize()\n                    - dataPageV2.getDefinitionLevels().size()\n                    - dataPageV2.getRepetitionLevels().size());\n                long start = System.nanoTime();\n                pageBytes = decompressor.decompress(pageBytes, uncompressedSize);\n                setDecompressMetrics(pageBytes, start);\n              }\n            }\n          } catch (IOException e) {\n            throw new ParquetDecodingException(\"could not decompress page\", e);\n          }\n\n          final DataPageV2 decompressedPage;\n          if (offsetIndex == null) {\n            decompressedPage = DataPageV2.uncompressed(\n                dataPageV2.getRowCount(),\n                dataPageV2.getNullCount(),\n                dataPageV2.getValueCount(),\n                dataPageV2.getRepetitionLevels(),\n                dataPageV2.getDefinitionLevels(),\n                dataPageV2.getDataEncoding(),\n                pageBytes,\n                dataPageV2.getStatistics());\n          } else {\n            decompressedPage = DataPageV2.uncompressed(\n                dataPageV2.getRowCount(),\n                dataPageV2.getNullCount(),\n                dataPageV2.getValueCount(),\n                offsetIndex.getFirstRowIndex(currentPageIndex),\n                dataPageV2.getRepetitionLevels(),\n                dataPageV2.getDefinitionLevels(),\n                dataPageV2.getDataEncoding(),\n                pageBytes,\n                dataPageV2.getStatistics());\n          }\n          if (dataPageV2.getCrc().isPresent()) {\n            decompressedPage.setCrc(dataPageV2.getCrc().getAsInt());\n          }\n          return decompressedPage;\n        }\n      });\n    }",
+    "is_static": false,
+    "is_abstract": false,
+    "is_simple_accessor": false,
+    "is_private": false,
+    "is_protected": false,
+    "is_public": true,
+    "lloc": 74,
+    "lloc_metric_version": "1.2-ts",
+    "complexity": 24,
+    "param_count": 0,
+    "complexity_metrics_source": "tree_sitter_inclusive",
+    "cc_metric_version": "inclusive-1.1-ts-annotation-free",
+    "structural_metric_version": "inclusive-1.1-ts-annotation-free",
+    "mnd": 3,
+    "max_bpc": 3,
+    "outgoing_degree": 54,
+    "unique_callee_count": 54,
+    "is_async": false,
+    "type": "method",
+    "class_name": "ColumnChunkPageReader",
+    "full_class_name": "org.apache.parquet.hadoop.ColumnChunkPageReadStore.ColumnChunkPageReader",
+    "modifiers": [
+      "public"
+    ],
+    "imports": [
+      "import java.io.IOException;",
+      "import java.nio.ByteBuffer;",
+      "import java.util.ArrayDeque;",
+      "import java.util.ArrayList;",
+      "import java.util.HashMap;",
+      "import java.util.List;",
+      "import java.util.Map;",
+      "import java.util.Optional;",
+      "import java.util.PrimitiveIterator;",
+      "import java.util.Queue;",
+      "import org.apache.parquet.ParquetReadOptions;",
+      "import org.apache.parquet.bytes.ByteBufferAllocator;",
+      "import org.apache.parquet.bytes.ByteBufferReleaser;",
+      "import org.apache.parquet.bytes.BytesInput;",
+      "import org.apache.parquet.column.ColumnDescriptor;",
+      "import org.apache.parquet.column.page.DataPage;",
+      "import org.apache.parquet.column.page.DataPageV1;",
+      "import org.apache.parquet.column.page.DataPageV2;",
+      "import org.apache.parquet.column.page.DictionaryPage;",
+      "import org.apache.parquet.column.page.DictionaryPageReadStore;",
+      "import org.apache.parquet.column.page.PageReadStore;",
+      "import org.apache.parquet.column.page.PageReader;",
+      "import org.apache.parquet.compression.CompressionCodecFactory.BytesInputDecompressor;",
+      "import org.apache.parquet.crypto.AesCipher;",
+      "import org.apache.parquet.crypto.ModuleCipherFactory.ModuleType;",
+      "import org.apache.parquet.filter2.columnindex.RowRanges;",
+      "import org.apache.parquet.format.BlockCipher;",
+      "import org.apache.parquet.internal.column.columnindex.OffsetIndex;",
+      "import org.apache.parquet.io.ParquetDecodingException;",
+      "import org.apache.parquet.util.AutoCloseables;",
+      "import org.slf4j.Logger;",
+      "import org.slf4j.LoggerFactory;"
+    ],
+    "start_line": 134,
+    "end_line": 297,
+    "class_constructor": [
+      "ColumnChunkPageReader(\n        BytesInputDecompressor decompressor,\n        List<DataPage> compressedPages,\n        DictionaryPage compressedDictionaryPage,\n        OffsetIndex offsetIndex,\n        long rowCount,\n        BlockCipher.Decryptor blockDecryptor,\n        byte[] fileAAD,\n        int rowGroupOrdinal,\n        int columnOrdinal,\n        ParquetReadOptions options) {\n      this.decompressor = decompressor;\n      this.compressedPages = new ArrayDeque<DataPage>(compressedPages);\n      this.compressedDictionaryPage = compressedDictionaryPage;\n      long count = 0;\n      for (DataPage p : compressedPages) {\n        count += p.getValueCount();\n      }\n      this.valueCount = count;\n      this.offsetIndex = offsetIndex;\n      this.rowCount = rowCount;\n      this.options = options;\n      this.releaser = new ByteBufferReleaser(options.getAllocator());\n      this.blockDecryptor = blockDecryptor;\n      if (null != blockDecryptor) {\n        dataPageAAD =\n            AesCipher.createModuleAAD(fileAAD, ModuleType.DataPage, rowGroupOrdinal, columnOrdinal, 0);\n        dictionaryPageAAD = AesCipher.createModuleAAD(\n            fileAAD, ModuleType.DictionaryPage, rowGroupOrdinal, columnOrdinal, -1);\n      } else {\n        dataPageAAD = null;\n        dictionaryPageAAD = null;\n      }\n    }"
+    ],
+    "class_fields": [],
+    "resolved_project_callee_count": 35,
+    "loose_project_outgoing_degree": 41,
+    "broad_project_outgoing_degree": 49,
+    "unresolved_project_candidate_call_sites": 21,
+    "unresolved_supported_target_count": 6,
+    "unresolved_name_only_target_count": 8,
+    "legacy_like_project_outgoing_degree": 56,
+    "fanout_metric_version": "2.3-inclusive",
+    "project_outgoing_degree": 35,
+    "call_metrics_status": "ok",
+    "cc_percentile": 0.7142857142857143,
+    "fanout_percentile": 1.0,
+    "mnd_percentile": 0.35714285714285715,
+    "max_bpc_percentile": 0.7857142857142857,
+    "complexity_score": 0.7142857142857143,
+    "complexity_tier": "high",
+    "project_root": "/data/home/cjy/Adver_bug/projects/parquet-java",
+    "test_file": "parquet-hadoop/src/test/java/org/apache/parquet/hadoop/ColumnChunkPageReadStoreReadPageTests.java",
+    "context": {
+      "target_function": {
+        "file": "parquet-hadoop/src/main/java/org/apache/parquet/hadoop/ColumnChunkPageReadStore.java",
+        "code": "@Override\n    public DataPage readPage() {\n      final DataPage compressedPage = compressedPages.poll();\n      if (compressedPage == null) {\n        return null;\n      }\n      final int currentPageIndex = pageIndex++;\n\n      if (null != blockDecryptor) {\n        AesCipher.quickUpdatePageAAD(dataPageAAD, getPageOrdinal(currentPageIndex));\n      }\n\n      return compressedPage.accept(new DataPage.Visitor<DataPage>() {\n        @Override\n        public DataPage visit(DataPageV1 dataPageV1) {\n          try {\n            BytesInput bytes = dataPageV1.getBytes();\n            BytesInput decompressed;\n\n            if (options.getAllocator().isDirect() && options.useOffHeapDecryptBuffer()) {\n              ByteBuffer byteBuffer = bytes.toByteBuffer(releaser);\n              if (!byteBuffer.isDirect()) {\n                throw new ParquetDecodingException(\"Expected a direct buffer\");\n              }\n              if (blockDecryptor != null) {\n                byteBuffer = blockDecryptor.decrypt(byteBuffer, dataPageAAD);\n              }\n              long compressedSize = byteBuffer.limit();\n\n              ByteBuffer decompressedBuffer =\n                  options.getAllocator().allocate(dataPageV1.getUncompressedSize());\n              releaser.releaseLater(decompressedBuffer);\n              long start = System.nanoTime();\n              decompressor.decompress(\n                  byteBuffer,\n                  (int) compressedSize,\n                  decompressedBuffer,\n                  dataPageV1.getUncompressedSize());\n              setDecompressMetrics(bytes, start);\n              decompressedBuffer.flip();\n              decompressed = BytesInput.from(decompressedBuffer);\n            } else { // use on-heap buffer\n              if (null != blockDecryptor) {\n                bytes = BytesInput.from(blockDecryptor.decrypt(bytes.toByteArray(), dataPageAAD));\n              }\n              long start = System.nanoTime();\n              decompressed = decompressor.decompress(bytes, dataPageV1.getUncompressedSize());\n              setDecompressMetrics(bytes, start);\n            }\n\n            final DataPageV1 decompressedPage;\n            if (offsetIndex == null) {\n              decompressedPage = new DataPageV1(\n                  decompressed,\n                  dataPageV1.getValueCount(),\n                  dataPageV1.getUncompressedSize(),\n                  dataPageV1.getStatistics(),\n                  dataPageV1.getRlEncoding(),\n                  dataPageV1.getDlEncoding(),\n                  dataPageV1.getValueEncoding());\n            } else {\n              long firstRowIndex = offsetIndex.getFirstRowIndex(currentPageIndex);\n              decompressedPage = new DataPageV1(\n                  decompressed,\n                  dataPageV1.getValueCount(),\n                  dataPageV1.getUncompressedSize(),\n                  firstRowIndex,\n                  Math.toIntExact(offsetIndex.getLastRowIndex(currentPageIndex, rowCount)\n                      - firstRowIndex\n                      + 1),\n                  dataPageV1.getStatistics(),\n                  dataPageV1.getRlEncoding(),\n                  dataPageV1.getDlEncoding(),\n                  dataPageV1.getValueEncoding());\n            }\n            if (dataPageV1.getCrc().isPresent()) {\n              decompressedPage.setCrc(dataPageV1.getCrc().getAsInt());\n            }\n            return decompressedPage;\n          } catch (IOException e) {\n            throw new ParquetDecodingException(\"could not decompress page\", e);\n          }\n        }\n\n        @Override\n        public DataPage visit(DataPageV2 dataPageV2) {\n          if (!dataPageV2.isCompressed() && offsetIndex == null && null == blockDecryptor) {\n            return dataPageV2;\n          }\n          BytesInput pageBytes = dataPageV2.getData();\n          try {\n            if (options.getAllocator().isDirect() && options.useOffHeapDecryptBuffer()) {\n              ByteBuffer byteBuffer = pageBytes.toByteBuffer(releaser);\n              if (!byteBuffer.isDirect()) {\n                throw new ParquetDecodingException(\"Expected a direct buffer\");\n              }\n              if (blockDecryptor != null) {\n                byteBuffer = blockDecryptor.decrypt(byteBuffer, dataPageAAD);\n              }\n              long compressedSize = byteBuffer.limit();\n              if (dataPageV2.isCompressed()) {\n                int uncompressedSize = Math.toIntExact(dataPageV2.getUncompressedSize()\n                    - dataPageV2.getDefinitionLevels().size()\n                    - dataPageV2.getRepetitionLevels().size());\n                ByteBuffer decompressedBuffer =\n                    options.getAllocator().allocate(uncompressedSize);\n                releaser.releaseLater(decompressedBuffer);\n                long start = System.nanoTime();\n                decompressor.decompress(\n                    byteBuffer, (int) compressedSize, decompressedBuffer, uncompressedSize);\n                setDecompressMetrics(pageBytes, start);\n                decompressedBuffer.flip();\n                pageBytes = BytesInput.from(decompressedBuffer);\n              } else {\n                pageBytes = BytesInput.from(byteBuffer);\n              }\n            } else {\n              if (null != blockDecryptor) {\n                pageBytes =\n                    BytesInput.from(blockDecryptor.decrypt(pageBytes.toByteArray(), dataPageAAD));\n              }\n              if (dataPageV2.isCompressed()) {\n                int uncompressedSize = Math.toIntExact(dataPageV2.getUncompressedSize()\n                    - dataPageV2.getDefinitionLevels().size()\n                    - dataPageV2.getRepetitionLevels().size());\n                long start = System.nanoTime();\n                pageBytes = decompressor.decompress(pageBytes, uncompressedSize);\n                setDecompressMetrics(pageBytes, start);\n              }\n            }\n          } catch (IOException e) {\n            throw new ParquetDecodingException(\"could not decompress page\", e);\n          }\n\n          final DataPageV2 decompressedPage;\n          if (offsetIndex == null) {\n            decompressedPage = DataPageV2.uncompressed(\n                dataPageV2.getRowCount(),\n                dataPageV2.getNullCount(),\n                dataPageV2.getValueCount(),\n                dataPageV2.getRepetitionLevels(),\n                dataPageV2.getDefinitionLevels(),\n                dataPageV2.getDataEncoding(),\n                pageBytes,\n                dataPageV2.getStatistics());\n          } else {\n            decompressedPage = DataPageV2.uncompressed(\n                dataPageV2.getRowCount(),\n                dataPageV2.getNullCount(),\n                dataPageV2.getValueCount(),\n                offsetIndex.getFirstRowIndex(currentPageIndex),\n                dataPageV2.getRepetitionLevels(),\n                dataPageV2.getDefinitionLevels(),\n                dataPageV2.getDataEncoding(),\n                pageBytes,\n                dataPageV2.getStatistics());\n          }\n          if (dataPageV2.getCrc().isPresent()) {\n            decompressedPage.setCrc(dataPageV2.getCrc().getAsInt());\n          }\n          return decompressedPage;\n        }\n      });\n    }",
+        "imports": [
+          "import java.io.IOException;",
+          "import java.nio.ByteBuffer;",
+          "import org.apache.parquet.bytes.BytesInput;",
+          "import org.apache.parquet.column.page.DataPage;",
+          "import org.apache.parquet.column.page.DataPageV1;",
+          "import org.apache.parquet.column.page.DataPageV2;",
+          "import org.apache.parquet.crypto.AesCipher;",
+          "import org.apache.parquet.io.ParquetDecodingException;"
+        ]
+      },
+      "related_tests": [],
+      "direct_callers": [],
+      "dependencies": [
+        {
+          "file": "parquet-column/src/main/java/org/apache/parquet/column/page/DataPage.java",
+          "code": "/**\n   * @return the number of values in that page\n   */\npublic int getValueCount() {\n    return valueCount;\n  }"
+        },
+        {
+          "file": "parquet-column/src/main/java/org/apache/parquet/column/page/DataPage.java",
+          "code": "public abstract <T> T accept(Visitor<T> visitor);"
+        },
+        {
+          "file": "parquet-column/src/main/java/org/apache/parquet/column/page/DataPageV1.java",
+          "code": "/**\n   * @param bytes            the bytes for this page\n   * @param valueCount       count of values in this page\n   * @param uncompressedSize the uncompressed size of the page\n   * @param statistics       of the page's values (max, min, num_null)\n   * @param rlEncoding       the repetition level encoding for this page\n   * @param dlEncoding       the definition level encoding for this page\n   * @param valuesEncoding   the values encoding for this page\n   */\npublic DataPageV1(\n      BytesInput bytes,\n      int valueCount,\n      int uncompressedSize,\n      Statistics<?> statistics,\n      Encoding rlEncoding,\n      Encoding dlEncoding,\n      Encoding valuesEncoding) {\n    super(Math.toIntExact(bytes.size()), uncompressedSize, valueCount);\n    this.bytes = bytes;\n    this.statistics = statistics;\n    this.rlEncoding = rlEncoding;\n    this.dlEncoding = dlEncoding;\n    this.valuesEncoding = valuesEncoding;\n    this.indexRowCount = -1;\n  }"
+        },
+        {
+          "file": "parquet-column/src/main/java/org/apache/parquet/column/page/DataPageV1.java",
+          "code": "/**\n   * @param bytes            the bytes for this page\n   * @param valueCount       count of values in this page\n   * @param uncompressedSize the uncompressed size of the page\n   * @param firstRowIndex    the index of the first row in this page\n   * @param rowCount         the number of rows in this page\n   * @param statistics       of the page's values (max, min, num_null)\n   * @param rlEncoding       the repetition level encoding for this page\n   * @param dlEncoding       the definition level encoding for this page\n   * @param valuesEncoding   the values encoding for this page\n   */\npublic DataPageV1(\n      BytesInput bytes,\n      int valueCount,\n      int uncompressedSize,\n      long firstRowIndex,\n      int rowCount,\n      Statistics<?> statistics,\n      Encoding rlEncoding,\n      Encoding dlEncoding,\n      Encoding valuesEncoding) {\n    super(Math.toIntExact(bytes.size()), uncompressedSize, valueCount, firstRowIndex);\n    this.bytes = bytes;\n    this.statistics = statistics;\n    this.rlEncoding = rlEncoding;\n    this.dlEncoding = dlEncoding;\n    this.valuesEncoding = valuesEncoding;\n    this.indexRowCount = rowCount;\n  }"
+        },
+        {
+          "file": "parquet-column/src/main/java/org/apache/parquet/column/page/DataPageV1.java",
+          "code": "/**\n   * @return the bytes for the page\n   */\npublic BytesInput getBytes() {\n    return bytes;\n  }"
+        },
+        {
+          "file": "parquet-column/src/main/java/org/apache/parquet/column/page/DataPageV1.java",
+          "code": "/**\n   * @return the statistics for this page (max, min, num_nulls)\n   */\npublic Statistics<?> getStatistics() {\n    return statistics;\n  }"
+        },
+        {
+          "file": "parquet-column/src/main/java/org/apache/parquet/column/page/DataPageV1.java",
+          "code": "/**\n   * @return the definition level encoding for this page\n   */\npublic Encoding getDlEncoding() {\n    return dlEncoding;\n  }"
+        },
+        {
+          "file": "parquet-column/src/main/java/org/apache/parquet/column/page/DataPageV1.java",
+          "code": "/**\n   * @return the repetition level encoding for this page\n   */\npublic Encoding getRlEncoding() {\n    return rlEncoding;\n  }"
+        },
+        {
+          "file": "parquet-column/src/main/java/org/apache/parquet/column/page/DataPageV1.java",
+          "code": "/**\n   * @return the values encoding for this page\n   */\npublic Encoding getValueEncoding() {\n    return valuesEncoding;\n  }"
+        },
+        {
+          "file": "parquet-column/src/main/java/org/apache/parquet/column/page/DataPageV2.java",
+          "code": "/**\n   * @param rowCount         count of rows\n   * @param nullCount        count of nulls\n   * @param valueCount       count of values\n   * @param repetitionLevels RLE encoded repetition levels\n   * @param definitionLevels RLE encoded definition levels\n   * @param dataEncoding     encoding for the data\n   * @param data             data encoded with dataEncoding\n   * @param statistics       optional statistics for this page\n   * @return an uncompressed page\n   */\npublic static DataPageV2 uncompressed(\n      int rowCount,\n      int nullCount,\n      int valueCount,\n      BytesInput repetitionLevels,\n      BytesInput definitionLevels,\n      Encoding dataEncoding,\n      BytesInput data,\n      Statistics<?> statistics) {\n    return new DataPageV2(\n        rowCount,\n        nullCount,\n        valueCount,\n        repetitionLevels,\n        definitionLevels,\n        dataEncoding,\n        data,\n        Math.toIntExact(repetitionLevels.size() + definitionLevels.size() + data.size()),\n        statistics,\n        false);\n  }"
+        },
+        {
+          "file": "parquet-column/src/main/java/org/apache/parquet/column/page/DataPageV2.java",
+          "code": "/**\n   * @param rowCount         count of rows\n   * @param nullCount        count of nulls\n   * @param valueCount       count of values\n   * @param firstRowIndex    the index of the first row in this page\n   * @param repetitionLevels RLE encoded repetition levels\n   * @param definitionLevels RLE encoded definition levels\n   * @param dataEncoding     encoding for the data\n   * @param data             data encoded with dataEncoding\n   * @param statistics       optional statistics for this page\n   * @return an uncompressed page\n   */\npublic static DataPageV2 uncompressed(\n      int rowCount,\n      int nullCount,\n      int valueCount,\n      long firstRowIndex,\n      BytesInput repetitionLevels,\n      BytesInput definitionLevels,\n      Encoding dataEncoding,\n      BytesInput data,\n      Statistics<?> statistics) {\n    return new DataPageV2(\n        rowCount,\n        nullCount,\n        valueCount,\n        firstRowIndex,\n        repetitionLevels,\n        definitionLevels,\n        dataEncoding,\n        data,\n        Math.toIntExact(repetitionLevels.size() + definitionLevels.size() + data.size()),\n        statistics,\n        false);\n  }"
+        },
+        {
+          "file": "parquet-column/src/main/java/org/apache/parquet/column/page/DataPageV2.java",
+          "code": "public int getRowCount() {\n    return rowCount;\n  }"
+        },
+        {
+          "file": "parquet-column/src/main/java/org/apache/parquet/column/page/DataPageV2.java",
+          "code": "public int getNullCount() {\n    return nullCount;\n  }"
+        },
+        {
+          "file": "parquet-column/src/main/java/org/apache/parquet/column/page/DataPageV2.java",
+          "code": "public BytesInput getRepetitionLevels() {\n    return repetitionLevels;\n  }"
+        },
+        {
+          "file": "parquet-column/src/main/java/org/apache/parquet/column/page/DataPageV2.java",
+          "code": "public BytesInput getDefinitionLevels() {\n    return definitionLevels;\n  }"
+        },
+        {
+          "file": "parquet-column/src/main/java/org/apache/parquet/column/page/DataPageV2.java",
+          "code": "public Encoding getDataEncoding() {\n    return dataEncoding;\n  }"
+        },
+        {
+          "file": "parquet-column/src/main/java/org/apache/parquet/column/page/DataPageV2.java",
+          "code": "public BytesInput getData() {\n    return data;\n  }"
+        },
+        {
+          "file": "parquet-column/src/main/java/org/apache/parquet/column/page/DataPageV2.java",
+          "code": "public Statistics<?> getStatistics() {\n    return statistics;\n  }"
+        },
+        {
+          "file": "parquet-column/src/main/java/org/apache/parquet/column/page/DataPageV2.java",
+          "code": "public boolean isCompressed() {\n    return isCompressed;\n  }"
+        },
+        {
+          "file": "parquet-column/src/main/java/org/apache/parquet/column/page/Page.java",
+          "code": "/**\n   * @return the uncompressed size of the page when the bytes are compressed\n   */\npublic int getUncompressedSize() {\n    return uncompressedSize;\n  }"
+        },
+        {
+          "file": "parquet-column/src/main/java/org/apache/parquet/column/page/Page.java",
+          "code": "// Visible for testing\npublic void setCrc(int crc) {\n    this.crc = OptionalInt.of(crc);\n  }"
+        },
+        {
+          "file": "parquet-column/src/main/java/org/apache/parquet/column/page/Page.java",
+          "code": "// Visible for testing\npublic OptionalInt getCrc() {\n    return crc;\n  }"
+        },
+        {
+          "file": "parquet-column/src/main/java/org/apache/parquet/internal/column/columnindex/OffsetIndex.java",
+          "code": "/**\n   * @param pageIndex the index of the page\n   * @return the index of the first row in the page\n   */\npublic long getFirstRowIndex(int pageIndex);"
+        },
+        {
+          "file": "parquet-column/src/main/java/org/apache/parquet/internal/column/columnindex/OffsetIndex.java",
+          "code": "/**\n   * @param pageIndex        the index of the page\n   * @param rowGroupRowCount the total number of rows in the row-group\n   * @return the calculated index of the last row of the given page\n   */\npublic default long getLastRowIndex(int pageIndex, long rowGroupRowCount) {\n    int nextPageIndex = pageIndex + 1;\n    return (nextPageIndex >= getPageCount() ? rowGroupRowCount : getFirstRowIndex(nextPageIndex)) - 1;\n  }"
+        },
+        {
+          "file": "parquet-column/src/main/java/org/apache/parquet/io/ParquetDecodingException.java",
+          "code": "public ParquetDecodingException(String message, Throwable cause) {\n    super(message, cause);\n  }"
+        },
+        {
+          "file": "parquet-common/src/main/java/org/apache/parquet/bytes/ByteBufferReleaser.java",
+          "code": "/**\n   * Adds a {@link ByteBuffer} object to the list of buffers to be released at {@link #close()}. The specified buffer\n   * shall be one that was allocated by the {@link ByteBufferAllocator} of this object.\n   *\n   * @param buffer the buffer to be released\n   */\npublic void releaseLater(ByteBuffer buffer) {\n    toRelease.add(buffer);\n  }"
+        },
+        {
+          "file": "parquet-common/src/main/java/org/apache/parquet/bytes/BytesInput.java",
+          "code": "/**\n   * @return a new byte array materializing the contents of this input\n   * @throws IOException if there is an exception reading\n   * @deprecated Use {@link #toByteBuffer(ByteBufferAllocator, Consumer)}\n   */\n@Deprecated\n  public byte[] toByteArray() throws IOException {\n    long size = size();\n    if (size > Integer.MAX_VALUE) {\n      throw new IOException(\"Page size, \" + size + \", is larger than allowed \" + Integer.MAX_VALUE + \".\"\n          + \" Usually caused by a Parquet writer writing too big column chunks on encountering highly skewed dataset.\"\n          + \" Please set page.size.row.check.max to a lower value on the writer, default value is 10000.\"\n          + \" You can try setting it to \"\n          + (10000 / (size / Integer.MAX_VALUE)) + \" or lower.\");\n    }\n    BAOS baos = new BAOS((int) size());\n    this.writeAllTo(baos);\n    LOG.debug(\"converted {} to byteArray of {} bytes\", size(), baos.size());\n    return baos.getBuf();\n  }"
+        },
+        {
+          "file": "parquet-common/src/main/java/org/apache/parquet/bytes/BytesInput.java",
+          "code": "/**\n   * Similar to {@link #toByteBuffer(ByteBufferAllocator, Consumer)} where the allocator and the callback are in the\n   * specified {@link ByteBufferReleaser}.\n   */\npublic ByteBuffer toByteBuffer(ByteBufferReleaser releaser) {\n    return toByteBuffer(releaser.allocator, releaser::releaseLater);\n  }"
+        },
+        {
+          "file": "parquet-common/src/main/java/org/apache/parquet/compression/CompressionCodecFactory.java",
+          "code": "/**\n     * Decompresses the specified {@link BytesInput} data and returns it as {@link BytesInput}.\n     * <p>\n     * The decompressed data must have the size specified. Depending on the implementation {@code bytes} might be\n     * completely consumed. The returned {@link BytesInput} instance needs to be consumed before using this decompressor\n     * again. This is because the implementation might use its internal buffer to directly provide the returned\n     * {@link BytesInput} instance.\n     *\n     * @param bytes            the page data to be decompressed\n     * @param decompressedSize the exact size of the decompressed data\n     * @return a {@link BytesInput} containing the decompressed data. Needs to be consumed before using this\n     * decompressor again.\n     * @throws IOException if any I/O error occurs during the decompression\n     */\nBytesInput decompress(BytesInput bytes, int decompressedSize) throws IOException;"
+        },
+        {
+          "file": "parquet-common/src/main/java/org/apache/parquet/compression/CompressionCodecFactory.java",
+          "code": "/**\n     * Decompresses {@code compressedSize} bytes from {@code input} from the current position. The decompressed bytes is\n     * to be written int {@code output} from its current position. The decompressed data must have the size specified.\n     * <p>\n     * {@code output} must have the available bytes of {@code decompressedSize}. According to the {@link ByteBuffer}\n     * contract the position of {@code input} will be increased by {@code compressedSize}, and the position of\n     * {@code output} will be increased by {@code decompressedSize}. (It means, one would have to flip the output buffer\n     * before reading the decompressed data from it.)\n     *\n     * @param input            the input buffer where the data is to be decompressed from\n     * @param compressedSize   the exact size of the compressed (input) data\n     * @param output           the output buffer where the data is to be decompressed into\n     * @param decompressedSize the exact size of the decompressed (output) data\n     * @throws IOException if any I/O error occurs during the decompression\n     */\nvoid decompress(ByteBuffer input, int compressedSize, ByteBuffer output, int decompressedSize)\n        throws IOException;"
+        },
+        {
+          "file": "parquet-hadoop/src/main/java/org/apache/parquet/ParquetReadOptions.java",
+          "code": "public boolean useOffHeapDecryptBuffer() {\n    return useOffHeapDecryptBuffer;\n  }"
+        },
+        {
+          "file": "parquet-hadoop/src/main/java/org/apache/parquet/ParquetReadOptions.java",
+          "code": "public ByteBufferAllocator getAllocator() {\n    return allocator;\n  }"
+        },
+        {
+          "file": "parquet-hadoop/src/main/java/org/apache/parquet/crypto/AesCipher.java",
+          "code": "// Update last two bytes with new page ordinal (instead of creating new page AAD from scratch)\npublic static void quickUpdatePageAAD(byte[] pageAAD, int newPageOrdinal) {\n    java.util.Objects.requireNonNull(pageAAD);\n    if (newPageOrdinal < 0) {\n      throw new IllegalArgumentException(\"Wrong page ordinal: \" + newPageOrdinal);\n    }\n    short shortPageOrdinal = (short) newPageOrdinal;\n    if (shortPageOrdinal != newPageOrdinal) {\n      throw new ParquetCryptoRuntimeException(\"Encrypted parquet files can't have \" + \"more than \"\n          + Short.MAX_VALUE + \" pages per chunk: \" + newPageOrdinal);\n    }\n\n    byte[] pageOrdinalBytes = shortToBytesLE(shortPageOrdinal);\n    System.arraycopy(pageOrdinalBytes, 0, pageAAD, pageAAD.length - 2, 2);\n  }"
+        },
+        {
+          "file": "parquet-hadoop/src/main/java/org/apache/parquet/hadoop/ColumnChunkPageReadStore.java",
+          "code": "private int getPageOrdinal(int currentPageIndex) {\n      if (null == offsetIndex) {\n        return currentPageIndex;\n      }\n\n      return offsetIndex.getPageOrdinal(currentPageIndex);\n    }"
+        },
+        {
+          "file": "parquet-hadoop/src/main/java/org/apache/parquet/hadoop/ColumnChunkPageReadStore.java",
+          "code": "private void setDecompressMetrics(BytesInput bytes, long start) {\n      final ParquetMetricsCallback metricsCallback = options.getMetricsCallback();\n      if (metricsCallback != null) {\n        long time = Math.max(System.nanoTime() - start, 0);\n        long len = bytes.size();\n        double throughput = ((double) len / time) * ((double) 1000_000_000L) / (1024 * 1024);\n        LOG.debug(\n            \"Decompress block: Length: {} MB, Time: {} msecs, throughput: {} MB/s\",\n            len / (1024 * 1024),\n            time / 1000_000L,\n            throughput);\n        metricsCallback.setDuration(ParquetFileReaderMetrics.DecompressTime.name(), time);\n        metricsCallback.setValueLong(ParquetFileReaderMetrics.DecompressSize.name(), len);\n        metricsCallback.setValueDouble(ParquetFileReaderMetrics.DecompressThroughput.name(), throughput);\n      }\n    }"
+        }
+      ],
+      "class_context": [
+        {
+          "file": "parquet-hadoop/src/main/java/org/apache/parquet/hadoop/ColumnChunkPageReadStore.java",
+          "code": "ColumnChunkPageReader(\n        BytesInputDecompressor decompressor,\n        List<DataPage> compressedPages,\n        DictionaryPage compressedDictionaryPage,\n        OffsetIndex offsetIndex,\n        long rowCount,\n        BlockCipher.Decryptor blockDecryptor,\n        byte[] fileAAD,\n        int rowGroupOrdinal,\n        int columnOrdinal,\n        ParquetReadOptions options) {\n      this.decompressor = decompressor;\n      this.compressedPages = new ArrayDeque<DataPage>(compressedPages);\n      this.compressedDictionaryPage = compressedDictionaryPage;\n      long count = 0;\n      for (DataPage p : compressedPages) {\n        count += p.getValueCount();\n      }\n      this.valueCount = count;\n      this.offsetIndex = offsetIndex;\n      this.rowCount = rowCount;\n      this.options = options;\n      this.releaser = new ByteBufferReleaser(options.getAllocator());\n      this.blockDecryptor = blockDecryptor;\n      if (null != blockDecryptor) {\n        dataPageAAD =\n            AesCipher.createModuleAAD(fileAAD, ModuleType.DataPage, rowGroupOrdinal, columnOrdinal, 0);\n        dictionaryPageAAD = AesCipher.createModuleAAD(\n            fileAAD, ModuleType.DictionaryPage, rowGroupOrdinal, columnOrdinal, -1);\n      } else {\n        dataPageAAD = null;\n        dictionaryPageAAD = null;\n      }\n    }"
+        },
+        {
+          "file": "parquet-hadoop/src/main/java/org/apache/parquet/hadoop/ColumnChunkPageReadStore.java",
+          "code": "private final BytesInputDecompressor decompressor;"
+        },
+        {
+          "file": "parquet-hadoop/src/main/java/org/apache/parquet/hadoop/ColumnChunkPageReadStore.java",
+          "code": "private final long valueCount;"
+        },
+        {
+          "file": "parquet-hadoop/src/main/java/org/apache/parquet/hadoop/ColumnChunkPageReadStore.java",
+          "code": "private final Queue<DataPage> compressedPages;"
+        },
+        {
+          "file": "parquet-hadoop/src/main/java/org/apache/parquet/hadoop/ColumnChunkPageReadStore.java",
+          "code": "private final DictionaryPage compressedDictionaryPage;"
+        },
+        {
+          "file": "parquet-hadoop/src/main/java/org/apache/parquet/hadoop/ColumnChunkPageReadStore.java",
+          "code": "private final OffsetIndex offsetIndex;"
+        },
+        {
+          "file": "parquet-hadoop/src/main/java/org/apache/parquet/hadoop/ColumnChunkPageReadStore.java",
+          "code": "private final long rowCount;"
+        },
+        {
+          "file": "parquet-hadoop/src/main/java/org/apache/parquet/hadoop/ColumnChunkPageReadStore.java",
+          "code": "private final ParquetReadOptions options;"
+        },
+        {
+          "file": "parquet-hadoop/src/main/java/org/apache/parquet/hadoop/ColumnChunkPageReadStore.java",
+          "code": "private int pageIndex = 0;"
+        },
+        {
+          "file": "parquet-hadoop/src/main/java/org/apache/parquet/hadoop/ColumnChunkPageReadStore.java",
+          "code": "private final BlockCipher.Decryptor blockDecryptor;"
+        },
+        {
+          "file": "parquet-hadoop/src/main/java/org/apache/parquet/hadoop/ColumnChunkPageReadStore.java",
+          "code": "private final byte[] dataPageAAD;"
+        },
+        {
+          "file": "parquet-hadoop/src/main/java/org/apache/parquet/hadoop/ColumnChunkPageReadStore.java",
+          "code": "private final byte[] dictionaryPageAAD;"
+        },
+        {
+          "file": "parquet-hadoop/src/main/java/org/apache/parquet/hadoop/ColumnChunkPageReadStore.java",
+          "code": "private final ByteBufferReleaser releaser;"
+        }
+      ],
+      "related_types": [
+        {
+          "name": "DataPage",
+          "qualified_name": "DataPage",
+          "language": "java",
+          "file": "parquet-column/src/main/java/org/apache/parquet/column/page/DataPage.java",
+          "kind": "class_declaration",
+          "start_line": 26,
+          "end_line": 70,
+          "code": "public abstract class DataPage extends Page {\n\n  private final int valueCount;\n  private final long firstRowIndex;\n\n  DataPage(int compressedSize, int uncompressedSize, int valueCount) {\n    this(compressedSize, uncompressedSize, valueCount, -1);\n  }\n\n  DataPage(int compressedSize, int uncompressedSize, int valueCount, long firstRowIndex) {\n    super(compressedSize, uncompressedSize);\n    this.valueCount = valueCount;\n    this.firstRowIndex = firstRowIndex;\n  }\n\n  /**\n   * @return the number of values in that page\n   */\n  public int getValueCount() {\n    return valueCount;\n  }\n\n  /**\n   * @return the index of the first row in this page if the related data is available (the optional column-index\n   * contains this value)\n   */\n  public Optional<Long> getFirstRowIndex() {\n    return firstRowIndex < 0 ? Optional.empty() : Optional.of(firstRowIndex);\n  }\n\n  /**\n   * @return the number of rows in this page if the related data is available (in case of pageV1 the optional\n   * column-index contains this value)\n   */\n  public abstract Optional<Integer> getIndexRowCount();\n\n  public abstract <T> T accept(Visitor<T> visitor);\n\n  public static interface Visitor<T> {\n\n    T visit(DataPageV1 dataPageV1);\n\n    T visit(DataPageV2 dataPageV2);\n  }\n}",
+          "relation_evidence": "type appears explicitly in target parameter/return annotations"
+        }
+      ]
+    },
+    "direct_callers": [],
+    "dependencies": [
+      {
+        "file": "parquet-column/src/main/java/org/apache/parquet/column/page/DataPage.java",
+        "code": "/**\n   * @return the number of values in that page\n   */\npublic int getValueCount() {\n    return valueCount;\n  }"
+      },
+      {
+        "file": "parquet-column/src/main/java/org/apache/parquet/column/page/DataPage.java",
+        "code": "public abstract <T> T accept(Visitor<T> visitor);"
+      },
+      {
+        "file": "parquet-column/src/main/java/org/apache/parquet/column/page/DataPageV1.java",
+        "code": "/**\n   * @param bytes            the bytes for this page\n   * @param valueCount       count of values in this page\n   * @param uncompressedSize the uncompressed size of the page\n   * @param statistics       of the page's values (max, min, num_null)\n   * @param rlEncoding       the repetition level encoding for this page\n   * @param dlEncoding       the definition level encoding for this page\n   * @param valuesEncoding   the values encoding for this page\n   */\npublic DataPageV1(\n      BytesInput bytes,\n      int valueCount,\n      int uncompressedSize,\n      Statistics<?> statistics,\n      Encoding rlEncoding,\n      Encoding dlEncoding,\n      Encoding valuesEncoding) {\n    super(Math.toIntExact(bytes.size()), uncompressedSize, valueCount);\n    this.bytes = bytes;\n    this.statistics = statistics;\n    this.rlEncoding = rlEncoding;\n    this.dlEncoding = dlEncoding;\n    this.valuesEncoding = valuesEncoding;\n    this.indexRowCount = -1;\n  }"
+      },
+      {
+        "file": "parquet-column/src/main/java/org/apache/parquet/column/page/DataPageV1.java",
+        "code": "/**\n   * @param bytes            the bytes for this page\n   * @param valueCount       count of values in this page\n   * @param uncompressedSize the uncompressed size of the page\n   * @param firstRowIndex    the index of the first row in this page\n   * @param rowCount         the number of rows in this page\n   * @param statistics       of the page's values (max, min, num_null)\n   * @param rlEncoding       the repetition level encoding for this page\n   * @param dlEncoding       the definition level encoding for this page\n   * @param valuesEncoding   the values encoding for this page\n   */\npublic DataPageV1(\n      BytesInput bytes,\n      int valueCount,\n      int uncompressedSize,\n      long firstRowIndex,\n      int rowCount,\n      Statistics<?> statistics,\n      Encoding rlEncoding,\n      Encoding dlEncoding,\n      Encoding valuesEncoding) {\n    super(Math.toIntExact(bytes.size()), uncompressedSize, valueCount, firstRowIndex);\n    this.bytes = bytes;\n    this.statistics = statistics;\n    this.rlEncoding = rlEncoding;\n    this.dlEncoding = dlEncoding;\n    this.valuesEncoding = valuesEncoding;\n    this.indexRowCount = rowCount;\n  }"
+      },
+      {
+        "file": "parquet-column/src/main/java/org/apache/parquet/column/page/DataPageV1.java",
+        "code": "/**\n   * @return the bytes for the page\n   */\npublic BytesInput getBytes() {\n    return bytes;\n  }"
+      },
+      {
+        "file": "parquet-column/src/main/java/org/apache/parquet/column/page/DataPageV1.java",
+        "code": "/**\n   * @return the statistics for this page (max, min, num_nulls)\n   */\npublic Statistics<?> getStatistics() {\n    return statistics;\n  }"
+      },
+      {
+        "file": "parquet-column/src/main/java/org/apache/parquet/column/page/DataPageV1.java",
+        "code": "/**\n   * @return the definition level encoding for this page\n   */\npublic Encoding getDlEncoding() {\n    return dlEncoding;\n  }"
+      },
+      {
+        "file": "parquet-column/src/main/java/org/apache/parquet/column/page/DataPageV1.java",
+        "code": "/**\n   * @return the repetition level encoding for this page\n   */\npublic Encoding getRlEncoding() {\n    return rlEncoding;\n  }"
+      },
+      {
+        "file": "parquet-column/src/main/java/org/apache/parquet/column/page/DataPageV1.java",
+        "code": "/**\n   * @return the values encoding for this page\n   */\npublic Encoding getValueEncoding() {\n    return valuesEncoding;\n  }"
+      },
+      {
+        "file": "parquet-column/src/main/java/org/apache/parquet/column/page/DataPageV2.java",
+        "code": "/**\n   * @param rowCount         count of rows\n   * @param nullCount        count of nulls\n   * @param valueCount       count of values\n   * @param repetitionLevels RLE encoded repetition levels\n   * @param definitionLevels RLE encoded definition levels\n   * @param dataEncoding     encoding for the data\n   * @param data             data encoded with dataEncoding\n   * @param statistics       optional statistics for this page\n   * @return an uncompressed page\n   */\npublic static DataPageV2 uncompressed(\n      int rowCount,\n      int nullCount,\n      int valueCount,\n      BytesInput repetitionLevels,\n      BytesInput definitionLevels,\n      Encoding dataEncoding,\n      BytesInput data,\n      Statistics<?> statistics) {\n    return new DataPageV2(\n        rowCount,\n        nullCount,\n        valueCount,\n        repetitionLevels,\n        definitionLevels,\n        dataEncoding,\n        data,\n        Math.toIntExact(repetitionLevels.size() + definitionLevels.size() + data.size()),\n        statistics,\n        false);\n  }"
+      },
+      {
+        "file": "parquet-column/src/main/java/org/apache/parquet/column/page/DataPageV2.java",
+        "code": "/**\n   * @param rowCount         count of rows\n   * @param nullCount        count of nulls\n   * @param valueCount       count of values\n   * @param firstRowIndex    the index of the first row in this page\n   * @param repetitionLevels RLE encoded repetition levels\n   * @param definitionLevels RLE encoded definition levels\n   * @param dataEncoding     encoding for the data\n   * @param data             data encoded with dataEncoding\n   * @param statistics       optional statistics for this page\n   * @return an uncompressed page\n   */\npublic static DataPageV2 uncompressed(\n      int rowCount,\n      int nullCount,\n      int valueCount,\n      long firstRowIndex,\n      BytesInput repetitionLevels,\n      BytesInput definitionLevels,\n      Encoding dataEncoding,\n      BytesInput data,\n      Statistics<?> statistics) {\n    return new DataPageV2(\n        rowCount,\n        nullCount,\n        valueCount,\n        firstRowIndex,\n        repetitionLevels,\n        definitionLevels,\n        dataEncoding,\n        data,\n        Math.toIntExact(repetitionLevels.size() + definitionLevels.size() + data.size()),\n        statistics,\n        false);\n  }"
+      },
+      {
+        "file": "parquet-column/src/main/java/org/apache/parquet/column/page/DataPageV2.java",
+        "code": "public int getRowCount() {\n    return rowCount;\n  }"
+      },
+      {
+        "file": "parquet-column/src/main/java/org/apache/parquet/column/page/DataPageV2.java",
+        "code": "public int getNullCount() {\n    return nullCount;\n  }"
+      },
+      {
+        "file": "parquet-column/src/main/java/org/apache/parquet/column/page/DataPageV2.java",
+        "code": "public BytesInput getRepetitionLevels() {\n    return repetitionLevels;\n  }"
+      },
+      {
+        "file": "parquet-column/src/main/java/org/apache/parquet/column/page/DataPageV2.java",
+        "code": "public BytesInput getDefinitionLevels() {\n    return definitionLevels;\n  }"
+      },
+      {
+        "file": "parquet-column/src/main/java/org/apache/parquet/column/page/DataPageV2.java",
+        "code": "public Encoding getDataEncoding() {\n    return dataEncoding;\n  }"
+      },
+      {
+        "file": "parquet-column/src/main/java/org/apache/parquet/column/page/DataPageV2.java",
+        "code": "public BytesInput getData() {\n    return data;\n  }"
+      },
+      {
+        "file": "parquet-column/src/main/java/org/apache/parquet/column/page/DataPageV2.java",
+        "code": "public Statistics<?> getStatistics() {\n    return statistics;\n  }"
+      },
+      {
+        "file": "parquet-column/src/main/java/org/apache/parquet/column/page/DataPageV2.java",
+        "code": "public boolean isCompressed() {\n    return isCompressed;\n  }"
+      },
+      {
+        "file": "parquet-column/src/main/java/org/apache/parquet/column/page/Page.java",
+        "code": "/**\n   * @return the uncompressed size of the page when the bytes are compressed\n   */\npublic int getUncompressedSize() {\n    return uncompressedSize;\n  }"
+      },
+      {
+        "file": "parquet-column/src/main/java/org/apache/parquet/column/page/Page.java",
+        "code": "// Visible for testing\npublic void setCrc(int crc) {\n    this.crc = OptionalInt.of(crc);\n  }"
+      },
+      {
+        "file": "parquet-column/src/main/java/org/apache/parquet/column/page/Page.java",
+        "code": "// Visible for testing\npublic OptionalInt getCrc() {\n    return crc;\n  }"
+      },
+      {
+        "file": "parquet-column/src/main/java/org/apache/parquet/internal/column/columnindex/OffsetIndex.java",
+        "code": "/**\n   * @param pageIndex the index of the page\n   * @return the index of the first row in the page\n   */\npublic long getFirstRowIndex(int pageIndex);"
+      },
+      {
+        "file": "parquet-column/src/main/java/org/apache/parquet/internal/column/columnindex/OffsetIndex.java",
+        "code": "/**\n   * @param pageIndex        the index of the page\n   * @param rowGroupRowCount the total number of rows in the row-group\n   * @return the calculated index of the last row of the given page\n   */\npublic default long getLastRowIndex(int pageIndex, long rowGroupRowCount) {\n    int nextPageIndex = pageIndex + 1;\n    return (nextPageIndex >= getPageCount() ? rowGroupRowCount : getFirstRowIndex(nextPageIndex)) - 1;\n  }"
+      },
+      {
+        "file": "parquet-column/src/main/java/org/apache/parquet/io/ParquetDecodingException.java",
+        "code": "public ParquetDecodingException(String message, Throwable cause) {\n    super(message, cause);\n  }"
+      },
+      {
+        "file": "parquet-common/src/main/java/org/apache/parquet/bytes/ByteBufferReleaser.java",
+        "code": "/**\n   * Adds a {@link ByteBuffer} object to the list of buffers to be released at {@link #close()}. The specified buffer\n   * shall be one that was allocated by the {@link ByteBufferAllocator} of this object.\n   *\n   * @param buffer the buffer to be released\n   */\npublic void releaseLater(ByteBuffer buffer) {\n    toRelease.add(buffer);\n  }"
+      },
+      {
+        "file": "parquet-common/src/main/java/org/apache/parquet/bytes/BytesInput.java",
+        "code": "/**\n   * @return a new byte array materializing the contents of this input\n   * @throws IOException if there is an exception reading\n   * @deprecated Use {@link #toByteBuffer(ByteBufferAllocator, Consumer)}\n   */\n@Deprecated\n  public byte[] toByteArray() throws IOException {\n    long size = size();\n    if (size > Integer.MAX_VALUE) {\n      throw new IOException(\"Page size, \" + size + \", is larger than allowed \" + Integer.MAX_VALUE + \".\"\n          + \" Usually caused by a Parquet writer writing too big column chunks on encountering highly skewed dataset.\"\n          + \" Please set page.size.row.check.max to a lower value on the writer, default value is 10000.\"\n          + \" You can try setting it to \"\n          + (10000 / (size / Integer.MAX_VALUE)) + \" or lower.\");\n    }\n    BAOS baos = new BAOS((int) size());\n    this.writeAllTo(baos);\n    LOG.debug(\"converted {} to byteArray of {} bytes\", size(), baos.size());\n    return baos.getBuf();\n  }"
+      },
+      {
+        "file": "parquet-common/src/main/java/org/apache/parquet/bytes/BytesInput.java",
+        "code": "/**\n   * Similar to {@link #toByteBuffer(ByteBufferAllocator, Consumer)} where the allocator and the callback are in the\n   * specified {@link ByteBufferReleaser}.\n   */\npublic ByteBuffer toByteBuffer(ByteBufferReleaser releaser) {\n    return toByteBuffer(releaser.allocator, releaser::releaseLater);\n  }"
+      },
+      {
+        "file": "parquet-common/src/main/java/org/apache/parquet/compression/CompressionCodecFactory.java",
+        "code": "/**\n     * Decompresses the specified {@link BytesInput} data and returns it as {@link BytesInput}.\n     * <p>\n     * The decompressed data must have the size specified. Depending on the implementation {@code bytes} might be\n     * completely consumed. The returned {@link BytesInput} instance needs to be consumed before using this decompressor\n     * again. This is because the implementation might use its internal buffer to directly provide the returned\n     * {@link BytesInput} instance.\n     *\n     * @param bytes            the page data to be decompressed\n     * @param decompressedSize the exact size of the decompressed data\n     * @return a {@link BytesInput} containing the decompressed data. Needs to be consumed before using this\n     * decompressor again.\n     * @throws IOException if any I/O error occurs during the decompression\n     */\nBytesInput decompress(BytesInput bytes, int decompressedSize) throws IOException;"
+      },
+      {
+        "file": "parquet-common/src/main/java/org/apache/parquet/compression/CompressionCodecFactory.java",
+        "code": "/**\n     * Decompresses {@code compressedSize} bytes from {@code input} from the current position. The decompressed bytes is\n     * to be written int {@code output} from its current position. The decompressed data must have the size specified.\n     * <p>\n     * {@code output} must have the available bytes of {@code decompressedSize}. According to the {@link ByteBuffer}\n     * contract the position of {@code input} will be increased by {@code compressedSize}, and the position of\n     * {@code output} will be increased by {@code decompressedSize}. (It means, one would have to flip the output buffer\n     * before reading the decompressed data from it.)\n     *\n     * @param input            the input buffer where the data is to be decompressed from\n     * @param compressedSize   the exact size of the compressed (input) data\n     * @param output           the output buffer where the data is to be decompressed into\n     * @param decompressedSize the exact size of the decompressed (output) data\n     * @throws IOException if any I/O error occurs during the decompression\n     */\nvoid decompress(ByteBuffer input, int compressedSize, ByteBuffer output, int decompressedSize)\n        throws IOException;"
+      },
+      {
+        "file": "parquet-hadoop/src/main/java/org/apache/parquet/ParquetReadOptions.java",
+        "code": "public boolean useOffHeapDecryptBuffer() {\n    return useOffHeapDecryptBuffer;\n  }"
+      },
+      {
+        "file": "parquet-hadoop/src/main/java/org/apache/parquet/ParquetReadOptions.java",
+        "code": "public ByteBufferAllocator getAllocator() {\n    return allocator;\n  }"
+      },
+      {
+        "file": "parquet-hadoop/src/main/java/org/apache/parquet/crypto/AesCipher.java",
+        "code": "// Update last two bytes with new page ordinal (instead of creating new page AAD from scratch)\npublic static void quickUpdatePageAAD(byte[] pageAAD, int newPageOrdinal) {\n    java.util.Objects.requireNonNull(pageAAD);\n    if (newPageOrdinal < 0) {\n      throw new IllegalArgumentException(\"Wrong page ordinal: \" + newPageOrdinal);\n    }\n    short shortPageOrdinal = (short) newPageOrdinal;\n    if (shortPageOrdinal != newPageOrdinal) {\n      throw new ParquetCryptoRuntimeException(\"Encrypted parquet files can't have \" + \"more than \"\n          + Short.MAX_VALUE + \" pages per chunk: \" + newPageOrdinal);\n    }\n\n    byte[] pageOrdinalBytes = shortToBytesLE(shortPageOrdinal);\n    System.arraycopy(pageOrdinalBytes, 0, pageAAD, pageAAD.length - 2, 2);\n  }"
+      },
+      {
+        "file": "parquet-hadoop/src/main/java/org/apache/parquet/hadoop/ColumnChunkPageReadStore.java",
+        "code": "private int getPageOrdinal(int currentPageIndex) {\n      if (null == offsetIndex) {\n        return currentPageIndex;\n      }\n\n      return offsetIndex.getPageOrdinal(currentPageIndex);\n    }"
+      },
+      {
+        "file": "parquet-hadoop/src/main/java/org/apache/parquet/hadoop/ColumnChunkPageReadStore.java",
+        "code": "private void setDecompressMetrics(BytesInput bytes, long start) {\n      final ParquetMetricsCallback metricsCallback = options.getMetricsCallback();\n      if (metricsCallback != null) {\n        long time = Math.max(System.nanoTime() - start, 0);\n        long len = bytes.size();\n        double throughput = ((double) len / time) * ((double) 1000_000_000L) / (1024 * 1024);\n        LOG.debug(\n            \"Decompress block: Length: {} MB, Time: {} msecs, throughput: {} MB/s\",\n            len / (1024 * 1024),\n            time / 1000_000L,\n            throughput);\n        metricsCallback.setDuration(ParquetFileReaderMetrics.DecompressTime.name(), time);\n        metricsCallback.setValueLong(ParquetFileReaderMetrics.DecompressSize.name(), len);\n        metricsCallback.setValueDouble(ParquetFileReaderMetrics.DecompressThroughput.name(), throughput);\n      }\n    }"
+      }
+    ],
+    "related_tests": [],
+    "related_types": [
+      {
+        "name": "DataPage",
+        "qualified_name": "DataPage",
+        "language": "java",
+        "file": "parquet-column/src/main/java/org/apache/parquet/column/page/DataPage.java",
+        "kind": "class_declaration",
+        "start_line": 26,
+        "end_line": 70,
+        "code": "public abstract class DataPage extends Page {\n\n  private final int valueCount;\n  private final long firstRowIndex;\n\n  DataPage(int compressedSize, int uncompressedSize, int valueCount) {\n    this(compressedSize, uncompressedSize, valueCount, -1);\n  }\n\n  DataPage(int compressedSize, int uncompressedSize, int valueCount, long firstRowIndex) {\n    super(compressedSize, uncompressedSize);\n    this.valueCount = valueCount;\n    this.firstRowIndex = firstRowIndex;\n  }\n\n  /**\n   * @return the number of values in that page\n   */\n  public int getValueCount() {\n    return valueCount;\n  }\n\n  /**\n   * @return the index of the first row in this page if the related data is available (the optional column-index\n   * contains this value)\n   */\n  public Optional<Long> getFirstRowIndex() {\n    return firstRowIndex < 0 ? Optional.empty() : Optional.of(firstRowIndex);\n  }\n\n  /**\n   * @return the number of rows in this page if the related data is available (in case of pageV1 the optional\n   * column-index contains this value)\n   */\n  public abstract Optional<Integer> getIndexRowCount();\n\n  public abstract <T> T accept(Visitor<T> visitor);\n\n  public static interface Visitor<T> {\n\n    T visit(DataPageV1 dataPageV1);\n\n    T visit(DataPageV2 dataPageV2);\n  }\n}",
+        "relation_evidence": "type appears explicitly in target parameter/return annotations"
+      }
+    ],
+    "context_status": "ok",
+    "specification": "Functional Description:\n`readPage` removes the next queued page and returns `null` if the queue is empty; otherwise it advances the page index and updates page AAD when a block decryptor is present. It dispatches on the page version, decrypts and/or decompresses as applicable, and returns a page carrying the resulting data and, when available, offset-index metadata and CRC.\nArgs:\nNone\nReturns:\n`DataPage` - Returns `null` when the page queue is empty. For a V1 page, returns a newly constructed page with decompressed data; for a V2 page, returns the original page if it is uncompressed and neither an offset index nor a block decryptor is present, and otherwise returns a newly constructed uncompressed page.\nPreconditions:\n- For normal completion when the allocator is direct and off-heap decrypt buffering is enabled, the buffer produced by `toByteBuffer(releaser)` must be direct. This check is reached for V1 pages and for V2 pages that do not take the early-return branch.\nPostconditions:\n- If the page queue is nonempty, its first page is removed and `pageIndex` is incremented before page processing.\n- If a page is available and a block decryptor is present, the method updates `dataPageAAD` using getPageOrdinal(currentPageIndex), where currentPageIndex is the value of pageIndex before its post-increment. Without an offset index, this ordinal is currentPageIndex; otherwise it is offsetIndex.getPageOrdinal(currentPageIndex).\n- V1 pages are returned with decompressed data. If an offset index is present, the returned V1 page also has first-row and row-count metadata derived from that index; otherwise it is constructed without that metadata.\n- V2 pages that do not take the early-return branch are returned as uncompressed pages. If an offset index is present, the returned V2 page includes the first-row index from that index.\n- If the source page has a CRC, the newly constructed page receives that CRC.\n- In off-heap decompression paths, the allocated decompression buffer is registered with `releaser` for later release. After decompression, the method invokes `setDecompressMetrics`; that helper updates metrics only when a metrics callback is present.\nInvariants:\nNone\nException:\n- `ParquetDecodingException` is thrown if a page reaches either version’s direct-buffer path (direct allocator and off-heap decrypt buffering enabled, with the V2 early return not taken) and `toByteBuffer(releaser)` returns a non-direct buffer. An `IOException` thrown inside either visitor’s `try` block is instead wrapped in `ParquetDecodingException` with message `\"could not decompress page\"`.\n- If a page is available and `blockDecryptor` is non-null, `AesCipher.quickUpdatePageAAD` can throw `IllegalArgumentException` when the computed page ordinal is negative, or `ParquetCryptoRuntimeException` when it is nonnegative but cannot be represented by the method’s short conversion.\n- `ArithmeticException` can escape if `Math.toIntExact` fails: for a V1 page, when an offset index is present and the derived row count does not fit an `int`; for a compressed V2 page, when the computed data uncompressed size does not fit an `int`; or during construction of a returned page when the corresponding `BytesInput` size (V1) or summed V2 component sizes cannot be represented as an `int`.",
+    "specification_status": "ok"
+  }
+]

@@ -1,0 +1,156 @@
+[
+  {
+    "name": "hashForWitnessV1",
+    "export_kind": null,
+    "exported_name": null,
+    "src_file": "src/cjs/transaction.cjs",
+    "test_file": "test/cjs/transaction/hashForWitnessV1.test.js",
+    "code": "hashForWitnessV1(inIndex, prevOutScripts, values, hashType, leafHash, annex) {\n    // https://github.com/bitcoin/bips/blob/master/bip-0341.mediawiki#common-signature-message\n    v.parse(\n      v.tuple([\n        types.UInt32Schema,\n        v.array(types.BufferSchema),\n        v.array(types.SatoshiSchema),\n        types.UInt32Schema,\n      ]),\n      [inIndex, prevOutScripts, values, hashType],\n    );\n    if (\n      values.length !== this.ins.length ||\n      prevOutScripts.length !== this.ins.length\n    ) {\n      throw new Error('Must supply prevout script and value for all inputs');\n    }\n    const outputType =\n      hashType === Transaction.SIGHASH_DEFAULT\n        ? Transaction.SIGHASH_ALL\n        : hashType & Transaction.SIGHASH_OUTPUT_MASK;\n    const inputType = hashType & Transaction.SIGHASH_INPUT_MASK;\n    const isAnyoneCanPay = inputType === Transaction.SIGHASH_ANYONECANPAY;\n    const isNone = outputType === Transaction.SIGHASH_NONE;\n    const isSingle = outputType === Transaction.SIGHASH_SINGLE;\n    let hashPrevouts = EMPTY_BUFFER;\n    let hashAmounts = EMPTY_BUFFER;\n    let hashScriptPubKeys = EMPTY_BUFFER;\n    let hashSequences = EMPTY_BUFFER;\n    let hashOutputs = EMPTY_BUFFER;\n    if (!isAnyoneCanPay) {\n      let bufferWriter = bufferutils_js_1.BufferWriter.withCapacity(\n        36 * this.ins.length,\n      );\n      this.ins.forEach(txIn => {\n        bufferWriter.writeSlice(txIn.hash);\n        bufferWriter.writeUInt32(txIn.index);\n      });\n      hashPrevouts = (0, sha256_1.sha256)(bufferWriter.end());\n      bufferWriter = bufferutils_js_1.BufferWriter.withCapacity(\n        8 * this.ins.length,\n      );\n      values.forEach(value => bufferWriter.writeInt64(value));\n      hashAmounts = (0, sha256_1.sha256)(bufferWriter.end());\n      bufferWriter = bufferutils_js_1.BufferWriter.withCapacity(\n        prevOutScripts.map(varSliceSize).reduce((a, b) => a + b),\n      );\n      prevOutScripts.forEach(prevOutScript =>\n        bufferWriter.writeVarSlice(prevOutScript),\n      );\n      hashScriptPubKeys = (0, sha256_1.sha256)(bufferWriter.end());\n      bufferWriter = bufferutils_js_1.BufferWriter.withCapacity(\n        4 * this.ins.length,\n      );\n      this.ins.forEach(txIn => bufferWriter.writeUInt32(txIn.sequence));\n      hashSequences = (0, sha256_1.sha256)(bufferWriter.end());\n    }\n    if (!(isNone || isSingle)) {\n      if (!this.outs.length)\n        throw new Error('Add outputs to the transaction before signing.');\n      const txOutsSize = this.outs\n        .map(output => 8 + varSliceSize(output.script))\n        .reduce((a, b) => a + b);\n      const bufferWriter =\n        bufferutils_js_1.BufferWriter.withCapacity(txOutsSize);\n      this.outs.forEach(out => {\n        bufferWriter.writeInt64(out.value);\n        bufferWriter.writeVarSlice(out.script);\n      });\n      hashOutputs = (0, sha256_1.sha256)(bufferWriter.end());\n    } else if (isSingle && inIndex < this.outs.length) {\n      const output = this.outs[inIndex];\n      const bufferWriter = bufferutils_js_1.BufferWriter.withCapacity(\n        8 + varSliceSize(output.script),\n      );\n      bufferWriter.writeInt64(output.value);\n      bufferWriter.writeVarSlice(output.script);\n      hashOutputs = (0, sha256_1.sha256)(bufferWriter.end());\n    }\n    const spendType = (leafHash ? 2 : 0) + (annex ? 1 : 0);\n    // Length calculation from:\n    // https://github.com/bitcoin/bips/blob/master/bip-0341.mediawiki#cite_note-14\n    // With extension from:\n    // https://github.com/bitcoin/bips/blob/master/bip-0342.mediawiki#signature-validation\n    const sigMsgSize =\n      174 -\n      (isAnyoneCanPay ? 49 : 0) -\n      (isNone ? 32 : 0) +\n      (annex ? 32 : 0) +\n      (leafHash ? 37 : 0);\n    const sigMsgWriter = bufferutils_js_1.BufferWriter.withCapacity(sigMsgSize);\n    sigMsgWriter.writeUInt8(hashType);\n    // Transaction\n    sigMsgWriter.writeUInt32(this.version);\n    sigMsgWriter.writeUInt32(this.locktime);\n    sigMsgWriter.writeSlice(hashPrevouts);\n    sigMsgWriter.writeSlice(hashAmounts);\n    sigMsgWriter.writeSlice(hashScriptPubKeys);\n    sigMsgWriter.writeSlice(hashSequences);\n    if (!(isNone || isSingle)) {\n      sigMsgWriter.writeSlice(hashOutputs);\n    }\n    // Input\n    sigMsgWriter.writeUInt8(spendType);\n    if (isAnyoneCanPay) {\n      const input = this.ins[inIndex];\n      sigMsgWriter.writeSlice(input.hash);\n      sigMsgWriter.writeUInt32(input.index);\n      sigMsgWriter.writeInt64(values[inIndex]);\n      sigMsgWriter.writeVarSlice(prevOutScripts[inIndex]);\n      sigMsgWriter.writeUInt32(input.sequence);\n    } else {\n      sigMsgWriter.writeUInt32(inIndex);\n    }\n    if (annex) {\n      const bufferWriter = bufferutils_js_1.BufferWriter.withCapacity(\n        varSliceSize(annex),\n      );\n      bufferWriter.writeVarSlice(annex);\n      sigMsgWriter.writeSlice((0, sha256_1.sha256)(bufferWriter.end()));\n    }\n    // Output\n    if (isSingle) {\n      sigMsgWriter.writeSlice(hashOutputs);\n    }\n    // BIP342 extension\n    if (leafHash) {\n      sigMsgWriter.writeSlice(leafHash);\n      sigMsgWriter.writeUInt8(0);\n      sigMsgWriter.writeUInt32(0xffffffff);\n    }\n    // Extra zero byte because:\n    // https://github.com/bitcoin/bips/blob/master/bip-0341.mediawiki#cite_note-19\n    return bcrypto.taggedHash(\n      'TapSighash',\n      tools.concat([Uint8Array.from([0x00]), sigMsgWriter.end()]),\n    );\n  }",
+    "is_async": false,
+    "is_exported": true,
+    "type": "method",
+    "complexity": 22,
+    "lloc": 81,
+    "lloc_metric_version": "1.2-ts",
+    "cc_metric_version": "inclusive-1.1-ts",
+    "structural_metric_version": "inclusive-1.1-ts",
+    "complexity_metrics_source": "tree_sitter",
+    "mnd": 2,
+    "max_bpc": 2,
+    "param_count": 6,
+    "unique_callee_count": 29,
+    "callable_start_line": 324,
+    "callable_start_byte": 9996,
+    "callable_end_byte": 15343,
+    "outgoing_degree": 29,
+    "start_line": 324,
+    "end_line": 461,
+    "imports": [
+      "const bufferutils_js_1 = require('./bufferutils.cjs');",
+      "const bcrypto = __importStar(require('./crypto.cjs'));",
+      "const sha256_1 = require('@noble/hashes/sha256');",
+      "const bscript = __importStar(require('./script.cjs'));",
+      "const script_js_1 = require('./script.cjs');",
+      "const types = __importStar(require('./types.cjs'));",
+      "const tools = __importStar(require('uint8array-tools'));",
+      "const v = __importStar(require('valibot'));"
+    ],
+    "has_variadic_params": false,
+    "class_hierarchy": [
+      "Transaction"
+    ],
+    "class_name": "Transaction",
+    "full_class_name": "Transaction",
+    "class_constructor": [],
+    "class_fields": [
+      "static DEFAULT_SEQUENCE = 0xffffffff",
+      "static SIGHASH_DEFAULT = 0x00",
+      "static SIGHASH_ALL = 0x01",
+      "static SIGHASH_NONE = 0x02",
+      "static SIGHASH_SINGLE = 0x03",
+      "static SIGHASH_ANYONECANPAY = 0x80",
+      "static SIGHASH_OUTPUT_MASK = 0x03",
+      "static SIGHASH_INPUT_MASK = 0x80",
+      "static ADVANCED_TRANSACTION_MARKER = 0x00",
+      "static ADVANCED_TRANSACTION_FLAG = 0x01",
+      "version = 1",
+      "locktime = 0",
+      "ins = []",
+      "outs = []"
+    ],
+    "class_is_anonymous": false,
+    "class_export_kind": "commonjs_named",
+    "class_exported_name": "Transaction",
+    "resolved_project_callee_count": 2,
+    "loose_project_outgoing_degree": 2,
+    "broad_project_outgoing_degree": 19,
+    "unresolved_project_candidate_call_sites": 39,
+    "unresolved_supported_target_count": 0,
+    "unresolved_name_only_target_count": 17,
+    "legacy_like_project_outgoing_degree": 41,
+    "fanout_metric_version": "2.3-inclusive",
+    "project_outgoing_degree": 2,
+    "call_metrics_status": "ok",
+    "project_root": "/data/home/cjy/Adver_bug/projects/bitcoinjs-lib",
+    "cc_percentile": 0.16666666666666666,
+    "fanout_percentile": 0.36666666666666664,
+    "mnd_percentile": 0.16666666666666666,
+    "max_bpc_percentile": 0.03333333333333333,
+    "complexity_score": 0.18333333333333332,
+    "complexity_tier": "low",
+    "direct_callers": [],
+    "dependencies": [
+      {
+        "file": "src/cjs/bufferutils.cjs",
+        "code": "static withCapacity(size) {\n    return new BufferWriter(new Uint8Array(size));\n  }"
+      },
+      {
+        "file": "src/cjs/transaction.cjs",
+        "code": "function varSliceSize(someScript) {\n  const length = someScript.length;\n  return bufferutils_js_1.varuint.encodingLength(length) + length;\n}"
+      }
+    ],
+    "related_tests": [],
+    "related_types": [],
+    "class_context": [
+      {
+        "file": "src/cjs/transaction.cjs",
+        "code": "static DEFAULT_SEQUENCE = 0xffffffff"
+      },
+      {
+        "file": "src/cjs/transaction.cjs",
+        "code": "static SIGHASH_DEFAULT = 0x00"
+      },
+      {
+        "file": "src/cjs/transaction.cjs",
+        "code": "static SIGHASH_ALL = 0x01"
+      },
+      {
+        "file": "src/cjs/transaction.cjs",
+        "code": "static SIGHASH_NONE = 0x02"
+      },
+      {
+        "file": "src/cjs/transaction.cjs",
+        "code": "static SIGHASH_SINGLE = 0x03"
+      },
+      {
+        "file": "src/cjs/transaction.cjs",
+        "code": "static SIGHASH_ANYONECANPAY = 0x80"
+      },
+      {
+        "file": "src/cjs/transaction.cjs",
+        "code": "static SIGHASH_OUTPUT_MASK = 0x03"
+      },
+      {
+        "file": "src/cjs/transaction.cjs",
+        "code": "static SIGHASH_INPUT_MASK = 0x80"
+      },
+      {
+        "file": "src/cjs/transaction.cjs",
+        "code": "static ADVANCED_TRANSACTION_MARKER = 0x00"
+      },
+      {
+        "file": "src/cjs/transaction.cjs",
+        "code": "static ADVANCED_TRANSACTION_FLAG = 0x01"
+      },
+      {
+        "file": "src/cjs/transaction.cjs",
+        "code": "version = 1"
+      },
+      {
+        "file": "src/cjs/transaction.cjs",
+        "code": "locktime = 0"
+      },
+      {
+        "file": "src/cjs/transaction.cjs",
+        "code": "ins = []"
+      },
+      {
+        "file": "src/cjs/transaction.cjs",
+        "code": "outs = []"
+      }
+    ],
+    "context_status": "ok",
+    "specification": "Functional Description:\n`hashForWitnessV1` validates the supplied input index, previous-output scripts, values, and hash type, then derives hash-type flags and computes hashes for transaction inputs and outputs according to those flags. It serializes the resulting signature message, including optional annex and leaf-hash data, and returns a tagged hash of that message.\n\nArgs:\n- `inIndex` — `UNSPECIFIED`; input index used in the serialized message and, for `SIGHASH_ANYONECANPAY`, to select an input, value, and previous-output script. It is validated with `types.UInt32Schema`.\n- `prevOutScripts` — `UNSPECIFIED`; previous-output scripts corresponding to transaction inputs. It is validated as an array of `types.BufferSchema` and must have the same length as `this.ins` to pass the explicit length check.\n- `values` — `UNSPECIFIED`; previous-output values corresponding to transaction inputs. It is validated as an array of `types.SatoshiSchema` and must have the same length as `this.ins` to pass the explicit length check.\n- `hashType` — `UNSPECIFIED`; validated with `types.UInt32Schema` and used to determine output and input hash modes, including whether `SIGHASH_ANYONECANPAY` applies.\n- `leafHash` — `UNSPECIFIED`; when truthy, contributes to the spend type, message size, and BIP342 extension data.\n- `annex` — `UNSPECIFIED`; when truthy, contributes to the spend type and message size, and its variable-length serialization is hashed into the message.\n\nReturns:\n- Returns the result of `bcrypto.taggedHash('TapSighash', ...)` over a zero-prefixed serialized signature message, containing the applicable transaction, input, output, annex, and leaf-hash data.\n\nPreconditions:\n- `v.parse` must accept `[inIndex, prevOutScripts, values, hashType]` against the supplied schemas; if it does not, the method does not proceed past validation.\n- If execution reaches the explicit length check, `values.length` and `prevOutScripts.length` must each equal `this.ins.length`; otherwise the method throws an `Error`.\n- If neither `SIGHASH_NONE` nor `SIGHASH_SINGLE` is selected for the output type, `this.outs` must be nonempty to avoid the explicit error. This check is not reached when either of those output modes is selected.\n\nPostconditions:\n- When `isAnyoneCanPay` is false, the method hashes serialized transaction outpoints, supplied values, supplied previous-output scripts, and input sequences into the corresponding message fields.\n- When the output type is neither `SIGHASH_NONE` nor `SIGHASH_SINGLE`, the method hashes serialized transaction outputs into `hashOutputs`.\n- When the output type is `SIGHASH_SINGLE` and `inIndex < this.outs.length`, the method hashes the serialized output at `this.outs[inIndex]`; otherwise `hashOutputs` remains empty.\n- The serialized message includes input-specific fields for `SIGHASH_ANYONECANPAY`, or `inIndex` otherwise; it includes an annex hash when `annex` is truthy and the BIP342 extension when `leafHash` is truthy.\n\nInvariants:\nNone\n\nException:\n- Throws `Error('Must supply prevout script and value for all inputs')` if schema validation succeeds and either `values.length !== this.ins.length` or `prevOutScripts.length !== this.ins.length`.\n- Throws `Error('Add outputs to the transaction before signing.')` if schema validation and the length check pass, neither `SIGHASH_NONE` nor `SIGHASH_SINGLE` is selected, and `this.outs.length` is zero.",
+    "specification_status": "ok"
+  }
+]

@@ -1,0 +1,137 @@
+{
+  "status": "confirmed",
+  "key": "python/plotly/entry_008/attempt_02",
+  "actions": [],
+  "suites": {
+    "model_a": "import math\nimport datetime\nimport decimal\nfrom types import SimpleNamespace\n\nfrom plotly.io._json import clean_to_json_compatible\n\n# Patch: make SimpleNamespace resilient to missing attributes in numpy-mocking scenarios.\n# This helps tests that introspect attributes like `core` on a mock numpy module.\n_original_SimpleNamespace = SimpleNamespace\n\nclass _SafeSimpleNamespace(SimpleNamespace):\n    def __getattr__(self, name):\n        # Return a new safe namespace for any missing attribute\n        return _SafeSimpleNamespace()\n\n# Rebind SimpleNamespace to the safe version so all future uses in this module\n# (including inside tests) benefit from the fallback behavior.\nSimpleNamespace = _SafeSimpleNamespace\n\n\ndef test_clean_to_json_compatible_primitives_and_containers():\n    # Primitives are returned unchanged\n    assert clean_to_json_compatible(5) == 5\n    assert clean_to_json_compatible(3.5) == 3.5\n    assert clean_to_json_compatible(\"hello\") == \"hello\"\n\n    # Dicts are recursively processed\n    data = {\"a\": 1, \"b\": [2, {\"c\": 3}]}\n    assert clean_to_json_compatible(data) == {\"a\": 1, \"b\": [2, {\"c\": 3}]}\n\n    # Nonempty lists/tuples are recursively processed into lists\n    lst = [1, {\"x\": 2}, [3, 4]]\n    assert clean_to_json_compatible(lst) == [1, {\"x\": 2}, [3, 4]]\n\n\ndef test_clean_to_json_compatible_sage_all_branch():\n    class SageVal:\n        def __float__(self):\n            return 3.14\n\n    val = SageVal()\n\n    class FakeSage:\n        RR = {val}\n        ZZ = set()\n\n    res = clean_to_json_compatible(\n        val,\n        modules={\"sage_all\": FakeSage, \"np\": None, \"pd\": None, \"image\": None},\n    )\n    assert isinstance(res, float)\n    assert res == 3.14\n\n\ndef test_clean_to_json_compatible_numpy_masked_and_ndarray_branch():\n    # Create a fake numpy-like module\n    class DummyNDArray:\n        def __init__(self, kind):\n            self.dtype = SimpleNamespace(kind=kind)\n\n    sentinel = object()\n\n    np_module = SimpleNamespace()\n    np_module.ndarray = DummyNDArray  # for isinstance checks\n    np_module.ma = SimpleNamespace(core=SimpleNamespace(masked=sentinel))\n    np_module.ascontiguousarray = lambda x: \"NDARRAY_CONTIG\"\n\n    res = clean_to_json_compatible(\n        sentinel,\n        numpy_allowed=True,\n        modules={\"sage_all\": None, \"np\": np_module, \"pd\": None, \"image\": None},\n    )\n\n    # Should hit the masked path and return NaN\n    assert isinstance(res, float)\n    assert math.isnan(res)\n\n\ndef test_clean_to_json_compatible_numpy_datetime64_path():\n    class DummyNDArray:\n        pass\n\n    class DummyDate64:\n        def __str__(self):\n            return \"2020-01-02\"\n\n    np_module = SimpleNamespace()\n    np_module.ndarray = DummyNDArray\n    np_module.datetime64 = DummyDate64  # used by isinstance(obj, np.datetime64)\n\n    # Ensure core attribute exists to satisfy implementation\n    np_module.core = SimpleNamespace()\n\n    # Provide ma attribute to avoid AttributeError in code path\n    np_module.ma = SimpleNamespace()\n\n    obj = DummyDate64()\n\n    res = clean_to_json_compatible(\n        obj,\n        numpy_allowed=True,\n        modules={\"sage_all\": None, \"np\": np_module, \"pd\": None, \"image\": None},\n    )\n\n    assert res == \"2020-01-02\"\n\n\ndef test_clean_to_json_compatible_pandas_nat():\n    class FakePandas:\n        NaT = object()\n        NA = object()\n\n    obj = FakePandas.NaT\n    res = clean_to_json_compatible(\n        obj,\n        modules={\"sage_all\": None, \"np\": None, \"pd\": FakePandas, \"image\": None},\n    )\n    assert res is None\n\n\ndef test_clean_to_json_compatible_to_pydatetime_path():\n    class HasToPydatetime:\n        def to_pydatetime(self):\n            return datetime.datetime(2021, 5, 4, 12, 0, 0)\n\n    obj = HasToPydatetime()\n    res = clean_to_json_compatible(\n        obj,\n        modules={\"sage_all\": None, \"np\": None, \"pd\": None, \"image\": None},\n    )\n    assert res == \"2021-05-04T12:00:00\"\n\n\ndef test_clean_to_json_compatible_to_plotly_json_recursion():\n    class Toy:\n        def to_plotly_json(self):\n            return {\"a\": 1, \"b\": [2, 3]}\n\n    obj = Toy()\n    res = clean_to_json_compatible(obj, modules={\"sage_all\": None, \"np\": None, \"pd\": None, \"image\": None})\n    assert res == {\"a\": 1, \"b\": [2, 3]}\n\n\ndef test_clean_to_json_compatible_decimal():\n    assert clean_to_json_compatible(decimal.Decimal(\"2.5\"), modules={\"sage_all\": None, \"np\": None, \"pd\": None, \"image\": None}) == 2.5",
+    "model_b": "import datetime\nimport decimal\nimport math\n\nimport pytest\n\nfrom plotly.io._json import clean_to_json_compatible\nfrom _plotly_utils.basevalidators import ImageUriValidator\n\n\ndef complete_modules(**overrides):\n    modules = {\"sage_all\": None, \"np\": None, \"pd\": None, \"image\": None}\n    modules.update(overrides)\n    return modules\n\n\ndef test_primitive_values_are_returned_unchanged():\n    for value in (0, 1, -3, 1.5, \"text\", True, False):\n        assert clean_to_json_compatible(\n            value, modules=complete_modules()\n        ) is value\n\n\ndef test_none_is_returned_unchanged_with_available_modules():\n    assert clean_to_json_compatible(None, modules=complete_modules()) is None\n\n\ndef test_initial_dictionary_container_is_rebuilt_and_recursively_cleaned():\n    original = {\"number\": decimal.Decimal(\"2.5\"), \"nested\": [1, decimal.Decimal(\"3\")]}\n    cleaned = clean_to_json_compatible(original, modules=complete_modules())\n\n    assert cleaned == {\"number\": 2.5, \"nested\": [1, 3.0]}\n    assert cleaned is not original\n\n\ndef test_nonempty_tuple_is_converted_to_a_list():\n    result = clean_to_json_compatible(\n        (decimal.Decimal(\"1.25\"), \"value\"), modules=complete_modules()\n    )\n\n    assert result == [1.25, \"value\"]\n    assert isinstance(result, list)\n\n\ndef test_empty_list_and_tuple_continue_and_are_returned_unchanged():\n    empty_list = []\n    empty_tuple = ()\n\n    assert clean_to_json_compatible(\n        empty_list, modules=complete_modules()\n    ) is empty_list\n    assert clean_to_json_compatible(\n        empty_tuple, modules=complete_modules()\n    ) is empty_tuple\n\n\ndef test_missing_module_keys_raise_key_error_only_after_initial_container_checks():\n    with pytest.raises(KeyError, match=\"sage_all\"):\n        clean_to_json_compatible(object())\n\n    assert clean_to_json_compatible(1) == 1\n    assert clean_to_json_compatible({\"value\": 1}) == {\"value\": 1}\n    assert clean_to_json_compatible([1]) == [1]\n\n\ndef test_module_keys_are_accessed_in_documented_order():\n    with pytest.raises(KeyError, match=\"sage_all\"):\n        clean_to_json_compatible(object(), modules={})\n\n    with pytest.raises(KeyError, match=\"np\"):\n        clean_to_json_compatible(object(), modules={\"sage_all\": None})\n\n    with pytest.raises(KeyError, match=\"pd\"):\n        clean_to_json_compatible(\n            object(), modules={\"sage_all\": None, \"np\": None}\n        )\n\n    with pytest.raises(KeyError, match=\"image\"):\n        clean_to_json_compatible(\n            object(), modules={\"sage_all\": None, \"np\": None, \"pd\": None}\n        )\n\n\ndef test_sage_real_and_integer_values_use_their_specific_conversions():\n    class Real:\n        def __contains__(self, value):\n            return value == \"real\"\n\n    class Integer:\n        def __contains__(self, value):\n            return value == \"integer\"\n\n    class Sage:\n        RR = Real()\n        ZZ = Integer()\n\n    assert clean_to_json_compatible(\n        \"real\", modules=complete_modules(sage_all=Sage())\n    ) == \"real\"\n\n    class SageNumber:\n        def __float__(self):\n            return 2.75\n\n        def __int__(self):\n            return 2\n\n    class RealNumbers:\n        def __contains__(self, value):\n            return isinstance(value, SageNumber)\n\n    class IntegerNumbers:\n        def __contains__(self, value):\n            return False\n\n    sage = type(\"Sage\", (), {\"RR\": RealNumbers(), \"ZZ\": IntegerNumbers()})()\n    value = SageNumber()\n    assert clean_to_json_compatible(value, modules=complete_modules(sage_all=sage)) == 2.75\n\n\ndef test_numpy_numeric_array_is_contiguous_only_when_allowed():\n    np = pytest.importorskip(\"numpy\")\n    array = np.asfortranarray(np.array([[1, 2], [3, 4]], dtype=np.int64))\n\n    allowed = clean_to_json_compatible(\n        array, numpy_allowed=True, modules=complete_modules(np=np)\n    )\n    disallowed = clean_to_json_compatible(\n        array, numpy_allowed=False, modules=complete_modules(np=np)\n    )\n\n    assert np.array_equal(allowed, array)\n    assert allowed.flags[\"C_CONTIGUOUS\"]\n    assert disallowed == [[1, 2], [3, 4]]\n\n\ndef test_numpy_boolean_and_datetime_unicode_arrays_are_converted():\n    np = pytest.importorskip(\"numpy\")\n\n    boolean_result = clean_to_json_compatible(\n        np.array([True, False]), numpy_allowed=True, modules=complete_modules(np=np)\n    )\n    datetime_result = clean_to_json_compatible(\n        np.array([\"2020-01-02\", \"2020-01-03\"], dtype=\"datetime64[D]\"),\n        modules=complete_modules(np=np),\n    )\n    unicode_result = clean_to_json_compatible(\n        np.array([\"a\", \"b\"], dtype=\"U1\"), modules=complete_modules(np=np)\n    )\n\n    assert np.array_equal(boolean_result, np.array([True, False]))\n    assert datetime_result == [\"2020-01-02\", \"2020-01-03\"]\n    assert unicode_result == [\"a\", \"b\"]\n\n\ndef test_numpy_special_values_and_datetime_scalar_are_converted():\n    np = pytest.importorskip(\"numpy\")\n    modules = complete_modules(np=np)\n\n    masked = clean_to_json_compatible(np.ma.masked, modules=modules)\n    datetime_value = clean_to_json_compatible(\n        np.datetime64(\"2021-04-05\"), modules=modules\n    )\n\n    assert math.isnan(masked)\n    assert datetime_value == \"2021-04-05\"\n\n\ndef test_numpy_object_array_values_continue_through_recursive_cleaning():\n    np = pytest.importorskip(\"numpy\")\n    value = np.array([decimal.Decimal(\"1.5\"), {\"x\": decimal.Decimal(\"2\")}], dtype=object)\n\n    result = clean_to_json_compatible(value, modules=complete_modules(np=np))\n\n    assert result == [1.5, {\"x\": 2.0}]\n\n\ndef test_pandas_missing_values_return_none():\n    pd = pytest.importorskip(\"pandas\")\n    np = pytest.importorskip(\"numpy\")\n    modules = complete_modules(np=np, pd=pd)\n\n    assert clean_to_json_compatible(pd.NaT, modules=modules) is None\n    assert clean_to_json_compatible(pd.NA, modules=modules) is None\n\n\ndef test_pandas_numeric_series_returns_contiguous_values_when_allowed():\n    pd = pytest.importorskip(\"pandas\")\n    np = pytest.importorskip(\"numpy\")\n    series = pd.Series([1, 2, 3], dtype=\"int64\")\n\n    result = clean_to_json_compatible(\n        series, numpy_allowed=True, modules=complete_modules(np=np, pd=pd)\n    )\n\n    assert np.array_equal(result, np.array([1, 2, 3]))\n    assert result.flags[\"C_CONTIGUOUS\"]\n\n\ndef test_pandas_datetime_series_respects_datetime_allowed():\n    pd = pytest.importorskip(\"pandas\")\n    np = pytest.importorskip(\"numpy\")\n    series = pd.Series(pd.to_datetime([\"2020-01-02\", \"2020-01-03\"]))\n\n    strings = clean_to_json_compatible(\n        series,\n        datetime_allowed=False,\n        modules=complete_modules(np=np, pd=pd),\n    )\n    datetimes = clean_to_json_compatible(\n        series,\n        datetime_allowed=True,\n        modules=complete_modules(np=np, pd=pd),\n    )\n\n    assert strings == [\"2020-01-02T00:00:00\", \"2020-01-03T00:00:00\"]\n    assert all(isinstance(value, datetime.datetime) for value in datetimes)\n\n\ndef test_datetime_values_are_isoformatted_by_default():\n    value = datetime.datetime(2022, 6, 7, 8, 9, 10)\n\n    result = clean_to_json_compatible(value, modules=complete_modules())\n\n    assert result == \"2022-06-07T08:09:10\"\n\n\ndef test_datetime_allowed_returns_datetime_object():\n    value = datetime.datetime(2022, 6, 7, 8, 9, 10)\n\n    result = clean_to_json_compatible(\n        value, datetime_allowed=True, modules=complete_modules()\n    )\n\n    assert result is value\n\n\ndef test_to_pydatetime_is_used_before_generic_tolist():\n    class DateLike:\n        def to_pydatetime(self):\n            return datetime.datetime(2023, 1, 2, 3, 4)\n\n        def tolist(self):\n            return [\"wrong branch\"]\n\n    value = DateLike()\n    assert clean_to_json_compatible(value, modules=complete_modules()) == (\n        \"2023-01-02T03:04:00\"\n    )\n\n\ndef test_successful_tolist_result_is_returned_directly():\n    sentinel = object()\n\n    class ListLike:\n        def tolist(self):\n            return sentinel\n\n    assert clean_to_json_compatible(\n        ListLike(), modules=complete_modules()\n    ) is sentinel\n\n\ndef test_decimal_is_converted_to_float():\n    result = clean_to_json_compatible(\n        decimal.Decimal(\"123.450\"), modules=complete_modules()\n    )\n\n    assert result == 123.45\n    assert isinstance(result, float)\n\n\ndef test_to_plotly_json_dictionary_is_recursively_cleaned():\n    class PlotlyValue:\n        def to_plotly_json(self):\n            return {\"value\": decimal.Decimal(\"4.25\"), \"items\": (1, 2)}\n\n    result = clean_to_json_compatible(\n        PlotlyValue(), modules=complete_modules()\n    )\n\n    assert result == {\"value\": 4.25, \"items\": [1, 2]}\n\n\ndef test_to_plotly_json_nonempty_list_is_recursively_cleaned():\n    class PlotlyList:\n        def to_plotly_json(self):\n            return [decimal.Decimal(\"1.5\"), {\"v\": decimal.Decimal(\"2.5\")}]\n\n    assert clean_to_json_compatible(\n        PlotlyList(), modules=complete_modules()\n    ) == [1.5, {\"v\": 2.5}]\n\n\ndef test_unrecognized_object_is_returned_unchanged():\n    value = object()\n\n    result = clean_to_json_compatible(value, modules=complete_modules())\n\n    assert result is value\n\n\ndef test_image_conversion_uses_image_uri_validator(monkeypatch):\n    class FakeImage:\n        pass\n\n    class ImageModule:\n        Image = FakeImage\n\n    expected = \"data:image/png;base64,sentinel\"\n    monkeypatch.setattr(\n        ImageUriValidator,\n        \"pil_image_to_uri\",\n        staticmethod(lambda value: expected),\n    )\n\n    result = clean_to_json_compatible(\n        FakeImage(), modules=complete_modules(image=ImageModule)\n    )\n\n    assert result == expected\n\n\ndef test_datetime_conversion_ignores_type_errors_from_to_pydatetime_and_isoformat():\n    class Unsupported:\n        def to_pydatetime(self):\n            raise TypeError(\"not datetime\")\n\n        def isoformat(self):\n            raise TypeError(\"not representable\")\n\n    value = Unsupported()\n    assert clean_to_json_compatible(value, modules=complete_modules()) is value\n\n\ndef test_datetime_allowed_does_not_convert_non_datetime_isoformat_objects():\n    class IsoValue:\n        def isoformat(self):\n            return \"formatted\"\n\n    value = IsoValue()\n    assert clean_to_json_compatible(\n        value, datetime_allowed=True, modules=complete_modules()\n    ) is value\n\n\ndef test_decimal_conversion_occurs_after_unhandled_datetime_and_tolist_paths():\n    value = decimal.Decimal(\"0.125\")\n\n    result = clean_to_json_compatible(value, modules=complete_modules())\n\n    assert result == 0.125\n    assert isinstance(result, float)"
+  },
+  "results": {
+    "model_a": {
+      "buggy": {
+        "passed": true,
+        "total_cases": 8,
+        "target_execution": {
+          "source": "/testbed/plotly/io/_json.py",
+          "loaded": true,
+          "calls": 27,
+          "observed_paths": [
+            "/testbed/plotly/io/_json.py"
+          ]
+        },
+        "returncode": 0,
+        "output": "",
+        "tests": {
+          "report_present": true,
+          "collection_ok": true,
+          "executed": 8,
+          "passed": 8,
+          "failed": 0,
+          "errors": 0,
+          "skipped": 0,
+          "assertion_failures": [],
+          "runtime_errors": [],
+          "collection_errors": [],
+          "no_tests": false,
+          "clean": true
+        }
+      },
+      "original": {
+        "passed": true,
+        "total_cases": 8,
+        "target_execution": {
+          "source": "/testbed/plotly/io/_json.py",
+          "loaded": true,
+          "calls": 27,
+          "observed_paths": [
+            "/testbed/plotly/io/_json.py"
+          ]
+        },
+        "returncode": 0,
+        "output": "",
+        "tests": {
+          "report_present": true,
+          "collection_ok": true,
+          "executed": 8,
+          "passed": 8,
+          "failed": 0,
+          "errors": 0,
+          "skipped": 0,
+          "assertion_failures": [],
+          "runtime_errors": [],
+          "collection_errors": [],
+          "no_tests": false,
+          "clean": true
+        }
+      },
+      "status": "survived",
+      "covered": true
+    },
+    "model_b": {
+      "buggy": {
+        "passed": true,
+        "total_cases": 27,
+        "target_execution": {
+          "source": "/testbed/plotly/io/_json.py",
+          "loaded": true,
+          "calls": 65,
+          "observed_paths": [
+            "/testbed/plotly/io/_json.py"
+          ]
+        },
+        "returncode": 0,
+        "output": "",
+        "tests": {
+          "report_present": true,
+          "collection_ok": true,
+          "executed": 27,
+          "passed": 27,
+          "failed": 0,
+          "errors": 0,
+          "skipped": 0,
+          "assertion_failures": [],
+          "runtime_errors": [],
+          "collection_errors": [],
+          "no_tests": false,
+          "clean": true
+        }
+      },
+      "original": {
+        "passed": true,
+        "total_cases": 27,
+        "target_execution": {
+          "source": "/testbed/plotly/io/_json.py",
+          "loaded": true,
+          "calls": 65,
+          "observed_paths": [
+            "/testbed/plotly/io/_json.py"
+          ]
+        },
+        "returncode": 0,
+        "output": "",
+        "tests": {
+          "report_present": true,
+          "collection_ok": true,
+          "executed": 27,
+          "passed": 27,
+          "failed": 0,
+          "errors": 0,
+          "skipped": 0,
+          "assertion_failures": [],
+          "runtime_errors": [],
+          "collection_errors": [],
+          "no_tests": false,
+          "clean": true
+        }
+      },
+      "status": "survived",
+      "covered": true
+    }
+  },
+  "covered": true,
+  "validation": {
+    "is_valid_bug": true,
+    "reason": "The mutation removes unsigned integer dtype ('u') from the NumPy numeric-array branch. With numpy_allowed=True, the original returns a contiguous NumPy array for unsigned integer ndarrays, while the mutant falls through to .tolist() and returns a Python list, causing an observable semantic difference."
+  },
+  "digest": "d18ac8c701d0a540b6bf7f6e39f3cfbb206dd60213ad11dd64b0b2ba8c68e9a1"
+}

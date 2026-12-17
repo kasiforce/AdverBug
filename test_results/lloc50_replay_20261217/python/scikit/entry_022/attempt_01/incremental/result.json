@@ -1,0 +1,139 @@
+{
+  "status": "detected",
+  "key": "python/scikit/entry_022/attempt_01",
+  "actions": [],
+  "suites": {
+    "model_a": "import numpy as np\nimport pytest\nfrom sklearn.linear_model import LogisticRegression\nfrom sklearn.datasets import make_classification\nfrom sklearn.inspection._plot.decision_boundary import DecisionBoundaryDisplay\nfrom sklearn.utils.validation import NotFittedError as SKNotFittedError\nfrom sklearn.exceptions import NotFittedError as SKNotFittedErrorAlias\n\n# Helper to build a small, fitted classifier for tests\ndef _make_fitted_classifier():\n    X, y = make_classification(\n        n_samples=100,\n        n_features=2,\n        n_informative=2,\n        n_redundant=0,\n        n_classes=2,\n        random_state=0,\n    )\n    clf = LogisticRegression(max_iter=1000)\n    clf.fit(X, y)\n    return clf, X\n\ndef test_from_estimator_valid_runs_calls_plot(monkeypatch):\n    # Arrange\n    DecisionBoundaryDisplayCls = DecisionBoundaryDisplay\n    clf, X = _make_fitted_classifier()\n\n    # Capture calls to plot\n    calls = {}\n\n    def fake_plot(self, ax=None, plot_method=\"contourf\", **kwargs):\n        calls['ax'] = ax\n        calls['plot_method'] = plot_method\n        calls['kwargs'] = kwargs\n        return \"PLOT_OK\"\n\n    monkeypatch.setattr(DecisionBoundaryDisplayCls, \"plot\", fake_plot, raising=True)\n\n    # Act\n    result = DecisionBoundaryDisplayCls.from_estimator(\n        clf,\n        X,\n        grid_resolution=20,\n        eps=0.5,\n        plot_method=\"contourf\",\n    )\n\n    # Assert\n    assert result == \"PLOT_OK\"\n    assert calls['plot_method'] == \"contourf\"\n    assert calls['ax'] is None\n\ndef test_from_estimator_grid_resolution_error():\n    clf, X = _make_fitted_classifier()\n    X_bad = np.zeros((5, 3))  # wrong feature dimensionality to trigger error later\n    with pytest.raises(ValueError) as excinfo:\n        DecisionBoundaryDisplay.from_estimator(clf, X_bad, grid_resolution=1)\n    assert \"grid_resolution\" in str(excinfo.value)\n\ndef test_from_estimator_eps_error():\n    clf, X = _make_fitted_classifier()\n    with pytest.raises(ValueError) as excinfo:\n        DecisionBoundaryDisplay.from_estimator(clf, X, eps=-0.5)\n    assert \"eps\" in str(excinfo.value)\n\ndef test_from_estimator_plot_method_error():\n    clf, X = _make_fitted_classifier()\n    with pytest.raises(ValueError) as excinfo:\n        DecisionBoundaryDisplay.from_estimator(clf, X, plot_method=\"invalid_method\")\n    assert \"plot_method\" in str(excinfo.value)\n\ndef test_from_estimator_wrong_features_error():\n    clf, X = _make_fitted_classifier()\n    X_bad = np.zeros((10, 3))  # 3 features instead of 2\n    with pytest.raises(ValueError) as excinfo:\n        DecisionBoundaryDisplay.from_estimator(clf, X_bad)\n    assert \"n_features\" in str(excinfo.value)\n\ndef test_from_estimator_class_of_interest_validation():\n    clf, X = _make_fitted_classifier()\n    with pytest.raises(ValueError) as excinfo:\n        DecisionBoundaryDisplay.from_estimator(clf, X, class_of_interest=999)\n    assert \"class_of_interest\" in str(excinfo.value)\n\ndef test_from_estimator_unfitted_raises():\n    X, y = make_classification(\n        n_samples=50,\n        n_features=2,\n        n_informative=2,\n        n_redundant=0,\n        n_classes=2,\n        random_state=1,\n    )\n    clf = LogisticRegression(max_iter=1000)  # not fitted\n    with pytest.raises((SKNotFittedError, SKNotFittedErrorAlias)):\n        DecisionBoundaryDisplay.from_estimator(clf, X)",
+    "model_b": "import warnings\n\nimport matplotlib.pyplot as plt\nimport numpy as np\nimport pytest\nfrom sklearn.datasets import make_classification\nfrom sklearn.exceptions import NotFittedError\nfrom sklearn.inspection import DecisionBoundaryDisplay\nfrom sklearn.linear_model import LogisticRegression\nfrom sklearn.tree import DecisionTreeClassifier\n\n\ndef test_from_estimator_returns_display_with_expected_grid_and_response():\n    X, y = make_classification(\n        n_samples=40,\n        n_features=2,\n        n_redundant=0,\n        n_informative=2,\n        random_state=0,\n    )\n    estimator = LogisticRegression().fit(X, y)\n    X_before = X.copy()\n\n    display = DecisionBoundaryDisplay.from_estimator(\n        estimator,\n        X,\n        grid_resolution=7,\n        eps=0.25,\n        response_method=\"decision_function\",\n    )\n\n    assert isinstance(display, DecisionBoundaryDisplay)\n    assert display.xx0.shape == (7, 7)\n    assert display.xx1.shape == (7, 7)\n    assert display.response.shape == (7, 7)\n    assert display.n_classes == 2\n    np.testing.assert_array_equal(X, X_before)\n    assert display.xx0[0, 0] == pytest.approx(X[:, 0].min() - 0.25)\n    assert display.xx0[0, -1] == pytest.approx(X[:, 0].max() + 0.25)\n    assert display.xx1[0, 0] == pytest.approx(X[:, 1].min() - 0.25)\n    assert display.xx1[-1, 0] == pytest.approx(X[:, 1].max() + 0.25)\n\n\n@pytest.mark.parametrize(\"grid_resolution\", [2, 3])\ndef test_from_estimator_accepts_minimum_valid_grid_resolution(grid_resolution):\n    X, y = make_classification(\n        n_samples=20,\n        n_features=2,\n        n_redundant=0,\n        random_state=1,\n    )\n    estimator = LogisticRegression().fit(X, y)\n\n    display = DecisionBoundaryDisplay.from_estimator(\n        estimator, X, grid_resolution=grid_resolution, eps=0\n    )\n\n    assert display.xx0.shape == (grid_resolution, grid_resolution)\n    assert display.response.shape == display.xx0.shape\n\n\n@pytest.mark.parametrize(\"grid_resolution\", [0, 1, -1])\ndef test_from_estimator_rejects_grid_resolution_not_greater_than_one(\n    grid_resolution,\n):\n    X, y = make_classification(\n        n_samples=20,\n        n_features=2,\n        n_redundant=0,\n        random_state=2,\n    )\n    estimator = LogisticRegression().fit(X, y)\n\n    with pytest.raises(ValueError, match=\"grid_resolution must be greater than 1\"):\n        DecisionBoundaryDisplay.from_estimator(\n            estimator, X, grid_resolution=grid_resolution\n        )\n\n\ndef test_from_estimator_accepts_zero_eps_without_extending_data_range():\n    X, y = make_classification(\n        n_samples=20,\n        n_features=2,\n        n_redundant=0,\n        random_state=3,\n    )\n    estimator = LogisticRegression().fit(X, y)\n\n    display = DecisionBoundaryDisplay.from_estimator(estimator, X, eps=0)\n\n    assert display.xx0.min() == pytest.approx(X[:, 0].min())\n    assert display.xx0.max() == pytest.approx(X[:, 0].max())\n    assert display.xx1.min() == pytest.approx(X[:, 1].min())\n    assert display.xx1.max() == pytest.approx(X[:, 1].max())\n\n\ndef test_from_estimator_rejects_negative_eps():\n    X, y = make_classification(\n        n_samples=20,\n        n_features=2,\n        n_redundant=0,\n        random_state=4,\n    )\n    estimator = LogisticRegression().fit(X, y)\n\n    with pytest.raises(ValueError, match=\"eps must be greater than or equal to 0\"):\n        DecisionBoundaryDisplay.from_estimator(estimator, X, eps=-0.01)\n\n\n@pytest.mark.parametrize(\"plot_method\", [\"contourf\", \"contour\", \"pcolormesh\"])\ndef test_from_estimator_supports_all_plot_methods(plot_method):\n    X, y = make_classification(\n        n_samples=30,\n        n_features=2,\n        n_redundant=0,\n        random_state=5,\n    )\n    estimator = DecisionTreeClassifier(random_state=0).fit(X, y)\n    _, ax = plt.subplots()\n\n    display = DecisionBoundaryDisplay.from_estimator(\n        estimator,\n        X,\n        grid_resolution=5,\n        plot_method=plot_method,\n        ax=ax,\n        alpha=0.5,\n    )\n\n    assert display.ax_ is ax\n    assert display.figure_ is ax.figure\n    assert display.surface_ is not None\n    plt.close(display.figure_)\n\n\ndef test_from_estimator_rejects_unknown_plot_method():\n    X, y = make_classification(\n        n_samples=20,\n        n_features=2,\n        n_redundant=0,\n        random_state=6,\n    )\n    estimator = LogisticRegression().fit(X, y)\n\n    with pytest.raises(ValueError, match=\"plot_method must be one of\"):\n        DecisionBoundaryDisplay.from_estimator(\n            estimator, X, plot_method=\"invalid\"\n        )\n\n\ndef test_from_estimator_rejects_input_with_wrong_number_of_features():\n    X, y = make_classification(\n        n_samples=20,\n        n_features=3,\n        n_redundant=0,\n        random_state=7,\n    )\n    estimator = LogisticRegression().fit(X, y)\n\n    with pytest.raises(ValueError, match=\"n_features must be equal to 2\"):\n        DecisionBoundaryDisplay.from_estimator(estimator, X)\n\n\ndef test_from_estimator_checks_that_estimator_is_fitted_first():\n    X, y = make_classification(\n        n_samples=20,\n        n_features=2,\n        n_redundant=0,\n        random_state=8,\n    )\n    estimator = LogisticRegression()\n\n    with pytest.raises(NotFittedError):\n        DecisionBoundaryDisplay.from_estimator(\n            estimator, X, grid_resolution=1\n        )\n\n\ndef test_from_estimator_uses_dataframe_column_names_for_axis_labels():\n    pd = pytest.importorskip(\"pandas\")\n    X_array, y = make_classification(\n        n_samples=25,\n        n_features=2,\n        n_redundant=0,\n        random_state=9,\n    )\n    X = pd.DataFrame(X_array, columns=[\"feature_a\", \"feature_b\"])\n    estimator = LogisticRegression().fit(X, y)\n\n    display = DecisionBoundaryDisplay.from_estimator(\n        estimator, X, grid_resolution=4\n    )\n\n    assert display.xlabel == \"feature_a\"\n    assert display.ylabel == \"feature_b\"\n    assert display.ax_.get_xlabel() == \"feature_a\"\n    assert display.ax_.get_ylabel() == \"feature_b\"\n    plt.close(display.figure_)\n\n\ndef test_from_estimator_honors_explicit_axis_labels_and_axes():\n    X, y = make_classification(\n        n_samples=25,\n        n_features=2,\n        n_redundant=0,\n        random_state=10,\n    )\n    estimator = LogisticRegression().fit(X, y)\n    _, ax = plt.subplots()\n\n    display = DecisionBoundaryDisplay.from_estimator(\n        estimator,\n        X,\n        ax=ax,\n        xlabel=\"horizontal\",\n        ylabel=\"vertical\",\n        grid_resolution=4,\n    )\n\n    assert display.ax_ is ax\n    assert ax.get_xlabel() == \"horizontal\"\n    assert ax.get_ylabel() == \"vertical\"\n    plt.close(display.figure_)\n\n\ndef test_from_estimator_selects_requested_class_of_interest():\n    X, y_numeric = make_classification(\n        n_samples=35,\n        n_features=2,\n        n_redundant=0,\n        random_state=11,\n    )\n    y = np.where(y_numeric == 0, \"negative\", \"positive\")\n    estimator = LogisticRegression().fit(X, y)\n\n    display = DecisionBoundaryDisplay.from_estimator(\n        estimator,\n        X,\n        class_of_interest=\"positive\",\n        response_method=\"predict_proba\",\n        grid_resolution=5,\n    )\n\n    assert display.n_classes == 2\n    assert display.response.shape == (5, 5)\n    assert np.isfinite(display.response).all()\n\n\ndef test_from_estimator_rejects_unknown_class_of_interest():\n    X, y = make_classification(\n        n_samples=25,\n        n_features=2,\n        n_redundant=0,\n        random_state=12,\n    )\n    estimator = LogisticRegression().fit(X, y)\n\n    with pytest.raises(ValueError, match=\"not a valid label\"):\n        DecisionBoundaryDisplay.from_estimator(\n            estimator, X, class_of_interest=99\n        )\n\n\ndef test_from_estimator_handles_multiclass_response():\n    X, y = make_classification(\n        n_samples=60,\n        n_features=2,\n        n_informative=2,\n        n_redundant=0,\n        n_classes=3,\n        n_clusters_per_class=1,\n        random_state=13,\n    )\n    estimator = LogisticRegression(max_iter=1000).fit(X, y)\n\n    display = DecisionBoundaryDisplay.from_estimator(\n        estimator,\n        X,\n        response_method=\"predict_proba\",\n        grid_resolution=6,\n    )\n\n    assert display.n_classes == 3\n    assert display.response.shape == (6, 6, 3)\n    assert display.target_colors_.shape == (3, 4)\n    plt.close(display.figure_)\n\n\ndef test_from_estimator_supports_deprecated_multiclass_colors_argument():\n    X, y = make_classification(\n        n_samples=45,\n        n_features=2,\n        n_informative=2,\n        n_redundant=0,\n        n_classes=3,\n        n_clusters_per_class=1,\n        random_state=14,\n    )\n    estimator = LogisticRegression(max_iter=1000).fit(X, y)\n\n    with pytest.warns(FutureWarning, match=\"multiclass_colors.*renamed\"):\n        display = DecisionBoundaryDisplay.from_estimator(\n            estimator,\n            X,\n            multiclass_colors=[\"red\", \"green\", \"blue\"],\n            grid_resolution=5,\n        )\n\n    assert display.target_colors == [\"red\", \"green\", \"blue\"]\n    plt.close(display.figure_)\n\n\ndef test_from_estimator_rejects_conflicting_color_arguments():\n    X, y = make_classification(\n        n_samples=45,\n        n_features=2,\n        n_informative=2,\n        n_redundant=0,\n        n_classes=3,\n        n_clusters_per_class=1,\n        random_state=15,\n    )\n    estimator = LogisticRegression(max_iter=1000).fit(X, y)\n\n    with pytest.warns(FutureWarning):\n        with pytest.raises(ValueError, match=\"cannot be used together\"):\n            DecisionBoundaryDisplay.from_estimator(\n                estimator,\n                X,\n                target_colors=[\"red\", \"green\", \"blue\"],\n                multiclass_colors=[\"cyan\", \"magenta\", \"yellow\"],\n            )"
+  },
+  "results": {
+    "model_a": {
+      "buggy": {
+        "passed": true,
+        "total_cases": 7,
+        "target_execution": {
+          "source": "/testbed/sklearn/inspection/_plot/decision_boundary.py",
+          "loaded": true,
+          "calls": 7,
+          "observed_paths": [
+            "/testbed/sklearn/inspection/_plot/decision_boundary.py"
+          ]
+        },
+        "returncode": 0,
+        "output": "",
+        "tests": {
+          "report_present": true,
+          "collection_ok": true,
+          "executed": 7,
+          "passed": 7,
+          "failed": 0,
+          "errors": 0,
+          "skipped": 0,
+          "assertion_failures": [],
+          "runtime_errors": [],
+          "collection_errors": [],
+          "no_tests": false,
+          "clean": true
+        }
+      },
+      "original": {
+        "passed": true,
+        "total_cases": 7,
+        "target_execution": {
+          "source": "/testbed/sklearn/inspection/_plot/decision_boundary.py",
+          "loaded": true,
+          "calls": 7,
+          "observed_paths": [
+            "/testbed/sklearn/inspection/_plot/decision_boundary.py"
+          ]
+        },
+        "returncode": 0,
+        "output": "",
+        "tests": {
+          "report_present": true,
+          "collection_ok": true,
+          "executed": 7,
+          "passed": 7,
+          "failed": 0,
+          "errors": 0,
+          "skipped": 0,
+          "assertion_failures": [],
+          "runtime_errors": [],
+          "collection_errors": [],
+          "no_tests": false,
+          "clean": true
+        }
+      },
+      "status": "survived",
+      "covered": true
+    },
+    "model_b": {
+      "buggy": {
+        "passed": false,
+        "total_cases": 21,
+        "target_execution": {
+          "source": "/testbed/sklearn/inspection/_plot/decision_boundary.py",
+          "loaded": true,
+          "calls": 21,
+          "observed_paths": [
+            "/testbed/sklearn/inspection/_plot/decision_boundary.py"
+          ]
+        },
+        "returncode": 1,
+        "output": "Assertion failures:\n[\n  {\n    \"nodeid\": \".adverbug_generated/model_b/test_from_estimator_0.py::test_from_estimator_returns_display_with_expected_grid_and_response\",\n    \"message\": \"E   assert np.float64(1.343436417678101) == 1.843436417678101 ± 1.8e-06\\n      \\n      comparison failed\\n      Obtained: 1.343436417678101\\n      Expected: 1.843436417678101 ± 1.8e-06\"\n  }\n]",
+        "tests": {
+          "report_present": true,
+          "collection_ok": true,
+          "executed": 21,
+          "passed": 20,
+          "failed": 1,
+          "errors": 0,
+          "skipped": 0,
+          "assertion_failures": [
+            {
+              "nodeid": ".adverbug_generated/model_b/test_from_estimator_0.py::test_from_estimator_returns_display_with_expected_grid_and_response",
+              "message": "E   assert np.float64(1.343436417678101) == 1.843436417678101 ± 1.8e-06\n      \n      comparison failed\n      Obtained: 1.343436417678101\n      Expected: 1.843436417678101 ± 1.8e-06"
+            }
+          ],
+          "runtime_errors": [],
+          "collection_errors": [],
+          "no_tests": false,
+          "clean": false
+        }
+      },
+      "original": {
+        "passed": true,
+        "total_cases": 21,
+        "target_execution": {
+          "source": "/testbed/sklearn/inspection/_plot/decision_boundary.py",
+          "loaded": true,
+          "calls": 21,
+          "observed_paths": [
+            "/testbed/sklearn/inspection/_plot/decision_boundary.py"
+          ]
+        },
+        "returncode": 0,
+        "output": "",
+        "tests": {
+          "report_present": true,
+          "collection_ok": true,
+          "executed": 21,
+          "passed": 21,
+          "failed": 0,
+          "errors": 0,
+          "skipped": 0,
+          "assertion_failures": [],
+          "runtime_errors": [],
+          "collection_errors": [],
+          "no_tests": false,
+          "clean": true
+        }
+      },
+      "status": "detected",
+      "covered": true
+    }
+  },
+  "covered": true,
+  "validation": null,
+  "digest": "729dd6df7abdbdc0c0803c7d6a3d97005c5cb315f12862215059db215f1a455e"
+}

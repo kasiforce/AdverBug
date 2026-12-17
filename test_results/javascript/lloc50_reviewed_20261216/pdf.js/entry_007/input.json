@@ -1,0 +1,128 @@
+[
+  {
+    "name": "toJSObject",
+    "export_kind": null,
+    "exported_name": null,
+    "src_file": "src/core/document.js",
+    "test_file": "test/core/document/toJSObject.test.js",
+    "code": "async toJSObject(value, firstCall = true) {\n    if (\n      typeof PDFJSDev !== \"undefined\" &&\n      !PDFJSDev.test(\"TESTING || INTERNAL_VIEWER\")\n    ) {\n      throw new Error(\"Not implemented: toJSObject\");\n    }\n    const { InternalViewerUtils } =\n      typeof PDFJSDev === \"undefined\"\n        ? await import(\"./internal_viewer_utils.js\")\n        : await __eager_import__(\"./internal_viewer_utils.js\");\n\n    if (value === null && firstCall) {\n      return this.toJSObject(this.xref.trailer, false);\n    }\n    if (value instanceof Dict) {\n      const obj = Object.create(null);\n      const isPage = isName(value.get(\"Type\"), \"Page\");\n      for (const [key, val] of value.getRawEntries()) {\n        obj[key] =\n          isPage && key === \"Contents\"\n            ? InternalViewerUtils.getContentTokens(val, this.xref)\n            : await this.toJSObject(val, false);\n      }\n      return obj;\n    }\n    if (Array.isArray(value)) {\n      return Promise.all(value.map(v => this.toJSObject(v, false)));\n    }\n    if (value instanceof Ref) {\n      if (firstCall) {\n        return this.toJSObject(this.xref.fetch(value), false);\n      }\n      const result = Object.create(null);\n      result.num = value.num;\n      result.gen = value.gen;\n      return result;\n    }\n    if (value instanceof BaseStream) {\n      const { dict } = value;\n      const obj = Object.create(null);\n      obj.dict = await this.toJSObject(dict, false);\n\n      if (isName(dict.get(\"Subtype\"), \"Image\")) {\n        const isImageMask = dict.get(\"ImageMask\") === true;\n        if (isImageMask) {\n          dict.set(\"ImageMask\", false);\n          dict.set(\"IM\", false);\n          value.numComps = value.bitsPerComponent = 1;\n        }\n        try {\n          const imageObj = await PDFImage.buildImage({\n            xref: this.xref,\n            res: Dict.empty,\n            image: value,\n            pdfFunctionFactory: new PDFFunctionFactory({ xref: this.xref }),\n            globalColorSpaceCache: this.catalog.globalColorSpaceCache,\n            localColorSpaceCache: new LocalColorSpaceCache(),\n          });\n          const imgData = await imageObj.createImageData(\n            /* forceRGBA = */ true,\n            /* isOffscreenCanvasSupported = */ false\n          );\n          obj.imageData = {\n            width: imgData.width,\n            height: imgData.height,\n            kind: imgData.kind,\n            data: imgData.data,\n          };\n          return obj;\n        } catch {\n          // Fall through to regular byte stream if image decoding fails.\n        }\n        if (isImageMask) {\n          dict.set(\"ImageMask\", true);\n          delete value.numComps;\n          delete value.bitsPerComponent;\n        }\n      }\n\n      if (isName(dict.get(\"Subtype\"), \"Form\")) {\n        obj.bytes = value.getString();\n        value.reset();\n        const { instructions, cmdNames } =\n          InternalViewerUtils.groupIntoInstructions(\n            InternalViewerUtils.tokenizeStream(value, this.xref)\n          );\n        obj.contentStream = true;\n        obj.instructions = instructions;\n        obj.cmdNames = cmdNames;\n        return obj;\n      }\n\n      if (dict.get(\"FunctionType\") === FunctionType.POSTSCRIPT_CALCULATOR) {\n        const source = value.getString();\n        value.reset();\n        const domain = dict.get(\"Domain\") ?? [];\n        const range = dict.get(\"Range\") ?? [];\n        obj.psFunction = true;\n        obj.source = source;\n        obj.psLines = InternalViewerUtils.tokenizePSSource(source);\n        obj.jsCode = InternalViewerUtils.postScriptToJSCode(\n          source,\n          domain,\n          range\n        );\n        return obj;\n      }\n\n      obj.bytes = value.getString();\n      return obj;\n    }\n    return value;\n  }",
+    "is_async": true,
+    "is_exported": true,
+    "type": "method",
+    "complexity": 22,
+    "lloc": 61,
+    "lloc_metric_version": "1.2-ts",
+    "cc_metric_version": "inclusive-1.1-ts",
+    "structural_metric_version": "inclusive-1.1-ts",
+    "complexity_metrics_source": "tree_sitter",
+    "mnd": 3,
+    "max_bpc": 2,
+    "param_count": 2,
+    "unique_callee_count": 26,
+    "callable_start_line": 2295,
+    "callable_start_byte": 65641,
+    "callable_end_byte": 69354,
+    "outgoing_degree": 26,
+    "start_line": 2295,
+    "end_line": 2408,
+    "imports": [
+      "import {\n  AnnotationEditorPrefix,\n  assert,\n  FormatError,\n  info,\n  InvalidPDFException,\n  isArrayEqual,\n  makeArr,\n  PageActionEventType,\n  RenderingIntentFlag,\n  shadow,\n  stringToBytes,\n  stringToUTF8String,\n  unreachable,\n  Util,\n  warn,\n} from \"../shared/util.js\";",
+      "import {\n  AnnotationFactory,\n  PopupAnnotation,\n  WidgetAnnotation,\n} from \"./annotation.js\";",
+      "import {\n  collectActions,\n  getInheritableProperty,\n  getNewAnnotationsMap,\n  isWhiteSpace,\n  lookupNormalRect,\n  MissingDataException,\n  normalizeCSSFontFamily,\n  PDF_VERSION_REGEXP,\n  RESOURCES_KEYS_OPERATOR_LIST,\n  RESOURCES_KEYS_TEXT_CONTENT,\n  validateCSSFont,\n  XRefEntryException,\n  XRefParseException,\n} from \"./core_utils.js\";",
+      "import {\n  Dict,\n  isName,\n  isRefsEqual,\n  Name,\n  Ref,\n  RefMap,\n  RefSet,\n} from \"./primitives.js\";",
+      "import { FunctionType, PDFFunctionFactory } from \"./function.js\";",
+      "import { getXfaFontDict, getXfaFontName } from \"./xfa_fonts.js\";",
+      "import { NullStream, Stream } from \"./stream.js\";",
+      "import { BaseStream } from \"./base_stream.js\";",
+      "import { calculateMD5 } from \"./calculate_md5.js\";",
+      "import { Catalog } from \"./catalog.js\";",
+      "import { clearGlobalCaches } from \"./cleanup_helper.js\";",
+      "import { DatasetReader } from \"./dataset_reader.js\";",
+      "import { Intersector } from \"./intersector.js\";",
+      "import { Linearization } from \"./parser.js\";",
+      "import { LocalColorSpaceCache } from \"./image_utils.js\";",
+      "import { ObjectLoader } from \"./object_loader.js\";",
+      "import { OperatorList } from \"./operator_list.js\";",
+      "import { PartialEvaluator } from \"./evaluator.js\";",
+      "import { PDFImage } from \"./image.js\";",
+      "import { StreamsSequenceStream } from \"./decode_stream.js\";",
+      "import { stringToPDFString } from \"./string_utils.js\";",
+      "import { StructTreePage } from \"./struct_tree.js\";",
+      "import { XFAFactory } from \"./xfa/factory.js\";",
+      "import { XRef } from \"./xref.js\";"
+    ],
+    "has_variadic_params": false,
+    "class_hierarchy": [
+      "PDFDocument"
+    ],
+    "class_name": "PDFDocument",
+    "full_class_name": "PDFDocument",
+    "class_constructor": [
+      "constructor(pdfManager, stream) {\n    if (typeof PDFJSDev === \"undefined\" || PDFJSDev.test(\"TESTING\")) {\n      assert(\n        stream instanceof BaseStream,\n        'PDFDocument: Invalid \"stream\" argument.'\n      );\n    }\n    if (stream.length <= 0) {\n      throw new InvalidPDFException(\n        \"The PDF file is empty, i.e. its size is zero bytes.\"\n      );\n    }\n\n    this.pdfManager = pdfManager;\n    this.stream = stream;\n    this.xref = new XRef(stream, pdfManager);\n\n    const idCounters = {\n      font: 0,\n    };\n    this._globalIdFactory = class {\n      static getDocId() {\n        return `g_${pdfManager.docId}`;\n      }\n\n      static createFontId() {\n        return `f${++idCounters.font}`;\n      }\n\n      static createObjId() {\n        unreachable(\"Abstract method `createObjId` called.\");\n      }\n\n      static getPageObjId() {\n        unreachable(\"Abstract method `getPageObjId` called.\");\n      }\n    };\n  }"
+    ],
+    "class_fields": [],
+    "class_is_anonymous": false,
+    "class_export_kind": "esm_named",
+    "class_exported_name": "PDFDocument",
+    "resolved_project_callee_count": 3,
+    "loose_project_outgoing_degree": 3,
+    "broad_project_outgoing_degree": 19,
+    "unresolved_project_candidate_call_sites": 28,
+    "unresolved_supported_target_count": 0,
+    "unresolved_name_only_target_count": 16,
+    "legacy_like_project_outgoing_degree": 31,
+    "fanout_metric_version": "2.3-inclusive",
+    "project_outgoing_degree": 3,
+    "call_metrics_status": "ok",
+    "project_root": "/data/home/cjy/Adver_bug/projects/pdf.js",
+    "cc_percentile": 0.3387096774193548,
+    "fanout_percentile": 0.3387096774193548,
+    "mnd_percentile": 0.3118279569892473,
+    "max_bpc_percentile": 0.3010752688172043,
+    "complexity_score": 0.3225806451612903,
+    "complexity_tier": "low",
+    "direct_callers": [
+      {
+        "file": "src/core/document.js",
+        "code": "v => this.toJSObject(v, false)"
+      }
+    ],
+    "dependencies": [
+      {
+        "file": "src/core/function.js",
+        "code": "constructor({ xref }) {\n    this.xref = xref;\n  }"
+      },
+      {
+        "file": "src/core/image.js",
+        "code": "/**\n   * Handles processing of image data and returns the Promise that is resolved\n   * with a PDFImage when the image is ready to be used.\n   */\nstatic async buildImage({\n    xref,\n    res,\n    image,\n    isInline = false,\n    pdfFunctionFactory,\n    globalColorSpaceCache,\n    localColorSpaceCache,\n  }) {\n    const imageData = image;\n    let smaskData = null;\n    let maskData = null;\n\n    const smask = image.dict.get(\"SMask\");\n    const mask = image.dict.get(\"Mask\");\n\n    if (smask) {\n      if (smask instanceof BaseStream) {\n        smaskData = smask;\n      } else {\n        warn(\"Unsupported /SMask format.\");\n      }\n    } else if (mask) {\n      if (mask instanceof BaseStream || Array.isArray(mask)) {\n        maskData = mask;\n      } else {\n        warn(\"Unsupported /Mask format.\");\n      }\n    }\n\n    return new PDFImage({\n      xref,\n      res,\n      image: imageData,\n      isInline,\n      smask: smaskData,\n      mask: maskData,\n      pdfFunctionFactory,\n      globalColorSpaceCache,\n      localColorSpaceCache,\n    });\n  }"
+      },
+      {
+        "file": "src/core/primitives.js",
+        "code": "function isName(v, name) {\n  return v instanceof Name && (name === undefined || v.name === name);\n}"
+      }
+    ],
+    "related_tests": [],
+    "related_types": [],
+    "class_context": [
+      {
+        "file": "src/core/document.js",
+        "code": "constructor(pdfManager, stream) {\n    if (typeof PDFJSDev === \"undefined\" || PDFJSDev.test(\"TESTING\")) {\n      assert(\n        stream instanceof BaseStream,\n        'PDFDocument: Invalid \"stream\" argument.'\n      );\n    }\n    if (stream.length <= 0) {\n      throw new InvalidPDFException(\n        \"The PDF file is empty, i.e. its size is zero bytes.\"\n      );\n    }\n\n    this.pdfManager = pdfManager;\n    this.stream = stream;\n    this.xref = new XRef(stream, pdfManager);\n\n    const idCounters = {\n      font: 0,\n    };\n    this._globalIdFactory = class {\n      static getDocId() {\n        return `g_${pdfManager.docId}`;\n      }\n\n      static createFontId() {\n        return `f${++idCounters.font}`;\n      }\n\n      static createObjId() {\n        unreachable(\"Abstract method `createObjId` called.\");\n      }\n\n      static getPageObjId() {\n        unreachable(\"Abstract method `getPageObjId` called.\");\n      }\n    };\n  }"
+      },
+      {
+        "file": "src/core/document.js",
+        "code": "#pagePromises = new Map()"
+      },
+      {
+        "file": "src/core/document.js",
+        "code": "#signatureData = null"
+      },
+      {
+        "file": "src/core/document.js",
+        "code": "#version = null"
+      }
+    ],
+    "context_status": "ok",
+    "specification": "Functional Description:\n`toJSObject` asynchronously converts supported PDF values into JavaScript-compatible representations. It may resolve the initial `null` or `Ref` through `this.xref`, recursively converts dictionary entries and array elements, and handles streams by producing image data, tokenized form content, PostScript metadata, or bytes according to the stream dictionary; image-decoding errors are caught and cause processing to continue with the regular stream paths.\n\nArgs:\n- `value`: UNSPECIFIED type. The value to convert; its runtime type and, for streams, dictionary entries determine the conversion path. If it is `null` while `firstCall` is true, the method converts `this.xref.trailer`; when it is a `Ref` while `firstCall` is true, it converts the result of `this.xref.fetch(value)`.\n- `firstCall`: boolean, defaults to `true`. Controls the special top-level handling of `null` and `Ref`; recursive calls shown in the method pass `false`.\n\nReturns:\n- `Promise` resolving to the result of the selected conversion branch:\n  - If `PDFJSDev` is defined and `PDFJSDev.test(\"TESTING || INTERNAL_VIEWER\")` is false, the method throws before returning a conversion result.\n  - For `null` with `firstCall === true`, resolves to the result of converting `this.xref.trailer` with `firstCall` false.\n  - For a `Dict`, resolves to a null-prototype object whose entries are converted recursively, except a page dictionary’s `\"Contents\"` entry, which is passed to `InternalViewerUtils.getContentTokens`.\n  - For an array, resolves to an array of recursively converted elements.\n  - For a `Ref` with `firstCall === true`, resolves to the result of converting `this.xref.fetch(value)` with `firstCall` false; otherwise resolves to a null-prototype object with the reference’s `num` and `gen`.\n  - For a `BaseStream`, resolves to a null-prototype object containing the converted `dict` and, depending on its dictionary and processing path, `imageData`, form-content fields, PostScript fields, or `bytes`.\n  - For any other value, resolves to that value unchanged.\n\nPreconditions:\nNone\n\nPostconditions:\n- When the initial development-build guard is reached and its condition is true, the method throws `Error(\"Not implemented: toJSObject\")` before importing `InternalViewerUtils`.\n- For a stream whose subtype is `\"Image\"`, the method attempts image construction and image-data creation. If both succeed, it adds `imageData` to the result and returns it. If either operation throws, the catch suppresses that error and processing continues through the subsequent stream checks.\n- For an image stream with `ImageMask === true` whose image-processing attempt throws, the method restores `ImageMask` to `true` and deletes `value.numComps` and `value.bitsPerComponent`. Before the attempt, it sets the dictionary’s `ImageMask` and `IM` entries to `false` and sets both stream properties to `1`.\n- For a stream whose subtype is `\"Form\"` and which has not already returned through successful image processing, the method obtains its string bytes, resets the stream, tokenizes and groups its content, and returns an object with `dict`, `bytes`, `contentStream`, `instructions`, and `cmdNames`.\n- For a stream whose `FunctionType` equals `FunctionType.POSTSCRIPT_CALCULATOR` and which has not already returned through a prior stream branch, the method obtains its string source, resets the stream, tokenizes and converts that source, and returns an object with `dict`, `psFunction`, `source`, `psLines`, and `jsCode`.\n- For a stream that reaches the final stream branch, the method obtains its string bytes and returns an object with `dict` and `bytes`.\n\nInvariants:\nNone\n\nException:\n- Throws `Error(\"Not implemented: toJSObject\")` if `typeof PDFJSDev !== \"undefined\"` and `PDFJSDev.test(\"TESTING || INTERNAL_VIEWER\")` is false. Otherwise, this guard does not throw, and the method proceeds to import `InternalViewerUtils`.\n- Exceptions thrown during `PDFImage.buildImage` or `imageObj.createImageData` are caught when the stream subtype is `\"Image\"` and execution reaches the image-processing `try` block; they do not escape from that block.",
+    "specification_status": "ok"
+  }
+]

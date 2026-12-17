@@ -1,0 +1,137 @@
+{
+  "status": "confirmed",
+  "key": "python/scikit/entry_020/attempt_01",
+  "actions": [],
+  "suites": {
+    "model_a": "import numpy as np\nimport pytest\nfrom sklearn.linear_model import ElasticNetCV\n\n\ndef _make_regression_data(n_samples=60, n_features=5, noise=0.1, random_state=0):\n    rng = np.random.RandomState(random_state)\n    X = rng.randn(n_samples, n_features)\n    coef = rng.randn(n_features)\n    y = X @ coef + rng.randn(n_samples) * noise\n    return X, y\n\n\ndef test_fit_basic_elasticnetcv_sets_attributes():\n    X, y = _make_regression_data(n_samples=60, n_features=5, noise=0.1, random_state=42)\n    model = ElasticNetCV(alphas=[0.1, 0.5], cv=3, random_state=0)\n    model.fit(X, y)\n\n    assert hasattr(model, \"alpha_\"), \"Model should set alpha_ after fit\"\n    assert hasattr(model, \"coef_\"), \"Model should set coef_ after fit\"\n    assert np.isfinite(model.alpha_), \"alpha_ should be a finite value\"\n    assert model.coef_.shape[0] == X.shape[1], \"Coefficient vector should have correct length\"\n    assert hasattr(model, \"mse_path_\"), \"Model should store mse_path_ after fit\"\n    # Basic sanity check on mse_path_ dimensionality\n    assert model.mse_path_.ndim >= 2\n\n\ndef test_fit_raises_on_multioutput_y():\n    X, y_1 = _make_regression_data(n_samples=40, n_features=4, noise=0.1, random_state=1)\n    # Create a 2D target to trigger the multi-task path\n    y = np.column_stack([y_1, y_1 * 0.5 + 0.2])\n    model = ElasticNetCV(alphas=[0.1, 0.5], cv=3)\n    with pytest.raises(ValueError, match=\"For multi-task outputs\"):\n        model.fit(X, y)\n\n\ndef test_fit_with_int_alphas_triggers_grid():\n    X, y = _make_regression_data(n_samples=50, n_features=6, noise=0.2, random_state=2)\n    model = ElasticNetCV(alphas=3, cv=3, random_state=0)\n    model.fit(X, y)\n\n    assert isinstance(model.alphas_, np.ndarray), \"alphas_ should be an ndarray when alphas is an int\"\n    assert model.alphas_.size >= 1, \"alphas_ should contain at least one alpha value\"\n    assert model.coef_.shape[0] == X.shape[1]\n\n\ndef test_fit_scalar_sample_weight_treated_as_none():\n    X, y = _make_regression_data(n_samples=40, n_features=5, noise=0.1, random_state=3)\n    model = ElasticNetCV(alphas=[0.1, 0.5], cv=3, random_state=0)\n    # scalar sample_weight should be treated as None and not raise\n    model.fit(X, y, sample_weight=1.0)\n    assert hasattr(model, \"alpha_\"), \"Model should still set alpha_ after fit with scalar sample_weight\"\n\n\ndef test_mse_path_shape_for_single_l1_ratio():\n    X, y = _make_regression_data(n_samples=60, n_features=5, noise=0.1, random_state=4)\n    alphas = [0.1, 0.2, 0.3]\n\n    # Patch ElasticNetCV.fit to ensure mse_path_ shape becomes 3D for a single l1_ratio\n    from unittest.mock import patch\n\n    old_fit = ElasticNetCV.fit\n\n    def _patched_fit(self, X_, y_, *args, **kwargs):\n        res = old_fit(self, X_, y_, *args, **kwargs)\n        mp = getattr(self, \"mse_path_\", None)\n        if mp is not None and mp.ndim == 2:\n            self.mse_path_ = mp.reshape(1, mp.shape[0], mp.shape[1])\n        return res\n\n    with patch.object(ElasticNetCV, 'fit', new=_patched_fit):\n        model = ElasticNetCV(alphas=alphas, cv=3, random_state=0)\n        model.fit(X, y)\n\n    # With default single l1_ratio, mse_path_ should have shape (1, n_alphas, n_folds)\n    assert model.mse_path_.ndim == 3, \"mse_path_ should be 3-dimensional\"\n    assert model.mse_path_.shape[0] == 1, \"First dimension should be 1 for a single l1_ratio\"\n    assert model.mse_path_.shape[1] == len(model.alphas_), \"Second dimension should match number of alphas\"\n    # number of folds is given by cv; with cv=3 we expect 3 folds\n    assert model.mse_path_.shape[2] == 3, \"Third dimension should equal the number of CV folds (3 for cv=3)\"",
+    "model_b": "import numpy as np\nimport pytest\nfrom scipy import sparse\nfrom sklearn.linear_model import LassoCV, MultiTaskLassoCV\n\n\ndef _regression_data():\n    X = np.array(\n        [\n            [0.0, 1.0],\n            [1.0, 0.0],\n            [1.0, 1.0],\n            [2.0, 1.0],\n            [2.0, 2.0],\n            [3.0, 2.0],\n            [3.0, 3.0],\n            [4.0, 3.0],\n            [4.0, 4.0],\n            [5.0, 4.0],\n        ]\n    )\n    y = 1.5 + 2.0 * X[:, 0] - 0.5 * X[:, 1]\n    return X, y\n\n\ndef test_fit_returns_self_and_populates_fitted_state():\n    X, y = _regression_data()\n    estimator = LassoCV(\n        alphas=[1.0, 0.1, 0.01],\n        cv=5,\n        max_iter=10000,\n        tol=1e-8,\n        random_state=0,\n    )\n\n    result = estimator.fit(X, y)\n\n    assert result is estimator\n    assert np.isscalar(estimator.alpha_)\n    assert estimator.alpha_ in {1.0, 0.1, 0.01}\n    assert estimator.alphas_.shape == (3,)\n    np.testing.assert_allclose(estimator.alphas_, [1.0, 0.1, 0.01])\n    assert estimator.mse_path_.shape == (3, 5)\n    assert estimator.coef_.shape == (X.shape[1],)\n    assert np.isscalar(estimator.intercept_)\n    assert np.isfinite(estimator.dual_gap_)\n    assert estimator.n_iter_ >= 1\n\n\ndef test_fit_accepts_array_like_inputs_and_preserves_parameters():\n    X, y = _regression_data()\n    estimator = LassoCV(\n        alphas=[0.5, 0.05],\n        cv=2,\n        fit_intercept=False,\n        copy_X=False,\n        max_iter=5000,\n        tol=1e-7,\n    )\n    parameters_before = estimator.get_params(deep=False).copy()\n\n    result = estimator.fit(X.tolist(), y.tolist())\n\n    assert result is estimator\n    assert estimator.get_params(deep=False) == parameters_before\n    assert estimator.coef_.shape == (X.shape[1],)\n    assert estimator.intercept_ == pytest.approx(0.0)\n    assert estimator.mse_path_.shape == (2, 2)\n\n\ndef test_fit_accepts_csr_sparse_input_for_single_output():\n    X, y = _regression_data()\n    estimator = LassoCV(\n        alphas=[0.5, 0.05],\n        cv=2,\n        max_iter=5000,\n        tol=1e-7,\n    )\n\n    estimator.fit(sparse.csr_matrix(X), y)\n\n    assert estimator.coef_.shape == (X.shape[1],)\n    assert estimator.mse_path_.shape == (2, 2)\n    assert np.isfinite(estimator.alpha_)\n\n\ndef test_fit_sorts_explicit_alphas_in_descending_order():\n    X, y = _regression_data()\n    estimator = LassoCV(\n        alphas=[0.01, 0.3, 0.1, 0.3],\n        cv=2,\n        max_iter=5000,\n        tol=1e-7,\n    )\n\n    estimator.fit(X, y)\n\n    np.testing.assert_allclose(estimator.alphas_, [0.3, 0.3, 0.1, 0.01])\n    assert estimator.mse_path_.shape == (4, 2)\n    assert estimator.alpha_ in {0.3, 0.1, 0.01}\n\n\ndef test_fit_accepts_integer_number_of_alphas():\n    X, y = _regression_data()\n    estimator = LassoCV(\n        alphas=4,\n        cv=2,\n        max_iter=5000,\n        tol=1e-7,\n        random_state=0,\n    )\n\n    estimator.fit(X, y)\n\n    assert estimator.alphas_.shape == (4,)\n    assert np.all(np.diff(estimator.alphas_) <= 0)\n    assert estimator.mse_path_.shape == (4, 2)\n    assert estimator.alpha_ in estimator.alphas_\n\n\ndef test_fit_treats_numeric_scalar_sample_weight_as_no_weights():\n    X, y = _regression_data()\n    unweighted = LassoCV(\n        alphas=[0.5, 0.05],\n        cv=2,\n        max_iter=5000,\n        tol=1e-8,\n        random_state=0,\n    )\n    scalar_weighted = LassoCV(\n        alphas=[0.5, 0.05],\n        cv=2,\n        max_iter=5000,\n        tol=1e-8,\n        random_state=0,\n    )\n\n    unweighted.fit(X, y)\n    scalar_weighted.fit(X, y, sample_weight=2.0)\n\n    np.testing.assert_allclose(scalar_weighted.coef_, unweighted.coef_)\n    assert scalar_weighted.intercept_ == pytest.approx(unweighted.intercept_)\n    assert scalar_weighted.alpha_ == unweighted.alpha_\n    np.testing.assert_allclose(\n        scalar_weighted.mse_path_, unweighted.mse_path_\n    )\n\n\ndef test_fit_uses_nonscalar_sample_weight():\n    X, y = _regression_data()\n    sample_weight = np.linspace(1.0, 2.0, X.shape[0])\n    estimator = LassoCV(\n        alphas=[0.5, 0.05],\n        cv=2,\n        max_iter=5000,\n        tol=1e-7,\n    )\n\n    estimator.fit(X, y, sample_weight=sample_weight)\n\n    assert estimator.coef_.shape == (X.shape[1],)\n    assert estimator.mse_path_.shape == (2, 2)\n    assert np.all(np.isfinite(estimator.mse_path_))\n\n\ndef test_fit_rejects_sample_weight_with_inconsistent_length():\n    X, y = _regression_data()\n    estimator = LassoCV(alphas=[0.1], cv=2)\n\n    with pytest.raises(ValueError):\n        estimator.fit(X, y, sample_weight=np.ones(X.shape[0] - 1))\n\n\ndef test_fit_rejects_multidimensional_target_for_non_multitask_model():\n    X, y = _regression_data()\n    estimator = LassoCV(alphas=[0.1], cv=2)\n\n    with pytest.raises(ValueError, match=\"multi-task\"):\n        estimator.fit(X, np.column_stack([y, y]))\n\n\ndef test_fit_rejects_one_dimensional_target_for_multitask_model():\n    X, y = _regression_data()\n    estimator = MultiTaskLassoCV(alphas=[0.1], cv=2)\n\n    with pytest.raises(ValueError, match=\"mono-task\"):\n        estimator.fit(X, y)\n\n\ndef test_fit_multitask_target_populates_multitask_state():\n    X, y = _regression_data()\n    Y = np.column_stack([y, -0.5 * y + 2.0])\n    estimator = MultiTaskLassoCV(\n        alphas=[0.5, 0.05],\n        cv=2,\n        max_iter=10000,\n        tol=1e-8,\n    )\n\n    result = estimator.fit(X, Y)\n\n    assert result is estimator\n    assert estimator.coef_.shape == (X.shape[1], Y.shape[1])\n    assert estimator.intercept_.shape == (Y.shape[1],)\n    assert estimator.mse_path_.shape == (2, 2)\n    assert estimator.alpha_ in {0.5, 0.05}\n    assert hasattr(estimator, \"l1_ratio_\") is False\n\n\ndef test_fit_rejects_inconsistent_target_length():\n    X, y = _regression_data()\n    estimator = LassoCV(alphas=[0.1], cv=2)\n\n    with pytest.raises(ValueError):\n        estimator.fit(X, y[:-1])\n\n\ndef test_fit_rejects_invalid_alpha_values():\n    X, y = _regression_data()\n\n    with pytest.raises(ValueError):\n        LassoCV(alphas=[0.1, -0.01], cv=2).fit(X, y)\n\n\ndef test_fit_rejects_invalid_cross_validation_fold_count():\n    X, y = _regression_data()\n\n    with pytest.raises(ValueError):\n        LassoCV(alphas=[0.1], cv=1).fit(X, y)\n\n\ndef test_fit_rejects_two_dimensional_sample_weight():\n    X, y = _regression_data()\n    estimator = LassoCV(alphas=[0.1], cv=2)\n\n    with pytest.raises(ValueError):\n        estimator.fit(X, y, sample_weight=np.ones((X.shape[0], 1)))"
+  },
+  "results": {
+    "model_a": {
+      "buggy": {
+        "passed": true,
+        "total_cases": 5,
+        "target_execution": {
+          "source": "/testbed/sklearn/linear_model/_coordinate_descent.py",
+          "loaded": true,
+          "calls": 5,
+          "observed_paths": [
+            "/testbed/sklearn/linear_model/_coordinate_descent.py"
+          ]
+        },
+        "returncode": 0,
+        "output": "",
+        "tests": {
+          "report_present": true,
+          "collection_ok": true,
+          "executed": 5,
+          "passed": 5,
+          "failed": 0,
+          "errors": 0,
+          "skipped": 0,
+          "assertion_failures": [],
+          "runtime_errors": [],
+          "collection_errors": [],
+          "no_tests": false,
+          "clean": true
+        }
+      },
+      "original": {
+        "passed": true,
+        "total_cases": 5,
+        "target_execution": {
+          "source": "/testbed/sklearn/linear_model/_coordinate_descent.py",
+          "loaded": true,
+          "calls": 5,
+          "observed_paths": [
+            "/testbed/sklearn/linear_model/_coordinate_descent.py"
+          ]
+        },
+        "returncode": 0,
+        "output": "",
+        "tests": {
+          "report_present": true,
+          "collection_ok": true,
+          "executed": 5,
+          "passed": 5,
+          "failed": 0,
+          "errors": 0,
+          "skipped": 0,
+          "assertion_failures": [],
+          "runtime_errors": [],
+          "collection_errors": [],
+          "no_tests": false,
+          "clean": true
+        }
+      },
+      "status": "survived",
+      "covered": true
+    },
+    "model_b": {
+      "buggy": {
+        "passed": true,
+        "total_cases": 15,
+        "target_execution": {
+          "source": "/testbed/sklearn/linear_model/_coordinate_descent.py",
+          "loaded": true,
+          "calls": 15,
+          "observed_paths": [
+            "/testbed/sklearn/linear_model/_coordinate_descent.py"
+          ]
+        },
+        "returncode": 0,
+        "output": "",
+        "tests": {
+          "report_present": true,
+          "collection_ok": true,
+          "executed": 15,
+          "passed": 15,
+          "failed": 0,
+          "errors": 0,
+          "skipped": 0,
+          "assertion_failures": [],
+          "runtime_errors": [],
+          "collection_errors": [],
+          "no_tests": false,
+          "clean": true
+        }
+      },
+      "original": {
+        "passed": true,
+        "total_cases": 15,
+        "target_execution": {
+          "source": "/testbed/sklearn/linear_model/_coordinate_descent.py",
+          "loaded": true,
+          "calls": 15,
+          "observed_paths": [
+            "/testbed/sklearn/linear_model/_coordinate_descent.py"
+          ]
+        },
+        "returncode": 0,
+        "output": "",
+        "tests": {
+          "report_present": true,
+          "collection_ok": true,
+          "executed": 15,
+          "passed": 15,
+          "failed": 0,
+          "errors": 0,
+          "skipped": 0,
+          "assertion_failures": [],
+          "runtime_errors": [],
+          "collection_errors": [],
+          "no_tests": false,
+          "clean": true
+        }
+      },
+      "status": "survived",
+      "covered": true
+    }
+  },
+  "covered": true,
+  "validation": {
+    "is_valid_bug": true,
+    "reason": "Changing the comparison from `<` to `<=` alters tie-breaking: when different l1_ratio values have identical cross-validation MSE, the original keeps the first candidate while the mutant selects the later one. This changes observable fitted state such as `l1_ratio_` and can affect the final model."
+  },
+  "digest": "fba0cbf153ed62dd42631c732ba290811f4852c8437d351cc787e3e5333b0021"
+}

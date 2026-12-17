@@ -1,0 +1,113 @@
+[
+  {
+    "name": "initSandbox",
+    "export_kind": "esm_named",
+    "exported_name": "initSandbox",
+    "src_file": "src/scripting_api/initialization.js",
+    "test_file": "test/scripting_api/initialization/initSandbox.test.js",
+    "code": "function initSandbox(params) {\n  delete globalThis.pdfjsScripting;\n\n  // externalCall is a function to call a function defined\n  // outside the sandbox.\n  // (see src/pdf.sandbox.external.js).\n  const externalCall = globalThis.callExternalFunction;\n  delete globalThis.callExternalFunction;\n\n  // Keep the original eval in case a script replaces it.\n  // eslint-disable-next-line no-eval\n  const globalEval = globalThis.eval.bind(globalThis);\n  const send = data => externalCall(\"send\", [data]);\n  const proxyHandler = new ProxyHandler();\n  const { data } = params;\n  const doc = new Doc({\n    send,\n    globalEval,\n    ...data.docInfo,\n  });\n  const _document = { obj: doc, wrapped: new Proxy(doc, proxyHandler) };\n  const app = new App({\n    send,\n    globalEval,\n    externalCall,\n    _document,\n    calculationOrder: data.calculationOrder,\n    proxyHandler,\n    ...data.appInfo,\n  });\n\n  const util = new Util({ externalCall });\n  const appObjects = app._objects;\n\n  for (const [name, objs] of createMap(data.objects)) {\n    const annotations = [];\n    let container = null;\n\n    for (const obj of objs) {\n      if (obj.type !== \"\") {\n        annotations.push(obj);\n      } else {\n        container = obj;\n      }\n    }\n\n    let obj = container;\n    if (annotations.length > 0) {\n      obj = annotations[0];\n      obj.send = send;\n    }\n\n    obj.globalEval = globalEval;\n    obj.doc = _document;\n    obj.fieldPath = name;\n    obj.appObjects = appObjects;\n    obj.util = util;\n\n    const otherFields = annotations.slice(1);\n\n    let field;\n    switch (obj.type) {\n      case \"radiobutton\": {\n        field = new RadioButtonField(otherFields, obj);\n        break;\n      }\n      case \"checkbox\": {\n        field = new CheckboxField(otherFields, obj);\n        break;\n      }\n      default:\n        if (otherFields.length > 0) {\n          obj.siblings = otherFields.map(x => x.id);\n        }\n        field = new Field(obj);\n    }\n\n    const wrapped = new Proxy(field, proxyHandler);\n    const _object = { obj: field, wrapped };\n    doc._addField(name, _object);\n    for (const object of objs) {\n      appObjects[object.id] = _object;\n    }\n    if (container) {\n      appObjects[container.id] = _object;\n    }\n  }\n\n  const color = new Color();\n\n  globalThis.event = null;\n  globalThis.global = Object.create(null);\n  globalThis.app = new Proxy(app, proxyHandler);\n  globalThis.color = new Proxy(color, proxyHandler);\n  globalThis.console = new Proxy(new Console({ send }), proxyHandler);\n  globalThis.util = new Proxy(util, proxyHandler);\n  globalThis.border = Border;\n  globalThis.cursor = Cursor;\n  globalThis.display = Display;\n  globalThis.font = Font;\n  globalThis.highlight = Highlight;\n  globalThis.position = Position;\n  globalThis.scaleHow = ScaleHow;\n  globalThis.scaleWhen = ScaleWhen;\n  globalThis.style = Style;\n  globalThis.trans = Trans;\n  globalThis.zoomtype = ZoomType;\n\n  // Avoid to have a popup asking to update Acrobat.\n  globalThis.ADBE = {\n    Reader_Value_Asked: true,\n    Viewer_Value_Asked: true,\n  };\n\n  // AF... functions\n  const aform = new AForm(doc, app, util, color);\n  for (const name of Object.getOwnPropertyNames(AForm.prototype)) {\n    if (name !== \"constructor\" && !name.startsWith(\"_\")) {\n      globalThis[name] = aform[name].bind(aform);\n    }\n  }\n\n  // Add global constants such as IDS_GREATER_THAN or RE_NUMBER_ENTRY_DOT_SEP\n  for (const [name, value] of Object.entries(GlobalConstants)) {\n    Object.defineProperty(globalThis, name, {\n      value,\n      writable: false,\n    });\n  }\n\n  // Color functions\n  Object.defineProperties(globalThis, {\n    ColorConvert: {\n      value: color.convert.bind(color),\n      writable: true,\n    },\n    ColorEqual: {\n      value: color.equal.bind(color),\n      writable: true,\n    },\n  });\n\n  // The doc properties must live in the global scope too\n  const properties = Object.create(null);\n  for (const name of Object.getOwnPropertyNames(Doc.prototype)) {\n    if (name === \"constructor\" || name.startsWith(\"_\")) {\n      continue;\n    }\n    const descriptor = Object.getOwnPropertyDescriptor(Doc.prototype, name);\n    if (descriptor.get) {\n      properties[name] = {\n        get: descriptor.get.bind(doc),\n        set: descriptor.set.bind(doc),\n      };\n    } else {\n      properties[name] = {\n        value: Doc.prototype[name].bind(doc),\n      };\n    }\n  }\n  Object.defineProperties(globalThis, properties);\n\n  const functions = {\n    dispatchEvent: app._dispatchEvent.bind(app),\n    timeoutCb: app._evalCallback.bind(app),\n  };\n\n  return (name, args) => {\n    try {\n      functions[name](args);\n    } catch (error) {\n      send(serializeError(error));\n    }\n  };\n}",
+    "is_async": false,
+    "is_exported": true,
+    "type": "function",
+    "complexity": 19,
+    "lloc": 87,
+    "lloc_metric_version": "1.2-ts",
+    "cc_metric_version": "inclusive-1.1-ts",
+    "structural_metric_version": "inclusive-1.1-ts",
+    "complexity_metrics_source": "tree_sitter",
+    "mnd": 3,
+    "max_bpc": 2,
+    "param_count": 1,
+    "unique_callee_count": 36,
+    "callable_start_line": 41,
+    "callable_start_byte": 1185,
+    "callable_end_byte": 5827,
+    "outgoing_degree": 36,
+    "start_line": 41,
+    "end_line": 215,
+    "imports": [
+      "import {\n  Border,\n  Cursor,\n  Display,\n  Font,\n  GlobalConstants,\n  Highlight,\n  Position,\n  ScaleHow,\n  ScaleWhen,\n  Style,\n  Trans,\n  ZoomType,\n} from \"./constants.js\";",
+      "import { CheckboxField, Field, RadioButtonField } from \"./field.js\";",
+      "import { AForm } from \"./aform.js\";",
+      "import { App } from \"./app.js\";",
+      "import { Color } from \"./color.js\";",
+      "import { Console } from \"./console.js\";",
+      "import { createMap } from \"./common.js\";",
+      "import { Doc } from \"./doc.js\";",
+      "import { ProxyHandler } from \"./proxy.js\";",
+      "import { serializeError } from \"./app_utils.js\";",
+      "import { Util } from \"./util.js\";"
+    ],
+    "has_variadic_params": false,
+    "resolved_project_callee_count": 11,
+    "loose_project_outgoing_degree": 11,
+    "broad_project_outgoing_degree": 25,
+    "unresolved_project_candidate_call_sites": 15,
+    "unresolved_supported_target_count": 0,
+    "unresolved_name_only_target_count": 14,
+    "legacy_like_project_outgoing_degree": 26,
+    "fanout_metric_version": "2.3-inclusive",
+    "project_outgoing_degree": 11,
+    "call_metrics_status": "ok",
+    "project_root": "/data/home/cjy/Adver_bug/projects/pdf.js",
+    "cc_percentile": 0.25806451612903225,
+    "fanout_percentile": 0.8010752688172043,
+    "mnd_percentile": 0.3118279569892473,
+    "max_bpc_percentile": 0.3010752688172043,
+    "complexity_score": 0.418010752688172,
+    "complexity_tier": "medium",
+    "direct_callers": [],
+    "dependencies": [
+      {
+        "file": "src/scripting_api/aform.js",
+        "code": "constructor(document, app, util, color) {\n    this._document = document;\n    this._app = app;\n    this._util = util;\n    this._color = color;\n\n    // The e-mail address regex below originates from:\n    // https://html.spec.whatwg.org/multipage/input.html#valid-e-mail-address\n    // eslint-disable-next-line regexp/use-ignore-case\n    this._emailRegex = new RegExp(\n      \"^[\\\\w.!#$%&'*+/=?^`{|}~-]+\" +\n        \"@[a-zA-Z0-9](?:[a-zA-Z0-9-]{0,61}[a-zA-Z0-9])?\" +\n        \"(?:\\\\.[a-zA-Z0-9](?:[a-zA-Z0-9-]{0,61}[a-zA-Z0-9])?)*$\"\n    );\n  }"
+      },
+      {
+        "file": "src/scripting_api/app.js",
+        "code": "constructor(data) {\n    super(data);\n\n    this._constants = null;\n    this._focusRect = true;\n    this._fs = null;\n    this._language = App._getLanguage(data.language);\n    this._openInPlace = false;\n    this._platform = App._getPlatform(data.platform);\n    this._runtimeHighlight = false;\n    this._runtimeHighlightColor = [\"T\"];\n    this._thermometer = null;\n    this._toolbar = false;\n\n    this._document = data._document;\n    this._proxyHandler = data.proxyHandler;\n    this._objects = Object.create(null);\n    this._eventDispatcher = new EventDispatcher(\n      this._document,\n      data.calculationOrder,\n      this._objects,\n      data.externalCall\n    );\n\n    this._timeoutIds = new WeakMap();\n    // About setTimeOut/setInterval return values (specs):\n    //   The return value of this method must be held in a\n    //   JavaScript variable.\n    //   Otherwise, the timeout object is subject to garbage-collection,\n    //   which would cause the clock to stop.\n    this._timeoutIdsRegistry = new FinalizationRegistry(\n      this._cleanTimeout.bind(this)\n    );\n\n    this._timeoutCallbackIds = new Map();\n    this._timeoutCallbackId = USERACTIVATION_CALLBACKID + 1;\n    this._globalEval = data.globalEval;\n    this._externalCall = data.externalCall;\n  }"
+      },
+      {
+        "file": "src/scripting_api/app_utils.js",
+        "code": "function serializeError(error, prefix = \"\") {\n  // Scripts can throw non-Error values.\n  let message;\n  try {\n    message = String(error);\n  } catch {\n    message = \"Unknown error\";\n  }\n  let stack;\n  try {\n    stack = error?.stack;\n  } catch {}\n  const value = typeof stack === \"string\" ? `${message}\\n${stack}` : message;\n  return { command: \"error\", value: `${prefix}${value}` };\n}"
+      },
+      {
+        "file": "src/scripting_api/color.js",
+        "code": "constructor() {\n    super({});\n  }"
+      },
+      {
+        "file": "src/scripting_api/common.js",
+        "code": "function createMap(val) {\n  return val instanceof Map ? val : new Map(val ? Object.entries(val) : null);\n}"
+      },
+      {
+        "file": "src/scripting_api/doc.js",
+        "code": "constructor(data) {\n    super(data);\n\n    // In a script doc === this.\n    // So adding a property to the doc means adding it to this\n    this._expandos = globalThis;\n\n    this._baseURL = data.baseURL || \"\";\n    this._calculate = true;\n    this._delay = false;\n    this._dirty = false;\n    this._disclosed = false;\n    this._media = undefined;\n    this._metadata = data.metadata || \"\";\n    this._noautocomplete = undefined;\n    this._nocache = undefined;\n    this._spellDictionaryOrder = [];\n    this._spellLanguageOrder = [];\n\n    this._printParams = null;\n    this._fields = new Map();\n    this._fieldNames = [];\n    this._event = null;\n\n    this._author = data.Author || \"\";\n    this._creator = data.Creator || \"\";\n    this._creationDate = this._getDate(data.CreationDate) || null;\n    this._docID = data.docID || [\"\", \"\"];\n    this._documentFileName = data.filename || \"\";\n    this._filesize = data.filesize || 0;\n    this._keywords = data.Keywords || \"\";\n    this._layout = data.layout || \"\";\n    this._modDate = this._getDate(data.ModDate) || null;\n    this._numFields = 0;\n    this._numPages = data.numPages || 1;\n    this._pageNum = data.pageNum || 0;\n    this._producer = data.Producer || \"\";\n    this._securityHandler = data.EncryptFilterName || null;\n    this._subject = data.Subject || \"\";\n    this._title = data.Title || \"\";\n    this._URL = data.URL || \"\";\n\n    // info has case insensitive properties\n    // and they're are read-only.\n    this._info = new Proxy(\n      {\n        title: this._title,\n        author: this._author,\n        authors: data.authors || [this._author],\n        subject: this._subject,\n        keywords: this._keywords,\n        creator: this._creator,\n        producer: this._producer,\n        creationdate: this._creationDate,\n        moddate: this._modDate,\n        trapped: data.Trapped || \"Unknown\",\n      },\n      InfoProxyHandler\n    );\n\n    this._zoomType = ZoomType.none;\n    this._zoom = data.zoom || 100;\n    this._actions = createMap(data.actions);\n    this._globalEval = data.globalEval;\n    this._userActivation = false;\n    this._disablePrinting = false;\n    this._disableSaving = false;\n  }"
+      },
+      {
+        "file": "src/scripting_api/doc.js",
+        "code": "_addField(name, field) {\n    this._fields.set(name, field);\n    this._fieldNames.push(name);\n    this._numFields++;\n\n    // Register field and widget page actions.\n    for (const [page, eventName, scripts] of field.obj._getPageActions()) {\n      this.#otherPageActions ??= new Map();\n      this.#otherPageActions\n        .getOrInsertComputed(page + 1, makeMap)\n        .getOrInsertComputed(eventName, makeArr)\n        .push(...scripts);\n    }\n  }"
+      },
+      {
+        "file": "src/scripting_api/field.js",
+        "code": "constructor(data) {\n    super(data);\n    this.alignment = data.alignment || \"left\";\n    this.borderStyle = data.borderStyle || \"\";\n    this.buttonAlignX = data.buttonAlignX || 50;\n    this.buttonAlignY = data.buttonAlignY || 50;\n    this.buttonFitBounds = data.buttonFitBounds;\n    this.buttonPosition = data.buttonPosition;\n    this.buttonScaleHow = data.buttonScaleHow;\n    this.ButtonScaleWhen = data.buttonScaleWhen;\n    this.calcOrderIndex = data.calcOrderIndex;\n    this.comb = data.comb;\n    this.commitOnSelChange = data.commitOnSelChange;\n    this.currentValueIndices = data.currentValueIndices;\n    this.defaultStyle = data.defaultStyle;\n    this.defaultValue = data.defaultValue;\n    this.doNotScroll = data.doNotScroll;\n    this.doNotSpellCheck = data.doNotSpellCheck;\n    this.delay = data.delay;\n    this.display = data.display;\n    this.doc = data.doc.wrapped;\n    this.editable = data.editable;\n    this.exportValues = data.exportValues;\n    this.fileSelect = data.fileSelect;\n    this.hidden = data.hidden;\n    this.highlight = data.highlight;\n    this.lineWidth = data.lineWidth;\n    this.multiline = data.multiline;\n    this.multipleSelection = !!data.multipleSelection;\n    this.name = data.name;\n    this.password = data.password;\n    this.print = data.print;\n    this.radiosInUnison = data.radiosInUnison;\n    this.readonly = data.readonly;\n    this.rect = data.rect;\n    this.required = data.required;\n    this.richText = data.richText;\n    this.richValue = data.richValue;\n    this.style = data.style;\n    this.submitName = data.submitName;\n    this.textFont = data.textFont;\n    this.textSize = data.textSize;\n    this.type = data.type;\n    this.userName = data.userName;\n\n    // Private\n    this._actions = createMap(data.actions);\n    this._browseForFileToSubmit = data.browseForFileToSubmit || null;\n    this._buttonCaption = null;\n    this._buttonIcon = null;\n    this._charLimit = data.charLimit;\n    this._children = null;\n    this._currentValueIndices = data.currentValueIndices || 0;\n    this._document = data.doc;\n    this._fieldPath = data.fieldPath;\n    this._fillColor = data.fillColor || [\"T\"];\n    this._isChoice = Array.isArray(data.items);\n    this._items = data.items || [];\n    this._hasValue = Object.hasOwn(data, \"value\");\n    this._page = data.page || 0;\n    this._strokeColor = data.strokeColor || [\"G\", 0];\n    this._textColor = data.textColor || [\"G\", 0];\n    this._value = null;\n    this._kidIds = data.kidIds || null;\n    this._fieldType = getFieldType(this._actions);\n    this._siblings = data.siblings || null;\n    this._rotation = data.rotation || 0;\n    this._datetimeFormat = data.datetimeFormat || null;\n    this._hasDateOrTime = !!data.hasDatetimeHTML;\n    this._util = data.util;\n\n    this._globalEval = data.globalEval;\n    this._appObjects = data.appObjects;\n\n    // The value is set depending on the field type.\n    this.value = data.value || \"\";\n  }"
+      },
+      {
+        "file": "src/scripting_api/field.js",
+        "code": "constructor(otherButtons, data) {\n    super(data);\n\n    this.exportValues = [this.exportValues];\n    this._radioIds = [this._id];\n    this._radioActions = [this._actions];\n    this._radioPages = [this._page];\n\n    for (const radioData of otherButtons) {\n      this.exportValues.push(radioData.exportValues);\n      this._radioIds.push(radioData.id);\n      this._radioActions.push(createMap(radioData.actions));\n      this._radioPages.push(radioData.page || 0);\n      if (data.value === radioData.exportValues) {\n        this._id = radioData.id;\n      }\n    }\n\n    this._hasBeenInitialized = true;\n    this._value = data.value || \"\";\n  }"
+      },
+      {
+        "file": "src/scripting_api/initialization.js",
+        "code": "data => externalCall(\"send\", [data])"
+      },
+      {
+        "file": "src/scripting_api/util.js",
+        "code": "constructor(data) {\n    super(data);\n\n    // used with crackURL\n    this._externalCall = data.externalCall;\n  }"
+      }
+    ],
+    "related_tests": [],
+    "related_types": [],
+    "class_context": [],
+    "context_status": "ok",
+    "specification": "Functional Description:\n`initSandbox` removes `globalThis.pdfjsScripting` and captures then removes `globalThis.callExternalFunction`. It constructs document, app, utility, and field objects from `params.data`, installs proxies and API-related values on `globalThis`, and returns a dispatcher for `dispatchEvent` and `timeoutCb` that serializes and sends errors caught from those calls.\n\nArgs:\n- `params` — type UNSPECIFIED; supplies a `data` property used to initialize the document, app, and fields. Further constraints: UNSPECIFIED.\n\nReturns:\n- Function — accepts `name` and `args`, then invokes `functions[name](args)`; the `functions` entries are the bound `app._dispatchEvent` and `app._evalCallback` methods. If invocation throws, the returned function catches the error and calls `send(serializeError(error))`. It has no explicit return value.\n\nPreconditions:\nNone\n\nPostconditions:\n- Deletes `globalThis.pdfjsScripting` and `globalThis.callExternalFunction`; captures the latter beforehand for use by `send` and the app.\n- Constructs a `Doc`, `App`, `Util`, `Color`, `Console`, and fields for entries yielded by `createMap(data.objects)`. For each field entry, it calls `doc._addField(name, _object)` and assigns that `_object` into `appObjects` under IDs from the entry’s objects, and additionally under the container’s ID when a container was selected.\n- Assigns sandbox values and functions to `globalThis`, including `event`, `global`, `app`, `color`, `console`, `util`, constants, AForm methods, color methods, and exposed Doc prototype properties.\n- Returns a function whose invocation selects a bound function by `name` and passes it `args`; when that invocation throws, it sends the serialized error through the captured external call.\n\nInvariants:\nNone\n\nException:\n- Exceptions thrown while `initSandbox` itself is executing are not caught by this function and can escape; the target does not establish specific exception types or complete triggering conditions.\n- In the returned function, if `functions[name](args)` throws, the error is caught and `send(serializeError(error))` is called. Exceptions thrown by `serializeError` or by that `send` call occur within the `catch` body and are not caught by this returned function.",
+    "specification_status": "ok"
+  }
+]

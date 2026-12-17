@@ -1,0 +1,171 @@
+[
+  {
+    "name": "emit",
+    "method_key": "emit(Java.Rvalue rv)",
+    "src_file": "core/src/main/java/com/graphhopper/routing/weighting/custom/ConditionalExpressionVisitor.java",
+    "code": "String emit(Java.Rvalue rv) throws Exception {\n        if (rv instanceof Java.AmbiguousName) {\n            Java.AmbiguousName n = (Java.AmbiguousName) rv;\n            if (n.identifiers.length != 1)\n                throw new IllegalArgumentException(\"identifier \" + n + \" invalid\");\n            String arg = n.identifiers[0];\n            if (arg.startsWith(IN_AREA_PREFIX)) {\n                result.guessedVariables.add(arg);\n                // area name: write the helper call directly (not copied from the user text)\n                return HELPER + \".in(this.\" + arg + \", edge)\";\n            }\n            if (isValidIdentifier(arg)) return arg;\n            throw new IllegalArgumentException(\"'\" + arg + \"' not available\");\n        } else if (rv instanceof Java.Literal) {\n            // Emit the token as scanned. Safe for text too: the scanner only yields\n            // a closed string with inner quotes escaped. A quote written as \\\\u0022 ends the string like a\n            // normal quote and the rest is parsed and validated as code, i.e. same as typing the quote.\n            return ((Java.Literal) rv).value;\n        } else if (rv instanceof Java.UnaryOperation) {\n            Java.UnaryOperation uo = (Java.UnaryOperation) rv;\n            if (!uo.operator.equals(\"!\") && !uo.operator.equals(\"-\"))\n                throw new IllegalArgumentException(\"unary operator \" + uo.operator + \" not allowed\");\n            String operand = emit(uo.operand);\n            // \"- -x\" must not become the decrement \"--x\"\n            return uo.operator.equals(\"-\") && operand.startsWith(\"-\") ? \"- \" + operand : uo.operator + operand;\n        } else if (rv instanceof Java.MethodInvocation) {\n            Java.MethodInvocation mi = (Java.MethodInvocation) rv;\n            String illegal = mi.methodName + \" is an illegal method in a conditional expression\";\n            // a chained call like edge.getName().contains(\"A 4\") has no 2-identifier AmbiguousName target -> rejected\n            if (!allowedMethods.contains(mi.methodName) || mi.target == null\n                    || !(mi.target.toRvalue() instanceof Java.AmbiguousName))\n                throw new IllegalArgumentException(illegal);\n            Java.AmbiguousName n = (Java.AmbiguousName) mi.target.toRvalue();\n            // Janino models \"a.b()\" with target identifiers [a, b] -> [0] is the parent (edge, Math, road_class, ...)\n            if (n.identifiers.length != 2 || mi.arguments.length > 1)\n                throw new IllegalArgumentException(illegal);\n            String parent = n.identifiers[0];\n            boolean parentAllowed = allowedMethodParents.contains(parent);\n            if (!parentAllowed && !variableValidator.isValid(parent))\n                throw new IllegalArgumentException(illegal);\n            // edge.getDistance() or road_class.ordinal() => remember edge or road_class, but not Math of Math.sqrt(x)\n            if (!parentAllowed || mi.arguments.length == 0)\n                result.guessedVariables.add(parent);\n            String arg = mi.arguments.length == 0 ? \"\" : emit(mi.arguments[0]);\n            return parent + \".\" + mi.methodName + \"(\" + arg + \")\";\n        } else if (rv instanceof Java.ParenthesizedExpression) {\n            return \"(\" + emit(((Java.ParenthesizedExpression) rv).value) + \")\";\n        } else if (rv instanceof Java.BinaryOperation) {\n            Java.BinaryOperation binOp = (Java.BinaryOperation) rv;\n            if (!allowedBinaryOps.contains(binOp.operator))\n                throw new IllegalArgumentException(\"operator \" + binOp.operator + \" not allowed\");\n            String lh = emit(binOp.lhs);\n            // validates the enum value too\n            String rh = emit(binOp.rhs);\n            if (binOp.lhs instanceof Java.AmbiguousName && ((Java.AmbiguousName) binOp.lhs).identifiers.length == 1\n                    && binOp.rhs instanceof Java.AmbiguousName && ((Java.AmbiguousName) binOp.rhs).identifiers.length == 1) {\n                String lhVar = ((Java.AmbiguousName) binOp.lhs).identifiers[0];\n                String rhValue = ((Java.AmbiguousName) binOp.rhs).identifiers[0];\n                // make enum explicit as NO/OTHER can occur in other enums: \"toll == NO\" -> \"toll == Toll.NO\"\n                if (variableValidator.isValid(lhVar) && Helper.toUpperCase(rhValue).equals(rhValue)) {\n                    if (!binOp.operator.equals(\"==\") && !binOp.operator.equals(\"!=\"))\n                        throw new IllegalArgumentException(\"Operator \" + binOp.operator + \" not allowed for enum\");\n                    String enumClass = classHelper.getClassName(lhVar);\n                    if (!Helper.isEmpty(enumClass))\n                        rh = enumClass + \".\" + rhValue;\n                }\n            }\n            return lh + \" \" + binOp.operator + \" \" + rh;\n        }\n        throw new IllegalArgumentException(\"invalid expression \" + rv);\n    }",
+    "is_static": false,
+    "is_abstract": false,
+    "is_simple_accessor": false,
+    "is_private": false,
+    "is_protected": false,
+    "is_public": false,
+    "lloc": 54,
+    "lloc_metric_version": "1.2-ts",
+    "complexity": 34,
+    "param_count": 1,
+    "complexity_metrics_source": "tree_sitter_inclusive",
+    "cc_metric_version": "inclusive-1.1-ts-annotation-free",
+    "structural_metric_version": "inclusive-1.1-ts-annotation-free",
+    "mnd": 4,
+    "max_bpc": 4,
+    "outgoing_degree": 17,
+    "unique_callee_count": 17,
+    "is_async": false,
+    "type": "method",
+    "class_name": "ConditionalExpressionVisitor",
+    "full_class_name": "com.graphhopper.routing.weighting.custom.ConditionalExpressionVisitor",
+    "modifiers": [],
+    "imports": [
+      "import com.graphhopper.util.Helper;",
+      "import org.codehaus.janino.Scanner;",
+      "import org.codehaus.janino.*;",
+      "import java.io.StringReader;",
+      "import java.util.*;",
+      "import static com.graphhopper.routing.weighting.custom.CustomModelParser.IN_AREA_PREFIX;"
+    ],
+    "start_line": 67,
+    "end_line": 137,
+    "class_constructor": [
+      "public ConditionalExpressionVisitor(ParseResult result, NameValidator variableValidator, ClassHelper classHelper) {\n        this.result = result;\n        this.variableValidator = variableValidator;\n        this.classHelper = classHelper;\n    }"
+    ],
+    "class_fields": [],
+    "resolved_project_callee_count": 5,
+    "loose_project_outgoing_degree": 5,
+    "broad_project_outgoing_degree": 12,
+    "unresolved_project_candidate_call_sites": 11,
+    "unresolved_supported_target_count": 0,
+    "unresolved_name_only_target_count": 7,
+    "legacy_like_project_outgoing_degree": 16,
+    "fanout_metric_version": "2.3-inclusive",
+    "project_outgoing_degree": 5,
+    "call_metrics_status": "ok",
+    "cc_percentile": 0.7916666666666666,
+    "fanout_percentile": 0.1111111111111111,
+    "mnd_percentile": 0.6388888888888888,
+    "max_bpc_percentile": 0.875,
+    "complexity_score": 0.6041666666666666,
+    "complexity_tier": "high",
+    "project_root": "/data/home/cjy/Adver_bug/projects/graphhopper",
+    "test_file": "core/src/test/java/com/graphhopper/routing/weighting/custom/ConditionalExpressionVisitorEmitTests.java",
+    "context": {
+      "target_function": {
+        "file": "core/src/main/java/com/graphhopper/routing/weighting/custom/ConditionalExpressionVisitor.java",
+        "code": "/**\n     * Checks rv against the allowed list and returns the Java text for it. Throws for anything not\n     * allowed, so nothing unexpected can reach the output.\n     */\nString emit(Java.Rvalue rv) throws Exception {\n        if (rv instanceof Java.AmbiguousName) {\n            Java.AmbiguousName n = (Java.AmbiguousName) rv;\n            if (n.identifiers.length != 1)\n                throw new IllegalArgumentException(\"identifier \" + n + \" invalid\");\n            String arg = n.identifiers[0];\n            if (arg.startsWith(IN_AREA_PREFIX)) {\n                result.guessedVariables.add(arg);\n                // area name: write the helper call directly (not copied from the user text)\n                return HELPER + \".in(this.\" + arg + \", edge)\";\n            }\n            if (isValidIdentifier(arg)) return arg;\n            throw new IllegalArgumentException(\"'\" + arg + \"' not available\");\n        } else if (rv instanceof Java.Literal) {\n            // Emit the token as scanned. Safe for text too: the scanner only yields\n            // a closed string with inner quotes escaped. A quote written as \\\\u0022 ends the string like a\n            // normal quote and the rest is parsed and validated as code, i.e. same as typing the quote.\n            return ((Java.Literal) rv).value;\n        } else if (rv instanceof Java.UnaryOperation) {\n            Java.UnaryOperation uo = (Java.UnaryOperation) rv;\n            if (!uo.operator.equals(\"!\") && !uo.operator.equals(\"-\"))\n                throw new IllegalArgumentException(\"unary operator \" + uo.operator + \" not allowed\");\n            String operand = emit(uo.operand);\n            // \"- -x\" must not become the decrement \"--x\"\n            return uo.operator.equals(\"-\") && operand.startsWith(\"-\") ? \"- \" + operand : uo.operator + operand;\n        } else if (rv instanceof Java.MethodInvocation) {\n            Java.MethodInvocation mi = (Java.MethodInvocation) rv;\n            String illegal = mi.methodName + \" is an illegal method in a conditional expression\";\n            // a chained call like edge.getName().contains(\"A 4\") has no 2-identifier AmbiguousName target -> rejected\n            if (!allowedMethods.contains(mi.methodName) || mi.target == null\n                    || !(mi.target.toRvalue() instanceof Java.AmbiguousName))\n                throw new IllegalArgumentException(illegal);\n            Java.AmbiguousName n = (Java.AmbiguousName) mi.target.toRvalue();\n            // Janino models \"a.b()\" with target identifiers [a, b] -> [0] is the parent (edge, Math, road_class, ...)\n            if (n.identifiers.length != 2 || mi.arguments.length > 1)\n                throw new IllegalArgumentException(illegal);\n            String parent = n.identifiers[0];\n            boolean parentAllowed = allowedMethodParents.contains(parent);\n            if (!parentAllowed && !variableValidator.isValid(parent))\n                throw new IllegalArgumentException(illegal);\n            // edge.getDistance() or road_class.ordinal() => remember edge or road_class, but not Math of Math.sqrt(x)\n            if (!parentAllowed || mi.arguments.length == 0)\n                result.guessedVariables.add(parent);\n            String arg = mi.arguments.length == 0 ? \"\" : emit(mi.arguments[0]);\n            return parent + \".\" + mi.methodName + \"(\" + arg + \")\";\n        } else if (rv instanceof Java.ParenthesizedExpression) {\n            return \"(\" + emit(((Java.ParenthesizedExpression) rv).value) + \")\";\n        } else if (rv instanceof Java.BinaryOperation) {\n            Java.BinaryOperation binOp = (Java.BinaryOperation) rv;\n            if (!allowedBinaryOps.contains(binOp.operator))\n                throw new IllegalArgumentException(\"operator \" + binOp.operator + \" not allowed\");\n            String lh = emit(binOp.lhs);\n            // validates the enum value too\n            String rh = emit(binOp.rhs);\n            if (binOp.lhs instanceof Java.AmbiguousName && ((Java.AmbiguousName) binOp.lhs).identifiers.length == 1\n                    && binOp.rhs instanceof Java.AmbiguousName && ((Java.AmbiguousName) binOp.rhs).identifiers.length == 1) {\n                String lhVar = ((Java.AmbiguousName) binOp.lhs).identifiers[0];\n                String rhValue = ((Java.AmbiguousName) binOp.rhs).identifiers[0];\n                // make enum explicit as NO/OTHER can occur in other enums: \"toll == NO\" -> \"toll == Toll.NO\"\n                if (variableValidator.isValid(lhVar) && Helper.toUpperCase(rhValue).equals(rhValue)) {\n                    if (!binOp.operator.equals(\"==\") && !binOp.operator.equals(\"!=\"))\n                        throw new IllegalArgumentException(\"Operator \" + binOp.operator + \" not allowed for enum\");\n                    String enumClass = classHelper.getClassName(lhVar);\n                    if (!Helper.isEmpty(enumClass))\n                        rh = enumClass + \".\" + rhValue;\n                }\n            }\n            return lh + \" \" + binOp.operator + \" \" + rh;\n        }\n        throw new IllegalArgumentException(\"invalid expression \" + rv);\n    }",
+        "imports": [
+          "import com.graphhopper.util.Helper;",
+          "import org.codehaus.janino.*;",
+          "import java.util.*;",
+          "import static com.graphhopper.routing.weighting.custom.CustomModelParser.IN_AREA_PREFIX;"
+        ]
+      },
+      "related_tests": [],
+      "direct_callers": [
+        {
+          "file": "core/src/main/java/com/graphhopper/routing/weighting/custom/ConditionalExpressionVisitor.java",
+          "code": "/**\n     * Enforce simple expressions of user input to increase security.\n     *\n     * @return ParseResult with ok if it is a valid and \"simple\" expression. It contains all guessed variables and a\n     * converted expression that includes class names for constants to avoid conflicts e.g. when doing \"toll == Toll.NO\"\n     * instead of \"toll == NO\".\n     */\nstatic ParseResult parse(String expression, NameValidator validator, ClassHelper helper) {\n        ParseResult result = new ParseResult();\n        result.guessedVariables = new LinkedHashSet<>();\n        try {\n            // no file name => message starts with \"Line 1, Column 7: ...\"\n            Parser parser = new Parser(new Scanner(null, new StringReader(expression)));\n            Java.Atom atom = parser.parseConditionalExpression();\n            // after parsing the expression the input should end (otherwise it is not \"simple\")\n            if (parser.peek().type != TokenType.END_OF_INPUT)\n                throw new IllegalArgumentException(\"expression is not simple\");\n            ConditionalExpressionVisitor visitor = new ConditionalExpressionVisitor(result, validator, helper);\n            result.converted = visitor.emit(atom.toRvalue());\n            result.ok = true;\n        } catch (Exception ex) {\n            // fail closed: never leave a partially built \"converted\" that could reach the compiler\n            result.ok = false;\n            result.converted = null;\n            if (result.invalidMessage == null)\n                result.invalidMessage = ex.getMessage();\n        }\n        return result;\n    }"
+        }
+      ],
+      "dependencies": [
+        {
+          "file": "core/src/main/java/com/graphhopper/routing/weighting/custom/ClassHelper.java",
+          "code": "String getClassName(String encVal);"
+        },
+        {
+          "file": "core/src/main/java/com/graphhopper/routing/weighting/custom/ConditionalExpressionVisitor.java",
+          "code": "// allow only methods and other identifiers (constants and encoded values)\nboolean isValidIdentifier(String identifier) {\n        if (variableValidator.isValid(identifier)) {\n            if (!Character.isUpperCase(identifier.charAt(0)))\n                result.guessedVariables.add(identifier);\n            return true;\n        }\n        return false;\n    }"
+        },
+        {
+          "file": "core/src/main/java/com/graphhopper/routing/weighting/custom/NameValidator.java",
+          "code": "boolean isValid(String name);"
+        },
+        {
+          "file": "web-api/src/main/java/com/graphhopper/util/Helper.java",
+          "code": "public static String toUpperCase(String string) {\n        return string.toUpperCase(Locale.ROOT);\n    }"
+        },
+        {
+          "file": "web-api/src/main/java/com/graphhopper/util/Helper.java",
+          "code": "public static boolean isEmpty(String str) {\n        return str == null || str.trim().length() == 0;\n    }"
+        }
+      ],
+      "class_context": [
+        {
+          "file": "core/src/main/java/com/graphhopper/routing/weighting/custom/ConditionalExpressionVisitor.java",
+          "code": "public ConditionalExpressionVisitor(ParseResult result, NameValidator variableValidator, ClassHelper classHelper) {\n        this.result = result;\n        this.variableValidator = variableValidator;\n        this.classHelper = classHelper;\n    }"
+        },
+        {
+          "file": "core/src/main/java/com/graphhopper/routing/weighting/custom/ConditionalExpressionVisitor.java",
+          "code": "private static final Set<String> allowedMethodParents = new HashSet<>(Arrays.asList(\"edge\", \"Math\", \"country\"));"
+        },
+        {
+          "file": "core/src/main/java/com/graphhopper/routing/weighting/custom/ConditionalExpressionVisitor.java",
+          "code": "private static final Set<String> allowedMethods = new HashSet<>(Arrays.asList(\"ordinal\", \"getDistance\",\n            \"contains\", \"sqrt\", \"abs\", \"isRightHandTraffic\", \"equals\"));"
+        },
+        {
+          "file": "core/src/main/java/com/graphhopper/routing/weighting/custom/ConditionalExpressionVisitor.java",
+          "code": "private static final Set<String> allowedBinaryOps = new HashSet<>(Arrays.asList(\n            \"==\", \"!=\", \"<\", \">\", \"<=\", \">=\", \"&&\", \"||\", \"*\", \"+\", \"-\", \"/\", \"%\"));"
+        },
+        {
+          "file": "core/src/main/java/com/graphhopper/routing/weighting/custom/ConditionalExpressionVisitor.java",
+          "code": "private static final String HELPER = CustomWeightingHelper.class.getSimpleName();"
+        },
+        {
+          "file": "core/src/main/java/com/graphhopper/routing/weighting/custom/ConditionalExpressionVisitor.java",
+          "code": "private final ParseResult result;"
+        },
+        {
+          "file": "core/src/main/java/com/graphhopper/routing/weighting/custom/ConditionalExpressionVisitor.java",
+          "code": "private final NameValidator variableValidator;"
+        },
+        {
+          "file": "core/src/main/java/com/graphhopper/routing/weighting/custom/ConditionalExpressionVisitor.java",
+          "code": "private final ClassHelper classHelper;"
+        }
+      ],
+      "related_types": []
+    },
+    "direct_callers": [
+      {
+        "file": "core/src/main/java/com/graphhopper/routing/weighting/custom/ConditionalExpressionVisitor.java",
+        "code": "/**\n     * Enforce simple expressions of user input to increase security.\n     *\n     * @return ParseResult with ok if it is a valid and \"simple\" expression. It contains all guessed variables and a\n     * converted expression that includes class names for constants to avoid conflicts e.g. when doing \"toll == Toll.NO\"\n     * instead of \"toll == NO\".\n     */\nstatic ParseResult parse(String expression, NameValidator validator, ClassHelper helper) {\n        ParseResult result = new ParseResult();\n        result.guessedVariables = new LinkedHashSet<>();\n        try {\n            // no file name => message starts with \"Line 1, Column 7: ...\"\n            Parser parser = new Parser(new Scanner(null, new StringReader(expression)));\n            Java.Atom atom = parser.parseConditionalExpression();\n            // after parsing the expression the input should end (otherwise it is not \"simple\")\n            if (parser.peek().type != TokenType.END_OF_INPUT)\n                throw new IllegalArgumentException(\"expression is not simple\");\n            ConditionalExpressionVisitor visitor = new ConditionalExpressionVisitor(result, validator, helper);\n            result.converted = visitor.emit(atom.toRvalue());\n            result.ok = true;\n        } catch (Exception ex) {\n            // fail closed: never leave a partially built \"converted\" that could reach the compiler\n            result.ok = false;\n            result.converted = null;\n            if (result.invalidMessage == null)\n                result.invalidMessage = ex.getMessage();\n        }\n        return result;\n    }"
+      }
+    ],
+    "dependencies": [
+      {
+        "file": "core/src/main/java/com/graphhopper/routing/weighting/custom/ClassHelper.java",
+        "code": "String getClassName(String encVal);"
+      },
+      {
+        "file": "core/src/main/java/com/graphhopper/routing/weighting/custom/ConditionalExpressionVisitor.java",
+        "code": "// allow only methods and other identifiers (constants and encoded values)\nboolean isValidIdentifier(String identifier) {\n        if (variableValidator.isValid(identifier)) {\n            if (!Character.isUpperCase(identifier.charAt(0)))\n                result.guessedVariables.add(identifier);\n            return true;\n        }\n        return false;\n    }"
+      },
+      {
+        "file": "core/src/main/java/com/graphhopper/routing/weighting/custom/NameValidator.java",
+        "code": "boolean isValid(String name);"
+      },
+      {
+        "file": "web-api/src/main/java/com/graphhopper/util/Helper.java",
+        "code": "public static String toUpperCase(String string) {\n        return string.toUpperCase(Locale.ROOT);\n    }"
+      },
+      {
+        "file": "web-api/src/main/java/com/graphhopper/util/Helper.java",
+        "code": "public static boolean isEmpty(String str) {\n        return str == null || str.trim().length() == 0;\n    }"
+      }
+    ],
+    "related_tests": [],
+    "related_types": [],
+    "context_status": "ok",
+    "specification": "Functional Description:\nValidates and emits Java text for a restricted Janino expression tree, recursively handling names, literals, unary/binary operations, method calls and parentheses. Records referenced variables and rewrites area tests and eligible enum comparisons.\nArgs:\n- rv (Java.Rvalue): Expression node being emitted; unsupported node kinds, including null, reach the final explicit rejection. Other constraints UNSPECIFIED.\nReturns:\nString: Validated emitted Java text; it does not evaluate the expression.\nPreconditions:\n- The expression must use only the node kinds, names, operator sets and method-call shapes explicitly accepted by the reached validation branches.\nPostconditions:\n- Single-identifier names starting with IN_AREA_PREFIX are recorded and emitted as HELPER.in(this.<name>, edge). Other names must pass isValidIdentifier; that helper records validated identifiers whose first character is not uppercase. Literals are emitted using their stored token value.\n- Only unary ! and - are accepted. Prefixing an operand already beginning with - inserts a separating space to avoid producing a decrement token.\n- Allowed methods are ordinal, getDistance, contains, sqrt, abs, isRightHandTraffic and equals. Calls require a non-null AmbiguousName target with exactly two identifiers, at most one argument, and a parent among edge/Math/country or approved by the validator. Records the parent when not a specially allowed parent or when there are no arguments; recursively emits the optional argument.\n- Allowed binary operators are ==, !=, <, >, <=, >=, &&, ||, *, +, -, / and %. Both operands are emitted first. When both are single names, the left validates as a variable, and the right equals its uppercase form, only ==/!= are accepted and a nonempty class-helper result prefixes the right-hand value.\n- Parentheses are retained. guessedVariables may already be updated before a later recursive validation failure.\nInvariants:\nNone\nException:\n- IllegalArgumentException: A reached name has other than one identifier or is neither an area-prefixed name nor validator-approved; a unary operator is not !/-; a binary operator is not allowed; or a method call fails the method/target/identifier-count/argument-count/parent checks.\n- IllegalArgumentException: After both binary operands successfully emit, the single-name variable/uppercase-name pattern is met but its operator is neither == nor !=.\n- IllegalArgumentException: The node reaches the final unsupported-expression branch.",
+    "specification_status": "ok"
+  }
+]

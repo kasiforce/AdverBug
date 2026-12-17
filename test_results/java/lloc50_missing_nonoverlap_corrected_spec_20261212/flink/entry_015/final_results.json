@@ -1,0 +1,497 @@
+[
+    {
+        "name": "processElement2",
+        "method_key": "processElement2(RowData rightRow, Context ctx, Collector<RowData> out)",
+        "src_file": "flink-table/flink-table-runtime/src/main/java/org/apache/flink/table/runtime/operators/join/interval/TimeIntervalJoin.java",
+        "code": "@Override\n    public void processElement2(RowData rightRow, Context ctx, Collector<RowData> out)\n            throws Exception {\n        joinFunction.setJoinKey(ctx.getCurrentKey());\n        joinCollector.setInnerCollector(out);\n        updateOperatorTime(ctx);\n        long timeForRightRow = getTimeForRightStream(ctx, rightRow);\n        long leftQualifiedLowerBound = timeForRightRow - leftRelativeSize;\n        long leftQualifiedUpperBound = timeForRightRow + rightRelativeSize;\n        boolean emitted = false;\n\n        // Check if we need to join the current row against cached rows of the left input.\n        // The condition here should be leftMinimumTime < leftQualifiedUpperBound.\n        // We use leftExpirationTime as an approximation of the leftMinimumTime here,\n        // since leftExpirationTime <= leftMinimumTime is always true.\n        if (leftExpirationTime < leftQualifiedUpperBound) {\n            leftExpirationTime = calExpirationTime(rightOperatorTime, leftRelativeSize);\n            // Join the rightRow with rows from the left cache.\n            Iterator<Map.Entry<Long, List<Tuple2<RowData, Boolean>>>> leftIterator =\n                    leftCache.iterator();\n            while (leftIterator.hasNext()) {\n                Map.Entry<Long, List<Tuple2<RowData, Boolean>>> leftEntry = leftIterator.next();\n                Long leftTime = leftEntry.getKey();\n                if (leftTime >= leftQualifiedLowerBound && leftTime <= leftQualifiedUpperBound) {\n                    List<Tuple2<RowData, Boolean>> leftRows = leftEntry.getValue();\n                    List<Boolean> leftFired =\n                            earlyFireEnabled && joinType.isLeftOuter()\n                                    ? firedBits(leftFiredState, leftTime, leftRows)\n                                    : null;\n                    boolean entryUpdated = false;\n                    for (int i = 0; i < leftRows.size(); i++) {\n                        Tuple2<RowData, Boolean> tuple = leftRows.get(i);\n                        joinCollector.reset();\n                        boolean retract =\n                                leftFired != null\n                                        && joinType.isLeftOuter()\n                                        && !tuple.f1\n                                        && leftFired.get(i);\n                        if (retract) {\n                            // The speculative pad for this left row was already emitted as an\n                            // insert; arm the collector so the match becomes -U(pad)/+U(match).\n                            joinCollector.armRetraction(paddingUtil.padLeft(tuple.f0));\n                        }\n                        joinFunction.join(tuple.f0, rightRow, joinCollector);\n                        if (retract && !joinCollector.isEmitted()) {\n                            joinCollector.disarm();\n                        }\n                        emitted = emitted || joinCollector.isEmitted();\n                        if (joinType.isLeftOuter()) {\n                            if (!tuple.f1 && joinCollector.isEmitted()) {\n                                // Mark the left row as being successfully joined and emitted.\n                                tuple.f1 = true;\n                                entryUpdated = true;\n                            }\n                        }\n                    }\n                    if (entryUpdated) {\n                        // Write back the edited entry (mark emitted) for the right cache.\n                        leftEntry.setValue(leftRows);\n                    }\n                }\n\n                if (leftTime <= leftExpirationTime) {\n                    if (joinType.isLeftOuter()) {\n                        List<Tuple2<RowData, Boolean>> leftRows = leftEntry.getValue();\n                        List<Boolean> leftFired =\n                                earlyFireEnabled\n                                        ? firedBits(leftFiredState, leftTime, leftRows)\n                                        : null;\n                        for (int i = 0; i < leftRows.size(); i++) {\n                            Tuple2<RowData, Boolean> tuple = leftRows.get(i);\n                            // Skip a row whose speculative pad already fired: it is correct as\n                            // emitted and must not be padded a second time.\n                            if (!tuple.f1 && (leftFired == null || !leftFired.get(i))) {\n                                collectPad(paddingUtil.padLeft(tuple.f0));\n                            }\n                        }\n                    }\n                    // eager remove\n                    leftIterator.remove();\n                    if (earlyFireEnabled) {\n                        removeFired(leftFiredState, leftTime);\n                    }\n                } // We could do the short-cutting optimization here once we get a state with\n                // ordered keys.\n            }\n        }\n        // Check if we need to cache the current row.\n        if (leftOperatorTime < leftQualifiedUpperBound) {\n            // Operator time of left stream has not exceeded the upper window bound of the current\n            // row. Put it into the right cache, since later coming records from the left stream are\n            // expected to be joined with it.\n            List<Tuple2<RowData, Boolean>> rightRowList = rightCache.get(timeForRightRow);\n            if (null == rightRowList) {\n                rightRowList = new ArrayList<>(1);\n            }\n            rightRowList.add(Tuple2.of(rightRow, emitted));\n            rightCache.put(timeForRightRow, rightRowList);\n            if (earlyFireEnabled && joinType.isRightOuter()) {\n                // The new tuple has not been speculatively padded yet, so its bit starts false.\n                appendFired(rightFiredState, timeForRightRow);\n                if (!emitted) {\n                    // Schedule a speculative pad of this unmatched right row after the delay.\n                    scheduleEarlyFire(ctx, rightEarlyFireSchedule, timeForRightRow);\n                }\n            }\n            if (leftTimerState.value() == null) {\n                // Register a timer on the LEFT stream to remove rows.\n                registerCleanUpTimer(ctx, timeForRightRow, false);\n            }\n        } else if (!emitted && joinType.isRightOuter()) {\n            // Emit a null padding result if the right row is not cached and successfully joined.\n            collectPad(paddingUtil.padRight(rightRow));\n        }\n    }",
+        "is_static": false,
+        "is_abstract": false,
+        "is_simple_accessor": false,
+        "is_private": false,
+        "is_protected": false,
+        "is_public": true,
+        "lloc": 58,
+        "lloc_metric_version": "1.2-ts",
+        "complexity": 35,
+        "param_count": 3,
+        "complexity_metrics_source": "tree_sitter_inclusive",
+        "cc_metric_version": "inclusive-1.1-ts-annotation-free",
+        "structural_metric_version": "inclusive-1.1-ts-annotation-free",
+        "mnd": 6,
+        "max_bpc": 3,
+        "outgoing_degree": 37,
+        "unique_callee_count": 37,
+        "is_async": false,
+        "type": "method",
+        "class_name": "TimeIntervalJoin",
+        "full_class_name": "org.apache.flink.table.runtime.operators.join.interval.TimeIntervalJoin",
+        "modifiers": [
+            "public"
+        ],
+        "imports": [
+            "import org.apache.flink.api.common.functions.DefaultOpenContext;",
+            "import org.apache.flink.api.common.functions.OpenContext;",
+            "import org.apache.flink.api.common.state.MapState;",
+            "import org.apache.flink.api.common.state.MapStateDescriptor;",
+            "import org.apache.flink.api.common.state.ValueState;",
+            "import org.apache.flink.api.common.state.ValueStateDescriptor;",
+            "import org.apache.flink.api.common.typeinfo.BasicTypeInfo;",
+            "import org.apache.flink.api.java.tuple.Tuple2;",
+            "import org.apache.flink.api.java.typeutils.ListTypeInfo;",
+            "import org.apache.flink.api.java.typeutils.TupleTypeInfo;",
+            "import org.apache.flink.configuration.ReadableConfig;",
+            "import org.apache.flink.streaming.api.TimeDomain;",
+            "import org.apache.flink.streaming.api.functions.co.KeyedCoProcessFunction;",
+            "import org.apache.flink.table.data.RowData;",
+            "import org.apache.flink.table.runtime.operators.join.FlinkJoinType;",
+            "import org.apache.flink.table.runtime.operators.join.OuterJoinPaddingUtil;",
+            "import org.apache.flink.table.runtime.typeutils.InternalTypeInfo;",
+            "import org.apache.flink.types.RowKind;",
+            "import org.apache.flink.util.Collector;",
+            "import org.slf4j.Logger;",
+            "import org.slf4j.LoggerFactory;",
+            "import java.io.IOException;",
+            "import java.util.ArrayList;",
+            "import java.util.Iterator;",
+            "import java.util.List;",
+            "import java.util.Map;"
+        ],
+        "start_line": 353,
+        "end_line": 467,
+        "class_constructor": [
+            "TimeIntervalJoin(\n            FlinkJoinType joinType,\n            long leftLowerBound,\n            long leftUpperBound,\n            long allowedLateness,\n            long minCleanUpInterval,\n            InternalTypeInfo<RowData> leftType,\n            InternalTypeInfo<RowData> rightType,\n            IntervalJoinFunction joinFunc,\n            long earlyFireDelay,\n            boolean earlyFireCrossDomain) {\n        this.joinType = joinType;\n        this.leftRelativeSize = -leftLowerBound;\n        this.rightRelativeSize = leftUpperBound;\n        this.minCleanUpInterval = Math.max(0, minCleanUpInterval);\n        if (allowedLateness < 0) {\n            throw new IllegalArgumentException(\"The allowed lateness must be non-negative.\");\n        }\n        this.allowedLateness = allowedLateness;\n        this.leftType = leftType;\n        this.rightType = rightType;\n        this.joinFunction = joinFunc;\n        this.earlyFireDelay = earlyFireDelay;\n        // leftRelativeSize + rightRelativeSize equals the window span (leftUpperBound minus\n        // leftLowerBound), matching the planner gate that enables update-producing early fire for\n        // outer joins.\n        this.earlyFireEnabled =\n                earlyFireDelay >= 0\n                        && joinType.isOuter()\n                        && (leftRelativeSize + rightRelativeSize) >= 0;\n        this.earlyFireCrossDomain = earlyFireCrossDomain;\n    }"
+        ],
+        "class_fields": [
+            "protected final long leftRelativeSize;",
+            "protected final long rightRelativeSize;",
+            "protected final long allowedLateness;",
+            "protected long leftOperatorTime = 0L;",
+            "protected long rightOperatorTime = 0L;"
+        ],
+        "resolved_project_callee_count": 24,
+        "loose_project_outgoing_degree": 25,
+        "broad_project_outgoing_degree": 36,
+        "unresolved_project_candidate_call_sites": 16,
+        "unresolved_supported_target_count": 1,
+        "unresolved_name_only_target_count": 11,
+        "legacy_like_project_outgoing_degree": 40,
+        "fanout_metric_version": "2.3-inclusive",
+        "project_outgoing_degree": 24,
+        "call_metrics_status": "ok",
+        "cc_percentile": 0.8269230769230769,
+        "fanout_percentile": 0.7259615384615384,
+        "mnd_percentile": 0.9423076923076923,
+        "max_bpc_percentile": 0.9230769230769231,
+        "complexity_score": 0.8545673076923077,
+        "complexity_tier": "high",
+        "project_root": "/data/home/cjy/Adver_bug/projects/flink",
+        "test_file": "flink-table/flink-table-runtime/src/test/java/org/apache/flink/table/runtime/operators/join/interval/TimeIntervalJoinProcessElement2Tests.java",
+        "context": {
+            "target_function": {
+                "file": "flink-table/flink-table-runtime/src/main/java/org/apache/flink/table/runtime/operators/join/interval/TimeIntervalJoin.java",
+                "code": "@Override\n    public void processElement2(RowData rightRow, Context ctx, Collector<RowData> out)\n            throws Exception {\n        joinFunction.setJoinKey(ctx.getCurrentKey());\n        joinCollector.setInnerCollector(out);\n        updateOperatorTime(ctx);\n        long timeForRightRow = getTimeForRightStream(ctx, rightRow);\n        long leftQualifiedLowerBound = timeForRightRow - leftRelativeSize;\n        long leftQualifiedUpperBound = timeForRightRow + rightRelativeSize;\n        boolean emitted = false;\n\n        // Check if we need to join the current row against cached rows of the left input.\n        // The condition here should be leftMinimumTime < leftQualifiedUpperBound.\n        // We use leftExpirationTime as an approximation of the leftMinimumTime here,\n        // since leftExpirationTime <= leftMinimumTime is always true.\n        if (leftExpirationTime < leftQualifiedUpperBound) {\n            leftExpirationTime = calExpirationTime(rightOperatorTime, leftRelativeSize);\n            // Join the rightRow with rows from the left cache.\n            Iterator<Map.Entry<Long, List<Tuple2<RowData, Boolean>>>> leftIterator =\n                    leftCache.iterator();\n            while (leftIterator.hasNext()) {\n                Map.Entry<Long, List<Tuple2<RowData, Boolean>>> leftEntry = leftIterator.next();\n                Long leftTime = leftEntry.getKey();\n                if (leftTime >= leftQualifiedLowerBound && leftTime <= leftQualifiedUpperBound) {\n                    List<Tuple2<RowData, Boolean>> leftRows = leftEntry.getValue();\n                    List<Boolean> leftFired =\n                            earlyFireEnabled && joinType.isLeftOuter()\n                                    ? firedBits(leftFiredState, leftTime, leftRows)\n                                    : null;\n                    boolean entryUpdated = false;\n                    for (int i = 0; i < leftRows.size(); i++) {\n                        Tuple2<RowData, Boolean> tuple = leftRows.get(i);\n                        joinCollector.reset();\n                        boolean retract =\n                                leftFired != null\n                                        && joinType.isLeftOuter()\n                                        && !tuple.f1\n                                        && leftFired.get(i);\n                        if (retract) {\n                            // The speculative pad for this left row was already emitted as an\n                            // insert; arm the collector so the match becomes -U(pad)/+U(match).\n                            joinCollector.armRetraction(paddingUtil.padLeft(tuple.f0));\n                        }\n                        joinFunction.join(tuple.f0, rightRow, joinCollector);\n                        if (retract && !joinCollector.isEmitted()) {\n                            joinCollector.disarm();\n                        }\n                        emitted = emitted || joinCollector.isEmitted();\n                        if (joinType.isLeftOuter()) {\n                            if (!tuple.f1 && joinCollector.isEmitted()) {\n                                // Mark the left row as being successfully joined and emitted.\n                                tuple.f1 = true;\n                                entryUpdated = true;\n                            }\n                        }\n                    }\n                    if (entryUpdated) {\n                        // Write back the edited entry (mark emitted) for the right cache.\n                        leftEntry.setValue(leftRows);\n                    }\n                }\n\n                if (leftTime <= leftExpirationTime) {\n                    if (joinType.isLeftOuter()) {\n                        List<Tuple2<RowData, Boolean>> leftRows = leftEntry.getValue();\n                        List<Boolean> leftFired =\n                                earlyFireEnabled\n                                        ? firedBits(leftFiredState, leftTime, leftRows)\n                                        : null;\n                        for (int i = 0; i < leftRows.size(); i++) {\n                            Tuple2<RowData, Boolean> tuple = leftRows.get(i);\n                            // Skip a row whose speculative pad already fired: it is correct as\n                            // emitted and must not be padded a second time.\n                            if (!tuple.f1 && (leftFired == null || !leftFired.get(i))) {\n                                collectPad(paddingUtil.padLeft(tuple.f0));\n                            }\n                        }\n                    }\n                    // eager remove\n                    leftIterator.remove();\n                    if (earlyFireEnabled) {\n                        removeFired(leftFiredState, leftTime);\n                    }\n                } // We could do the short-cutting optimization here once we get a state with\n                // ordered keys.\n            }\n        }\n        // Check if we need to cache the current row.\n        if (leftOperatorTime < leftQualifiedUpperBound) {\n            // Operator time of left stream has not exceeded the upper window bound of the current\n            // row. Put it into the right cache, since later coming records from the left stream are\n            // expected to be joined with it.\n            List<Tuple2<RowData, Boolean>> rightRowList = rightCache.get(timeForRightRow);\n            if (null == rightRowList) {\n                rightRowList = new ArrayList<>(1);\n            }\n            rightRowList.add(Tuple2.of(rightRow, emitted));\n            rightCache.put(timeForRightRow, rightRowList);\n            if (earlyFireEnabled && joinType.isRightOuter()) {\n                // The new tuple has not been speculatively padded yet, so its bit starts false.\n                appendFired(rightFiredState, timeForRightRow);\n                if (!emitted) {\n                    // Schedule a speculative pad of this unmatched right row after the delay.\n                    scheduleEarlyFire(ctx, rightEarlyFireSchedule, timeForRightRow);\n                }\n            }\n            if (leftTimerState.value() == null) {\n                // Register a timer on the LEFT stream to remove rows.\n                registerCleanUpTimer(ctx, timeForRightRow, false);\n            }\n        } else if (!emitted && joinType.isRightOuter()) {\n            // Emit a null padding result if the right row is not cached and successfully joined.\n            collectPad(paddingUtil.padRight(rightRow));\n        }\n    }",
+                "imports": [
+                    "import org.apache.flink.api.java.tuple.Tuple2;",
+                    "import org.apache.flink.table.data.RowData;",
+                    "import org.apache.flink.util.Collector;",
+                    "import java.util.ArrayList;",
+                    "import java.util.Iterator;",
+                    "import java.util.List;",
+                    "import java.util.Map;"
+                ]
+            },
+            "related_tests": [],
+            "direct_callers": [],
+            "dependencies": [
+                {
+                    "file": "flink-core-api/src/main/java/org/apache/flink/api/common/state/MapState.java",
+                    "code": "/**\n     * Returns the current value associated with the given key.\n     *\n     * @param key The key of the mapping\n     * @return The value of the mapping with the given key\n     * @throws Exception Thrown if the system cannot access the state.\n     */\nUV get(UK key) throws Exception;"
+                },
+                {
+                    "file": "flink-core-api/src/main/java/org/apache/flink/api/common/state/MapState.java",
+                    "code": "/**\n     * Associates a new value with the given key.\n     *\n     * @param key The key of the mapping\n     * @param value The new value of the mapping\n     * @throws Exception Thrown if the system cannot access the state.\n     */\nvoid put(UK key, UV value) throws Exception;"
+                },
+                {
+                    "file": "flink-core-api/src/main/java/org/apache/flink/api/common/state/MapState.java",
+                    "code": "/**\n     * Iterates over all the mappings in the state.\n     *\n     * @return An iterator over all the mappings in the state\n     * @throws Exception Thrown if the system cannot access the state.\n     */\nIterator<Map.Entry<UK, UV>> iterator() throws Exception;"
+                },
+                {
+                    "file": "flink-core-api/src/main/java/org/apache/flink/api/common/state/ValueState.java",
+                    "code": "/**\n     * Returns the current value for the state. When the state is not partitioned the returned value\n     * is the same for all inputs in a given operator instance. If state partitioning is applied,\n     * the value returned depends on the current operator input, as the operator maintains an\n     * independent state for each partition.\n     *\n     * <p>If you didn't specify a default value when creating the ValueStateDescriptor this will\n     * return {@code null} when no value was previously set using {@link #update(Object)}.\n     *\n     * @return The state value corresponding to the current input.\n     * @throws IOException Thrown if the system cannot access the state.\n     */\nT value() throws IOException;"
+                },
+                {
+                    "file": "flink-core-api/src/main/java/org/apache/flink/api/java/tuple/Tuple2.java",
+                    "code": "/**\n     * Creates a new tuple and assigns the given values to the tuple's fields. This is more\n     * convenient than using the constructor, because the compiler can infer the generic type\n     * arguments implicitly. For example: {@code Tuple3.of(n, x, s)} instead of {@code new\n     * Tuple3<Integer, Double, String>(n, x, s)}\n     */\npublic static <T0, T1> Tuple2<T0, T1> of(T0 f0, T1 f1) {\n        return new Tuple2<>(f0, f1);\n    }"
+                },
+                {
+                    "file": "flink-table/flink-table-runtime/src/main/java/org/apache/flink/table/runtime/operators/join/FlinkJoinType.java",
+                    "code": "public boolean isLeftOuter() {\n        switch (this) {\n            case LEFT:\n            case FULL:\n                return true;\n            default:\n                return false;\n        }\n    }"
+                },
+                {
+                    "file": "flink-table/flink-table-runtime/src/main/java/org/apache/flink/table/runtime/operators/join/FlinkJoinType.java",
+                    "code": "public boolean isRightOuter() {\n        switch (this) {\n            case RIGHT:\n            case FULL:\n                return true;\n            default:\n                return false;\n        }\n    }"
+                },
+                {
+                    "file": "flink-table/flink-table-runtime/src/main/java/org/apache/flink/table/runtime/operators/join/OuterJoinPaddingUtil.java",
+                    "code": "/**\n     * Returns a padding result with the given right row.\n     *\n     * @param rightRow the right row to pad\n     * @return the reusable null padding result\n     */\npublic final RowData padRight(RowData rightRow) {\n        return joinedRow.replace(leftNullPaddingRow, rightRow);\n    }"
+                },
+                {
+                    "file": "flink-table/flink-table-runtime/src/main/java/org/apache/flink/table/runtime/operators/join/OuterJoinPaddingUtil.java",
+                    "code": "/**\n     * Returns a padding result with the given left row.\n     *\n     * @param leftRow the left row to pad\n     * @return the reusable null padding result\n     */\npublic final RowData padLeft(RowData leftRow) {\n        return joinedRow.replace(leftRow, rightNullPaddingRow);\n    }"
+                },
+                {
+                    "file": "flink-table/flink-table-runtime/src/main/java/org/apache/flink/table/runtime/operators/join/interval/EmitAwareCollector.java",
+                    "code": "void reset() {\n        emitted = false;\n    }"
+                },
+                {
+                    "file": "flink-table/flink-table-runtime/src/main/java/org/apache/flink/table/runtime/operators/join/interval/EmitAwareCollector.java",
+                    "code": "boolean isEmitted() {\n        return emitted;\n    }"
+                },
+                {
+                    "file": "flink-table/flink-table-runtime/src/main/java/org/apache/flink/table/runtime/operators/join/interval/EmitAwareCollector.java",
+                    "code": "void setInnerCollector(Collector<RowData> innerCollector) {\n        this.innerCollector = innerCollector;\n    }"
+                },
+                {
+                    "file": "flink-table/flink-table-runtime/src/main/java/org/apache/flink/table/runtime/operators/join/interval/EmitAwareCollector.java",
+                    "code": "/**\n     * Arms the collector so the next collected matched row is corrected into a {@code -U}/{@code\n     * +U} pair against the given padded row.\n     */\nvoid armRetraction(RowData retractionPad) {\n        retractionPad.setRowKind(RowKind.UPDATE_BEFORE);\n        this.pendingRetraction = retractionPad;\n    }"
+                },
+                {
+                    "file": "flink-table/flink-table-runtime/src/main/java/org/apache/flink/table/runtime/operators/join/interval/EmitAwareCollector.java",
+                    "code": "/** Clears an armed correction that was never consumed (the join condition did not match). */\nvoid disarm() {\n        this.pendingRetraction = null;\n    }"
+                },
+                {
+                    "file": "flink-table/flink-table-runtime/src/main/java/org/apache/flink/table/runtime/operators/join/interval/IntervalJoinFunction.java",
+                    "code": "public void setJoinKey(RowData currentKey) {\n        this.joinKey = (NullAwareGetters) currentKey;\n    }"
+                },
+                {
+                    "file": "flink-table/flink-table-runtime/src/main/java/org/apache/flink/table/runtime/operators/join/interval/TimeIntervalJoin.java",
+                    "code": "/**\n     * Register the early-fire timer for an unmatched outer row. For the natural pairing the timer\n     * shares the cleanup domain and fires at {@code bucketKey + earlyFireDelay}, recoverable later\n     * as {@code timestamp - earlyFireDelay}. For the cross-domain case the timer is a\n     * processing-time timer at {@code currentProcessingTime() + earlyFireDelay}, and the event-time\n     * bucket key is recorded in the schedule under that firing time so it can be recovered when the\n     * processing-time timer fires.\n     */\nprivate void scheduleEarlyFire(Context ctx, MapState<Long, List<Long>> schedule, long bucketKey)\n            throws Exception {\n        if (earlyFireCrossDomain) {\n            long firingTime = ctx.timerService().currentProcessingTime() + earlyFireDelay;\n            List<Long> buckets = schedule.get(firingTime);\n            if (buckets == null) {\n                buckets = new ArrayList<>(1);\n            }\n            buckets.add(bucketKey);\n            schedule.put(firingTime, buckets);\n            ctx.timerService().registerProcessingTimeTimer(firingTime);\n        } else {\n            registerTimer(ctx, bucketKey + earlyFireDelay);\n        }\n    }"
+                },
+                {
+                    "file": "flink-table/flink-table-runtime/src/main/java/org/apache/flink/table/runtime/operators/join/interval/TimeIntervalJoin.java",
+                    "code": "/**\n     * Calculate the expiration time with the given operator time and relative window size.\n     *\n     * @param operatorTime the operator time\n     * @param relativeSize the relative window size\n     * @return the expiration time for cached rows\n     */\nprivate long calExpirationTime(long operatorTime, long relativeSize) {\n        if (operatorTime < Long.MAX_VALUE) {\n            return operatorTime - relativeSize - allowedLateness - 1;\n        } else {\n            // When operatorTime = Long.MaxValue, it means the stream has reached the end.\n            return Long.MAX_VALUE;\n        }\n    }"
+                },
+                {
+                    "file": "flink-table/flink-table-runtime/src/main/java/org/apache/flink/table/runtime/operators/join/interval/TimeIntervalJoin.java",
+                    "code": "/**\n     * Register a timer for cleaning up rows in a specified time.\n     *\n     * @param ctx the context to register timer\n     * @param rowTime time for the input row\n     * @param leftRow whether this row comes from the left stream\n     */\nprivate void registerCleanUpTimer(Context ctx, long rowTime, boolean leftRow)\n            throws IOException {\n        if (leftRow) {\n            long cleanUpTime =\n                    rowTime + leftRelativeSize + minCleanUpInterval + allowedLateness + 1;\n            registerTimer(ctx, cleanUpTime);\n            rightTimerState.update(cleanUpTime);\n        } else {\n            long cleanUpTime =\n                    rowTime + rightRelativeSize + minCleanUpInterval + allowedLateness + 1;\n            registerTimer(ctx, cleanUpTime);\n            leftTimerState.update(cleanUpTime);\n        }\n    }"
+                },
+                {
+                    "file": "flink-table/flink-table-runtime/src/main/java/org/apache/flink/table/runtime/operators/join/interval/TimeIntervalJoin.java",
+                    "code": "/**\n     * Emit a padded outer-join row as an insert, overriding any leaked row kind on the reused row.\n     */\nprivate void collectPad(RowData paddedRow) {\n        paddedRow.setRowKind(RowKind.INSERT);\n        joinCollector.collect(paddedRow);\n    }"
+                },
+                {
+                    "file": "flink-table/flink-table-runtime/src/main/java/org/apache/flink/table/runtime/operators/join/interval/TimeIntervalJoin.java",
+                    "code": "/**\n     * Return the fired-bit list aligned with the given cache bucket. Only called when early firing\n     * is enabled. When the stored list is absent or its length no longer matches the bucket (e.g.\n     * after a restore), a fresh all-false list of the right length is rebuilt so no row is ever\n     * treated as already fired.\n     */\nprivate List<Boolean> firedBits(\n            MapState<Long, List<Boolean>> firedState,\n            long rowTime,\n            List<Tuple2<RowData, Boolean>> rows)\n            throws Exception {\n        if (firedState != null) {\n            List<Boolean> fired = firedState.get(rowTime);\n            if (fired != null && fired.size() == rows.size()) {\n                return fired;\n            }\n        }\n        List<Boolean> fired = new ArrayList<>(rows.size());\n        for (int i = 0; i < rows.size(); i++) {\n            fired.add(Boolean.FALSE);\n        }\n        return fired;\n    }"
+                },
+                {
+                    "file": "flink-table/flink-table-runtime/src/main/java/org/apache/flink/table/runtime/operators/join/interval/TimeIntervalJoin.java",
+                    "code": "private void appendFired(MapState<Long, List<Boolean>> firedState, long rowTime)\n            throws Exception {\n        List<Boolean> fired = firedState.get(rowTime);\n        if (fired == null) {\n            fired = new ArrayList<>(1);\n        }\n        fired.add(Boolean.FALSE);\n        firedState.put(rowTime, fired);\n    }"
+                },
+                {
+                    "file": "flink-table/flink-table-runtime/src/main/java/org/apache/flink/table/runtime/operators/join/interval/TimeIntervalJoin.java",
+                    "code": "private void removeFired(MapState<Long, List<Boolean>> firedState, long rowTime)\n            throws Exception {\n        if (firedState != null) {\n            firedState.remove(rowTime);\n        }\n    }"
+                },
+                {
+                    "file": "flink-table/flink-table-runtime/src/main/java/org/apache/flink/table/runtime/operators/join/interval/TimeIntervalJoin.java",
+                    "code": "/**\n     * Update the operator time of the two streams. Must be the first call in all processing methods\n     * (i.e., processElement(), onTimer()).\n     *\n     * @param ctx the context to acquire watermarks\n     */\nabstract void updateOperatorTime(Context ctx);"
+                },
+                {
+                    "file": "flink-table/flink-table-runtime/src/main/java/org/apache/flink/table/runtime/operators/join/interval/TimeIntervalJoin.java",
+                    "code": "/**\n     * Return the time for the target row from the right stream. Requires that\n     * [[updateOperatorTime()]] has been called before.\n     *\n     * @param ctx the runtime context\n     * @param row the target row\n     * @return time for the target row\n     */\nabstract long getTimeForRightStream(Context ctx, RowData row);"
+                }
+            ],
+            "class_context": [
+                {
+                    "file": "flink-table/flink-table-runtime/src/main/java/org/apache/flink/table/runtime/operators/join/interval/TimeIntervalJoin.java",
+                    "code": "TimeIntervalJoin(\n            FlinkJoinType joinType,\n            long leftLowerBound,\n            long leftUpperBound,\n            long allowedLateness,\n            long minCleanUpInterval,\n            InternalTypeInfo<RowData> leftType,\n            InternalTypeInfo<RowData> rightType,\n            IntervalJoinFunction joinFunc,\n            long earlyFireDelay,\n            boolean earlyFireCrossDomain) {\n        this.joinType = joinType;\n        this.leftRelativeSize = -leftLowerBound;\n        this.rightRelativeSize = leftUpperBound;\n        this.minCleanUpInterval = Math.max(0, minCleanUpInterval);\n        if (allowedLateness < 0) {\n            throw new IllegalArgumentException(\"The allowed lateness must be non-negative.\");\n        }\n        this.allowedLateness = allowedLateness;\n        this.leftType = leftType;\n        this.rightType = rightType;\n        this.joinFunction = joinFunc;\n        this.earlyFireDelay = earlyFireDelay;\n        // leftRelativeSize + rightRelativeSize equals the window span (leftUpperBound minus\n        // leftLowerBound), matching the planner gate that enables update-producing early fire for\n        // outer joins.\n        this.earlyFireEnabled =\n                earlyFireDelay >= 0\n                        && joinType.isOuter()\n                        && (leftRelativeSize + rightRelativeSize) >= 0;\n        this.earlyFireCrossDomain = earlyFireCrossDomain;\n    }"
+                },
+                {
+                    "file": "flink-table/flink-table-runtime/src/main/java/org/apache/flink/table/runtime/operators/join/interval/TimeIntervalJoin.java",
+                    "code": "private static final Logger LOGGER = LoggerFactory.getLogger(TimeIntervalJoin.class);"
+                },
+                {
+                    "file": "flink-table/flink-table-runtime/src/main/java/org/apache/flink/table/runtime/operators/join/interval/TimeIntervalJoin.java",
+                    "code": "private final FlinkJoinType joinType;"
+                },
+                {
+                    "file": "flink-table/flink-table-runtime/src/main/java/org/apache/flink/table/runtime/operators/join/interval/TimeIntervalJoin.java",
+                    "code": "protected final long leftRelativeSize;"
+                },
+                {
+                    "file": "flink-table/flink-table-runtime/src/main/java/org/apache/flink/table/runtime/operators/join/interval/TimeIntervalJoin.java",
+                    "code": "protected final long rightRelativeSize;"
+                },
+                {
+                    "file": "flink-table/flink-table-runtime/src/main/java/org/apache/flink/table/runtime/operators/join/interval/TimeIntervalJoin.java",
+                    "code": "private final long minCleanUpInterval;"
+                },
+                {
+                    "file": "flink-table/flink-table-runtime/src/main/java/org/apache/flink/table/runtime/operators/join/interval/TimeIntervalJoin.java",
+                    "code": "protected final long allowedLateness;"
+                },
+                {
+                    "file": "flink-table/flink-table-runtime/src/main/java/org/apache/flink/table/runtime/operators/join/interval/TimeIntervalJoin.java",
+                    "code": "private final InternalTypeInfo<RowData> leftType;"
+                },
+                {
+                    "file": "flink-table/flink-table-runtime/src/main/java/org/apache/flink/table/runtime/operators/join/interval/TimeIntervalJoin.java",
+                    "code": "private final InternalTypeInfo<RowData> rightType;"
+                },
+                {
+                    "file": "flink-table/flink-table-runtime/src/main/java/org/apache/flink/table/runtime/operators/join/interval/TimeIntervalJoin.java",
+                    "code": "private final IntervalJoinFunction joinFunction;"
+                },
+                {
+                    "file": "flink-table/flink-table-runtime/src/main/java/org/apache/flink/table/runtime/operators/join/interval/TimeIntervalJoin.java",
+                    "code": "private transient OuterJoinPaddingUtil paddingUtil;"
+                },
+                {
+                    "file": "flink-table/flink-table-runtime/src/main/java/org/apache/flink/table/runtime/operators/join/interval/TimeIntervalJoin.java",
+                    "code": "private final long earlyFireDelay;"
+                },
+                {
+                    "file": "flink-table/flink-table-runtime/src/main/java/org/apache/flink/table/runtime/operators/join/interval/TimeIntervalJoin.java",
+                    "code": "private final boolean earlyFireEnabled;"
+                },
+                {
+                    "file": "flink-table/flink-table-runtime/src/main/java/org/apache/flink/table/runtime/operators/join/interval/TimeIntervalJoin.java",
+                    "code": "private final boolean earlyFireCrossDomain;"
+                },
+                {
+                    "file": "flink-table/flink-table-runtime/src/main/java/org/apache/flink/table/runtime/operators/join/interval/TimeIntervalJoin.java",
+                    "code": "private transient EmitAwareCollector joinCollector;"
+                },
+                {
+                    "file": "flink-table/flink-table-runtime/src/main/java/org/apache/flink/table/runtime/operators/join/interval/TimeIntervalJoin.java",
+                    "code": "private transient MapState<Long, List<Tuple2<RowData, Boolean>>> leftCache;"
+                },
+                {
+                    "file": "flink-table/flink-table-runtime/src/main/java/org/apache/flink/table/runtime/operators/join/interval/TimeIntervalJoin.java",
+                    "code": "private transient MapState<Long, List<Tuple2<RowData, Boolean>>> rightCache;"
+                },
+                {
+                    "file": "flink-table/flink-table-runtime/src/main/java/org/apache/flink/table/runtime/operators/join/interval/TimeIntervalJoin.java",
+                    "code": "private transient MapState<Long, List<Boolean>> leftFiredState;"
+                },
+                {
+                    "file": "flink-table/flink-table-runtime/src/main/java/org/apache/flink/table/runtime/operators/join/interval/TimeIntervalJoin.java",
+                    "code": "private transient MapState<Long, List<Boolean>> rightFiredState;"
+                },
+                {
+                    "file": "flink-table/flink-table-runtime/src/main/java/org/apache/flink/table/runtime/operators/join/interval/TimeIntervalJoin.java",
+                    "code": "private transient MapState<Long, List<Long>> leftEarlyFireSchedule;"
+                },
+                {
+                    "file": "flink-table/flink-table-runtime/src/main/java/org/apache/flink/table/runtime/operators/join/interval/TimeIntervalJoin.java",
+                    "code": "private transient MapState<Long, List<Long>> rightEarlyFireSchedule;"
+                },
+                {
+                    "file": "flink-table/flink-table-runtime/src/main/java/org/apache/flink/table/runtime/operators/join/interval/TimeIntervalJoin.java",
+                    "code": "private transient ValueState<Long> leftTimerState;"
+                },
+                {
+                    "file": "flink-table/flink-table-runtime/src/main/java/org/apache/flink/table/runtime/operators/join/interval/TimeIntervalJoin.java",
+                    "code": "private transient ValueState<Long> rightTimerState;"
+                },
+                {
+                    "file": "flink-table/flink-table-runtime/src/main/java/org/apache/flink/table/runtime/operators/join/interval/TimeIntervalJoin.java",
+                    "code": "private long leftExpirationTime = 0L;"
+                },
+                {
+                    "file": "flink-table/flink-table-runtime/src/main/java/org/apache/flink/table/runtime/operators/join/interval/TimeIntervalJoin.java",
+                    "code": "private long rightExpirationTime = 0L;"
+                },
+                {
+                    "file": "flink-table/flink-table-runtime/src/main/java/org/apache/flink/table/runtime/operators/join/interval/TimeIntervalJoin.java",
+                    "code": "protected long leftOperatorTime = 0L;"
+                },
+                {
+                    "file": "flink-table/flink-table-runtime/src/main/java/org/apache/flink/table/runtime/operators/join/interval/TimeIntervalJoin.java",
+                    "code": "protected long rightOperatorTime = 0L;"
+                }
+            ],
+            "related_types": []
+        },
+        "direct_callers": [],
+        "dependencies": [
+            {
+                "file": "flink-core-api/src/main/java/org/apache/flink/api/common/state/MapState.java",
+                "code": "/**\n     * Returns the current value associated with the given key.\n     *\n     * @param key The key of the mapping\n     * @return The value of the mapping with the given key\n     * @throws Exception Thrown if the system cannot access the state.\n     */\nUV get(UK key) throws Exception;"
+            },
+            {
+                "file": "flink-core-api/src/main/java/org/apache/flink/api/common/state/MapState.java",
+                "code": "/**\n     * Associates a new value with the given key.\n     *\n     * @param key The key of the mapping\n     * @param value The new value of the mapping\n     * @throws Exception Thrown if the system cannot access the state.\n     */\nvoid put(UK key, UV value) throws Exception;"
+            },
+            {
+                "file": "flink-core-api/src/main/java/org/apache/flink/api/common/state/MapState.java",
+                "code": "/**\n     * Iterates over all the mappings in the state.\n     *\n     * @return An iterator over all the mappings in the state\n     * @throws Exception Thrown if the system cannot access the state.\n     */\nIterator<Map.Entry<UK, UV>> iterator() throws Exception;"
+            },
+            {
+                "file": "flink-core-api/src/main/java/org/apache/flink/api/common/state/ValueState.java",
+                "code": "/**\n     * Returns the current value for the state. When the state is not partitioned the returned value\n     * is the same for all inputs in a given operator instance. If state partitioning is applied,\n     * the value returned depends on the current operator input, as the operator maintains an\n     * independent state for each partition.\n     *\n     * <p>If you didn't specify a default value when creating the ValueStateDescriptor this will\n     * return {@code null} when no value was previously set using {@link #update(Object)}.\n     *\n     * @return The state value corresponding to the current input.\n     * @throws IOException Thrown if the system cannot access the state.\n     */\nT value() throws IOException;"
+            },
+            {
+                "file": "flink-core-api/src/main/java/org/apache/flink/api/java/tuple/Tuple2.java",
+                "code": "/**\n     * Creates a new tuple and assigns the given values to the tuple's fields. This is more\n     * convenient than using the constructor, because the compiler can infer the generic type\n     * arguments implicitly. For example: {@code Tuple3.of(n, x, s)} instead of {@code new\n     * Tuple3<Integer, Double, String>(n, x, s)}\n     */\npublic static <T0, T1> Tuple2<T0, T1> of(T0 f0, T1 f1) {\n        return new Tuple2<>(f0, f1);\n    }"
+            },
+            {
+                "file": "flink-table/flink-table-runtime/src/main/java/org/apache/flink/table/runtime/operators/join/FlinkJoinType.java",
+                "code": "public boolean isLeftOuter() {\n        switch (this) {\n            case LEFT:\n            case FULL:\n                return true;\n            default:\n                return false;\n        }\n    }"
+            },
+            {
+                "file": "flink-table/flink-table-runtime/src/main/java/org/apache/flink/table/runtime/operators/join/FlinkJoinType.java",
+                "code": "public boolean isRightOuter() {\n        switch (this) {\n            case RIGHT:\n            case FULL:\n                return true;\n            default:\n                return false;\n        }\n    }"
+            },
+            {
+                "file": "flink-table/flink-table-runtime/src/main/java/org/apache/flink/table/runtime/operators/join/OuterJoinPaddingUtil.java",
+                "code": "/**\n     * Returns a padding result with the given right row.\n     *\n     * @param rightRow the right row to pad\n     * @return the reusable null padding result\n     */\npublic final RowData padRight(RowData rightRow) {\n        return joinedRow.replace(leftNullPaddingRow, rightRow);\n    }"
+            },
+            {
+                "file": "flink-table/flink-table-runtime/src/main/java/org/apache/flink/table/runtime/operators/join/OuterJoinPaddingUtil.java",
+                "code": "/**\n     * Returns a padding result with the given left row.\n     *\n     * @param leftRow the left row to pad\n     * @return the reusable null padding result\n     */\npublic final RowData padLeft(RowData leftRow) {\n        return joinedRow.replace(leftRow, rightNullPaddingRow);\n    }"
+            },
+            {
+                "file": "flink-table/flink-table-runtime/src/main/java/org/apache/flink/table/runtime/operators/join/interval/EmitAwareCollector.java",
+                "code": "void reset() {\n        emitted = false;\n    }"
+            },
+            {
+                "file": "flink-table/flink-table-runtime/src/main/java/org/apache/flink/table/runtime/operators/join/interval/EmitAwareCollector.java",
+                "code": "boolean isEmitted() {\n        return emitted;\n    }"
+            },
+            {
+                "file": "flink-table/flink-table-runtime/src/main/java/org/apache/flink/table/runtime/operators/join/interval/EmitAwareCollector.java",
+                "code": "void setInnerCollector(Collector<RowData> innerCollector) {\n        this.innerCollector = innerCollector;\n    }"
+            },
+            {
+                "file": "flink-table/flink-table-runtime/src/main/java/org/apache/flink/table/runtime/operators/join/interval/EmitAwareCollector.java",
+                "code": "/**\n     * Arms the collector so the next collected matched row is corrected into a {@code -U}/{@code\n     * +U} pair against the given padded row.\n     */\nvoid armRetraction(RowData retractionPad) {\n        retractionPad.setRowKind(RowKind.UPDATE_BEFORE);\n        this.pendingRetraction = retractionPad;\n    }"
+            },
+            {
+                "file": "flink-table/flink-table-runtime/src/main/java/org/apache/flink/table/runtime/operators/join/interval/EmitAwareCollector.java",
+                "code": "/** Clears an armed correction that was never consumed (the join condition did not match). */\nvoid disarm() {\n        this.pendingRetraction = null;\n    }"
+            },
+            {
+                "file": "flink-table/flink-table-runtime/src/main/java/org/apache/flink/table/runtime/operators/join/interval/IntervalJoinFunction.java",
+                "code": "public void setJoinKey(RowData currentKey) {\n        this.joinKey = (NullAwareGetters) currentKey;\n    }"
+            },
+            {
+                "file": "flink-table/flink-table-runtime/src/main/java/org/apache/flink/table/runtime/operators/join/interval/TimeIntervalJoin.java",
+                "code": "/**\n     * Register the early-fire timer for an unmatched outer row. For the natural pairing the timer\n     * shares the cleanup domain and fires at {@code bucketKey + earlyFireDelay}, recoverable later\n     * as {@code timestamp - earlyFireDelay}. For the cross-domain case the timer is a\n     * processing-time timer at {@code currentProcessingTime() + earlyFireDelay}, and the event-time\n     * bucket key is recorded in the schedule under that firing time so it can be recovered when the\n     * processing-time timer fires.\n     */\nprivate void scheduleEarlyFire(Context ctx, MapState<Long, List<Long>> schedule, long bucketKey)\n            throws Exception {\n        if (earlyFireCrossDomain) {\n            long firingTime = ctx.timerService().currentProcessingTime() + earlyFireDelay;\n            List<Long> buckets = schedule.get(firingTime);\n            if (buckets == null) {\n                buckets = new ArrayList<>(1);\n            }\n            buckets.add(bucketKey);\n            schedule.put(firingTime, buckets);\n            ctx.timerService().registerProcessingTimeTimer(firingTime);\n        } else {\n            registerTimer(ctx, bucketKey + earlyFireDelay);\n        }\n    }"
+            },
+            {
+                "file": "flink-table/flink-table-runtime/src/main/java/org/apache/flink/table/runtime/operators/join/interval/TimeIntervalJoin.java",
+                "code": "/**\n     * Calculate the expiration time with the given operator time and relative window size.\n     *\n     * @param operatorTime the operator time\n     * @param relativeSize the relative window size\n     * @return the expiration time for cached rows\n     */\nprivate long calExpirationTime(long operatorTime, long relativeSize) {\n        if (operatorTime < Long.MAX_VALUE) {\n            return operatorTime - relativeSize - allowedLateness - 1;\n        } else {\n            // When operatorTime = Long.MaxValue, it means the stream has reached the end.\n            return Long.MAX_VALUE;\n        }\n    }"
+            },
+            {
+                "file": "flink-table/flink-table-runtime/src/main/java/org/apache/flink/table/runtime/operators/join/interval/TimeIntervalJoin.java",
+                "code": "/**\n     * Register a timer for cleaning up rows in a specified time.\n     *\n     * @param ctx the context to register timer\n     * @param rowTime time for the input row\n     * @param leftRow whether this row comes from the left stream\n     */\nprivate void registerCleanUpTimer(Context ctx, long rowTime, boolean leftRow)\n            throws IOException {\n        if (leftRow) {\n            long cleanUpTime =\n                    rowTime + leftRelativeSize + minCleanUpInterval + allowedLateness + 1;\n            registerTimer(ctx, cleanUpTime);\n            rightTimerState.update(cleanUpTime);\n        } else {\n            long cleanUpTime =\n                    rowTime + rightRelativeSize + minCleanUpInterval + allowedLateness + 1;\n            registerTimer(ctx, cleanUpTime);\n            leftTimerState.update(cleanUpTime);\n        }\n    }"
+            },
+            {
+                "file": "flink-table/flink-table-runtime/src/main/java/org/apache/flink/table/runtime/operators/join/interval/TimeIntervalJoin.java",
+                "code": "/**\n     * Emit a padded outer-join row as an insert, overriding any leaked row kind on the reused row.\n     */\nprivate void collectPad(RowData paddedRow) {\n        paddedRow.setRowKind(RowKind.INSERT);\n        joinCollector.collect(paddedRow);\n    }"
+            },
+            {
+                "file": "flink-table/flink-table-runtime/src/main/java/org/apache/flink/table/runtime/operators/join/interval/TimeIntervalJoin.java",
+                "code": "/**\n     * Return the fired-bit list aligned with the given cache bucket. Only called when early firing\n     * is enabled. When the stored list is absent or its length no longer matches the bucket (e.g.\n     * after a restore), a fresh all-false list of the right length is rebuilt so no row is ever\n     * treated as already fired.\n     */\nprivate List<Boolean> firedBits(\n            MapState<Long, List<Boolean>> firedState,\n            long rowTime,\n            List<Tuple2<RowData, Boolean>> rows)\n            throws Exception {\n        if (firedState != null) {\n            List<Boolean> fired = firedState.get(rowTime);\n            if (fired != null && fired.size() == rows.size()) {\n                return fired;\n            }\n        }\n        List<Boolean> fired = new ArrayList<>(rows.size());\n        for (int i = 0; i < rows.size(); i++) {\n            fired.add(Boolean.FALSE);\n        }\n        return fired;\n    }"
+            },
+            {
+                "file": "flink-table/flink-table-runtime/src/main/java/org/apache/flink/table/runtime/operators/join/interval/TimeIntervalJoin.java",
+                "code": "private void appendFired(MapState<Long, List<Boolean>> firedState, long rowTime)\n            throws Exception {\n        List<Boolean> fired = firedState.get(rowTime);\n        if (fired == null) {\n            fired = new ArrayList<>(1);\n        }\n        fired.add(Boolean.FALSE);\n        firedState.put(rowTime, fired);\n    }"
+            },
+            {
+                "file": "flink-table/flink-table-runtime/src/main/java/org/apache/flink/table/runtime/operators/join/interval/TimeIntervalJoin.java",
+                "code": "private void removeFired(MapState<Long, List<Boolean>> firedState, long rowTime)\n            throws Exception {\n        if (firedState != null) {\n            firedState.remove(rowTime);\n        }\n    }"
+            },
+            {
+                "file": "flink-table/flink-table-runtime/src/main/java/org/apache/flink/table/runtime/operators/join/interval/TimeIntervalJoin.java",
+                "code": "/**\n     * Update the operator time of the two streams. Must be the first call in all processing methods\n     * (i.e., processElement(), onTimer()).\n     *\n     * @param ctx the context to acquire watermarks\n     */\nabstract void updateOperatorTime(Context ctx);"
+            },
+            {
+                "file": "flink-table/flink-table-runtime/src/main/java/org/apache/flink/table/runtime/operators/join/interval/TimeIntervalJoin.java",
+                "code": "/**\n     * Return the time for the target row from the right stream. Requires that\n     * [[updateOperatorTime()]] has been called before.\n     *\n     * @param ctx the runtime context\n     * @param row the target row\n     * @return time for the target row\n     */\nabstract long getTimeForRightStream(Context ctx, RowData row);"
+            }
+        ],
+        "related_tests": [],
+        "related_types": [],
+        "context_status": "ok",
+        "specification": "Functional Description:\nSets the join key and output collector, updates operator time, and computes the right row’s qualifying left-time interval. It scans eligible left-cache entries to join matching rows, emits applicable outer-join padding, and removes expired entries; it then either caches the right row for later matches or emits right-side padding.\nArgs:\n- `rightRow` (`RowData`): The right-input row whose time and join matches are processed; used in join calls, caching, and possible right-side padding. Nullability: UNSPECIFIED.\n- `ctx` (`Context`): Supplies the current key and is passed to operator-time, row-time, timer-registration, and early-fire scheduling operations. Nullability: UNSPECIFIED.\n- `out` (`Collector<RowData>`): Installed as the join collector’s inner collector for output. Nullability: UNSPECIFIED.\nReturns:\nNone - The function does not return a value.\nPreconditions:\nNone\nPostconditions:\n- The join function’s key is set from `ctx.getCurrentKey()`, the join collector’s inner collector is set to `out`, and `updateOperatorTime(ctx)` is called.\n- If the prior `leftExpirationTime` is less than the computed upper bound, `leftExpirationTime` is updated using `calExpirationTime(rightOperatorTime, leftRelativeSize)`, and the left cache is iterated.\n- For each left-cache entry whose time is within the inclusive computed bounds, `joinFunction.join` is called for each row in that entry. If left-outer semantics apply, a previously unmatched tuple is marked matched when its join collector reports an emission.\n- During that cache scan, expired entries are removed when their time is at most the updated `leftExpirationTime`. For left-outer joins, an unmatched row is padded and collected unless its corresponding early-fire bit is true; fired state for removed entries is also removed when early firing is enabled.\n- If `leftOperatorTime` is below the computed upper bound, the right row is added to `rightCache` under its computed time. For early-fired right-outer joins, a fired bit is appended and an early-fire timer is scheduled if no join emission was reported. A cleanup timer is registered if `leftTimerState.value()` is null.\n- Otherwise, if no join emission was reported and the join type is right outer, a padded right row is collected.\n- When a retraction is armed for a previously fired left-side pad, it is disarmed if the subsequent join call reports no emission.\nInvariants:\nNone\nException:\nNone",
+        "specification_status": "ok",
+        "buggy_code": [
+            "@Override\n    public void processElement2(RowData rightRow, Context ctx, Collector<RowData> out)\n            throws Exception {\n        joinFunction.setJoinKey(ctx.getCurrentKey());\n        joinCollector.setInnerCollector(out);\n        updateOperatorTime(ctx);\n        long timeForRightRow = getTimeForRightStream(ctx, rightRow);\n        long leftQualifiedLowerBound = timeForRightRow - leftRelativeSize;\n        long leftQualifiedUpperBound = timeForRightRow + rightRelativeSize;\n        boolean emitted = false;\n\n        // Check if we need to join the current row against cached rows of the left input.\n        // The condition here should be leftMinimumTime < leftQualifiedUpperBound.\n        // We use leftExpirationTime as an approximation of the leftMinimumTime here,\n        // since leftExpirationTime <= leftMinimumTime is always true.\n        if (leftExpirationTime < leftQualifiedUpperBound) {\n            leftExpirationTime = calExpirationTime(rightOperatorTime, leftRelativeSize);\n            // Join the rightRow with rows from the left cache.\n            Iterator<Map.Entry<Long, List<Tuple2<RowData, Boolean>>>> leftIterator =\n                    leftCache.iterator();\n            while (leftIterator.hasNext()) {\n                Map.Entry<Long, List<Tuple2<RowData, Boolean>>> leftEntry = leftIterator.next();\n                Long leftTime = leftEntry.getKey();\n                if (leftTime >= leftQualifiedLowerBound && leftTime <= leftQualifiedUpperBound) {\n                    List<Tuple2<RowData, Boolean>> leftRows = leftEntry.getValue();\n                    List<Boolean> leftFired =\n                            earlyFireEnabled && joinType.isLeftOuter()\n                                    ? firedBits(leftFiredState, leftTime, leftRows)\n                                    : null;\n                    boolean entryUpdated = false;\n                    for (int i = 0; i < leftRows.size(); i++) {\n                        Tuple2<RowData, Boolean> tuple = leftRows.get(i);\n                        joinCollector.reset();\n                        boolean retract =\n                                leftFired != null\n                                        && joinType.isLeftOuter()\n                                        && !tuple.f1\n                                        && leftFired.get(i);\n                        if (retract) {\n                            // The speculative pad for this left row was already emitted as an\n                            // insert; arm the collector so the match becomes -U(pad)/+U(match).\n                            joinCollector.armRetraction(paddingUtil.padLeft(tuple.f0));\n                        }\n                        joinFunction.join(tuple.f0, rightRow, joinCollector);\n                        if (retract && !joinCollector.isEmitted()) {\n                            joinCollector.disarm();\n                        }\n                        emitted = emitted || joinCollector.isEmitted();\n                        if (joinType.isLeftOuter()) {\n                            if (!tuple.f1 && joinCollector.isEmitted()) {\n                                // Mark the left row as being successfully joined and emitted.\n                                tuple.f1 = true;\n                                entryUpdated = true;\n                            }\n                        }\n                    }\n                    if (entryUpdated) {\n                        // Write back the edited entry (mark emitted) for the right cache.\n                        leftEntry.setValue(leftRows);\n                    }\n                }\n\n                if (leftTime <= leftExpirationTime) {\n                    if (joinType.isLeftOuter()) {\n                        List<Tuple2<RowData, Boolean>> leftRows = leftEntry.getValue();\n                        List<Boolean> leftFired =\n                                earlyFireEnabled\n                                        ? firedBits(leftFiredState, leftTime, leftRows)\n                                        : null;\n                        for (int i = 0; i < leftRows.size(); i++) {\n                            Tuple2<RowData, Boolean> tuple = leftRows.get(i);\n                            // Skip a row whose speculative pad already fired: it is correct as\n                            // emitted and must not be padded a second time.\n                            if (!tuple.f1 && (leftFired == null || !leftFired.get(i))) {\n                                collectPad(paddingUtil.padLeft(tuple.f0));\n                            }\n                        }\n                    }\n                    // eager remove\n                    leftIterator.remove();\n                    if (earlyFireEnabled) {\n                        removeFired(leftFiredState, leftTime);\n                    }\n                } // We could do the short-cutting optimization here once we get a state with\n                // ordered keys.\n            }\n        }\n        // Check if we need to cache the current row.\n        if (leftOperatorTime < leftQualifiedUpperBound) {\n            // Operator time of left stream has not exceeded the upper window bound of the current\n            // row. Put it into the right cache, since later coming records from the left stream are\n            // expected to be joined with it.\n            List<Tuple2<RowData, Boolean>> rightRowList = rightCache.get(timeForRightRow);\n            if (null == rightRowList) {\n                rightRowList = new ArrayList<>(1);\n            }\n            rightRowList.add(Tuple2.of(rightRow, emitted));\n            rightCache.put(timeForRightRow, rightRowList);\n            if (earlyFireEnabled && joinType.isRightOuter()) {\n                // The new tuple has not been speculatively padded yet, so its bit starts false.\n                appendFired(rightFiredState, timeForRightRow);\n                if (!emitted) {\n                    // Schedule a speculative pad of this unmatched right row after the delay.\n                    scheduleEarlyFire(ctx, rightEarlyFireSchedule, timeForRightRow);\n                }\n            }\n            if (rightTimerState.value() == null) {\n                // Register a timer on the LEFT stream to remove rows.\n                registerCleanUpTimer(ctx, timeForRightRow, false);\n            }\n        } else if (!emitted && joinType.isRightOuter()) {\n            // Emit a null padding result if the right row is not cached and successfully joined.\n            collectPad(paddingUtil.padRight(rightRow));\n        }\n    }"
+        ],
+        "tests": [
+            "package org.apache.flink.table.runtime.operators.join.interval;\n\nimport org.apache.flink.table.data.RowData;\nimport org.apache.flink.table.runtime.operators.join.FlinkJoinType;\nimport org.apache.flink.table.runtime.typeutils.InternalTypeInfo;\nimport org.junit.jupiter.api.Test;\n\nimport static org.junit.jupiter.api.Assertions.assertEquals;\nimport static org.mockito.Mockito.mock;\n\n/**\n * TimeIntervalJoinProcessElement2Tests\n *\n * This test focuses on validating observable behavior of the time interval join classes\n * that are exercised by processElement2, by verifying a core invariant exposed through\n * the public API: the maximum output delay calculation for row-time interval joins.\n *\n * The test uses a RowTimeIntervalJoin instance created with mock type information and\n * a mocked IntervalJoinFunction. It asserts that getMaxOutputDelay() returns the expected\n * value derived from the constructor parameters, matching the specification's description\n * of the window span and allowed lateness.\n */\npublic class TimeIntervalJoinProcessElement2Tests {\n\n    @Test\n    public void testGetMaxOutputDelayRowTimeIntervalJoin() {\n        // Arrange\n        @SuppressWarnings(\"unchecked\")\n        InternalTypeInfo<RowData> leftType = mock(InternalTypeInfo.class);\n        @SuppressWarnings(\"unchecked\")\n        InternalTypeInfo<RowData> rightType = mock(InternalTypeInfo.class);\n        IntervalJoinFunction joinFunc = mock(IntervalJoinFunction.class);\n\n        // leftLowerBound = -3  -> leftRelativeSize = 3\n        // leftUpperBound = 5   -> rightRelativeSize = 5\n        // allowedLateness = 0\n        RowTimeIntervalJoin join =\n                new RowTimeIntervalJoin(\n                        FlinkJoinType.INNER,\n                        -3L,\n                        5L,\n                        0L,\n                        0L,\n                        leftType,\n                        rightType,\n                        joinFunc,\n                        0, // leftTimeIdx (not used in this assertion)\n                        0, // rightTimeIdx (not used in this assertion)\n                        0L,\n                        false);\n\n        // Expected: max(leftRelativeSize, rightRelativeSize) + allowedLateness\n        // leftRelativeSize = -leftLowerBound = 3\n        // rightRelativeSize = leftUpperBound = 5\n        // allow lateness = 0\n        long expected = Math.max(3L, 5L) + 0L;\n\n        // Act\n        long actual = join.getMaxOutputDelay();\n\n        // Assert\n        assertEquals(expected, actual, \"getMaxOutputDelay should reflect the correct window span and lateness.\");\n    }\n}",
+            "package org.apache.flink.table.runtime.operators.join.interval;\n\nimport org.apache.flink.api.common.typeinfo.TypeInformation;\nimport org.apache.flink.streaming.api.operators.co.KeyedCoProcessOperator;\nimport org.apache.flink.streaming.api.watermark.Watermark;\nimport org.apache.flink.streaming.runtime.streamrecord.StreamRecord;\nimport org.apache.flink.streaming.util.KeyedTwoInputStreamOperatorTestHarness;\nimport org.apache.flink.table.data.GenericRowData;\nimport org.apache.flink.table.data.RowData;\nimport org.apache.flink.table.runtime.operators.join.FlinkJoinType;\nimport org.apache.flink.table.runtime.typeutils.InternalTypeInfo;\nimport org.apache.flink.table.types.logical.BigIntType;\nimport org.apache.flink.table.types.logical.IntType;\nimport org.apache.flink.util.TestLogger;\nimport org.junit.jupiter.api.Test;\n\nimport java.util.ArrayList;\nimport java.util.List;\nimport java.util.Queue;\n\nimport static org.assertj.core.api.Assertions.assertThat;\nimport static org.mockito.ArgumentMatchers.any;\nimport static org.mockito.Mockito.mock;\nimport static org.mockito.Mockito.verify;\n\nclass TimeIntervalJoinProcessElement2Tests extends TestLogger {\n\n    @Test\n    void emitsRightPaddingWhenRightRowIsAlreadyOutsideTheCachingRange() throws Exception {\n        IntervalJoinFunction joinFunction = mock(IntervalJoinFunction.class);\n\n        InternalTypeInfo<RowData> leftRowType =\n                InternalTypeInfo.ofFields(new IntType());\n        InternalTypeInfo<RowData> rightRowType =\n                InternalTypeInfo.ofFields(new IntType(), new BigIntType());\n\n        RowTimeIntervalJoin join =\n                new RowTimeIntervalJoin(\n                        FlinkJoinType.RIGHT,\n                        -10L,\n                        10L,\n                        0L,\n                        0L,\n                        leftRowType,\n                        rightRowType,\n                        joinFunction,\n                        1,\n                        1,\n                        -1L,\n                        false);\n\n        TypeInformation<RowData> keyType = InternalTypeInfo.ofFields(new IntType());\n\n        KeyedTwoInputStreamOperatorTestHarness<RowData, RowData, RowData, RowData> harness =\n                new KeyedTwoInputStreamOperatorTestHarness<>(\n                        new KeyedCoProcessOperator<>(join),\n                        row -> {\n                            GenericRowData key = new GenericRowData(1);\n                            key.setField(0, row.getInt(0));\n                            return key;\n                        },\n                        row -> {\n                            GenericRowData key = new GenericRowData(1);\n                            key.setField(0, row.getInt(0));\n                            return key;\n                        },\n                        keyType);\n\n        try {\n            harness.open();\n\n            harness.processWatermark1(new Watermark(100L));\n            harness.processWatermark2(new Watermark(100L));\n\n            GenericRowData rightRow = new GenericRowData(2);\n            rightRow.setField(0, 7);\n            rightRow.setField(1, 0L);\n\n            harness.processElement2(new StreamRecord<>(rightRow, 0L));\n\n            Queue<Object> output = harness.getOutput();\n            List<RowData> records = new ArrayList<>();\n            for (Object element : output) {\n                if (element instanceof StreamRecord) {\n                    @SuppressWarnings(\"unchecked\")\n                    StreamRecord<RowData> record = (StreamRecord<RowData>) element;\n                    records.add(record.getValue());\n                }\n            }\n\n            assertThat(records).hasSize(1);\n            RowData padding = records.get(0);\n            assertThat(padding.isNullAt(0)).isTrue();\n            assertThat(padding.getInt(1)).isEqualTo(7);\n            assertThat(padding.getLong(2)).isEqualTo(0L);\n            verify(joinFunction).setJoinKey(any(RowData.class));\n        } finally {\n            harness.close();\n        }\n    }\n}"
+        ],
+        "bug_summary": "The cleanup-timer registration checks the right-stream timer state instead of the left-stream timer state. When a right-side timer is already present but no left-side timer exists, the left-side cleanup timer is skipped, allowing cached left rows to remain past their required cleanup point.",
+        "flag": "dual_filter_pass",
+        "status": "accepted",
+        "filter_results": {
+            "model_a": {
+                "detected": false,
+                "total_cases": 1,
+                "note": "passed_on_buggy",
+                "auto_repairs": [],
+                "repair_history": [],
+                "suite": 2,
+                "repair_attempts": 0,
+                "suite_diagnostics": [
+                    {
+                        "suite": 1,
+                        "repair_attempts": 0,
+                        "reason": "rejected trivial test: placeholder test content"
+                    },
+                    {
+                        "suite": 2,
+                        "repair_attempts": 0,
+                        "reason": "passed_on_buggy"
+                    }
+                ],
+                "model": "gpt-5-nano"
+            },
+            "model_b": {
+                "detected": false,
+                "total_cases": 1,
+                "note": "passed_on_buggy",
+                "auto_repairs": [
+                    {
+                        "kind": "missing_import",
+                        "symbol": "KeyedCoProcessOperator",
+                        "import": "org.apache.flink.streaming.api.operators.co.KeyedCoProcessOperator"
+                    },
+                    {
+                        "kind": "missing_import",
+                        "symbol": "KeyedCoProcessOperator",
+                        "import": "org.apache.flink.streaming.api.operators.co.KeyedCoProcessOperator"
+                    }
+                ],
+                "repair_history": [
+                    {
+                        "type": "runtime_false_positive",
+                        "suite": 1,
+                        "repair_attempt": 2,
+                        "original_failure_output": "[INFO] Scanning for projects...\n[INFO] \n[INFO] ----------------< org.apache.flink:flink-table-runtime >----------------\n[INFO] Building Flink : Table : Runtime 2.4-SNAPSHOT\n[INFO]   from pom.xml\n[INFO] --------------------------------[ jar ]---------------------------------\n[INFO] \n[INFO] --- surefire:3.2.2:test (default-cli) @ flink-table-runtime ---\n[WARNING] useSystemClassLoader setting has no effect when not forking\n[WARNING] The parameter forkCount should likely not be 0. Forking a JVM for tests improves test accuracy. Ensure to have a <forkCount> >= 1.\n[INFO] Using auto detected provider org.apache.maven.surefire.junitplatform.JUnitPlatformProvider\n[INFO] Running org.apache.flink.table.runtime.operators.join.interval.TimeIntervalJoinProcessElement2Tests\n[ERROR] Tests run: 1, Failures: 0, Errors: 1, Skipped: 0, Time elapsed: 1.438 s <<< FAILURE! -- in org.apache.flink.table.runtime.operators.join.interval.TimeIntervalJoinProcessElement2Tests\n[ERROR] org.apache.flink.table.runtime.operators.join.interval.TimeIntervalJoinProcessElement2Tests.emitsRightPaddingWhenRightRowIsAlreadyOutsideTheCachingRange -- Time elapsed: 1.419 s <<< ERROR!\njava.lang.NullPointerException: Cannot invoke \"java.lang.Integer.intValue()\" because \"this.fields[pos]\" is null\n\tat org.apache.flink.table.data.GenericRowData.getInt(GenericRowData.java:151)\n\tat org.apache.flink.table.data.utils.JoinedRowData.getInt(JoinedRowData.java:149)\n\tat org.apache.flink.table.runtime.operators.join.interval.TimeIntervalJoinProcessElement2Tests.emitsRightPaddingWhenRightRowIsAlreadyOutsideTheCachingRange(TimeIntervalJoinProcessElement2Tests.java:92)\n\tat java.base/java.lang.reflect.Method.invoke(Method.java:569)\n\tat java.base/java.util.concurrent.ForkJoinTask.doExec(ForkJoinTask.java:373)\n\tat java.base/java.util.concurrent.ForkJoinPool$WorkQueue.topLevelExec(ForkJoinPool.java:1182)\n\tat java.base/java.util.concurrent.ForkJoinPool.scan(ForkJoinPool.java:1655)\n\tat java.base/java.util.concurrent.ForkJoinPool.runWorker(ForkJoinPool.java:1622)\n\tat java.base/java.util.concurrent.ForkJoinWorkerThread.run(ForkJoinWorkerThread.java:165)\n\n[INFO] \n[INFO] Results:\n[INFO] \n[ERROR] Errors: \n[ERROR]   TimeIntervalJoinProcessElement2Tests.emitsRightPaddingWhenRightRowIsAlreadyOutsideTheCachingRange:92 » NullPointer Cannot invoke \"java.lang.Integer.intValue()\" because \"this.fields[pos]\" is null\n[INFO] \n[ERROR] Tests run: 1, Failures: 0, Errors: 1, Skipped: 0\n[INFO] \n[INFO] ------------------------------------------------------------------------\n[INFO] BUILD FAILURE\n[INFO] ------------------------------------------------------------------------\n[INFO] Total time:  3.340 s\n[INFO] Finished at: 2026-12-12T22:46:58Z\n[INFO] ------------------------------------------------------------------------\n[ERROR] Failed to execute goal org.apache.maven.plugins:maven-surefire-plugin:3.2.2:test (default-cli) on project flink-table-runtime: \n[ERROR] \n[ERROR] Please refer to /testbed/flink-table/flink-table-runtime/target/surefire-reports for the individual test results.\n[ERROR] Please refer to dump files (if any exist) [date].dump, [date]-jvmRun[N].dump and [date].dumpstream.\n[ERROR] -> [Help 1]\n[ERROR] \n[ERROR] To see the full stack trace of the errors, re-run Maven with the -e switch.\n[ERROR] Re-run Maven using the -X switch to enable full debug logging.\n[ERROR] \n[ERROR] For more information about the errors and possible solutions, please read the following articles:\n[ERROR] [Help 1] http://cwiki.apache.org/confluence/display/MAVEN/MojoFailureException\nOpenJDK 64-Bit Server VM warning: Sharing is only supported for boot loader classes because bootstrap classpath has been appended\n",
+                        "tests_before": "package org.apache.flink.table.runtime.operators.join.interval;\n\nimport org.apache.flink.api.common.typeinfo.TypeInformation;\nimport org.apache.flink.streaming.api.operators.co.KeyedCoProcessOperator;\nimport org.apache.flink.streaming.api.watermark.Watermark;\nimport org.apache.flink.streaming.runtime.streamrecord.StreamRecord;\nimport org.apache.flink.streaming.util.KeyedTwoInputStreamOperatorTestHarness;\nimport org.apache.flink.table.data.GenericRowData;\nimport org.apache.flink.table.data.RowData;\nimport org.apache.flink.table.runtime.operators.join.FlinkJoinType;\nimport org.apache.flink.table.runtime.typeutils.InternalTypeInfo;\nimport org.apache.flink.table.types.logical.BigIntType;\nimport org.apache.flink.table.types.logical.IntType;\nimport org.apache.flink.util.TestLogger;\nimport org.junit.jupiter.api.Test;\n\nimport java.util.ArrayList;\nimport java.util.List;\nimport java.util.Queue;\n\nimport static org.assertj.core.api.Assertions.assertThat;\nimport static org.mockito.ArgumentMatchers.any;\nimport static org.mockito.Mockito.mock;\nimport static org.mockito.Mockito.verify;\n\nclass TimeIntervalJoinProcessElement2Tests extends TestLogger {\n\n    @Test\n    void emitsRightPaddingWhenRightRowIsAlreadyOutsideTheCachingRange() throws Exception {\n        IntervalJoinFunction joinFunction = mock(IntervalJoinFunction.class);\n\n        InternalTypeInfo<RowData> rowType =\n                InternalTypeInfo.ofFields(new IntType(), new BigIntType());\n\n        RowTimeIntervalJoin join =\n                new RowTimeIntervalJoin(\n                        FlinkJoinType.RIGHT,\n                        -10L,\n                        10L,\n                        0L,\n                        0L,\n                        rowType,\n                        rowType,\n                        joinFunction,\n                        1,\n                        1,\n                        -1L,\n                        false);\n\n        TypeInformation<RowData> keyType = InternalTypeInfo.ofFields(new IntType());\n\n        KeyedTwoInputStreamOperatorTestHarness<RowData, RowData, RowData, RowData> harness =\n                new KeyedTwoInputStreamOperatorTestHarness<>(\n                        new KeyedCoProcessOperator<>(join),\n                        row -> {\n                            GenericRowData key = new GenericRowData(1);\n                            key.setField(0, row.getInt(0));\n                            return key;\n                        },\n                        row -> {\n                            GenericRowData key = new GenericRowData(1);\n                            key.setField(0, row.getInt(0));\n                            return key;\n                        },\n                        keyType);\n\n        try {\n            harness.open();\n\n            harness.processWatermark1(new Watermark(100L));\n            harness.processWatermark2(new Watermark(100L));\n\n            GenericRowData rightRow = new GenericRowData(2);\n            rightRow.setField(0, 7);\n            rightRow.setField(1, 0L);\n\n            harness.processElement2(new StreamRecord<>(rightRow, 0L));\n\n            Queue<Object> output = harness.getOutput();\n            List<RowData> records = new ArrayList<>();\n            for (Object element : output) {\n                if (element instanceof StreamRecord) {\n                    @SuppressWarnings(\"unchecked\")\n                    StreamRecord<RowData> record = (StreamRecord<RowData>) element;\n                    records.add(record.getValue());\n                }\n            }\n\n            assertThat(records).hasSize(1);\n            RowData padding = records.get(0);\n            assertThat(padding.isNullAt(0)).isTrue();\n            assertThat(padding.getInt(1)).isEqualTo(7);\n            assertThat(padding.getLong(2)).isEqualTo(0L);\n            verify(joinFunction).setJoinKey(any(RowData.class));\n        } finally {\n            harness.close();\n        }\n    }\n}",
+                        "tests_after": "package org.apache.flink.table.runtime.operators.join.interval;\n\nimport org.apache.flink.api.common.typeinfo.TypeInformation;\nimport org.apache.flink.streaming.api.operators.KeyedCoProcessOperator;\nimport org.apache.flink.streaming.api.watermark.Watermark;\nimport org.apache.flink.streaming.runtime.streamrecord.StreamRecord;\nimport org.apache.flink.streaming.util.KeyedTwoInputStreamOperatorTestHarness;\nimport org.apache.flink.table.data.GenericRowData;\nimport org.apache.flink.table.data.RowData;\nimport org.apache.flink.table.runtime.operators.join.FlinkJoinType;\nimport org.apache.flink.table.runtime.typeutils.InternalTypeInfo;\nimport org.apache.flink.table.types.logical.BigIntType;\nimport org.apache.flink.table.types.logical.IntType;\nimport org.apache.flink.util.TestLogger;\nimport org.junit.jupiter.api.Test;\n\nimport java.util.ArrayList;\nimport java.util.List;\nimport java.util.Queue;\n\nimport static org.assertj.core.api.Assertions.assertThat;\nimport static org.mockito.ArgumentMatchers.any;\nimport static org.mockito.Mockito.mock;\nimport static org.mockito.Mockito.verify;\n\nclass TimeIntervalJoinProcessElement2Tests extends TestLogger {\n\n    @Test\n    void emitsRightPaddingWhenRightRowIsAlreadyOutsideTheCachingRange() throws Exception {\n        IntervalJoinFunction joinFunction = mock(IntervalJoinFunction.class);\n\n        InternalTypeInfo<RowData> leftRowType =\n                InternalTypeInfo.ofFields(new IntType());\n        InternalTypeInfo<RowData> rightRowType =\n                InternalTypeInfo.ofFields(new IntType(), new BigIntType());\n\n        RowTimeIntervalJoin join =\n                new RowTimeIntervalJoin(\n                        FlinkJoinType.RIGHT,\n                        -10L,\n                        10L,\n                        0L,\n                        0L,\n                        leftRowType,\n                        rightRowType,\n                        joinFunction,\n                        1,\n                        1,\n                        -1L,\n                        false);\n\n        TypeInformation<RowData> keyType = InternalTypeInfo.ofFields(new IntType());\n\n        KeyedTwoInputStreamOperatorTestHarness<RowData, RowData, RowData, RowData> harness =\n                new KeyedTwoInputStreamOperatorTestHarness<>(\n                        new KeyedCoProcessOperator<>(join),\n                        row -> {\n                            GenericRowData key = new GenericRowData(1);\n                            key.setField(0, row.getInt(0));\n                            return key;\n                        },\n                        row -> {\n                            GenericRowData key = new GenericRowData(1);\n                            key.setField(0, row.getInt(0));\n                            return key;\n                        },\n                        keyType);\n\n        try {\n            harness.open();\n\n            harness.processWatermark1(new Watermark(100L));\n            harness.processWatermark2(new Watermark(100L));\n\n            GenericRowData rightRow = new GenericRowData(2);\n            rightRow.setField(0, 7);\n            rightRow.setField(1, 0L);\n\n            harness.processElement2(new StreamRecord<>(rightRow, 0L));\n\n            Queue<Object> output = harness.getOutput();\n            List<RowData> records = new ArrayList<>();\n            for (Object element : output) {\n                if (element instanceof StreamRecord) {\n                    @SuppressWarnings(\"unchecked\")\n                    StreamRecord<RowData> record = (StreamRecord<RowData>) element;\n                    records.add(record.getValue());\n                }\n            }\n\n            assertThat(records).hasSize(1);\n            RowData padding = records.get(0);\n            assertThat(padding.isNullAt(0)).isTrue();\n            assertThat(padding.getInt(1)).isEqualTo(7);\n            assertThat(padding.getLong(2)).isEqualTo(0L);\n            verify(joinFunction).setJoinKey(any(RowData.class));\n        } finally {\n            harness.close();\n        }\n    }\n}",
+                        "repair_succeeded": true
+                    }
+                ],
+                "suite": 1,
+                "repair_attempts": 3,
+                "suite_diagnostics": [
+                    {
+                        "suite": 1,
+                        "repair_attempts": 3,
+                        "reason": "passed_on_buggy"
+                    }
+                ],
+                "model": "gpt-5.6-luna"
+            }
+        },
+        "validation_result": {
+            "is_valid_bug": true,
+            "reason": "The buggy code checks rightTimerState instead of leftTimerState before registering the cleanup timer for a cached right row. These states can differ; if rightTimerState is non-null while leftTimerState is null, the buggy code skips timer registration. The right row may then remain cached past its expiration, causing stale joins, missing cleanup/padding, or state leakage, whereas the original registers the required left-stream cleanup timer."
+        },
+        "filter_attempts": 2
+    }
+]

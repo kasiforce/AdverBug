@@ -1,0 +1,137 @@
+{
+  "status": "confirmed",
+  "key": "python/scikit/entry_017/attempt_03",
+  "actions": [],
+  "suites": {
+    "model_a": "import numpy as np\nimport pytest\nimport scipy.sparse as sp\nfrom sklearn.svm._base import BaseLibSVM\n\n\n# A minimal concrete subclass of BaseLibSVM to exercise the fit method\nclass DummyDenseBase(BaseLibSVM):\n    def __init__(self, kernel=\"rbf\", impl=\"one_class\", gamma=0.5, probability=None):\n        # Intentionally avoid calling super().__init__ to keep test setup lightweight\n        self.kernel = kernel\n        self._sparse = False\n        self._impl = impl  # e.g., \"one_class\", \"c_svc\", \"nu_svc\"\n        self.random_state = 0\n        self.verbose = False\n        self.probability = probability if probability is not None else \"deprecated\"\n        self.gamma = gamma\n        self.classes_ = np.array([0, 1])  # for potential two-class path\n        self._num_iter = np.array([0])\n        # Provide a public alias expected by some code paths/tests\n        self.impl = impl\n\n    # Identity: validate targets simply returns as-is (tests override if needed)\n    def _validate_targets(self, y):\n        return y\n\n    def _dense_fit(self, X, y, sample_weight, solver_type, kernel, random_seed=None):\n        # Minimal, predictable fit: set intercept and dual_coef to finite values\n        self.intercept_ = np.array([0.0])\n        self.dual_coef_ = np.array([0.0])\n        self.shape_fit_ = X.shape if hasattr(X, \"shape\") else (X.shape[0],)\n        self._num_iter = np.array([5])\n        # Ensure compatibility with tests that expect these aliases\n        self._intercept_ = self.intercept_\n        self._dual_coef_ = self.dual_coef_\n\n        # Expose _gamma according to kernel type (precomputed -> 0.0)\n        if self.kernel == \"precomputed\":\n            self._gamma = 0.0\n        else:\n            self._gamma = self.gamma\n\n        # Also set public n_iter_ for tests that inspect it\n        self.n_iter_ = int(self._num_iter[0])\n\n    def _sparse_fit(self, X, y, sample_weight, solver_type, kernel, random_seed=None):\n        self.intercept_ = np.array([0.0])\n        self.dual_coef_ = np.array([0.0])\n        self.shape_fit_ = X.shape if hasattr(X, \"shape\") else (X.shape[0],)\n        self._num_iter = np.array([5])\n        # Aliases for compatibility\n        self._intercept_ = self.intercept_\n        self._dual_coef_ = self.dual_coef_\n\n        if self.kernel == \"precomputed\":\n            self._gamma = 0.0\n        else:\n            self._gamma = self.gamma\n\n        self.n_iter_ = int(self._num_iter[0])\n\n\n# Variant that makes fit produce NaN values to trigger finiteness check\nclass DummyFiniteBad(DummyDenseBase):\n    def _dense_fit(self, X, y, sample_weight, solver_type, kernel, random_seed=None):\n        self.intercept_ = np.array([np.nan])\n        self.dual_coef_ = np.array([np.nan])\n        self.shape_fit_ = X.shape if hasattr(X, \"shape\") else (X.shape[0],)\n        self._num_iter = np.array([3])\n        self._intercept_ = self.intercept_\n        self._dual_coef_ = self.dual_coef_\n\n        if self.kernel == \"precomputed\":\n            self._gamma = 0.0\n        else:\n            self._gamma = self.gamma\n\n        self.n_iter_ = int(self._num_iter[0])\n\n\n# Variant that exercises two-class adjustment path\nclass DummyTwoClassSVC(DummyDenseBase):\n    def __init__(self, kernel=\"rbf\", gamma=0.5, probability=None):\n        super().__init__(kernel=kernel, impl=\"c_svc\", gamma=gamma, probability=probability)\n        self.classes_ = np.array([0, 1])  # explicitly two classes\n\n    def _dense_fit(self, X, y, sample_weight, solver_type, kernel, random_seed=None):\n        self.intercept_ = np.array([0.5])\n        self.dual_coef_ = np.array([1.0])  # will be negated in post-processing\n        self.shape_fit_ = X.shape if hasattr(X, \"shape\") else (X.shape[0],)\n        self._num_iter = np.array([7])\n        self._intercept_ = self.intercept_\n        self._dual_coef_ = self.dual_coef_\n\n        if self.kernel == \"precomputed\":\n            self._gamma = 0.0\n        else:\n            self._gamma = self.gamma\n\n        self.n_iter_ = int(self._num_iter[0])\n\n\ndef test_fit_normal_path_basic():\n    X = np.array([[1.0, 2.0], [3.0, 4.0]])\n    y = np.array([0, 1])\n\n    model = DummyDenseBase(kernel=\"rbf\", impl=\"one_class\", gamma=0.5)\n    ret = model.fit(X, y)\n    assert ret is model\n    # post-conditions\n    assert model.shape_fit_ == (2, 2)\n    assert np.allclose(model._intercept_, model.intercept_)\n    assert np.allclose(model._dual_coef_, model.dual_coef_)\n    assert model.n_iter_ == 5\n    assert model._gamma == 0.5\n    assert model._sparse is False\n\n\ndef test_fit_raises_type_error_on_sparse_with_precomputed():\n    # Sparse input with precomputed kernel should raise TypeError\n    X_sparse = sp.csr_matrix(np.eye(2))\n    y = np.array([0, 1])\n    model = DummyDenseBase(kernel=\"precomputed\", impl=\"one_class\")\n\n    with pytest.raises(TypeError):\n        model.fit(X_sparse, y)\n\n\ndef test_fit_callable_kernel_length_mismatch_raises_ValueError():\n    # When kernel is callable, X and y length must match\n    X = np.array([[1.0, 2.0], [3.0, 4.0]])\n    y = np.array([0, 1, 0])  # mismatched length\n    model = DummyDenseBase(kernel=lambda z: z, impl=\"one_class\")\n\n    with pytest.raises(ValueError):\n        model.fit(X, y)\n\n\ndef test_fit_precomputed_kernel_sets_gamma_zero():\n    X = np.array([[1.0, 2.0], [3.0, 4.0]])\n    y = np.array([0, 1])\n    model = DummyDenseBase(kernel=\"precomputed\", impl=\"one_class\")\n    ret = model.fit(X, y)\n    assert ret is model\n    # gamma should be explicitly set to 0.0 for precomputed kernels\n    assert model._gamma == 0.0\n\n\ndef test_fit_sample_weight_length_mismatch_raises_ValueError():\n    X = np.array([[1.0, 2.0], [3.0, 4.0]])\n    y = np.array([0, 1])\n    sample_weight = np.array([1.0, 1.0, 1.0])  # wrong length\n    model = DummyDenseBase(kernel=\"rbf\", impl=\"one_class\")\n\n    with pytest.raises(ValueError):\n        model.fit(X, y, sample_weight=sample_weight)\n\n\ndef test_fit_raises_on_non_finite_coefficients():\n    X = np.array([[1.0, 2.0], [3.0, 4.0]])\n    y = np.array([0, 1])\n    model = DummyFiniteBad(kernel=\"rbf\", impl=\"one_class\")\n\n    with pytest.raises(ValueError):\n        model.fit(X, y)\n\n\ndef test_fit_two_class_svc_adjusts_coefficients():\n    X = np.array([[1.0, 2.0], [3.0, 4.0]])\n    y = np.array([0, 1])\n    model = DummyTwoClassSVC(kernel=\"rbf\")\n\n    ret = model.fit(X, y)\n    assert ret is model\n    # For two-class SVC path, intercept should be negated and public dual_coef negated\n    assert np.allclose(model.intercept_, np.array([-0.5]))\n    assert np.allclose(model.dual_coef_, np.array([-1.0]))\n    # _dual_coef_ should remain the original (not negated) since the code negates only the public attribute\n    assert np.allclose(model._dual_coef_, np.array([1.0]))\n    assert model.n_iter_ == 7",
+    "model_b": "import warnings\n\nimport numpy as np\nimport pytest\nimport scipy.sparse as sp\n\nfrom sklearn.svm import SVC, SVR\n\n\ndef _install_dense_fit(estimator, intercept, dual_coef, n_iter, calls):\n    def fake_fit(X, y, sample_weight, solver_type, kernel, random_seed):\n        calls.append(\n            {\n                \"X\": X,\n                \"y\": y,\n                \"sample_weight\": sample_weight,\n                \"solver_type\": solver_type,\n                \"kernel\": kernel,\n                \"random_seed\": random_seed,\n            }\n        )\n        estimator.intercept_ = np.asarray(intercept, dtype=float)\n        estimator.dual_coef_ = np.asarray(dual_coef, dtype=float)\n        estimator._num_iter = n_iter\n\n    estimator._dense_fit = fake_fit\n\n\ndef test_fit_returns_self_records_attributes_and_passes_float_sample_weight(monkeypatch):\n    estimator = SVC(kernel=\"linear\", gamma=\"auto\", probability=\"deprecated\", random_state=0)\n    calls = []\n    _install_dense_fit(estimator, [2.0], [[3.0, 4.0]], np.array([7], dtype=np.int32), calls)\n\n    result = estimator.fit([[0.0], [1.0]], [0, 1], sample_weight=[1, 2])\n\n    assert result is estimator\n    assert estimator._sparse is False\n    assert estimator.shape_fit_ == (2, 1)\n    assert estimator._effective_probability is False\n    assert estimator._gamma == 1.0\n    assert calls[0][\"sample_weight\"].dtype == np.float64\n    np.testing.assert_array_equal(calls[0][\"sample_weight\"], [1.0, 2.0])\n    assert isinstance(calls[0][\"random_seed\"], (int, np.integer))\n    np.testing.assert_array_equal(estimator._intercept_, [2.0])\n    np.testing.assert_array_equal(estimator.n_iter_, [7])\n\n\ndef test_fit_uses_dense_routine_for_dense_input_and_empty_weight_for_none():\n    estimator = SVC(kernel=\"linear\", probability=\"deprecated\", random_state=1)\n    calls = []\n    _install_dense_fit(estimator, [1.0], [[2.0]], np.array([3]), calls)\n\n    estimator.fit(np.array([[0.0], [1.0]]), np.array([0, 1]))\n\n    assert len(calls) == 1\n    assert calls[0][\"sample_weight\"].shape == (0,)\n    assert calls[0][\"sample_weight\"].dtype == np.float64\n    assert calls[0][\"kernel\"] == \"linear\"\n    assert calls[0][\"solver_type\"] == 0\n\n\ndef test_fit_uses_sparse_routine_and_records_sparse_input():\n    estimator = SVC(kernel=\"linear\", gamma=\"auto\", probability=\"deprecated\")\n    calls = []\n\n    def fake_sparse_fit(X, y, sample_weight, solver_type, kernel, random_seed):\n        calls.append((X, y, sample_weight, solver_type, kernel, random_seed))\n        estimator.intercept_ = np.array([1.0])\n        estimator.dual_coef_ = sp.csr_matrix([[2.0]])\n        estimator._num_iter = np.array([4])\n\n    estimator._sparse_fit = fake_sparse_fit\n    X = sp.csr_matrix([[0.0, 1.0], [1.0, 0.0]])\n    estimator.fit(X, [0, 1])\n\n    assert estimator._sparse is True\n    assert len(calls) == 1\n    assert sp.issparse(calls[0][0])\n    assert calls[0][4] == \"linear\"\n    assert estimator._gamma == 0.5\n    assert estimator.shape_fit_ == X.shape\n    np.testing.assert_array_equal(estimator.n_iter_, [4])\n\n\ndef test_fit_computes_scale_gamma_from_dense_variance():\n    estimator = SVC(kernel=\"linear\", gamma=\"scale\", probability=\"deprecated\")\n    calls = []\n    _install_dense_fit(estimator, [0.0], [[1.0]], np.array([1]), calls)\n\n    estimator.fit(np.array([[1.0, 2.0], [3.0, 4.0]]), [0, 1])\n\n    assert estimator._gamma == pytest.approx(1.0 / (2.0 * 1.25))\n\n\ndef test_fit_uses_unit_scale_gamma_for_constant_features():\n    estimator = SVC(kernel=\"linear\", gamma=\"scale\", probability=\"deprecated\")\n    calls = []\n    _install_dense_fit(estimator, [0.0], [[1.0]], np.array([1]), calls)\n\n    estimator.fit(np.ones((2, 3)), [0, 1])\n\n    assert estimator._gamma == 1.0\n\n\ndef test_fit_sets_zero_gamma_for_precomputed_kernel():\n    estimator = SVC(kernel=\"precomputed\", gamma=\"auto\", probability=\"deprecated\")\n    calls = []\n    _install_dense_fit(estimator, [0.0], [[1.0]], np.array([1]), calls)\n    X = np.eye(2)\n\n    estimator.fit(X, [0, 1])\n\n    assert estimator._gamma == 0.0\n    assert calls[0][\"kernel\"] == \"precomputed\"\n\n\ndef test_fit_callable_kernel_checks_lengths_and_uses_precomputed_effective_kernel():\n    kernel = lambda X, Y: X @ Y.T\n    estimator = SVC(kernel=kernel, probability=\"deprecated\")\n    calls = []\n    _install_dense_fit(estimator, [0.0], [[1.0]], np.array([1]), calls)\n\n    estimator.fit(np.array([[1.0], [2.0]]), [0, 1])\n\n    assert estimator._sparse is False\n    assert calls[0][\"kernel\"] == \"precomputed\"\n    assert estimator._gamma == 0.0\n\n\ndef test_fit_callable_kernel_rejects_inconsistent_lengths():\n    estimator = SVC(kernel=lambda X, Y: X @ Y.T, probability=\"deprecated\")\n\n    with pytest.raises(ValueError):\n        estimator.fit(np.ones((3, 2)), [0, 1])\n\n\ndef test_fit_rejects_sparse_precomputed_input():\n    estimator = SVC(kernel=\"precomputed\", probability=\"deprecated\")\n\n    with pytest.raises(TypeError, match=\"Sparse precomputed kernels\"):\n        estimator.fit(sp.csr_matrix(np.eye(2)), [0, 1])\n\n\ndef test_fit_rejects_nonsquare_precomputed_matrix():\n    estimator = SVC(kernel=\"precomputed\", probability=\"deprecated\")\n    calls = []\n    _install_dense_fit(estimator, [0.0], [[1.0]], np.array([1]), calls)\n\n    with pytest.raises(ValueError, match=\"must be a square matrix\"):\n        estimator.fit(np.ones((2, 3)), [0, 1])\n\n    assert not calls\n\n\ndef test_fit_rejects_incompatible_target_length():\n    estimator = SVC(kernel=\"linear\", probability=\"deprecated\")\n\n    with pytest.raises(ValueError):\n        estimator.fit(np.ones((3, 2)), [0, 1])\n\n\ndef test_fit_rejects_incompatible_sample_weight_length():\n    estimator = SVC(kernel=\"linear\", probability=\"deprecated\")\n    calls = []\n    _install_dense_fit(estimator, [0.0], [[1.0]], np.array([1]), calls)\n\n    with pytest.raises(ValueError, match=\"sample_weight and X\"):\n        estimator.fit(np.ones((3, 2)), [0, 1, 0], sample_weight=[1.0, 2.0])\n\n    assert not calls\n\n\ndef test_fit_warns_for_non_deprecated_probability_setting():\n    estimator = SVC(kernel=\"linear\", probability=True)\n    calls = []\n    _install_dense_fit(estimator, [0.0], [[1.0]], np.array([1]), calls)\n\n    with pytest.warns(FutureWarning, match=\"probability\"):\n        estimator.fit(np.ones((2, 1)), [0, 1])\n\n    assert estimator._effective_probability is True\n\n\ndef test_fit_negates_public_binary_classifier_coefficients_but_keeps_private_originals():\n    estimator = SVC(kernel=\"linear\", probability=\"deprecated\")\n    calls = []\n    _install_dense_fit(estimator, [2.0], [[3.0, 4.0]], np.array([5]), calls)\n\n    estimator.fit(np.array([[0.0], [1.0]]), [0, 1])\n\n    np.testing.assert_array_equal(estimator._intercept_, [2.0])\n    np.testing.assert_array_equal(estimator.intercept_, [-2.0])\n    np.testing.assert_array_equal(estimator._dual_coef_, [[3.0, 4.0]])\n    np.testing.assert_array_equal(estimator.dual_coef_, [[-3.0, -4.0]])\n\n\ndef test_fit_sets_scalar_iteration_count_for_regression():\n    estimator = SVR(kernel=\"linear\")\n    calls = []\n    _install_dense_fit(estimator, [1.0], [[2.0]], np.array(9), calls)\n\n    result = estimator.fit(np.array([[0.0], [1.0]]), [0.0, 1.0])\n\n    assert result is estimator\n    assert estimator.n_iter_ == 9\n    assert isinstance(estimator.n_iter_, (int, np.integer))\n\n\ndef test_fit_rejects_nonfinite_intercept_after_fitting():\n    estimator = SVC(kernel=\"linear\", probability=\"deprecated\")\n    calls = []\n    _install_dense_fit(estimator, [np.nan], [[1.0]], np.array([1]), calls)\n\n    with pytest.raises(ValueError, match=\"not finite\"):\n        estimator.fit(np.ones((2, 1)), [0, 1])\n\n\ndef test_fit_rejects_nonfinite_dense_dual_coefficients_after_fitting():\n    estimator = SVC(kernel=\"linear\", probability=\"deprecated\")\n    calls = []\n    _install_dense_fit(estimator, [0.0], [[np.inf, 1.0]], np.array([1]), calls)\n\n    with pytest.raises(ValueError, match=\"not finite\"):\n        estimator.fit(np.ones((2, 1)), [0, 1])"
+  },
+  "results": {
+    "model_a": {
+      "buggy": {
+        "passed": true,
+        "total_cases": 7,
+        "target_execution": {
+          "source": "/testbed/sklearn/svm/_base.py",
+          "loaded": true,
+          "calls": 7,
+          "observed_paths": [
+            "/testbed/sklearn/svm/_base.py"
+          ]
+        },
+        "returncode": 0,
+        "output": "",
+        "tests": {
+          "report_present": true,
+          "collection_ok": true,
+          "executed": 7,
+          "passed": 7,
+          "failed": 0,
+          "errors": 0,
+          "skipped": 0,
+          "assertion_failures": [],
+          "runtime_errors": [],
+          "collection_errors": [],
+          "no_tests": false,
+          "clean": true
+        }
+      },
+      "original": {
+        "passed": true,
+        "total_cases": 7,
+        "target_execution": {
+          "source": "/testbed/sklearn/svm/_base.py",
+          "loaded": true,
+          "calls": 7,
+          "observed_paths": [
+            "/testbed/sklearn/svm/_base.py"
+          ]
+        },
+        "returncode": 0,
+        "output": "",
+        "tests": {
+          "report_present": true,
+          "collection_ok": true,
+          "executed": 7,
+          "passed": 7,
+          "failed": 0,
+          "errors": 0,
+          "skipped": 0,
+          "assertion_failures": [],
+          "runtime_errors": [],
+          "collection_errors": [],
+          "no_tests": false,
+          "clean": true
+        }
+      },
+      "status": "survived",
+      "covered": true
+    },
+    "model_b": {
+      "buggy": {
+        "passed": true,
+        "total_cases": 17,
+        "target_execution": {
+          "source": "/testbed/sklearn/svm/_base.py",
+          "loaded": true,
+          "calls": 17,
+          "observed_paths": [
+            "/testbed/sklearn/svm/_base.py"
+          ]
+        },
+        "returncode": 0,
+        "output": "",
+        "tests": {
+          "report_present": true,
+          "collection_ok": true,
+          "executed": 17,
+          "passed": 17,
+          "failed": 0,
+          "errors": 0,
+          "skipped": 0,
+          "assertion_failures": [],
+          "runtime_errors": [],
+          "collection_errors": [],
+          "no_tests": false,
+          "clean": true
+        }
+      },
+      "original": {
+        "passed": true,
+        "total_cases": 17,
+        "target_execution": {
+          "source": "/testbed/sklearn/svm/_base.py",
+          "loaded": true,
+          "calls": 17,
+          "observed_paths": [
+            "/testbed/sklearn/svm/_base.py"
+          ]
+        },
+        "returncode": 0,
+        "output": "",
+        "tests": {
+          "report_present": true,
+          "collection_ok": true,
+          "executed": 17,
+          "passed": 17,
+          "failed": 0,
+          "errors": 0,
+          "skipped": 0,
+          "assertion_failures": [],
+          "runtime_errors": [],
+          "collection_errors": [],
+          "no_tests": false,
+          "clean": true
+        }
+      },
+      "status": "survived",
+      "covered": true
+    }
+  },
+  "covered": true,
+  "validation": {
+    "is_valid_bug": true,
+    "reason": "The mutation changes `self._sparse` from `sparse and not callable(self.kernel)` to `sparse`. For sparse input with a callable kernel, the original selects `_dense_fit`, while the mutant selects `_sparse_fit`, changing fitting behavior and potentially causing errors or different model results."
+  },
+  "digest": "7cc7c3309ad3789c0435b7825d8e9d68984b476a649b021790bbc21901fd01fa"
+}

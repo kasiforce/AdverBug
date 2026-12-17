@@ -1,0 +1,145 @@
+{
+  "status": "confirmed",
+  "key": "python/jc/entry_028/attempt_02",
+  "actions": [],
+  "suites": {
+    "model_a": "import jc.utils\nimport jc.parsers.sfdisk as sfdisk\nimport pytest\n\n# Helper to disable compatibility warnings for deterministic tests\n@pytest.fixture(autouse=True)\ndef _disable_compatibility(monkeypatch):\n    monkeypatch.setattr(jc.utils, \"compatibility\", lambda *args, **kwargs: None)\n\n\ndef test_parse_raw_disk_line_single_item():\n    # Normal/typical path for older util-linux style disk line without partitions\n    data = \"Disk /dev/sda: 2610 cylinders, 255 heads, 63 sectors/track\"\n    result = sfdisk.parse(data, raw=True, quiet=True)\n    assert isinstance(result, list)\n    assert len(result) == 1\n    item = result[0]\n    assert item.get(\"disk\") == \"/dev/sda\"\n    assert item.get(\"cylinders\") == \"2610\"\n    assert item.get(\"heads\") == \"255\"\n    assert item.get(\"sectors_per_track\") == \"63\"\n\n\ndef test_parse_raw_multiple_disks_accumulate_items():\n    # Ensure multiple Disk entries produce multiple raw items\n    data = (\n        \"Disk /dev/sda: 2610 cylinders, 255 heads, 63 sectors/track\\n\"\n        \"Disk /dev/sdb: 1024 cylinders, 128 heads, 32 sectors/track\"\n    )\n    result = sfdisk.parse(data, raw=True, quiet=True)\n    assert isinstance(result, list)\n    assert len(result) == 2\n\n    first, second = result\n    assert first.get(\"disk\") == \"/dev/sda\"\n    assert first.get(\"cylinders\") == \"2610\"\n    assert first.get(\"heads\") == \"255\"\n    assert first.get(\"sectors_per_track\") == \"63\"\n\n    assert second.get(\"disk\") == \"/dev/sdb\"\n    assert second.get(\"cylinders\") == \"1024\"\n    assert second.get(\"heads\") == \"128\"\n    assert second.get(\"sectors_per_track\") == \"32\"\n\n\ndef test_parse_invalid_input_type_raises_type_error():\n    # Non-string input should raise TypeError from input_type_check\n    data = {\"not\": \"string\"}\n    with pytest.raises(TypeError):\n        sfdisk.parse(data, raw=True, quiet=True)\n\n\ndef test_parse_empty_input_raw_returns_empty_list():\n    # Empty input should yield empty raw output\n    data = \"\"\n    result = sfdisk.parse(data, raw=True, quiet=True)\n    assert isinstance(result, list)\n    assert result == []\n\n\ndef test_parse_processed_output_returns_list_of_dicts():\n    # Processed output should be a list of dictionaries when raw=False\n    data = \"Disk /dev/sda: 2610 cylinders, 255 heads, 63 sectors/track\"\n    result = sfdisk.parse(data, raw=False, quiet=True)\n    assert isinstance(result, list)\n    if len(result) > 0:\n        assert isinstance(result[0], dict)\n    else:\n        # If no record is accumulated, ensure it returns an empty list without error\n        assert result == []",
+    "model_b": "import pytest\nimport jc.parsers.sfdisk as sfdisk\n\n\ndef test_parse_empty_and_whitespace_input_returns_empty_list():\n    assert sfdisk.parse(\"\") == []\n    assert sfdisk.parse(\" \\n\\t\\n\") == []\n\n\ndef test_parse_disk_metadata_without_partitions_returns_record():\n    data = (\n        \"Disk /dev/sda: 20 GiB, 21474836480 bytes, 41943040 sectors\\n\"\n        \"Disk model: Example Disk\\n\"\n        \"Sector size (logical/physical): 512 bytes / 4096 bytes\\n\"\n        \"I/O size (minimum/optimal): 4096 bytes / 4096 bytes\\n\"\n        \"Disklabel type: gpt\\n\"\n        \"Disk identifier: ABCD-1234\\n\"\n        \"Units: sectors of 1 * 512 = 512 bytes\\n\"\n    )\n\n    result = sfdisk.parse(data)\n\n    assert result == [\n        {\n            \"disk\": \"/dev/sda\",\n            \"disk_size\": \"20 GiB\",\n            \"bytes\": 21474836480,\n            \"sectors\": 41943040,\n            \"disk_model\": \"Example Disk\",\n            \"logical_sector_size\": 512,\n            \"physical_sector_size\": 4096,\n            \"min_io_size\": 4096,\n            \"optimal_io_size\": 4096,\n            \"disk_label_type\": \"gpt\",\n            \"disk_identifier\": \"ABCD-1234\",\n            \"units\": \"sectors of 1 * 512 = 512 bytes\",\n        }\n    ]\n\n\ndef test_parse_modern_partition_table_processes_metadata_and_partition_types():\n    data = (\n        \"Disk /dev/sda: 20 GiB, 21474836480 bytes, 41943040 sectors\\n\"\n        \"Disk model: Example Disk\\n\"\n        \"Sector size (logical/physical): 512 bytes / 4096 bytes\\n\"\n        \"I/O size (minimum/optimal): 4096 bytes / 4096 bytes\\n\"\n        \"Disklabel type: gpt\\n\"\n        \"Disk identifier: ABCD-1234\\n\"\n        \"Units: sectors of 1 * 512 = 512 bytes\\n\"\n        \"\\n\"\n        \"Device       Start      End  Sectors  Size Type\\n\"\n        \"/dev/sda1     2048   206847   204800  100M Linux filesystem\\n\"\n        \"/dev/sda2   206848 41943039 41736192   20G Linux filesystem\\n\"\n        \"\\n\"\n    )\n\n    result = sfdisk.parse(data)\n\n    assert result[0][\"disk\"] == \"/dev/sda\"\n    assert result[0][\"disk_size\"] == \"20 GiB\"\n    assert result[0][\"bytes\"] == 21474836480\n    assert result[0][\"sectors\"] == 41943040\n    assert result[0][\"logical_sector_size\"] == 512\n    assert result[0][\"physical_sector_size\"] == 4096\n    assert result[0][\"partitions\"] == [\n        {\n            \"device\": \"/dev/sda1\",\n            \"start\": 2048,\n            \"end\": 206847,\n            \"sectors\": 204800,\n            \"size\": \"100M\",\n            \"type\": \"Linux filesystem\",\n        },\n        {\n            \"device\": \"/dev/sda2\",\n            \"start\": 206848,\n            \"end\": 41943039,\n            \"sectors\": 41736192,\n            \"size\": \"20G\",\n            \"type\": \"Linux filesystem\",\n        },\n    ]\n\n\ndef test_parse_modern_partition_table_at_end_without_trailing_blank_line():\n    data = (\n        \"Disk /dev/vda: 10 GiB, 10737418240 bytes, 20971520 sectors\\n\"\n        \"Device     Start      End  Sectors  Size Type\\n\"\n        \"/dev/vda1   2048 20969471 20967424   10G Linux filesystem\"\n    )\n\n    result = sfdisk.parse(data)\n\n    assert len(result) == 1\n    assert result[0][\"disk\"] == \"/dev/vda\"\n    assert result[0][\"partitions\"][0][\"device\"] == \"/dev/vda1\"\n    assert result[0][\"partitions\"][0][\"start\"] == 2048\n    assert result[0][\"partitions\"][0][\"end\"] == 20969471\n    assert result[0][\"partitions\"][0][\"sectors\"] == 20967424\n\n\ndef test_parse_multiple_disks_keeps_records_and_partition_state_separate():\n    data = (\n        \"Disk /dev/sda: 1 GiB, 1073741824 bytes, 2097152 sectors\\n\"\n        \"Device      Start      End  Sectors  Size Type\\n\"\n        \"/dev/sda1    2048  2099199  2097152    1G Linux filesystem\\n\"\n        \"\\n\"\n        \"Disk /dev/sdb: 2 GiB, 2147483648 bytes, 4194304 sectors\\n\"\n        \"Disk model: Second Disk\\n\"\n    )\n\n    result = sfdisk.parse(data)\n\n    assert result == [\n        {\n            \"disk\": \"/dev/sda\",\n            \"disk_size\": \"1 GiB\",\n            \"bytes\": 1073741824,\n            \"sectors\": 2097152,\n            \"partitions\": [\n                {\n                    \"device\": \"/dev/sda1\",\n                    \"start\": 2048,\n                    \"end\": 2099199,\n                    \"sectors\": 2097152,\n                    \"size\": \"1G\",\n                    \"type\": \"Linux filesystem\",\n                }\n            ],\n        },\n        {\n            \"disk\": \"/dev/sdb\",\n            \"disk_size\": \"2 GiB\",\n            \"bytes\": 2147483648,\n            \"sectors\": 4194304,\n            \"disk_model\": \"Second Disk\",\n        },\n    ]\n\n\ndef test_parse_unpartitioned_space_output():\n    data = (\n        \"Unpartitioned space /dev/sda: 1 GiB, 1073741824 bytes, 2097152 sectors\\n\"\n    )\n\n    result = sfdisk.parse(data)\n\n    assert result == [\n        {\n            \"disk\": \"/dev/sda\",\n            \"free_disk_size\": \"1 GiB\",\n            \"free_bytes\": 1073741824,\n            \"free_sectors\": 2097152,\n        }\n    ]\n\n\ndef test_parse_deprecated_partition_table_and_raw_output():\n    data = (\n        \"# partition table of /dev/sda\\n\"\n        \"unit: sectors\\n\"\n        \"/dev/sda1 : start= 2048, size= 100, Id=83, bootable\\n\"\n        \"/dev/sda2 : start= 2148, size= 200, Id=8e\\n\"\n    )\n\n    raw_result = sfdisk.parse(data, raw=True)\n    processed_result = sfdisk.parse(data)\n\n    assert raw_result == [\n        {\n            \"disk\": \"/dev/sda\",\n            \"units\": \"sectors\",\n            \"partitions\": [\n                {\n                    \"device\": \"/dev/sda1\",\n                    \"start\": \"2048\",\n                    \"size\": \"100\",\n                    \"id\": \"83\",\n                    \"boot\": \"*\",\n                },\n                {\n                    \"device\": \"/dev/sda2\",\n                    \"start\": \"2148\",\n                    \"size\": \"200\",\n                    \"id\": \"8e\",\n                    \"boot\": None,\n                },\n            ],\n        }\n    ]\n    assert processed_result[0][\"partitions\"][0][\"start\"] == 2048\n    assert processed_result[0][\"partitions\"][0][\"size\"] == 100\n    assert processed_result[0][\"partitions\"][0][\"boot\"] is True\n    assert processed_result[0][\"partitions\"][1][\"boot\"] is False\n\n\ndef test_parse_raw_returns_unprocessed_values():\n    data = (\n        \"Disk /dev/sda: 20 GiB, 21474836480 bytes, 41943040 sectors\\n\"\n        \"Device       Start      End  Sectors  Size Type\\n\"\n        \"/dev/sda1     2048   206847   204800  100M Linux filesystem\\n\"\n    )\n\n    result = sfdisk.parse(data, raw=True)\n\n    assert result[0][\"bytes\"] == \"21474836480\"\n    assert result[0][\"sectors\"] == \"41943040\"\n    assert result[0][\"partitions\"][0][\"start\"] == \"2048\"\n    assert result[0][\"partitions\"][0][\"end\"] == \"206847\"\n    assert result[0][\"partitions\"][0][\"sectors\"] == \"204800\"\n\n\ndef test_parse_passes_quiet_to_compatibility_before_input_validation(monkeypatch):\n    calls = []\n\n    def compatibility(module_name, compatible, quiet):\n        calls.append((\"compatibility\", module_name, compatible, quiet))\n\n    def input_type_check(data):\n        calls.append((\"input_type_check\", data))\n\n    monkeypatch.setattr(sfdisk.jc.utils, \"compatibility\", compatibility)\n    monkeypatch.setattr(sfdisk.jc.utils, \"input_type_check\", input_type_check)\n\n    assert sfdisk.parse(\"\", quiet=True) == []\n    assert calls[0] == (\"compatibility\", sfdisk.__name__, sfdisk.info.compatible, True)\n    assert calls[1] == (\"input_type_check\", \"\")\n\n\n@pytest.mark.parametrize(\"invalid_data\", [None, 123, b\"Disk /dev/sda\"])\ndef test_parse_non_string_input_raises_type_error(invalid_data):\n    with pytest.raises(TypeError):\n        sfdisk.parse(invalid_data, quiet=True)"
+  },
+  "results": {
+    "model_a": {
+      "buggy": {
+        "passed": true,
+        "total_cases": 5,
+        "target_execution": {
+          "source": "/testbed/jc/parsers/sfdisk.py",
+          "loaded": true,
+          "calls": 5,
+          "observed_paths": [
+            "/testbed/jc/parsers/sfdisk.py",
+            "/usr/local/lib/python3.11/ast.py",
+            "/usr/local/lib/python3.11/re/_parser.py"
+          ]
+        },
+        "returncode": 0,
+        "output": "",
+        "tests": {
+          "report_present": true,
+          "collection_ok": true,
+          "executed": 5,
+          "passed": 5,
+          "failed": 0,
+          "errors": 0,
+          "skipped": 0,
+          "assertion_failures": [],
+          "runtime_errors": [],
+          "collection_errors": [],
+          "no_tests": false,
+          "clean": true
+        }
+      },
+      "original": {
+        "passed": true,
+        "total_cases": 5,
+        "target_execution": {
+          "source": "/testbed/jc/parsers/sfdisk.py",
+          "loaded": true,
+          "calls": 5,
+          "observed_paths": [
+            "/testbed/jc/parsers/sfdisk.py",
+            "/usr/local/lib/python3.11/ast.py",
+            "/usr/local/lib/python3.11/re/_parser.py"
+          ]
+        },
+        "returncode": 0,
+        "output": "",
+        "tests": {
+          "report_present": true,
+          "collection_ok": true,
+          "executed": 5,
+          "passed": 5,
+          "failed": 0,
+          "errors": 0,
+          "skipped": 0,
+          "assertion_failures": [],
+          "runtime_errors": [],
+          "collection_errors": [],
+          "no_tests": false,
+          "clean": true
+        }
+      },
+      "status": "survived",
+      "covered": true
+    },
+    "model_b": {
+      "buggy": {
+        "passed": true,
+        "total_cases": 12,
+        "target_execution": {
+          "source": "/testbed/jc/parsers/sfdisk.py",
+          "loaded": true,
+          "calls": 14,
+          "observed_paths": [
+            "/testbed/jc/parsers/sfdisk.py",
+            "/usr/local/lib/python3.11/ast.py",
+            "/usr/local/lib/python3.11/re/_parser.py"
+          ]
+        },
+        "returncode": 0,
+        "output": "",
+        "tests": {
+          "report_present": true,
+          "collection_ok": true,
+          "executed": 12,
+          "passed": 12,
+          "failed": 0,
+          "errors": 0,
+          "skipped": 0,
+          "assertion_failures": [],
+          "runtime_errors": [],
+          "collection_errors": [],
+          "no_tests": false,
+          "clean": true
+        }
+      },
+      "original": {
+        "passed": true,
+        "total_cases": 12,
+        "target_execution": {
+          "source": "/testbed/jc/parsers/sfdisk.py",
+          "loaded": true,
+          "calls": 14,
+          "observed_paths": [
+            "/testbed/jc/parsers/sfdisk.py",
+            "/usr/local/lib/python3.11/ast.py",
+            "/usr/local/lib/python3.11/re/_parser.py"
+          ]
+        },
+        "returncode": 0,
+        "output": "",
+        "tests": {
+          "report_present": true,
+          "collection_ok": true,
+          "executed": 12,
+          "passed": 12,
+          "failed": 0,
+          "errors": 0,
+          "skipped": 0,
+          "assertion_failures": [],
+          "runtime_errors": [],
+          "collection_errors": [],
+          "no_tests": false,
+          "clean": true
+        }
+      },
+      "status": "survived",
+      "covered": true
+    }
+  },
+  "covered": true,
+  "validation": {
+    "is_valid_bug": true,
+    "reason": "The mutation narrows partition-header detection from requiring Start/End plus either Sectors or Device to requiring both Sectors and Device. Valid sfdisk output with a header such as \"Start End Sectors Size Type\" is parsed by the original but ignored by the mutant, causing missing partitions."
+  },
+  "digest": "64d012749773ebcd1e26f287db81be2c3eca3da9d3c1e90dd46c03435e1949eb"
+}

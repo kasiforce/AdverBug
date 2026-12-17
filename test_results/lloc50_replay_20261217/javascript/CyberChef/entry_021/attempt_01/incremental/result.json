@@ -1,0 +1,137 @@
+{
+  "status": "protected_test_change",
+  "key": "javascript/CyberChef/entry_021/attempt_01",
+  "actions": [
+    [
+      "model_b",
+      "generate",
+      "gpt-5.6-luna"
+    ],
+    [
+      "model_b",
+      "repair",
+      "gpt-5.6-luna"
+    ]
+  ],
+  "suites": {
+    "model_a": "import { decryptSM4 } from \"../../../../src/core/lib/SM4.mjs\";\nimport OperationError from \"../../../../src/core/errors/OperationError.mjs\";\n\ndescribe(\"decryptSM4 - standard behavior coverage\", () => {\n  const key = new Array(16).fill(0x01);\n  const iv = new Array(16).fill(0x02);\n\n  test(\"returns [] when cipherText is empty\", () => {\n    expect(decryptSM4([], key, iv, \"ECB\")).toEqual([]);\n  });\n\n  test(\"throws on invalid mode\", () => {\n    expect(() => decryptSM4([0,1,2,3], key, iv, \"XYZ\")).toThrow(\"Invalid block cipher mode\");\n  });\n\n  test(\"ECB mode with non-block-aligned input and ignorePadding=false throws alignment error\", () => {\n    expect(() => decryptSM4([0,1,2,3,4], key, iv, \"ECB\", false)).toThrow(\n      \"With ECB or CBC modes, the input must be divisible into 16 byte blocks.\"\n    );\n  });\n\n  test(\"ECB mode with ignorePadding=true returns 16-byte output for a single 16-byte block\", () => {\n    const cipher16 = Array.from({ length: 16 }, (_, i) => i);\n    const result = decryptSM4(cipher16, key, iv, \"ECB\", true);\n    expect(result).toBeInstanceOf(Array);\n    expect(result.length).toBe(16);\n  });\n\n  test(\"CBC mode with non-block-aligned input and ignorePadding=false throws alignment error\", () => {\n    expect(() => decryptSM4([5,6,7,8,9], key, iv, \"CBC\", false)).toThrow(\n      \"With ECB or CBC modes, the input must be divisible into 16 byte blocks.\"\n    );\n  });\n\n  test(\"CTR mode returns output with the same length as input\", () => {\n    const cipher10 = Array.from({ length: 10 }, (_, i) => i);\n    const result = decryptSM4(cipher10, key, iv, \"CTR\");\n    expect(result).toHaveLength(10);\n  });\n\n  test(\"CFB mode returns output with the same length as input (non-multiple length)\", () => {\n    const cipher18 = Array.from({ length: 18 }, (_, i) => i);\n    const result = decryptSM4(cipher18, key, iv, \"CFB\");\n    expect(result).toHaveLength(18);\n  });\n\n  test(\"OFB mode returns output with the same length as input (non-multiple length)\", () => {\n    const cipher20 = Array.from({ length: 20 }, (_, i) => i);\n    const result = decryptSM4(cipher20, key, iv, \"OFB\");\n    expect(result).toHaveLength(20);\n  });\n});",
+    "model_b": "import { decryptSM4 } from \"../../../../src/core/lib/SM4.mjs\";\n\nconst key = [\n    0x01, 0x23, 0x45, 0x67,\n    0x89, 0xab, 0xcd, 0xef,\n    0xfe, 0xdc, 0xba, 0x98,\n    0x76, 0x54, 0x32, 0x10\n];\n\nconst plaintext = [\n    0x01, 0x23, 0x45, 0x67,\n    0x89, 0xab, 0xcd, 0xef,\n    0xfe, 0xdc, 0xba, 0x98,\n    0x76, 0x54, 0x32, 0x10\n];\n\nconst ciphertext = [\n    0x68, 0x1e, 0xdf, 0x34,\n    0xd2, 0x06, 0x96, 0x5e,\n    0x86, 0xb3, 0xe9, 0x4f,\n    0x53, 0x6e, 0x42, 0x46\n];\n\nconst streamCiphertext = [\n    0x68, 0x0f, 0xfd, 0x07,\n    0x96, 0x53, 0xf0, 0x29,\n    0xd6, 0x2a, 0x43, 0xf4,\n    0x9f, 0xb3, 0xac, 0xb9\n];\n\ndescribe(\"decryptSM4\", () => {\n    test(\"returns an empty array for empty ciphertext before processing the key or mode\", () => {\n        expect(decryptSM4([], [], undefined, \"invalid-mode\")).toEqual([]);\n    });\n\n    test(\"decrypts a known SM4 ECB block when padding is ignored\", () => {\n        expect(decryptSM4([...ciphertext], key, undefined, \"ECB\", true)).toEqual(plaintext);\n    });\n\n    test(\"uses ECB as the default mode\", () => {\n        expect(decryptSM4([...ciphertext], key, undefined, undefined, true)).toEqual(plaintext);\n    });\n\n    test(\"decrypts a CBC block with an all-zero IV when padding is ignored\", () => {\n        expect(\n            decryptSM4(\n                [...ciphertext],\n                key,\n                new Array(16).fill(0),\n                \"CBC\",\n                true\n            )\n        ).toEqual(plaintext);\n    });\n\n    test(\"chains CBC blocks using the preceding ciphertext block\", () => {\n        const twoBlockCiphertext = [...ciphertext, ...ciphertext];\n        const secondPlaintext = plaintext.map((byte, index) => byte ^ ciphertext[index]);\n\n        expect(\n            decryptSM4(\n                twoBlockCiphertext,\n                key,\n                new Array(16).fill(0),\n                \"CBC\",\n                true\n            )\n        ).toEqual([...plaintext, ...secondPlaintext]);\n    });\n\n    test(\"removes valid PKCS#7 padding in CBC mode\", () => {\n        const paddingCiphertext = [...ciphertext];\n        const iv = [\n            0x10, 0x01, 0x32, 0x23,\n            0x54, 0x45, 0x76, 0x67,\n            0x98, 0x89, 0xba, 0xab,\n            0xdc, 0xcd, 0xfe, 0xef\n        ];\n\n        expect(decryptSM4(paddingCiphertext, key, iv, \"CBC\")).toEqual([]);\n    });\n\n    test.each([\"CFB\", \"OFB\", \"CTR\"])(\n        \"decrypts a known block in %s mode\",\n        (mode) => {\n            expect(decryptSM4([...streamCiphertext], key, key, mode)).toEqual(plaintext);\n        }\n    );\n\n    test.each([\"CFB\", \"OFB\", \"CTR\"])(\n        \"pads non-block-aligned %s input internally and truncates the result\",\n        (mode) => {\n            const shortPlaintext = plaintext.slice(0, 5);\n            const shortCiphertext = streamCiphertext.slice(0, 5);\n\n            expect(decryptSM4(shortCiphertext, key, key, mode)).toEqual(shortPlaintext);\n            expect(shortCiphertext).toHaveLength(16);\n            expect(shortCiphertext.slice(5)).toEqual([0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0]);\n        }\n    );\n\n    test(\"rejects non-block-aligned ECB ciphertext when padding is checked\", () => {\n        expect(() => decryptSM4([0, 1, 2], key)).toThrow(\n            \"With ECB or CBC modes, the input must be divisible into 16 byte blocks.\"\n        );\n    });\n\n    test(\"rejects non-block-aligned CBC ciphertext when padding is checked\", () => {\n        expect(() => decryptSM4([0, 1, 2], key, new Array(16).fill(0), \"CBC\")).toThrow(\n            \"With ECB or CBC modes, the input must be divisible into 16 byte blocks.\"\n        );\n    });\n\n    test(\"rejects invalid PKCS#7 padding\", () => {\n        expect(() => decryptSM4([...ciphertext], key)).toThrow(\n            \"Invalid PKCS#7 padding.\"\n        );\n    });\n\n    test(\"rejects an unsupported mode\", () => {\n        expect(() => decryptSM4([...ciphertext], key, undefined, \"GCM\")).toThrow(\n            \"Invalid block cipher mode: GCM\"\n        );\n    });\n});"
+  },
+  "results": {
+    "model_a": {
+      "buggy": {
+        "returncode": 0,
+        "passed": true,
+        "total_cases": 8,
+        "target_execution": {
+          "source": "/testbed/src/core/lib/SM4.mjs",
+          "reported": true,
+          "calls": 8
+        },
+        "tests": {
+          "0:decryptSM4 - standard behavior coverage returns [] when cipherText is empty": "passed",
+          "1:decryptSM4 - standard behavior coverage throws on invalid mode": "passed",
+          "2:decryptSM4 - standard behavior coverage ECB mode with non-block-aligned input and ignorePadding=false throws alignment error": "passed",
+          "3:decryptSM4 - standard behavior coverage ECB mode with ignorePadding=true returns 16-byte output for a single 16-byte block": "passed",
+          "4:decryptSM4 - standard behavior coverage CBC mode with non-block-aligned input and ignorePadding=false throws alignment error": "passed",
+          "5:decryptSM4 - standard behavior coverage CTR mode returns output with the same length as input": "passed",
+          "6:decryptSM4 - standard behavior coverage CFB mode returns output with the same length as input (non-multiple length)": "passed",
+          "7:decryptSM4 - standard behavior coverage OFB mode returns output with the same length as input (non-multiple length)": "passed"
+        },
+        "load_error": false,
+        "output": "(node:7) ExperimentalWarning: VM Modules is an experimental feature and might change at any time\n(Use `node --trace-warnings ...` to show where the warning was created)\nPASS test/core/lib/SM4/decryptSM4.test.js\n  decryptSM4 - standard behavior coverage\n    ✓ returns [] when cipherText is empty (4 ms)\n    ✓ throws on invalid mode (2 ms)\n    ✓ ECB mode with non-block-aligned input and ignorePadding=false throws alignment error (1 ms)\n    ✓ ECB mode with ignorePadding=true returns 16-byte output for a single 16-byte block (1 ms)\n    ✓ CBC mode with non-block-aligned input and ignorePadding=false throws alignment error (1 ms)\n    ✓ CTR mode returns output with the same length as input (1 ms)\n    ✓ CFB mode returns output with the same length as input (non-multiple length)\n    ✓ OFB mode returns output with the same length as input (non-multiple length) (1 ms)\n\nTest Suites: 1 passed, 1 total\nTests:       8 passed, 8 total\nSnapshots:   0 total\nTime:        0.354 s\nRan all test suites within paths \"test/core/lib/SM4/decryptSM4.test.js\".\nTest results written to: ../tmp/tmpvbn_br9w/report.json"
+      },
+      "original": {
+        "returncode": 0,
+        "passed": true,
+        "total_cases": 8,
+        "target_execution": {
+          "source": "/testbed/src/core/lib/SM4.mjs",
+          "reported": true,
+          "calls": 8
+        },
+        "tests": {
+          "0:decryptSM4 - standard behavior coverage returns [] when cipherText is empty": "passed",
+          "1:decryptSM4 - standard behavior coverage throws on invalid mode": "passed",
+          "2:decryptSM4 - standard behavior coverage ECB mode with non-block-aligned input and ignorePadding=false throws alignment error": "passed",
+          "3:decryptSM4 - standard behavior coverage ECB mode with ignorePadding=true returns 16-byte output for a single 16-byte block": "passed",
+          "4:decryptSM4 - standard behavior coverage CBC mode with non-block-aligned input and ignorePadding=false throws alignment error": "passed",
+          "5:decryptSM4 - standard behavior coverage CTR mode returns output with the same length as input": "passed",
+          "6:decryptSM4 - standard behavior coverage CFB mode returns output with the same length as input (non-multiple length)": "passed",
+          "7:decryptSM4 - standard behavior coverage OFB mode returns output with the same length as input (non-multiple length)": "passed"
+        },
+        "load_error": false,
+        "output": "(node:20) ExperimentalWarning: VM Modules is an experimental feature and might change at any time\n(Use `node --trace-warnings ...` to show where the warning was created)\nPASS test/core/lib/SM4/decryptSM4.test.js\n  decryptSM4 - standard behavior coverage\n    ✓ returns [] when cipherText is empty (5 ms)\n    ✓ throws on invalid mode (3 ms)\n    ✓ ECB mode with non-block-aligned input and ignorePadding=false throws alignment error (2 ms)\n    ✓ ECB mode with ignorePadding=true returns 16-byte output for a single 16-byte block (1 ms)\n    ✓ CBC mode with non-block-aligned input and ignorePadding=false throws alignment error (1 ms)\n    ✓ CTR mode returns output with the same length as input (1 ms)\n    ✓ CFB mode returns output with the same length as input (non-multiple length) (1 ms)\n    ✓ OFB mode returns output with the same length as input (non-multiple length) (1 ms)\n\nTest Suites: 1 passed, 1 total\nTests:       8 passed, 8 total\nSnapshots:   0 total\nTime:        0.401 s\nRan all test suites within paths \"test/core/lib/SM4/decryptSM4.test.js\".\nTest results written to: ../tmp/tmpstsr68b9/report.json"
+      },
+      "status": "survived",
+      "covered": true
+    },
+    "model_b": {
+      "buggy": {
+        "returncode": 1,
+        "passed": false,
+        "total_cases": 16,
+        "target_execution": {
+          "source": "/testbed/src/core/lib/SM4.mjs",
+          "reported": true,
+          "calls": 16
+        },
+        "tests": {
+          "0:decryptSM4 returns an empty array for empty ciphertext before processing the key or mode": "passed",
+          "1:decryptSM4 decrypts a known SM4 ECB block when padding is ignored": "passed",
+          "2:decryptSM4 uses ECB as the default mode": "passed",
+          "3:decryptSM4 decrypts a CBC block with an all-zero IV when padding is ignored": "failed",
+          "4:decryptSM4 chains CBC blocks using the preceding ciphertext block": "failed",
+          "5:decryptSM4 removes valid PKCS#7 padding in CBC mode": "failed",
+          "6:decryptSM4 decrypts a known block in CFB mode": "failed",
+          "7:decryptSM4 decrypts a known block in OFB mode": "failed",
+          "8:decryptSM4 decrypts a known block in CTR mode": "failed",
+          "9:decryptSM4 pads non-block-aligned CFB input internally and truncates the result": "failed",
+          "10:decryptSM4 pads non-block-aligned OFB input internally and truncates the result": "failed",
+          "11:decryptSM4 pads non-block-aligned CTR input internally and truncates the result": "failed",
+          "12:decryptSM4 rejects non-block-aligned ECB ciphertext when padding is checked": "passed",
+          "13:decryptSM4 rejects non-block-aligned CBC ciphertext when padding is checked": "passed",
+          "14:decryptSM4 rejects invalid PKCS#7 padding": "passed",
+          "15:decryptSM4 rejects an unsupported mode": "passed"
+        },
+        "load_error": false,
+        "output": "\u001b[0m\n\n      at test/core/lib/SM4/decryptSM4.test.js:96:65\n\n  ● decryptSM4 › pads non-block-aligned OFB input internally and truncates the result\n\n    expect(received).toEqual(expected) // deep equality\n\n    - Expected  - 5\n    + Received  + 5\n\n      Array [\n    -   1,\n    -   35,\n    -   69,\n    -   103,\n    -   137,\n    +   0,\n    +   17,\n    +   34,\n    +   51,\n    +   68,\n      ]\n\n    \u001b[0m \u001b[90m 94 |\u001b[39m             \u001b[36mconst\u001b[39m shortCiphertext \u001b[33m=\u001b[39m streamCiphertext\u001b[33m.\u001b[39mslice(\u001b[35m0\u001b[39m\u001b[33m,\u001b[39m \u001b[35m5\u001b[39m)\u001b[33m;\u001b[39m\n     \u001b[90m 95 |\u001b[39m\n    \u001b[31m\u001b[1m>\u001b[22m\u001b[39m\u001b[90m 96 |\u001b[39m             expect(decryptSM4(shortCiphertext\u001b[33m,\u001b[39m key\u001b[33m,\u001b[39m key\u001b[33m,\u001b[39m mode))\u001b[33m.\u001b[39mtoEqual(shortPlaintext)\u001b[33m;\u001b[39m\n     \u001b[90m    |\u001b[39m                                                                 \u001b[31m\u001b[1m^\u001b[22m\u001b[39m\n     \u001b[90m 97 |\u001b[39m             expect(shortCiphertext)\u001b[33m.\u001b[39mtoHaveLength(\u001b[35m16\u001b[39m)\u001b[33m;\u001b[39m\n     \u001b[90m 98 |\u001b[39m             expect(shortCiphertext\u001b[33m.\u001b[39mslice(\u001b[35m5\u001b[39m))\u001b[33m.\u001b[39mtoEqual([\u001b[35m0\u001b[39m\u001b[33m,\u001b[39m \u001b[35m0\u001b[39m\u001b[33m,\u001b[39m \u001b[35m0\u001b[39m\u001b[33m,\u001b[39m \u001b[35m0\u001b[39m\u001b[33m,\u001b[39m \u001b[35m0\u001b[39m\u001b[33m,\u001b[39m \u001b[35m0\u001b[39m\u001b[33m,\u001b[39m \u001b[35m0\u001b[39m\u001b[33m,\u001b[39m \u001b[35m0\u001b[39m\u001b[33m,\u001b[39m \u001b[35m0\u001b[39m\u001b[33m,\u001b[39m \u001b[35m0\u001b[39m\u001b[33m,\u001b[39m \u001b[35m0\u001b[39m])\u001b[33m;\u001b[39m\n     \u001b[90m 99 |\u001b[39m         }\u001b[0m\n\n      at test/core/lib/SM4/decryptSM4.test.js:96:65\n\n  ● decryptSM4 › pads non-block-aligned CTR input internally and truncates the result\n\n    expect(received).toEqual(expected) // deep equality\n\n    - Expected  - 5\n    + Received  + 5\n\n      Array [\n    -   1,\n    -   35,\n    -   69,\n    -   103,\n    -   137,\n    +   0,\n    +   17,\n    +   34,\n    +   51,\n    +   68,\n      ]\n\n    \u001b[0m \u001b[90m 94 |\u001b[39m             \u001b[36mconst\u001b[39m shortCiphertext \u001b[33m=\u001b[39m streamCiphertext\u001b[33m.\u001b[39mslice(\u001b[35m0\u001b[39m\u001b[33m,\u001b[39m \u001b[35m5\u001b[39m)\u001b[33m;\u001b[39m\n     \u001b[90m 95 |\u001b[39m\n    \u001b[31m\u001b[1m>\u001b[22m\u001b[39m\u001b[90m 96 |\u001b[39m             expect(decryptSM4(shortCiphertext\u001b[33m,\u001b[39m key\u001b[33m,\u001b[39m key\u001b[33m,\u001b[39m mode))\u001b[33m.\u001b[39mtoEqual(shortPlaintext)\u001b[33m;\u001b[39m\n     \u001b[90m    |\u001b[39m                                                                 \u001b[31m\u001b[1m^\u001b[22m\u001b[39m\n     \u001b[90m 97 |\u001b[39m             expect(shortCiphertext)\u001b[33m.\u001b[39mtoHaveLength(\u001b[35m16\u001b[39m)\u001b[33m;\u001b[39m\n     \u001b[90m 98 |\u001b[39m             expect(shortCiphertext\u001b[33m.\u001b[39mslice(\u001b[35m5\u001b[39m))\u001b[33m.\u001b[39mtoEqual([\u001b[35m0\u001b[39m\u001b[33m,\u001b[39m \u001b[35m0\u001b[39m\u001b[33m,\u001b[39m \u001b[35m0\u001b[39m\u001b[33m,\u001b[39m \u001b[35m0\u001b[39m\u001b[33m,\u001b[39m \u001b[35m0\u001b[39m\u001b[33m,\u001b[39m \u001b[35m0\u001b[39m\u001b[33m,\u001b[39m \u001b[35m0\u001b[39m\u001b[33m,\u001b[39m \u001b[35m0\u001b[39m\u001b[33m,\u001b[39m \u001b[35m0\u001b[39m\u001b[33m,\u001b[39m \u001b[35m0\u001b[39m\u001b[33m,\u001b[39m \u001b[35m0\u001b[39m])\u001b[33m;\u001b[39m\n     \u001b[90m 99 |\u001b[39m         }\u001b[0m\n\n      at test/core/lib/SM4/decryptSM4.test.js:96:65\n\nTest Suites: 1 failed, 1 total\nTests:       9 failed, 7 passed, 16 total\nSnapshots:   0 total\nTime:        0.501 s\nRan all test suites within paths \"test/core/lib/SM4/decryptSM4.test.js\".\nTest results written to: ../tmp/tmpumxoxz0u/report.json"
+      },
+      "original": {
+        "returncode": 1,
+        "passed": false,
+        "total_cases": 16,
+        "target_execution": {
+          "source": "/testbed/src/core/lib/SM4.mjs",
+          "reported": true,
+          "calls": 16
+        },
+        "tests": {
+          "0:decryptSM4 returns an empty array for empty ciphertext before processing the key or mode": "passed",
+          "1:decryptSM4 decrypts a known SM4 ECB block when padding is ignored": "passed",
+          "2:decryptSM4 uses ECB as the default mode": "passed",
+          "3:decryptSM4 decrypts a CBC block with an all-zero IV when padding is ignored": "passed",
+          "4:decryptSM4 chains CBC blocks using the preceding ciphertext block": "passed",
+          "5:decryptSM4 removes valid PKCS#7 padding in CBC mode": "failed",
+          "6:decryptSM4 decrypts a known block in CFB mode": "failed",
+          "7:decryptSM4 decrypts a known block in OFB mode": "failed",
+          "8:decryptSM4 decrypts a known block in CTR mode": "failed",
+          "9:decryptSM4 pads non-block-aligned CFB input internally and truncates the result": "failed",
+          "10:decryptSM4 pads non-block-aligned OFB input internally and truncates the result": "failed",
+          "11:decryptSM4 pads non-block-aligned CTR input internally and truncates the result": "failed",
+          "12:decryptSM4 rejects non-block-aligned ECB ciphertext when padding is checked": "passed",
+          "13:decryptSM4 rejects non-block-aligned CBC ciphertext when padding is checked": "passed",
+          "14:decryptSM4 rejects invalid PKCS#7 padding": "passed",
+          "15:decryptSM4 rejects an unsupported mode": "passed"
+        },
+        "load_error": false,
+        "output": "\u001b[0m\n\n      at test/core/lib/SM4/decryptSM4.test.js:96:65\n\n  ● decryptSM4 › pads non-block-aligned OFB input internally and truncates the result\n\n    expect(received).toEqual(expected) // deep equality\n\n    - Expected  - 5\n    + Received  + 5\n\n      Array [\n    -   1,\n    -   35,\n    -   69,\n    -   103,\n    -   137,\n    +   0,\n    +   17,\n    +   34,\n    +   51,\n    +   68,\n      ]\n\n    \u001b[0m \u001b[90m 94 |\u001b[39m             \u001b[36mconst\u001b[39m shortCiphertext \u001b[33m=\u001b[39m streamCiphertext\u001b[33m.\u001b[39mslice(\u001b[35m0\u001b[39m\u001b[33m,\u001b[39m \u001b[35m5\u001b[39m)\u001b[33m;\u001b[39m\n     \u001b[90m 95 |\u001b[39m\n    \u001b[31m\u001b[1m>\u001b[22m\u001b[39m\u001b[90m 96 |\u001b[39m             expect(decryptSM4(shortCiphertext\u001b[33m,\u001b[39m key\u001b[33m,\u001b[39m key\u001b[33m,\u001b[39m mode))\u001b[33m.\u001b[39mtoEqual(shortPlaintext)\u001b[33m;\u001b[39m\n     \u001b[90m    |\u001b[39m                                                                 \u001b[31m\u001b[1m^\u001b[22m\u001b[39m\n     \u001b[90m 97 |\u001b[39m             expect(shortCiphertext)\u001b[33m.\u001b[39mtoHaveLength(\u001b[35m16\u001b[39m)\u001b[33m;\u001b[39m\n     \u001b[90m 98 |\u001b[39m             expect(shortCiphertext\u001b[33m.\u001b[39mslice(\u001b[35m5\u001b[39m))\u001b[33m.\u001b[39mtoEqual([\u001b[35m0\u001b[39m\u001b[33m,\u001b[39m \u001b[35m0\u001b[39m\u001b[33m,\u001b[39m \u001b[35m0\u001b[39m\u001b[33m,\u001b[39m \u001b[35m0\u001b[39m\u001b[33m,\u001b[39m \u001b[35m0\u001b[39m\u001b[33m,\u001b[39m \u001b[35m0\u001b[39m\u001b[33m,\u001b[39m \u001b[35m0\u001b[39m\u001b[33m,\u001b[39m \u001b[35m0\u001b[39m\u001b[33m,\u001b[39m \u001b[35m0\u001b[39m\u001b[33m,\u001b[39m \u001b[35m0\u001b[39m\u001b[33m,\u001b[39m \u001b[35m0\u001b[39m])\u001b[33m;\u001b[39m\n     \u001b[90m 99 |\u001b[39m         }\u001b[0m\n\n      at test/core/lib/SM4/decryptSM4.test.js:96:65\n\n  ● decryptSM4 › pads non-block-aligned CTR input internally and truncates the result\n\n    expect(received).toEqual(expected) // deep equality\n\n    - Expected  - 5\n    + Received  + 5\n\n      Array [\n    -   1,\n    -   35,\n    -   69,\n    -   103,\n    -   137,\n    +   0,\n    +   17,\n    +   34,\n    +   51,\n    +   68,\n      ]\n\n    \u001b[0m \u001b[90m 94 |\u001b[39m             \u001b[36mconst\u001b[39m shortCiphertext \u001b[33m=\u001b[39m streamCiphertext\u001b[33m.\u001b[39mslice(\u001b[35m0\u001b[39m\u001b[33m,\u001b[39m \u001b[35m5\u001b[39m)\u001b[33m;\u001b[39m\n     \u001b[90m 95 |\u001b[39m\n    \u001b[31m\u001b[1m>\u001b[22m\u001b[39m\u001b[90m 96 |\u001b[39m             expect(decryptSM4(shortCiphertext\u001b[33m,\u001b[39m key\u001b[33m,\u001b[39m key\u001b[33m,\u001b[39m mode))\u001b[33m.\u001b[39mtoEqual(shortPlaintext)\u001b[33m;\u001b[39m\n     \u001b[90m    |\u001b[39m                                                                 \u001b[31m\u001b[1m^\u001b[22m\u001b[39m\n     \u001b[90m 97 |\u001b[39m             expect(shortCiphertext)\u001b[33m.\u001b[39mtoHaveLength(\u001b[35m16\u001b[39m)\u001b[33m;\u001b[39m\n     \u001b[90m 98 |\u001b[39m             expect(shortCiphertext\u001b[33m.\u001b[39mslice(\u001b[35m5\u001b[39m))\u001b[33m.\u001b[39mtoEqual([\u001b[35m0\u001b[39m\u001b[33m,\u001b[39m \u001b[35m0\u001b[39m\u001b[33m,\u001b[39m \u001b[35m0\u001b[39m\u001b[33m,\u001b[39m \u001b[35m0\u001b[39m\u001b[33m,\u001b[39m \u001b[35m0\u001b[39m\u001b[33m,\u001b[39m \u001b[35m0\u001b[39m\u001b[33m,\u001b[39m \u001b[35m0\u001b[39m\u001b[33m,\u001b[39m \u001b[35m0\u001b[39m\u001b[33m,\u001b[39m \u001b[35m0\u001b[39m\u001b[33m,\u001b[39m \u001b[35m0\u001b[39m\u001b[33m,\u001b[39m \u001b[35m0\u001b[39m])\u001b[33m;\u001b[39m\n     \u001b[90m 99 |\u001b[39m         }\u001b[0m\n\n      at test/core/lib/SM4/decryptSM4.test.js:96:65\n\nTest Suites: 1 failed, 1 total\nTests:       7 failed, 9 passed, 16 total\nSnapshots:   0 total\nTime:        0.424 s\nRan all test suites within paths \"test/core/lib/SM4/decryptSM4.test.js\".\nTest results written to: ../tmp/tmp54fp1ks6/report.json"
+      },
+      "status": "invalid_baseline",
+      "covered": true
+    }
+  },
+  "covered": true,
+  "validation": null,
+  "digest": "b64df4abd46d66730b9dfcc5a1d783ee15195eb69809c9c5735a02ab497ece49"
+}

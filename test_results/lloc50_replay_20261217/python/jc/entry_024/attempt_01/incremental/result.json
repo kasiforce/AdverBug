@@ -1,0 +1,145 @@
+{
+  "status": "confirmed",
+  "key": "python/jc/entry_024/attempt_01",
+  "actions": [],
+  "suites": {
+    "model_a": "import pytest\n\nimport jc.parsers.ufw_appinfo as ufw_appinfo\n\n\ndef _make_fake_utils(monkeypatch):\n    def fake_compatibility(name, compatible, quiet):\n        # pretend compatibility check passes\n        return None\n\n    def fake_input_type_check(data):\n        if not isinstance(data, str):\n            raise TypeError(\"data must be a string\")\n\n    # Patch the jc.utils used inside the target module\n    monkeypatch.setattr(ufw_appinfo.jc.utils, \"compatibility\", fake_compatibility)\n    monkeypatch.setattr(ufw_appinfo.jc.utils, \"input_type_check\", fake_input_type_check)\n\n\ndef test_parse_raw_basic_fields(monkeypatch):\n    _make_fake_utils(monkeypatch)\n\n    data = \"Profile: TestApp\\nTitle: Example\\nDescription: A test app.\\n\"\n    result = ufw_appinfo.parse(data, raw=True, quiet=True)\n\n    assert isinstance(result, list)\n    assert len(result) == 1\n    item = result[0]\n    assert item.get(\"profile\") == \"TestApp\"\n    assert item.get(\"title\") == \"Example\"\n    assert item.get(\"description\") == \"A test app.\"\n\n\ndef test_parse_raw_multiple_records(monkeypatch):\n    _make_fake_utils(monkeypatch)\n\n    data = (\n        \"Profile: App1\\n\"\n        \"Title: T1\\n\"\n        \"Description: D1\\n\"\n        \"--\\n\"\n        \"Profile: App2\\n\"\n        \"Title: T2\\n\"\n        \"Description: D2\\n\"\n    )\n    result = ufw_appinfo.parse(data, raw=True, quiet=True)\n\n    assert isinstance(result, list)\n    assert len(result) == 2\n    assert result[0][\"profile\"] == \"App1\"\n    assert result[0][\"title\"] == \"T1\"\n    assert result[0][\"description\"] == \"D1\"\n    assert result[1][\"profile\"] == \"App2\"\n    assert result[1][\"title\"] == \"T2\"\n    assert result[1][\"description\"] == \"D2\"\n\n\ndef test_parse_raises_type_error_on_non_string(monkeypatch):\n    _make_fake_utils(monkeypatch)\n\n    with pytest.raises(TypeError):\n        ufw_appinfo.parse(123, raw=True, quiet=True)\n\n\ndef test_parse_raises_index_error_on_missing_delimiter(monkeypatch):\n    _make_fake_utils(monkeypatch)\n\n    # Profile line without the expected ': ' delimiter should trigger IndexError\n    data = \"Profile:AppX\\nTitle: T\\nDescription: D\\n\"\n    with pytest.raises(IndexError):\n        ufw_appinfo.parse(data, raw=True, quiet=True)\n\n\ndef test_parse_calls_process_when_raw_false(monkeypatch):\n    _make_fake_utils(monkeypatch)\n\n    called = {}\n\n    def fake_process(out):\n        called[\"arg\"] = out\n        return [\"processed\"]\n\n    # Patch the private _process used by parse\n    monkeypatch.setattr(ufw_appinfo, \"_process\", fake_process)\n\n    data = (\n        \"Profile: AppA\\n\"\n        \"Title: T1\\n\"\n        \"Description: D1\\n\"\n        \"--\\n\"\n        \"Profile: AppB\\n\"\n        \"Title: T2\\n\"\n        \"Description: D2\\n\"\n    )\n\n    result = ufw_appinfo.parse(data, raw=False, quiet=True)\n\n    assert result == [\"processed\"]\n    # Ensure the raw-output was correctly passed to _process\n    assert \"arg\" in called\n    assert isinstance(called[\"arg\"], list)\n    assert len(called[\"arg\"]) == 2\n    assert called[\"arg\"][0][\"profile\"] == \"AppA\"\n    assert called[\"arg\"][1][\"profile\"] == \"AppB\"",
+    "model_b": "import pytest\n\nfrom jc.parsers.ufw_appinfo import parse\n\n\ndef test_parse_returns_empty_list_for_empty_and_whitespace_input():\n    assert parse(\"\", raw=True) == []\n    assert parse(\" \\n\\t\\n\", raw=True) == []\n    assert parse(\"\", raw=False) == []\n\n\ndef test_parse_builds_raw_record_with_metadata_and_protocol_ports():\n    data = \"\"\"Profile: OpenSSH\nTitle: Secure Shell server\nDescription: Secure remote login\nPort:\n22/tcp\n53,67/udp\n1000:1002/tcp\n\"\"\"\n\n    assert parse(data, raw=True) == [\n        {\n            \"profile\": \"OpenSSH\",\n            \"title\": \"Secure Shell server\",\n            \"description\": \"Secure remote login\",\n            \"tcp_list\": [\"22\"],\n            \"udp_list\": [\"53\", \"67\"],\n            \"tcp_ranges\": [{\"start\": \"1000\", \"end\": \"1002\"}],\n        }\n    ]\n\n\ndef test_parse_processes_ports_into_integers_and_normalized_fields():\n    data = \"\"\"Profile: Example\nPort:\n0,80,80/tcp\n100:102/tcp\n65535/udp\n\"\"\"\n\n    assert parse(data) == [\n        {\n            \"profile\": \"Example\",\n            \"tcp_list\": [0, 80, 80],\n            \"tcp_ranges\": [{\"start\": 100, \"end\": 102}],\n            \"udp_list\": [65535],\n            \"normalized_tcp_list\": [0, 80],\n            \"normalized_tcp_ranges\": [{\"start\": 100, \"end\": 102}],\n            \"normalized_udp_list\": [65535],\n        }\n    ]\n\n\ndef test_parse_handles_any_protocol_entries():\n    data = \"\"\"Profile: AnyService\nPort:\nany\n\"\"\"\n\n    assert parse(data, raw=True) == [\n        {\n            \"profile\": \"AnyService\",\n            \"tcp_ranges\": [{\"start\": 0, \"end\": 65535}],\n            \"udp_ranges\": [{\"start\": 0, \"end\": 65535}],\n        }\n    ]\n\n    assert parse(data) == [\n        {\n            \"profile\": \"AnyService\",\n            \"tcp_ranges\": [{\"start\": 0, \"end\": 65535}],\n            \"udp_ranges\": [{\"start\": 0, \"end\": 65535}],\n            \"normalized_tcp_ranges\": [{\"start\": 0, \"end\": 65535}],\n            \"normalized_udp_ranges\": [{\"start\": 0, \"end\": 65535}],\n        }\n    ]\n\n\ndef test_parse_accumulates_multiple_port_lines_and_ignores_unknown_protocols():\n    data = \"\"\"Profile: Multi\nPort:\n1,2/tcp\n3/udp\n4/sctp\n5:6/tcp\n\"\"\"\n\n    assert parse(data, raw=True) == [\n        {\n            \"profile\": \"Multi\",\n            \"tcp_list\": [\"1\", \"2\"],\n            \"udp_list\": [\"3\"],\n            \"tcp_ranges\": [{\"start\": \"5\", \"end\": \"6\"}],\n        }\n    ]\n\n\ndef test_parse_returns_multiple_records_split_by_separator():\n    data = \"\"\"Profile: First\nTitle: One\nPort:\n1/tcp\n--\nProfile: Second\nDescription: Two\nPort:\n2/udp\n\"\"\"\n\n    assert parse(data, raw=True) == [\n        {\n            \"profile\": \"First\",\n            \"title\": \"One\",\n            \"tcp_list\": [\"1\"],\n        },\n        {\n            \"profile\": \"Second\",\n            \"description\": \"Two\",\n            \"udp_list\": [\"2\"],\n        },\n    ]\n\n\ndef test_parse_separator_resets_port_parsing_for_next_record():\n    data = \"\"\"Profile: First\nPort:\n1/tcp\n--\nProfile: Second\n999/tcp\nPort:\n2/tcp\n\"\"\"\n\n    assert parse(data, raw=True) == [\n        {\n            \"profile\": \"First\",\n            \"tcp_list\": [\"1\"],\n        },\n        {\n            \"profile\": \"Second\",\n            \"tcp_list\": [\"2\"],\n        },\n    ]\n\n\ndef test_parse_truthy_raw_returns_unprocessed_records():\n    data = \"\"\"Profile: Boundary\nPort:\n0/tcp\n65535/udp\n\"\"\"\n\n    assert parse(data, raw=1) == [\n        {\n            \"profile\": \"Boundary\",\n            \"tcp_list\": [\"0\"],\n            \"udp_list\": [\"65535\"],\n        }\n    ]\n\n\ndef test_parse_passes_quiet_to_compatibility_check(monkeypatch):\n    calls = []\n\n    def fake_compatibility(module_name, compatible, quiet):\n        calls.append((module_name, compatible, quiet))\n\n    monkeypatch.setattr(\"jc.utils.compatibility\", fake_compatibility)\n\n    assert parse(\"Profile: Quiet\", raw=True, quiet=True) == [\n        {\"profile\": \"Quiet\"}\n    ]\n    assert calls == [\n        (\"jc.parsers.ufw_appinfo\", [\"linux\"], True)\n    ]\n\n\n@pytest.mark.parametrize(\"value\", [None, 1, 1.5, [], {}, b\"text\"])\ndef test_parse_rejects_non_string_input(monkeypatch, value):\n    monkeypatch.setattr(\"jc.utils.compatibility\", lambda *args: None)\n\n    with pytest.raises(TypeError):\n        parse(value, raw=True)\n\n\n@pytest.mark.parametrize(\n    \"data\",\n    [\n        \"Profile:MissingDelimiter\",\n        \"Title:MissingDelimiter\",\n        \"Description:MissingDelimiter\",\n    ],\n)\ndef test_parse_raises_index_error_for_malformed_metadata_lines(\n    monkeypatch, data\n):\n    monkeypatch.setattr(\"jc.utils.compatibility\", lambda *args: None)\n\n    with pytest.raises(IndexError):\n        parse(data, raw=True)\n\n\ndef test_parse_raises_value_error_for_invalid_processed_port():\n    data = \"\"\"Profile: Invalid\nPort:\nnot-a-number/tcp\n\"\"\"\n\n    with pytest.raises(ValueError):\n        parse(data)\n\n\ndef test_parse_can_return_invalid_port_text_when_raw():\n    data = \"\"\"Profile: Invalid\nPort:\nnot-a-number/tcp\n\"\"\"\n\n    assert parse(data, raw=True) == [\n        {\n            \"profile\": \"Invalid\",\n            \"tcp_list\": [\"not-a-number\"],\n        }\n    ]"
+  },
+  "results": {
+    "model_a": {
+      "buggy": {
+        "passed": true,
+        "total_cases": 5,
+        "target_execution": {
+          "source": "/testbed/jc/parsers/ufw_appinfo.py",
+          "loaded": true,
+          "calls": 5,
+          "observed_paths": [
+            "/testbed/jc/parsers/ufw_appinfo.py",
+            "/usr/local/lib/python3.11/ast.py",
+            "/usr/local/lib/python3.11/re/_parser.py"
+          ]
+        },
+        "returncode": 0,
+        "output": "",
+        "tests": {
+          "report_present": true,
+          "collection_ok": true,
+          "executed": 5,
+          "passed": 5,
+          "failed": 0,
+          "errors": 0,
+          "skipped": 0,
+          "assertion_failures": [],
+          "runtime_errors": [],
+          "collection_errors": [],
+          "no_tests": false,
+          "clean": true
+        }
+      },
+      "original": {
+        "passed": true,
+        "total_cases": 5,
+        "target_execution": {
+          "source": "/testbed/jc/parsers/ufw_appinfo.py",
+          "loaded": true,
+          "calls": 5,
+          "observed_paths": [
+            "/testbed/jc/parsers/ufw_appinfo.py",
+            "/usr/local/lib/python3.11/ast.py",
+            "/usr/local/lib/python3.11/re/_parser.py"
+          ]
+        },
+        "returncode": 0,
+        "output": "",
+        "tests": {
+          "report_present": true,
+          "collection_ok": true,
+          "executed": 5,
+          "passed": 5,
+          "failed": 0,
+          "errors": 0,
+          "skipped": 0,
+          "assertion_failures": [],
+          "runtime_errors": [],
+          "collection_errors": [],
+          "no_tests": false,
+          "clean": true
+        }
+      },
+      "status": "survived",
+      "covered": true
+    },
+    "model_b": {
+      "buggy": {
+        "passed": true,
+        "total_cases": 20,
+        "target_execution": {
+          "source": "/testbed/jc/parsers/ufw_appinfo.py",
+          "loaded": true,
+          "calls": 23,
+          "observed_paths": [
+            "/testbed/jc/parsers/ufw_appinfo.py",
+            "/usr/local/lib/python3.11/ast.py",
+            "/usr/local/lib/python3.11/re/_parser.py"
+          ]
+        },
+        "returncode": 0,
+        "output": "",
+        "tests": {
+          "report_present": true,
+          "collection_ok": true,
+          "executed": 20,
+          "passed": 20,
+          "failed": 0,
+          "errors": 0,
+          "skipped": 0,
+          "assertion_failures": [],
+          "runtime_errors": [],
+          "collection_errors": [],
+          "no_tests": false,
+          "clean": true
+        }
+      },
+      "original": {
+        "passed": true,
+        "total_cases": 20,
+        "target_execution": {
+          "source": "/testbed/jc/parsers/ufw_appinfo.py",
+          "loaded": true,
+          "calls": 23,
+          "observed_paths": [
+            "/testbed/jc/parsers/ufw_appinfo.py",
+            "/usr/local/lib/python3.11/ast.py",
+            "/usr/local/lib/python3.11/re/_parser.py"
+          ]
+        },
+        "returncode": 0,
+        "output": "",
+        "tests": {
+          "report_present": true,
+          "collection_ok": true,
+          "executed": 20,
+          "passed": 20,
+          "failed": 0,
+          "errors": 0,
+          "skipped": 0,
+          "assertion_failures": [],
+          "runtime_errors": [],
+          "collection_errors": [],
+          "no_tests": false,
+          "clean": true
+        }
+      },
+      "status": "survived",
+      "covered": true
+    }
+  },
+  "covered": true,
+  "validation": {
+    "is_valid_bug": true,
+    "reason": "The mutation sets ports=True after a record separator instead of resetting it to False. As a result, port-like lines before the next record's Port: header are incorrectly parsed, changing output (e.g., 999/tcp is included in the next record)."
+  },
+  "digest": "e046c235f1bff01ab92b3c1f05673047e7d413a8dbca970244808ed8b6008606"
+}

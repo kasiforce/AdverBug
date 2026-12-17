@@ -1,0 +1,137 @@
+{
+  "status": "confirmed",
+  "key": "python/scikit/entry_013/attempt_01",
+  "actions": [],
+  "suites": {
+    "model_a": "import numpy as np\nimport pytest\nfrom scipy.sparse import csr_matrix\n\nfrom sklearn.ensemble import RandomForestClassifier, RandomForestRegressor\nfrom sklearn.tree import DecisionTreeClassifier\nfrom sklearn.exceptions import DataConversionWarning\n\n\ndef _make_classification_like(n=20, n_features=4, random_state=0):\n    rng = np.random.RandomState(random_state)\n    X = rng.randn(n, n_features).astype(np.float32)\n    y = (rng.rand(n) > 0.5).astype(int)\n    return X, y\n\n\ndef test_fit_basic_classification():\n    X, y = _make_classification_like(n=20, random_state=0)\n    clf = RandomForestClassifier(n_estimators=3, random_state=0)\n    clf.fit(X, y)\n\n    assert hasattr(clf, \"estimators_\")\n    assert len(clf.estimators_) == 3\n    for est in clf.estimators_:\n        assert isinstance(est, DecisionTreeClassifier)\n\n\ndef test_fit_column_vector_y_warns():\n    X, y = _make_classification_like(n=20, random_state=0)\n    y_col = y.reshape(-1, 1)\n    clf = RandomForestClassifier(n_estimators=2, random_state=0)\n\n    with pytest.warns(DataConversionWarning):\n        clf.fit(X, y_col)\n\n\ndef test_fit_raises_on_sparse_y():\n    X, y = _make_classification_like(n=20, random_state=0)\n    y_sparse = csr_matrix(y.reshape(-1, 1))  # sparse multilabel-indicator for y\n    rf = RandomForestClassifier(n_estimators=2, random_state=0)\n\n    with pytest.raises(ValueError):\n        rf.fit(X, y_sparse)\n\n\ndef test_invalid_bootstrap_settings():\n    X, y = _make_classification_like(n=20, random_state=0)\n    rf = RandomForestClassifier(n_estimators=2, bootstrap=False, max_samples=0.5, random_state=0)\n\n    with pytest.raises(ValueError):\n        rf.fit(X, y)\n\n\ndef test_oob_requires_bootstrap():\n    X, y = _make_classification_like(n=20, random_state=0)\n    rf = RandomForestClassifier(n_estimators=2, bootstrap=False, oob_score=True, random_state=0)\n\n    with pytest.raises(ValueError):\n        rf.fit(X, y)\n\n\ndef test_warm_start_negative():\n    X, y = _make_classification_like(n=20, random_state=0)\n    rf = RandomForestClassifier(n_estimators=3, warm_start=True, random_state=0)\n    rf.fit(X, y)\n\n    # Reduce the target number of estimators after a fit with warm_start\n    rf.n_estimators = 1\n    with pytest.raises(ValueError):\n        rf.fit(X, y)\n\n\ndef test_poisson_negative_y_raises():\n    X = np.array([[0.], [1.], [2.], [3.]])\n    y = np.array([-1.0, 0.0, 1.0, 2.0])\n    rf = RandomForestRegressor(n_estimators=2, criterion=\"poisson\", random_state=0)\n\n    with pytest.raises(ValueError):\n        rf.fit(X, y)\n\n\ndef test_poisson_sum_zero_raises():\n    X = np.array([[0.], [1.], [2.], [3.]])\n    y = np.zeros((4,))\n    rf = RandomForestRegressor(n_estimators=2, criterion=\"poisson\", random_state=0)\n\n    with pytest.raises(ValueError):\n        rf.fit(X, y)\n\n\ndef test_sample_weight_stored():\n    X, y = _make_classification_like(n=20, random_state=0)\n    sw = np.ones(20)\n    sw[0] = 2.0\n    sw[5] = 0.5\n    rf = RandomForestClassifier(n_estimators=2, random_state=0)\n    rf.fit(X, y, sample_weight=sw)\n\n    assert hasattr(rf, \"_sample_weight\")\n    assert rf._sample_weight.shape[0] == X.shape[0]\n    assert np.allclose(rf._sample_weight, sw)",
+    "model_b": "import warnings\n\nimport numpy as np\nimport pytest\nfrom scipy import sparse\nfrom sklearn.ensemble import RandomForestClassifier, RandomForestRegressor\nfrom sklearn.exceptions import DataConversionWarning\nfrom sklearn.utils.class_weight import compute_sample_weight\n\n\ndef test_fit_returns_self_and_sets_core_state():\n    X = np.arange(20, dtype=np.float64).reshape(10, 2)\n    y = np.arange(10, dtype=np.float64)\n    estimator = RandomForestRegressor(\n        n_estimators=3, bootstrap=False, random_state=0\n    )\n\n    result = estimator.fit(X, y)\n\n    assert result is estimator\n    assert estimator._n_samples == 10\n    assert estimator.n_outputs_ == 1\n    assert estimator._n_samples_bootstrap is None\n    assert estimator._sample_weight is None\n    assert len(estimator.estimators_) == 3\n\n\ndef test_fit_accepts_sparse_X_and_multioutput_y():\n    X = sparse.csr_matrix(np.arange(20, dtype=np.float64).reshape(10, 2))\n    y = np.column_stack([np.arange(10), np.arange(10) ** 2])\n    estimator = RandomForestRegressor(n_estimators=2, random_state=0)\n\n    result = estimator.fit(X, y)\n\n    assert result is estimator\n    assert estimator._n_samples == 10\n    assert estimator.n_outputs_ == 2\n    assert len(estimator.estimators_) == 2\n\n\ndef test_fit_warns_for_column_vector_y():\n    X = np.arange(20).reshape(10, 2)\n    y = np.arange(10).reshape(-1, 1)\n    estimator = RandomForestRegressor(n_estimators=1, random_state=0)\n\n    with pytest.warns(DataConversionWarning, match=\"column-vector y\"):\n        estimator.fit(X, y)\n\n    assert estimator.n_outputs_ == 1\n\n\ndef test_fit_validates_sample_weight_and_stores_it():\n    X = np.arange(20).reshape(10, 2)\n    y = np.arange(10, dtype=float)\n    sample_weight = np.linspace(1.0, 2.0, 10)\n    estimator = RandomForestRegressor(n_estimators=2, random_state=0)\n\n    estimator.fit(X, y, sample_weight=sample_weight)\n\n    np.testing.assert_array_equal(estimator._sample_weight, sample_weight)\n\n\ndef test_fit_combines_sample_weight_with_expanded_class_weight():\n    X = np.arange(20).reshape(10, 2)\n    y = np.array([0, 0, 0, 0, 1, 1, 1, 1, 1, 1])\n    sample_weight = np.arange(1.0, 11.0)\n    estimator = RandomForestClassifier(\n        n_estimators=2,\n        class_weight={0: 1.25, 1: 5.0 / 6.0},\n        random_state=0,\n    )\n\n    estimator.fit(X, y, sample_weight=sample_weight)\n\n    expected = sample_weight * compute_sample_weight(\"balanced\", y)\n    np.testing.assert_allclose(estimator._sample_weight, expected)\n\n\ndef test_fit_sets_bootstrap_sample_count():\n    X = np.arange(30).reshape(15, 2)\n    y = np.arange(15, dtype=float)\n    estimator = RandomForestRegressor(\n        n_estimators=2,\n        bootstrap=True,\n        max_samples=0.6,\n        random_state=0,\n    )\n\n    estimator.fit(X, y)\n\n    assert estimator._n_samples_bootstrap == 9\n\n\ndef test_fit_rejects_sparse_multilabel_y():\n    X = np.arange(20).reshape(10, 2)\n    y = sparse.csr_matrix(np.eye(10, 2, dtype=int))\n    estimator = RandomForestClassifier(n_estimators=1, random_state=0)\n\n    with pytest.raises(\n        ValueError, match=\"sparse multilabel-indicator for y is not supported\"\n    ):\n        estimator.fit(X, y)\n\n\ndef test_fit_rejects_invalid_sample_weight_shape():\n    X = np.arange(20).reshape(10, 2)\n    y = np.arange(10)\n    estimator = RandomForestRegressor(n_estimators=1, random_state=0)\n\n    with pytest.raises(ValueError):\n        estimator.fit(X, y, sample_weight=np.ones(9))\n\n\ndef test_fit_rejects_max_samples_without_bootstrap():\n    X = np.arange(20).reshape(10, 2)\n    y = np.arange(10, dtype=float)\n    estimator = RandomForestRegressor(\n        n_estimators=1,\n        bootstrap=False,\n        max_samples=5,\n        random_state=0,\n    )\n\n    with pytest.raises(ValueError, match=\"max_sample\"):\n        estimator.fit(X, y)\n\n\ndef test_fit_rejects_oob_without_bootstrap():\n    X = np.arange(20).reshape(10, 2)\n    y = np.arange(10, dtype=float)\n    estimator = RandomForestRegressor(\n        n_estimators=1,\n        bootstrap=False,\n        oob_score=True,\n        random_state=0,\n    )\n\n    with pytest.raises(ValueError, match=\"Out of bag\"):\n        estimator.fit(X, y)\n\n\ndef test_fit_computes_oob_state_when_enabled():\n    X = np.arange(40).reshape(20, 2)\n    y = np.arange(20, dtype=float)\n    estimator = RandomForestRegressor(\n        n_estimators=10,\n        bootstrap=True,\n        oob_score=True,\n        random_state=0,\n    )\n\n    estimator.fit(X, y)\n\n    assert hasattr(estimator, \"oob_score_\")\n    assert hasattr(estimator, \"oob_prediction_\")\n    assert estimator.oob_prediction_.shape == (20,)\n\n\ndef test_fit_warm_start_extends_estimators():\n    X = np.arange(30).reshape(15, 2)\n    y = np.arange(15, dtype=float)\n    estimator = RandomForestRegressor(\n        n_estimators=2,\n        warm_start=True,\n        random_state=0,\n    )\n\n    estimator.fit(X, y)\n    first_estimators = list(estimator.estimators_)\n    estimator.n_estimators = 4\n    estimator.fit(X, y)\n\n    assert len(estimator.estimators_) == 4\n    assert estimator.estimators_[:2] == first_estimators\n\n\ndef test_fit_warm_start_without_new_estimators_warns_and_preserves_list():\n    X = np.arange(30).reshape(15, 2)\n    y = np.arange(15, dtype=float)\n    estimator = RandomForestRegressor(\n        n_estimators=2,\n        warm_start=True,\n        random_state=0,\n    )\n    estimator.fit(X, y)\n    estimators = estimator.estimators_\n\n    with pytest.warns(UserWarning, match=\"without increasing n_estimators\"):\n        estimator.fit(X, y)\n\n    assert estimator.estimators_ is estimators\n    assert len(estimator.estimators_) == 2\n\n\ndef test_fit_warm_start_rejects_decreasing_n_estimators():\n    X = np.arange(30).reshape(15, 2)\n    y = np.arange(15, dtype=float)\n    estimator = RandomForestRegressor(\n        n_estimators=3,\n        warm_start=True,\n        random_state=0,\n    )\n    estimator.fit(X, y)\n    estimator.n_estimators = 2\n\n    with pytest.raises(ValueError, match=\"must be larger or equal\"):\n        estimator.fit(X, y)\n\n\ndef test_fit_poisson_rejects_negative_targets():\n    X = np.arange(20).reshape(10, 2)\n    y = np.array([1, 2, 3, 4, 5, 6, 7, 8, 9, -1], dtype=float)\n    estimator = RandomForestRegressor(\n        n_estimators=1,\n        criterion=\"poisson\",\n        random_state=0,\n    )\n\n    with pytest.raises(ValueError, match=\"negative\"):\n        estimator.fit(X, y)\n\n\ndef test_fit_poisson_rejects_nonpositive_target_sum():\n    X = np.arange(20).reshape(10, 2)\n    y = np.zeros(10, dtype=float)\n    estimator = RandomForestRegressor(\n        n_estimators=1,\n        criterion=\"poisson\",\n        random_state=0,\n    )\n\n    with pytest.raises(ValueError, match=\"Sum of y is not strictly positive\"):\n        estimator.fit(X, y)\n\n\ndef test_fit_nonpoisson_allows_zero_target_sum():\n    X = np.arange(20).reshape(10, 2)\n    y = np.zeros(10, dtype=float)\n    estimator = RandomForestRegressor(\n        n_estimators=1,\n        criterion=\"squared_error\",\n        random_state=0,\n    )\n\n    result = estimator.fit(X, y)\n\n    assert result is estimator\n    assert len(estimator.estimators_) == 1\n\n\ndef test_fit_converts_input_to_float32_for_tree_training():\n    X = np.arange(20, dtype=np.float64).reshape(10, 2)\n    y = np.arange(10, dtype=np.float64)\n    estimator = RandomForestRegressor(n_estimators=1, random_state=0)\n\n    estimator.fit(X, y)\n\n    assert estimator.estimators_[0].tree_.threshold.dtype == np.float64\n    assert estimator.predict(X).shape == (10,)"
+  },
+  "results": {
+    "model_a": {
+      "buggy": {
+        "passed": true,
+        "total_cases": 9,
+        "target_execution": {
+          "source": "/testbed/sklearn/ensemble/_forest.py",
+          "loaded": true,
+          "calls": 10,
+          "observed_paths": [
+            "/testbed/sklearn/ensemble/_forest.py"
+          ]
+        },
+        "returncode": 0,
+        "output": "",
+        "tests": {
+          "report_present": true,
+          "collection_ok": true,
+          "executed": 9,
+          "passed": 9,
+          "failed": 0,
+          "errors": 0,
+          "skipped": 0,
+          "assertion_failures": [],
+          "runtime_errors": [],
+          "collection_errors": [],
+          "no_tests": false,
+          "clean": true
+        }
+      },
+      "original": {
+        "passed": true,
+        "total_cases": 9,
+        "target_execution": {
+          "source": "/testbed/sklearn/ensemble/_forest.py",
+          "loaded": true,
+          "calls": 10,
+          "observed_paths": [
+            "/testbed/sklearn/ensemble/_forest.py"
+          ]
+        },
+        "returncode": 0,
+        "output": "",
+        "tests": {
+          "report_present": true,
+          "collection_ok": true,
+          "executed": 9,
+          "passed": 9,
+          "failed": 0,
+          "errors": 0,
+          "skipped": 0,
+          "assertion_failures": [],
+          "runtime_errors": [],
+          "collection_errors": [],
+          "no_tests": false,
+          "clean": true
+        }
+      },
+      "status": "survived",
+      "covered": true
+    },
+    "model_b": {
+      "buggy": {
+        "passed": true,
+        "total_cases": 18,
+        "target_execution": {
+          "source": "/testbed/sklearn/ensemble/_forest.py",
+          "loaded": true,
+          "calls": 21,
+          "observed_paths": [
+            "/testbed/sklearn/ensemble/_forest.py"
+          ]
+        },
+        "returncode": 0,
+        "output": "",
+        "tests": {
+          "report_present": true,
+          "collection_ok": true,
+          "executed": 18,
+          "passed": 18,
+          "failed": 0,
+          "errors": 0,
+          "skipped": 0,
+          "assertion_failures": [],
+          "runtime_errors": [],
+          "collection_errors": [],
+          "no_tests": false,
+          "clean": true
+        }
+      },
+      "original": {
+        "passed": true,
+        "total_cases": 18,
+        "target_execution": {
+          "source": "/testbed/sklearn/ensemble/_forest.py",
+          "loaded": true,
+          "calls": 21,
+          "observed_paths": [
+            "/testbed/sklearn/ensemble/_forest.py"
+          ]
+        },
+        "returncode": 0,
+        "output": "",
+        "tests": {
+          "report_present": true,
+          "collection_ok": true,
+          "executed": 18,
+          "passed": 18,
+          "failed": 0,
+          "errors": 0,
+          "skipped": 0,
+          "assertion_failures": [],
+          "runtime_errors": [],
+          "collection_errors": [],
+          "no_tests": false,
+          "clean": true
+        }
+      },
+      "status": "survived",
+      "covered": true
+    }
+  },
+  "covered": true,
+  "validation": {
+    "is_valid_bug": true,
+    "reason": "The OOB-scoring condition is inverted for warm-start fits with no new estimators. The original computes OOB state when `oob_score_` is missing and skips recomputation when it exists; the mutation does the opposite, causing missing OOB attributes or unnecessary/repeated recomputation."
+  },
+  "digest": "d23ba9fed1495c5e52f343296f909b1c1816a92296dab1bd130df18960e4fc1f"
+}

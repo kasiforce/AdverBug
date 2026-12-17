@@ -1,0 +1,137 @@
+{
+  "status": "confirmed",
+  "key": "python/scikit/entry_024/attempt_01",
+  "actions": [],
+  "suites": {
+    "model_a": "import numpy as np\nimport pytest\nfrom sklearn.neighbors import NearestNeighbors\n\ndef test_radius_neighbors_basic_training_excludes_self_and_respects_radius():\n    X = np.array([[0.0, 0.0],\n                  [1.0, 0.0],\n                  [0.0, 1.0],\n                  [3.0, 4.0]], dtype=float)\n    radius = 1.5\n    nn = NearestNeighbors(radius=radius, algorithm=\"auto\")\n    nn.fit(X)\n\n    dist, ind = nn.radius_neighbors()  # query is training data, default radius\n\n    dist_list = [d.tolist() for d in dist]\n    ind_list = [i.tolist() for i in ind]\n\n    # For each sample i, neighbors are all j != i with distance <= radius\n    for i in range(len(X)):\n        expected_neighbors = []\n        for j in range(len(X)):\n            if i == j:\n                continue\n            if np.linalg.norm(X[i] - X[j]) <= radius:\n                expected_neighbors.append(j)\n\n        assert set(ind_list[i]) == set(expected_neighbors)\n\n        # If there are neighbors, verify distances correspond to Euclidean distances\n        for k, j in enumerate(ind_list[i]):\n            assert np.isclose(dist_list[i][k], float(np.linalg.norm(X[i] - X[j])), atol=1e-12)\n\n    # Ensure that the sample 3 (index 3) has no neighbors within the radius\n    assert len(ind_list[3]) == 0\n    assert len(dist_list[3]) == 0\n\ndef test_radius_neighbors_with_query_input_returns_expected():\n    X_fit = np.array([[0.0, 0.0],\n                      [1.0, 0.0],\n                      [0.0, 1.0],\n                      [3.0, 4.0]], dtype=float)\n    nn = NearestNeighbors(radius=1.5, algorithm=\"auto\")\n    nn.fit(X_fit)\n\n    X_query = np.array([[1.0, 0.0],\n                        [2.0, 3.0]], dtype=float)\n\n    dist, ind = nn.radius_neighbors(X_query, radius=1.5, return_distance=True, sort_results=False)\n\n    dist_list = [d.tolist() for d in dist]\n    ind_list = [i.tolist() for i in ind]\n\n    # First query point [1,0] should have neighbors: indices 0,1,2 (within radius)\n    # Second query point [2,3] should have neighbor: index 3\n    # We verify distances correspond to actual Euclidean distances\n    for i_q in range(len(X_query)):\n        for k, j in enumerate(ind_list[i_q]):\n            d = dist_list[i_q][k]\n            assert np.isclose(d, float(np.linalg.norm(X_query[i_q] - X_fit[j])), atol=1e-12)\n\n    assert set(ind_list[0]) == {0, 1, 2}\n    assert set(ind_list[1]) == {3}\n\ndef test_radius_neighbors_sort_results_true_sorts_by_distance():\n    X = np.array([[0.0, 0.0],\n                  [1.0, 0.0],\n                  [0.0, 1.0],\n                  [3.0, 4.0]], dtype=float)\n    nn = NearestNeighbors(radius=1.5, algorithm=\"auto\")\n    nn.fit(X)\n\n    X_query = np.array([[1.0, 0.0]], dtype=float)\n    dist, ind = nn.radius_neighbors(X_query, radius=None, return_distance=True, sort_results=True)\n\n    dist_list = dist[0].tolist()\n    ind_list = ind[0].tolist()\n\n    # After sorting by distance, the order should be by increasing distance:\n    # neighbors are [1 (self, dist 0.0), 0 (dist 1.0), 2 (dist ~1.414)]\n    assert ind_list == [1, 0, 2]\n    assert np.allclose(dist_list, [0.0, 1.0, np.sqrt(2)], atol=1e-12)\n\ndef test_radius_neighbors_invalid_sort_with_return_distance_false_raises():\n    X = np.array([[0.0, 0.0],\n                  [1.0, 0.0]], dtype=float)\n    nn = NearestNeighbors(radius=1.0, algorithm=\"auto\")\n    nn.fit(X)\n\n    with pytest.raises(ValueError):\n        nn.radius_neighbors(None, radius=None, return_distance=False, sort_results=True)\n\ndef test_radius_neighbors_return_distance_false_returns_indices_only():\n    X = np.array([[0.0, 0.0],\n                  [1.0, 0.0],\n                  [0.0, 1.0]], dtype=float)\n    nn = NearestNeighbors(radius=1.0, algorithm=\"auto\")\n    nn.fit(X)\n\n    ind = nn.radius_neighbors(return_distance=False)\n\n    ind_list = [arr.tolist() for arr in ind]\n\n    # For each sample, check the set of neighbors (order may vary)\n    expected_sets = [\n        {1, 2},  # from 0 to 1 and 2 within radius 1\n        {0},     # from 1 to 0 within radius 1\n        {0},     # from 2 to 0 within radius 1\n    ]\n    for i, s in enumerate(expected_sets):\n        assert set(ind_list[i]) == s",
+    "model_b": "import numpy as np\nimport pytest\nfrom scipy.sparse import csr_matrix\n\nfrom sklearn.neighbors import NearestNeighbors\nfrom sklearn.exceptions import NotFittedError\n\n\ndef test_radius_neighbors_includes_boundary_points_and_returns_distances():\n    estimator = NearestNeighbors(radius=1.0, algorithm=\"brute\").fit(\n        np.array([[0.0], [1.0], [2.0]])\n    )\n\n    distances, indices = estimator.radius_neighbors(\n        np.array([[1.0]]), sort_results=True\n    )\n\n    np.testing.assert_allclose(distances[0], [0.0, 1.0, 1.0])\n    np.testing.assert_array_equal(indices[0], [1, 0, 2])\n\n\ndef test_radius_neighbors_query_does_not_exclude_matching_training_index():\n    estimator = NearestNeighbors(radius=0.0).fit(np.array([[0.0], [1.0]]))\n\n    distances, indices = estimator.radius_neighbors(\n        np.array([[0.0]]), sort_results=True\n    )\n\n    np.testing.assert_allclose(distances[0], [0.0])\n    np.testing.assert_array_equal(indices[0], [0])\n\n\n@pytest.mark.parametrize(\"algorithm\", [\"brute\", \"ball_tree\", \"kd_tree\"])\ndef test_radius_neighbors_without_query_excludes_each_training_sample(algorithm):\n    estimator = NearestNeighbors(radius=1.0, algorithm=algorithm).fit(\n        np.array([[0.0], [1.0], [2.0]])\n    )\n\n    distances, indices = estimator.radius_neighbors(sort_results=True)\n\n    expected_indices = [[1], [0, 2], [1]]\n    expected_distances = [[1.0], [1.0, 1.0], [1.0]]\n\n    for actual_distances, actual_indices, wanted_distances, wanted_indices in zip(\n        distances, indices, expected_distances, expected_indices\n    ):\n        np.testing.assert_allclose(actual_distances, wanted_distances)\n        np.testing.assert_array_equal(actual_indices, wanted_indices)\n\n\ndef test_radius_neighbors_uses_estimator_radius_when_radius_is_none():\n    estimator = NearestNeighbors(radius=0.5).fit(\n        np.array([[0.0], [1.0], [2.0]])\n    )\n\n    distances, indices = estimator.radius_neighbors(\n        np.array([[0.4], [1.6]]), sort_results=True\n    )\n\n    np.testing.assert_allclose(distances[0], [0.4])\n    np.testing.assert_array_equal(indices[0], [0])\n    np.testing.assert_allclose(distances[1], [0.4])\n    np.testing.assert_array_equal(indices[1], [2])\n\n\ndef test_radius_neighbors_can_return_indices_without_distances():\n    estimator = NearestNeighbors(radius=1.0).fit(\n        np.array([[0.0], [1.0], [2.0]])\n    )\n\n    indices = estimator.radius_neighbors(\n        np.array([[1.0]]), return_distance=False\n    )\n\n    assert isinstance(indices, np.ndarray)\n    assert indices.dtype == object\n    np.testing.assert_array_equal(np.sort(indices[0]), [0, 1, 2])\n\n\ndef test_radius_neighbors_rejects_sorting_without_distances():\n    estimator = NearestNeighbors(radius=1.0).fit(np.array([[0.0], [1.0]]))\n\n    with pytest.raises(ValueError, match=\"return_distance must be True\"):\n        estimator.radius_neighbors(\n            np.array([[0.0]]),\n            return_distance=False,\n            sort_results=True,\n        )\n\n\ndef test_radius_neighbors_sorted_results_are_in_non_decreasing_distance_order():\n    estimator = NearestNeighbors(radius=2.0).fit(\n        np.array([[0.0], [2.0], [1.0]])\n    )\n\n    distances, indices = estimator.radius_neighbors(\n        np.array([[0.0]]), sort_results=True\n    )\n\n    assert np.all(np.diff(distances[0]) >= 0)\n    np.testing.assert_array_equal(indices[0], [0, 2, 1])\n\n\ndef test_radius_neighbors_unsorted_results_preserve_distance_index_pairs():\n    estimator = NearestNeighbors(radius=2.0).fit(\n        np.array([[0.0], [2.0], [1.0]])\n    )\n\n    distances, indices = estimator.radius_neighbors(np.array([[0.0]]))\n\n    assert len(distances[0]) == len(indices[0])\n    for distance, index in zip(distances[0], indices[0]):\n        assert distance == pytest.approx(abs(float(index == 1) * 2 + float(index == 2)))\n\n\ndef test_radius_neighbors_callable_metric_returns_expected_neighbors():\n    def distance(x, y):\n        return np.linalg.norm(x - y)\n\n    estimator = NearestNeighbors(\n        radius=1.0, algorithm=\"brute\", metric=distance\n    ).fit(np.array([[0.0], [1.0], [2.0]]))\n\n    distances, indices = estimator.radius_neighbors(\n        np.array([[1.0]]), sort_results=True\n    )\n\n    np.testing.assert_allclose(distances[0], [0.0, 1.0, 1.0])\n    np.testing.assert_array_equal(indices[0], [1, 0, 2])\n\n\ndef test_radius_neighbors_does_not_modify_fitted_data():\n    training_data = np.array([[0.0], [1.0], [2.0]])\n    original_training_data = training_data.copy()\n    estimator = NearestNeighbors(radius=1.0).fit(training_data)\n\n    estimator.radius_neighbors(np.array([[1.0]]), radius=2.0)\n\n    np.testing.assert_array_equal(training_data, original_training_data)\n    np.testing.assert_array_equal(estimator._fit_X, original_training_data)\n\n\ndef test_radius_neighbors_rejects_sparse_query_for_tree_algorithm():\n    estimator = NearestNeighbors(\n        radius=1.0, algorithm=\"ball_tree\"\n    ).fit(np.array([[0.0], [1.0]]))\n\n    with pytest.raises(ValueError, match=\"does not work with sparse matrices\"):\n        estimator.radius_neighbors(csr_matrix([[0.0]]))\n\n\ndef test_radius_neighbors_precomputed_query_returns_distance_matrix_entries():\n    distances = np.array(\n        [\n            [0.0, 1.0, 3.0],\n            [1.0, 0.0, 2.0],\n            [3.0, 2.0, 0.0],\n        ]\n    )\n    estimator = NearestNeighbors(\n        radius=1.0, metric=\"precomputed\", algorithm=\"brute\"\n    ).fit(distances)\n\n    result_distances, indices = estimator.radius_neighbors(\n        np.array([[0.0, 1.0, 3.0]]), sort_results=True\n    )\n\n    np.testing.assert_allclose(result_distances[0], [0.0, 1.0])\n    np.testing.assert_array_equal(indices[0], [0, 1])\n\n\ndef test_radius_neighbors_sparse_precomputed_graph_uses_nonzero_edges():\n    graph = csr_matrix(\n        [\n            [0.0, 1.0, 0.0],\n            [1.0, 0.0, 2.0],\n            [0.0, 2.0, 0.0],\n        ]\n    )\n    estimator = NearestNeighbors(\n        radius=1.0, metric=\"precomputed\", algorithm=\"brute\"\n    ).fit(graph)\n\n    distances, indices = estimator.radius_neighbors(\n        csr_matrix([[0.0, 1.0, 0.0]])\n    )\n\n    np.testing.assert_allclose(distances[0], [1.0])\n    np.testing.assert_array_equal(indices[0], [1])\n\n\ndef test_radius_neighbors_rejects_invalid_precomputed_query_shape():\n    estimator = NearestNeighbors(\n        radius=1.0, metric=\"precomputed\", algorithm=\"brute\"\n    ).fit(np.eye(2))\n\n    with pytest.raises(ValueError):\n        estimator.radius_neighbors(np.array([0.0, 1.0]))\n\n\ndef test_radius_neighbors_rejects_nonfinite_query_data():\n    estimator = NearestNeighbors(radius=1.0).fit(np.array([[0.0], [1.0]]))\n\n    with pytest.raises(ValueError):\n        estimator.radius_neighbors(np.array([[np.nan]]))\n\n\ndef test_radius_neighbors_requires_fitted_estimator():\n    estimator = NearestNeighbors(radius=1.0)\n\n    with pytest.raises(NotFittedError):\n        estimator.radius_neighbors(np.array([[0.0]]))"
+  },
+  "results": {
+    "model_a": {
+      "buggy": {
+        "passed": true,
+        "total_cases": 5,
+        "target_execution": {
+          "source": "/testbed/sklearn/neighbors/_base.py",
+          "loaded": true,
+          "calls": 5,
+          "observed_paths": [
+            "/testbed/sklearn/neighbors/_base.py"
+          ]
+        },
+        "returncode": 0,
+        "output": "",
+        "tests": {
+          "report_present": true,
+          "collection_ok": true,
+          "executed": 5,
+          "passed": 5,
+          "failed": 0,
+          "errors": 0,
+          "skipped": 0,
+          "assertion_failures": [],
+          "runtime_errors": [],
+          "collection_errors": [],
+          "no_tests": false,
+          "clean": true
+        }
+      },
+      "original": {
+        "passed": true,
+        "total_cases": 5,
+        "target_execution": {
+          "source": "/testbed/sklearn/neighbors/_base.py",
+          "loaded": true,
+          "calls": 5,
+          "observed_paths": [
+            "/testbed/sklearn/neighbors/_base.py"
+          ]
+        },
+        "returncode": 0,
+        "output": "",
+        "tests": {
+          "report_present": true,
+          "collection_ok": true,
+          "executed": 5,
+          "passed": 5,
+          "failed": 0,
+          "errors": 0,
+          "skipped": 0,
+          "assertion_failures": [],
+          "runtime_errors": [],
+          "collection_errors": [],
+          "no_tests": false,
+          "clean": true
+        }
+      },
+      "status": "survived",
+      "covered": true
+    },
+    "model_b": {
+      "buggy": {
+        "passed": true,
+        "total_cases": 18,
+        "target_execution": {
+          "source": "/testbed/sklearn/neighbors/_base.py",
+          "loaded": true,
+          "calls": 18,
+          "observed_paths": [
+            "/testbed/sklearn/neighbors/_base.py"
+          ]
+        },
+        "returncode": 0,
+        "output": "",
+        "tests": {
+          "report_present": true,
+          "collection_ok": true,
+          "executed": 18,
+          "passed": 18,
+          "failed": 0,
+          "errors": 0,
+          "skipped": 0,
+          "assertion_failures": [],
+          "runtime_errors": [],
+          "collection_errors": [],
+          "no_tests": false,
+          "clean": true
+        }
+      },
+      "original": {
+        "passed": true,
+        "total_cases": 18,
+        "target_execution": {
+          "source": "/testbed/sklearn/neighbors/_base.py",
+          "loaded": true,
+          "calls": 18,
+          "observed_paths": [
+            "/testbed/sklearn/neighbors/_base.py"
+          ]
+        },
+        "returncode": 0,
+        "output": "",
+        "tests": {
+          "report_present": true,
+          "collection_ok": true,
+          "executed": 18,
+          "passed": 18,
+          "failed": 0,
+          "errors": 0,
+          "skipped": 0,
+          "assertion_failures": [],
+          "runtime_errors": [],
+          "collection_errors": [],
+          "no_tests": false,
+          "clean": true
+        }
+      },
+      "status": "survived",
+      "covered": true
+    }
+  },
+  "covered": true,
+  "validation": {
+    "is_valid_bug": true,
+    "reason": "The mutation changes augmented assignment to ordinary multiplication. For a mutable NumPy array radius (including a 0-D array), the original radius *= radius mutates the caller-provided object, while radius = radius * radius does not. This is an observable behavioral difference, even though scalar radii behave equivalently."
+  },
+  "digest": "ade185bc45e14f77e2716b8eaaca5f594e8ddaf4239983ee9e86d1250d9ae10c"
+}

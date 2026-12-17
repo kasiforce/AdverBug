@@ -1,0 +1,137 @@
+{
+  "status": "confirmed",
+  "key": "python/sqlglot/entry_006/attempt_01",
+  "actions": [],
+  "suites": {
+    "model_a": "import pytest\nfrom collections import defaultdict\n\n# Import the target implementation's Generator class\n# and then create a minimal test harness that isolates create_sql.\ntry:\n    from sqlglot.generator import Generator as RealGenerator  # type: ignore\nexcept Exception:\n    # In case the environment doesn't load the real Generator, provide a placeholder to avoid import errors in static analysis.\n    class RealGenerator:  # type: ignore\n        pass\n\n\nclass TestableGenerator(RealGenerator):\n    \"\"\"\n    Lightweight test subclass that overrides heavy initialization\n    and SQL-building helpers with deterministic stubs suitable for unit tests\n    of create_sql behavior.\n    \"\"\"\n    def __init__(self):\n        # Do not call super().__init__ to avoid heavy construction dependencies.\n        # Provide minimal attributes accessed by create_sql.\n        self.dialect = type(\"Dialect\", (), {\"INVERSE_CREATABLE_KIND_MAPPING\": {}})()\n        self.EXPRESSION_PRECEDES_PROPERTIES_CREATABLES = set()\n        self.CREATE_FUNCTION_RETURN_AS = False\n        self.pretty = False\n\n    # Minimal sequence helper\n    def sep(self) -> str:\n        return \" \"\n\n    # Stubbed SQL builder: return fixed strings depending on the key requested\n    def sql(self, expression, key: str):\n        if key == \"kind\":\n            return \"TESTKIND\"\n        if key == \"expression\":\n            return \"TARGET\"\n        if key == \"clone\":\n            return \"\"\n        # For any other key, return empty to keep deterministic behavior\n        return \"\"\n\n    # Stubbed createable target\n    def createable_sql(self, expression, properties_locs):\n        return \"target_table\"\n\n    # No CTEs in this test harness\n    def prepend_ctes(self, expression, sql):\n        return sql\n\n    # No properties to locate in the normal test path\n    def locate_properties(self, properties):\n        return defaultdict(list)\n\n    # Expressions inside the expression (for possible indexes) – return empty\n    def expressions(self, expression, key=None, indent=False, sep=\" \"):\n        return \"\"\n\n    # Simple properties builder, unused in tests with no properties\n    def properties(self, *args, **kwargs):\n        return \"\"\n\n\nclass FakeExpression:\n    \"\"\"\n    Lightweight stand-in for sqlglot.exp.Create used by create_sql.\n    Only includes attributes accessed by create_sql.\n    \"\"\"\n    def __init__(self, begin=False, exists=False, expression=None, properties=None,\n                 replace=False, concurrently=False, clustered=None, no_schema_binding=False,\n                 clone=None, **kwargs):\n        self.args = {\n            \"begin\": begin,\n            \"exists\": exists,\n            \"properties\": properties,\n            \"replace\": replace,\n            \"concurrently\": concurrently,\n            \"clustered\": clustered,\n            \"no_schema_binding\": no_schema_binding,\n        }\n        # The inner expression (target of the CREATE)\n        self.expression = expression if expression is not None else object()\n        # In case tests need an explicit clone expression (unused in basic path)\n        if clone is not None:\n            self.args[\"clone\"] = clone\n        else:\n            self.args[\"clone\"] = None\n\n\ndef test_create_sql_normal_basic():\n    \"\"\"\n    Normal path: ensure a well-formed CREATE SQL is produced with:\n    - kind from the stubbed sql() (\"TESTKIND\")\n    - target from createable_sql()\n    - expression logic leads to \"... target_table AS TARGET\"\n    \"\"\"\n    gen = TestableGenerator()\n    expr = FakeExpression(begin=False, exists=False, expression=object())\n    result = gen.create_sql(expr)\n\n    assert isinstance(result, str)\n    assert result.startswith(\"CREATE \")\n    # Expect the generated kind and target present in the SQL\n    assert \"TESTKIND\" in result\n    assert \"target_table\" in result\n    # The expression portion should be added as \"AS TARGET\" per the test harness\n    assert \"AS TARGET\" in result\n\n\ndef test_create_sql_with_begin_boundaries():\n    \"\"\"\n    Boundary case: when begin is True, ensure that the generated SQL contains the BEGIN clause\n    before the expression target as part of the expression segment.\n    \"\"\"\n    gen = TestableGenerator()\n    expr = FakeExpression(begin=True, exists=False, expression=object())\n    result = gen.create_sql(expr)\n\n    # The test harness builds expression_sql into \"... TARGET\" with a \"BEGIN\" prefix.\n    # So we expect 'BEGIN TARGET' to appear in the final string.\n    assert \"BEGIN TARGET\" in result\n    assert \"TESTKIND\" in result\n    assert \"target_table\" in result\n\n\ndef test_create_sql_exists_modifier():\n    \"\"\"\n    Boundary/branch test: when 'exists' is True, ensure the IF NOT EXISTS clause is present.\n    \"\"\"\n    gen = TestableGenerator()\n    expr = FakeExpression(begin=False, exists=True, expression=object())\n    result = gen.create_sql(expr)\n\n    assert \"IF NOT EXISTS\" in result\n    # Ensure kind and target are still present\n    assert \"TESTKIND\" in result\n    assert \"target_table\" in result\n\n\ndef test_create_sql_propagates_value_error():\n    \"\"\"\n    Invalid-input/exception path: simulate a ValueError raised by the underlying SQL helper\n    when attempting to process the expression portion. The error should propagate unchanged.\n    \"\"\"\n    class FaultyGenerator(TestableGenerator):\n        def sql(self, expression, key: str):\n            if key == \"expression\":\n                raise ValueError(\"simulated SQL handler failure\")\n            if key == \"kind\":\n                return \"TESTKIND\"\n            if key == \"clone\":\n                return \"\"\n            return \"\"\n\n    gen = FaultyGenerator()\n    expr = FakeExpression(begin=False, exists=False, expression=object())\n    with pytest.raises(ValueError):\n        gen.create_sql(expr)",
+    "model_b": "import pytest\n\nimport sqlglot\nfrom sqlglot import exp\nfrom sqlglot.generator import Generator\n\n\ndef test_create_sql_generates_basic_table_statement():\n    expression = sqlglot.parse_one(\"CREATE TABLE users (id INT, name VARCHAR(100))\")\n\n    result = expression.sql()\n\n    assert result.startswith(\"CREATE TABLE users\")\n    assert \"id INT\" in result\n    assert \"name VARCHAR(100)\" in result\n\n\ndef test_create_sql_generates_ctas_expression():\n    expression = sqlglot.parse_one(\n        \"CREATE TABLE users AS SELECT id, name FROM source\"\n    )\n\n    result = expression.sql()\n\n    assert result.startswith(\"CREATE TABLE users AS SELECT\")\n    assert \"FROM source\" in result\n\n\ndef test_create_sql_includes_exists_modifier():\n    expression = sqlglot.parse_one(\"CREATE TABLE IF NOT EXISTS users (id INT)\")\n\n    result = expression.sql()\n\n    assert result == \"CREATE TABLE IF NOT EXISTS users (id INT)\"\n\n\ndef test_create_sql_includes_replace_refresh_and_unique_modifiers():\n    replace = exp.Create(\n        this=exp.Table(this=exp.Identifier(this=\"users\")),\n        kind=\"TABLE\",\n        replace=True,\n    )\n    refresh = exp.Create(\n        this=exp.Table(this=exp.Identifier(this=\"users\")),\n        kind=\"TABLE\",\n        refresh=True,\n    )\n    unique = exp.Create(\n        this=exp.Table(this=exp.Identifier(this=\"users\")),\n        kind=\"TABLE\",\n        unique=True,\n    )\n\n    assert \"CREATE OR REPLACE TABLE users\" == Generator().generate(replace)\n    assert \"CREATE OR REFRESH TABLE users\" == Generator().generate(refresh)\n    assert \"CREATE UNIQUE TABLE users\" == Generator().generate(unique)\n\n\ndef test_create_sql_includes_concurrently_modifier():\n    expression = exp.Create(\n        this=exp.Table(this=exp.Identifier(this=\"events\")),\n        kind=\"INDEX\",\n        concurrently=True,\n    )\n\n    result = Generator().generate(expression)\n\n    assert result == \"CREATE INDEX CONCURRENTLY events\"\n\n\ndef test_create_sql_renders_clustered_columnstore_boundaries():\n    target = exp.Table(this=exp.Identifier(this=\"items\"))\n\n    unspecified = exp.Create(this=target.copy(), kind=\"TABLE\")\n    clustered = exp.Create(this=target.copy(), kind=\"TABLE\", clustered=True)\n    nonclustered = exp.Create(this=target.copy(), kind=\"TABLE\", clustered=False)\n\n    assert Generator().generate(unspecified) == \"CREATE TABLE items\"\n    assert Generator().generate(clustered) == \"CREATE CLUSTERED COLUMNSTORE TABLE items\"\n    assert (\n        Generator().generate(nonclustered)\n        == \"CREATE NONCLUSTERED COLUMNSTORE TABLE items\"\n    )\n\n\ndef test_create_sql_includes_schema_binding_and_clone():\n    expression = exp.Create(\n        this=exp.Table(this=exp.Identifier(this=\"derived\")),\n        kind=\"VIEW\",\n        no_schema_binding=True,\n        clone=exp.Table(this=exp.Identifier(this=\"source\")),\n    )\n\n    result = Generator().generate(expression)\n\n    assert result == \"CREATE VIEW derived WITH NO SCHEMA BINDING source\"\n\n\ndef test_create_sql_places_schema_properties_after_schema():\n    expression = sqlglot.parse_one(\n        \"CREATE TABLE users (id INT AUTO_INCREMENT, name VARCHAR(100))\",\n        read=\"mysql\",\n    )\n\n    result = expression.sql(dialect=\"mysql\")\n\n    assert result.startswith(\"CREATE TABLE users\")\n    assert \"id INT AUTO_INCREMENT\" in result\n\n\ndef test_create_sql_places_post_create_properties_after_target():\n    expression = sqlglot.parse_one(\n        \"CREATE TABLE users (id INT) ENGINE=InnoDB\",\n        read=\"mysql\",\n    )\n\n    result = expression.sql(dialect=\"mysql\")\n\n    assert result.startswith(\"CREATE TABLE users\")\n    assert \"ENGINE=InnoDB\" in result\n    assert result.index(\"ENGINE=InnoDB\") > result.index(\"users\")\n\n\ndef test_create_sql_includes_indexes_after_expression():\n    expression = sqlglot.parse_one(\n        \"CREATE TABLE users (id INT, INDEX idx_users_id (id))\",\n        read=\"mysql\",\n    )\n\n    result = expression.sql(dialect=\"mysql\")\n\n    assert result.startswith(\"CREATE TABLE users\")\n    assert \"idx_users_id\" in result\n\n\ndef test_create_sql_prepends_cte_before_create_statement():\n    cte = exp.CTE(\n        this=exp.Select().from_(\"source\"),\n        alias=exp.TableAlias(this=exp.Identifier(this=\"prepared\")),\n    )\n    with_expression = exp.With(expressions=[cte])\n    expression = exp.Create(\n        with_=with_expression,\n        this=exp.Table(this=exp.Identifier(this=\"users\")),\n        kind=\"TABLE\",\n    )\n\n    result = Generator().generate(expression)\n\n    assert result.startswith(\"WITH prepared AS\")\n    assert \"CREATE TABLE users\" in result\n    assert result.index(\"WITH\") < result.index(\"CREATE\")\n\n\ndef test_create_sql_handles_trigger_constraint_kind():\n    trigger_properties = exp.TriggerProperties(\n        table=exp.Table(this=exp.Identifier(this=\"users\")),\n        timing=exp.Var(this=\"BEFORE\"),\n        events=[exp.Var(this=\"INSERT\")],\n        execute=exp.Var(this=\"EXECUTE\"),\n        constraint=True,\n    )\n    expression = exp.Create(\n        this=exp.Identifier(this=\"audit_trigger\"),\n        kind=\"TRIGGER\",\n        properties=exp.Properties(expressions=[trigger_properties]),\n    )\n\n    result = Generator().generate(expression)\n\n    assert result.startswith(\"CREATE CONSTRAINT TRIGGER\")\n\n\ndef test_create_sql_raises_key_error_for_unknown_property_class():\n    class UnknownProperty(exp.Expression):\n        pass\n\n    unknown_property = exp.Properties(expressions=[UnknownProperty()])\n    expression = exp.Create(\n        this=exp.Table(this=exp.Identifier(this=\"users\")),\n        kind=\"TABLE\",\n        properties=unknown_property,\n    )\n\n    with pytest.raises(KeyError):\n        Generator().generate(expression)\n\n\ndef test_create_sql_raises_value_error_for_unhandled_truthy_expression():\n    expression = exp.Create(\n        this=exp.Table(this=exp.Identifier(this=\"users\")),\n        kind=\"TABLE\",\n        expression=exp.Expression(),\n    )\n\n    with pytest.raises(ValueError):\n        Generator().generate(expression)"
+  },
+  "results": {
+    "model_a": {
+      "buggy": {
+        "passed": true,
+        "total_cases": 4,
+        "target_execution": {
+          "source": "/testbed/sqlglot/generator.py",
+          "loaded": true,
+          "calls": 4,
+          "observed_paths": [
+            "/testbed/sqlglot/generator.py"
+          ]
+        },
+        "returncode": 0,
+        "output": "",
+        "tests": {
+          "report_present": true,
+          "collection_ok": true,
+          "executed": 4,
+          "passed": 4,
+          "failed": 0,
+          "errors": 0,
+          "skipped": 0,
+          "assertion_failures": [],
+          "runtime_errors": [],
+          "collection_errors": [],
+          "no_tests": false,
+          "clean": true
+        }
+      },
+      "original": {
+        "passed": true,
+        "total_cases": 4,
+        "target_execution": {
+          "source": "/testbed/sqlglot/generator.py",
+          "loaded": true,
+          "calls": 4,
+          "observed_paths": [
+            "/testbed/sqlglot/generator.py"
+          ]
+        },
+        "returncode": 0,
+        "output": "",
+        "tests": {
+          "report_present": true,
+          "collection_ok": true,
+          "executed": 4,
+          "passed": 4,
+          "failed": 0,
+          "errors": 0,
+          "skipped": 0,
+          "assertion_failures": [],
+          "runtime_errors": [],
+          "collection_errors": [],
+          "no_tests": false,
+          "clean": true
+        }
+      },
+      "status": "survived",
+      "covered": true
+    },
+    "model_b": {
+      "buggy": {
+        "passed": true,
+        "total_cases": 14,
+        "target_execution": {
+          "source": "/testbed/sqlglot/generator.py",
+          "loaded": true,
+          "calls": 18,
+          "observed_paths": [
+            "/testbed/sqlglot/generator.py"
+          ]
+        },
+        "returncode": 0,
+        "output": "",
+        "tests": {
+          "report_present": true,
+          "collection_ok": true,
+          "executed": 14,
+          "passed": 14,
+          "failed": 0,
+          "errors": 0,
+          "skipped": 0,
+          "assertion_failures": [],
+          "runtime_errors": [],
+          "collection_errors": [],
+          "no_tests": false,
+          "clean": true
+        }
+      },
+      "original": {
+        "passed": true,
+        "total_cases": 14,
+        "target_execution": {
+          "source": "/testbed/sqlglot/generator.py",
+          "loaded": true,
+          "calls": 18,
+          "observed_paths": [
+            "/testbed/sqlglot/generator.py"
+          ]
+        },
+        "returncode": 0,
+        "output": "",
+        "tests": {
+          "report_present": true,
+          "collection_ok": true,
+          "executed": 14,
+          "passed": 14,
+          "failed": 0,
+          "errors": 0,
+          "skipped": 0,
+          "assertion_failures": [],
+          "runtime_errors": [],
+          "collection_errors": [],
+          "no_tests": false,
+          "clean": true
+        }
+      },
+      "status": "survived",
+      "covered": true
+    }
+  },
+  "covered": true,
+  "validation": {
+    "is_valid_bug": true,
+    "reason": "The mutation reverses POST_SCHEMA and POST_WITH property ordering when both are present. This changes generated SQL and can produce invalid or semantically different CREATE statements."
+  },
+  "digest": "26194bacf7cb96504359c85947b98a8f0cf7dab06c25d4f705a3df295c7aaaf8"
+}

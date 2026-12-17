@@ -1,0 +1,164 @@
+{
+  "status": "protected_test_change",
+  "key": "javascript/bitcoinjs-lib/entry_007/attempt_03",
+  "actions": [
+    [
+      "model_a",
+      "repair",
+      "gpt-5-nano"
+    ],
+    [
+      "model_a",
+      "repair",
+      "gpt-5-nano"
+    ],
+    [
+      "model_b",
+      "generate",
+      "gpt-5.6-luna"
+    ],
+    [
+      "model_b",
+      "repair",
+      "gpt-5.6-luna"
+    ],
+    [
+      "model_b",
+      "repair",
+      "gpt-5.6-luna"
+    ]
+  ],
+  "suites": {
+    "model_a": "import p2shModule from '../../../../src/cjs/payments/p2sh.cjs';\nconst { p2sh } = p2shModule.default ?? p2shModule;\n\nimport networksModule from '../../../../src/cjs/networks.cjs';\nconst networks = networksModule?.default ?? networksModule;\n\nimport scriptModule from '../../../../src/cjs/script.cjs';\nconst bscript = scriptModule?.default ?? scriptModule;\n\nimport bs58check from 'bs58check';\nimport { Buffer } from 'buffer';\n\ndescribe('p2sh', () => {\n  // helper to build a P2SH address for given hash on a network\n  function buildP2SHAddress(hash, net) {\n    const payload = new Uint8Array(21);\n    payload[0] = net.scriptHash;\n    payload.set(hash, 1);\n    return bs58check.encode(payload);\n  }\n\n  test('Not enough data throws', () => {\n    expect(() => p2sh({})).toThrow(\"Not enough data\");\n  });\n\n  test('Derives hash and output from provided hash (no address, no redeem, no input)', () => {\n    const hash = new Uint8Array(20).fill(0x11);\n    const a = { hash };\n    const p = p2sh(a);\n\n    // network should default to bitcoin\n    expect(p.network).toBe(networks.bitcoin);\n\n    // hash should be the provided one due to final merge\n    expect(p.hash).toEqual(hash);\n\n    // address should be lazily computed from network and hash\n    const expectedAddress = buildP2SHAddress(hash, networks.bitcoin);\n    expect(p.address).toBe(expectedAddress);\n\n    // output should be computed from hash\n    const expectedOutput = bscript.compile([bscript.OPS.OP_HASH160, hash, bscript.OPS.OP_EQUAL]);\n    expect(p.output).toEqual(expectedOutput);\n\n    // name should be 'p2sh'\n    expect(p.name).toBe('p2sh');\n  });\n\n  test('Hash mismatch when a.output contains different hash than a.hash', () => {\n    const h1 = new Uint8Array(20).fill(0x01);\n    const h2 = new Uint8Array(20).fill(0x02);\n    const a = { hash: h1, output: new Uint8Array(23) };\n    a.output[0] = bscript.OPS.OP_HASH160;\n    a.output[1] = 0x14; // 20 bytes\n    a.output.set(h2, 2);\n    a.output[22] = bscript.OPS.OP_EQUAL;\n    expect(() => p2sh(a)).toThrow('Hash mismatch');\n  });\n\n  test('Output is invalid when bad script metadata', () => {\n    // invalid first opcode (should be OP_HASH160)\n    const a = { output: new Uint8Array(23) };\n    a.output[0] = 0x01; // invalid\n    a.output[1] = 0x14;\n    a.output[22] = bscript.OPS.OP_EQUAL;\n    expect(() => p2sh(a)).toThrow('Output is invalid');\n  });\n\n  test('Redeem.output too short throws', () => {\n    const a = {\n      redeem: {\n        network: networks.bitcoin,\n        output: new Uint8Array([]),\n      },\n    };\n    expect(() => p2sh(a)).toThrow('Redeem.output too short');\n  });\n\n  test('Network mismatch with redeem.network differs from computed network', () => {\n    // a.network is bitcoin, redeem.network is a different object -> mismatch\n    const a = {\n      network: networks.bitcoin,\n      redeem: {\n        network: {},\n        output: new Uint8Array([0]), // minimal to pass later checks\n      },\n    };\n    // Ensure this throws at validation stage before deeper checks\n    expect(() => p2sh(a)).toThrow('Network mismatch');\n  });\n\n  test('Witness and redeem.witness mismatch triggers error', () => {\n    const a = {\n      redeem: {\n        witness: [Buffer.from([0x01])],\n      },\n      witness: [Buffer.from([0x02])],\n    };\n    // This should throw due to mismatch between redeem.witness and witness\n    expect(() => p2sh(a)).toThrow('Witness and redeem.witness mismatch');\n  });\n\n  test('Not enough data when only redeem provided with invalid data', () => {\n    const a = {\n      redeem: {\n        output: new Uint8Array([]), // will eventually trigger Redeem.output too short if reached\n      },\n    };\n    // This will throw Redeem.output too short\n    expect(() => p2sh(a)).toThrow();\n  });\n\n  test('Derived address and output from provided hash but with explicit network override', () => {\n    // Use a non-default network (testnet) and ensure derived values reflect chosen network\n    const hash = new Uint8Array(20).fill(0xAB);\n    const a = { hash, network: networks.bitcoin }; // explicitly set to bitcoin for clarity\n    const p = p2sh(a);\n\n    expect(p.network).toBe(networks.bitcoin);\n    expect(p.hash).toEqual(hash);\n\n    const expectedAddress = buildP2SHAddress(hash, networks.bitcoin);\n    expect(p.address).toBe(expectedAddress);\n\n    const expectedOutput = bscript.compile([bscript.OPS.OP_HASH160, hash, bscript.OPS.OP_EQUAL]);\n    expect(p.output).toEqual(expectedOutput);\n  });\n});",
+    "model_b": "import p2shModule from '../../../../src/cjs/payments/p2sh.cjs';\nimport networks from '../../../../src/cjs/networks.cjs';\nimport bscript from '../../../../src/cjs/script.cjs';\n\nconst { p2sh } = p2shModule;\nconst { bitcoin, testnet } = networks;\n\nconst bytes = (length, value = 0) => Uint8Array.from({ length }, () => value);\n\nconst concat = (...arrays) => {\n  const result = new Uint8Array(arrays.reduce((total, array) => total + array.length, 0));\n  let offset = 0;\n  for (const array of arrays) {\n    result.set(array, offset);\n    offset += array.length;\n  }\n  return result;\n};\n\ndescribe('p2sh', () => {\n  test('derives address and output from a hash', () => {\n    const hash = bytes(20, 0x11);\n    const result = p2sh({ hash });\n\n    expect(result.network).toBe(bitcoin);\n    expect(result.hash).toEqual(hash);\n    expect(result.address).toBeDefined();\n    expect(typeof result.address).toBe('string');\n    expect(result.output).toEqual(\n      concat(Uint8Array.from([0xa9, 0x14]), hash, Uint8Array.from([0x87])),\n    );\n    expect(result.name).toBe('p2sh');\n  });\n\n  test('derives hash and output from an address', () => {\n    const hash = bytes(20, 0x22);\n    const source = p2sh({ hash });\n    const result = p2sh({ address: source.address });\n\n    expect(result.hash).toEqual(hash);\n    expect(result.output).toEqual(source.output);\n    expect(result.address).toBe(source.address);\n  });\n\n  test('derives hash and address from a redeem output', () => {\n    const redeemOutput = Uint8Array.from([0x51]);\n    const result = p2sh({ redeem: { output: redeemOutput } });\n\n    expect(result.hash).toBeDefined();\n    expect(result.hash).toHaveLength(20);\n    expect(result.address).toBeDefined();\n    expect(result.output).toBeDefined();\n    expect(result.redeem.output).toEqual(redeemOutput);\n  });\n\n  test('uses a selected network when generating an address', () => {\n    const hash = bytes(20, 0x33);\n    const result = p2sh({ hash, network: testnet });\n\n    expect(result.network).toBe(testnet);\n    expect(result.address).toBeDefined();\n    expect(p2sh({ address: result.address, network: testnet }).hash).toEqual(hash);\n  });\n\n  test('derives redeem data from an input script', () => {\n    const redeemInput = bscript.compile([Uint8Array.from([0xaa])]);\n    const redeemOutput = bscript.compile([Uint8Array.from([0xbb])]);\n    const input = concat(redeemInput, redeemOutput);\n    const witness = [Uint8Array.from([0x01, 0x02])];\n\n    const result = p2sh({ input, witness });\n\n    expect(result.redeem.output).toEqual(redeemOutput);\n    expect(result.redeem.input).toEqual(redeemInput);\n    expect(result.redeem.witness).toEqual(witness);\n    expect(result.witness).toEqual(witness);\n  });\n\n  test('derives input from a redeem input and output', () => {\n    const redeemInput = bscript.compile([Uint8Array.from([0xaa])]);\n    const redeemOutput = bscript.compile([Uint8Array.from([0xbb])]);\n    const redeem = {\n      input: redeemInput,\n      output: redeemOutput,\n    };\n\n    const result = p2sh({ redeem });\n\n    expect(result.input).toEqual(concat(redeemInput, redeemOutput));\n    expect(result.witness).toEqual([]);\n  });\n\n  test('includes the redeem name in the generated name', () => {\n    const result = p2sh({\n      redeem: {\n        output: Uint8Array.from([0x51]),\n        name: 'multisig',\n      },\n    });\n\n    expect(result.name).toBe('p2sh-multisig');\n  });\n\n  test('rejects an object without any source data', () => {\n    expect(() => p2sh({})).toThrow(new TypeError('Not enough data'));\n  });\n\n  test('rejects invalid input field types', () => {\n    expect(() => p2sh({ address: 123 })).toThrow();\n  });\n\n  test('rejects an invalid output script', () => {\n    const output = bytes(23);\n    expect(() => p2sh({ output })).toThrow(new TypeError('Output is invalid'));\n  });\n\n  test('rejects inconsistent hashes', () => {\n    expect(() =>\n      p2sh({\n        hash: bytes(20, 0x01),\n        output: concat(\n          Uint8Array.from([0xa9, 0x14]),\n          bytes(20, 0x02),\n          Uint8Array.from([0x87]),\n        ),\n      }),\n    ).toThrow(new TypeError('Hash mismatch'));\n  });\n\n  test('rejects an address for a different network', () => {\n    const address = p2sh({ hash: bytes(20, 0x44), network: testnet }).address;\n\n    expect(() => p2sh({ address, network: bitcoin })).toThrow(\n      new TypeError('Invalid version or Network mismatch'),\n    );\n  });\n\n  test('rejects a redeem output larger than 520 bytes', () => {\n    const redeemOutput = bytes(523);\n    redeemOutput[0] = 0x4d;\n    redeemOutput[1] = 0x08;\n    redeemOutput[2] = 0x02;\n\n    expect(() => p2sh({ redeem: { output: redeemOutput } })).toThrow(\n      new TypeError('Redeem.output unspendable if larger than 520 bytes'),\n    );\n  });\n\n  test('rejects a redeem output with too many non-push operations', () => {\n    expect(() =>\n      p2sh({\n        redeem: {\n          output: bytes(202, 0x51),\n        },\n      }),\n    ).toThrow(\n      new TypeError(\n        'Redeem.output unspendable with more than 201 non-push ops',\n      ),\n    );\n  });\n\n  test('rejects a redeem input with neither input data nor witness data', () => {\n    expect(() =>\n      p2sh({\n        redeem: {\n          input: new Uint8Array(),\n          output: Uint8Array.from([0x51]),\n        },\n      }),\n    ).toThrow(new TypeError('Empty input'));\n  });\n\n  test('rejects redeem input and witness supplied together', () => {\n    expect(() =>\n      p2sh({\n        redeem: {\n          input: bscript.compile([Uint8Array.from([0xaa])]),\n          output: Uint8Array.from([0x51]),\n          witness: [Uint8Array.from([0x01])],\n        },\n      }),\n    ).toThrow(new TypeError('Input and witness provided'));\n  });\n\n  test('rejects non-push-only redeem input', () => {\n    expect(() =>\n      p2sh({\n        redeem: {\n          input: Uint8Array.from([0x51]),\n          output: Uint8Array.from([0x51]),\n        },\n      }),\n    ).toThrow(new TypeError('Non push-only scriptSig'));\n  });\n\n  test('rejects a redeem network that differs by identity', () => {\n    expect(() =>\n      p2sh({\n        network: bitcoin,\n        redeem: {\n          network: testnet,\n          output: Uint8Array.from([0x51]),\n        },\n      }),\n    ).toThrow(new TypeError('Network mismatch'));\n  });\n\n  test('rejects mismatched top-level and redeem witnesses', () => {\n    expect(() =>\n      p2sh({\n        witness: [Uint8Array.from([0x01])],\n        redeem: {\n          output: Uint8Array.from([0x51]),\n          witness: [Uint8Array.from([0x02])],\n        },\n      }),\n    ).toThrow(new TypeError('Witness and redeem.witness mismatch'));\n  });\n\n  test('skips representation validation when validate is false', () => {\n    const output = bytes(23);\n    const result = p2sh({ output }, { validate: false });\n\n    expect(result.output).toEqual(output);\n    expect(result.hash).toEqual(output.slice(2, 22));\n  });\n\n  test('supports an OP_FALSE final chunk when validation is disabled', () => {\n    const input = bscript.compile([0x00]);\n    const result = p2sh({ input }, { validate: false });\n\n    expect(result.redeem.output).toEqual(new Uint8Array());\n    expect(result.redeem.input).toEqual(new Uint8Array());\n    expect(result.redeem.witness).toEqual([]);\n  });\n});"
+  },
+  "results": {
+    "model_a": {
+      "buggy": {
+        "returncode": 0,
+        "passed": true,
+        "total_cases": 9,
+        "target_execution": {
+          "source": "/testbed/src/cjs/payments/p2sh.cjs",
+          "reported": true,
+          "calls": 9
+        },
+        "tests": {
+          "0:p2sh Not enough data throws": "passed",
+          "1:p2sh Derives hash and output from provided hash (no address, no redeem, no input)": "passed",
+          "2:p2sh Hash mismatch when a.output contains different hash than a.hash": "passed",
+          "3:p2sh Output is invalid when bad script metadata": "passed",
+          "4:p2sh Redeem.output too short throws": "passed",
+          "5:p2sh Network mismatch with redeem.network differs from computed network": "passed",
+          "6:p2sh Witness and redeem.witness mismatch triggers error": "passed",
+          "7:p2sh Not enough data when only redeem provided with invalid data": "passed",
+          "8:p2sh Derived address and output from provided hash but with explicit network override": "passed"
+        },
+        "load_error": false,
+        "output": "(node:7) ExperimentalWarning: VM Modules is an experimental feature and might change at any time\n(Use `node --trace-warnings ...` to show where the warning was created)\nPASS test/cjs/payments/p2sh/p2sh.test.js\n  p2sh\n    ✓ Not enough data throws (6 ms)\n    ✓ Derives hash and output from provided hash (no address, no redeem, no input) (6 ms)\n    ✓ Hash mismatch when a.output contains different hash than a.hash (1 ms)\n    ✓ Output is invalid when bad script metadata (1 ms)\n    ✓ Redeem.output too short throws (1 ms)\n    ✓ Network mismatch with redeem.network differs from computed network (1 ms)\n    ✓ Witness and redeem.witness mismatch triggers error (1 ms)\n    ✓ Not enough data when only redeem provided with invalid data (1 ms)\n    ✓ Derived address and output from provided hash but with explicit network override (1 ms)\n\nTest Suites: 1 passed, 1 total\nTests:       9 passed, 9 total\nSnapshots:   0 total\nTime:        0.484 s\nRan all test suites within paths \"test/cjs/payments/p2sh/p2sh.test.js\".\nTest results written to: ../tmp/tmp2cocdgx1/report.json"
+      },
+      "original": {
+        "returncode": 0,
+        "passed": true,
+        "total_cases": 9,
+        "target_execution": {
+          "source": "/testbed/src/cjs/payments/p2sh.cjs",
+          "reported": true,
+          "calls": 9
+        },
+        "tests": {
+          "0:p2sh Not enough data throws": "passed",
+          "1:p2sh Derives hash and output from provided hash (no address, no redeem, no input)": "passed",
+          "2:p2sh Hash mismatch when a.output contains different hash than a.hash": "passed",
+          "3:p2sh Output is invalid when bad script metadata": "passed",
+          "4:p2sh Redeem.output too short throws": "passed",
+          "5:p2sh Network mismatch with redeem.network differs from computed network": "passed",
+          "6:p2sh Witness and redeem.witness mismatch triggers error": "passed",
+          "7:p2sh Not enough data when only redeem provided with invalid data": "passed",
+          "8:p2sh Derived address and output from provided hash but with explicit network override": "passed"
+        },
+        "load_error": false,
+        "output": "(node:21) ExperimentalWarning: VM Modules is an experimental feature and might change at any time\n(Use `node --trace-warnings ...` to show where the warning was created)\nPASS test/cjs/payments/p2sh/p2sh.test.js\n  p2sh\n    ✓ Not enough data throws (6 ms)\n    ✓ Derives hash and output from provided hash (no address, no redeem, no input) (6 ms)\n    ✓ Hash mismatch when a.output contains different hash than a.hash (1 ms)\n    ✓ Output is invalid when bad script metadata\n    ✓ Redeem.output too short throws (1 ms)\n    ✓ Network mismatch with redeem.network differs from computed network (1 ms)\n    ✓ Witness and redeem.witness mismatch triggers error (1 ms)\n    ✓ Not enough data when only redeem provided with invalid data (1 ms)\n    ✓ Derived address and output from provided hash but with explicit network override (1 ms)\n\nTest Suites: 1 passed, 1 total\nTests:       9 passed, 9 total\nSnapshots:   0 total\nTime:        0.48 s\nRan all test suites within paths \"test/cjs/payments/p2sh/p2sh.test.js\".\nTest results written to: ../tmp/tmpvpaakchf/report.json"
+      },
+      "status": "survived",
+      "covered": true
+    },
+    "model_b": {
+      "buggy": {
+        "returncode": 1,
+        "passed": false,
+        "total_cases": 21,
+        "target_execution": {
+          "source": "/testbed/src/cjs/payments/p2sh.cjs",
+          "reported": true,
+          "calls": 24
+        },
+        "tests": {
+          "0:p2sh derives address and output from a hash": "passed",
+          "1:p2sh derives hash and output from an address": "passed",
+          "2:p2sh derives hash and address from a redeem output": "passed",
+          "3:p2sh uses a selected network when generating an address": "passed",
+          "4:p2sh derives redeem data from an input script": "failed",
+          "5:p2sh derives input from a redeem input and output": "failed",
+          "6:p2sh includes the redeem name in the generated name": "passed",
+          "7:p2sh rejects an object without any source data": "passed",
+          "8:p2sh rejects invalid input field types": "passed",
+          "9:p2sh rejects an invalid output script": "passed",
+          "10:p2sh rejects inconsistent hashes": "passed",
+          "11:p2sh rejects an address for a different network": "passed",
+          "12:p2sh rejects a redeem output larger than 520 bytes": "passed",
+          "13:p2sh rejects a redeem output with too many non-push operations": "failed",
+          "14:p2sh rejects a redeem input with neither input data nor witness data": "passed",
+          "15:p2sh rejects redeem input and witness supplied together": "passed",
+          "16:p2sh rejects non-push-only redeem input": "failed",
+          "17:p2sh rejects a redeem network that differs by identity": "passed",
+          "18:p2sh rejects mismatched top-level and redeem witnesses": "passed",
+          "19:p2sh skips representation validation when validate is false": "passed",
+          "20:p2sh supports an OP_FALSE final chunk when validation is disabled": "passed"
+        },
+        "load_error": false,
+        "output": "    |\u001b[39m                 \u001b[31m\u001b[1m^\u001b[22m\u001b[39m\n     \u001b[90m 215 |\u001b[39m         \u001b[36mif\u001b[39m (hasInput) {\n     \u001b[90m 216 |\u001b[39m           \u001b[36mconst\u001b[39m richunks \u001b[33m=\u001b[39m bscript\u001b[33m.\u001b[39mdecompile(redeem\u001b[33m.\u001b[39minput)\u001b[33m;\u001b[39m\n     \u001b[90m 217 |\u001b[39m           \u001b[36mif\u001b[39m (\u001b[33m!\u001b[39mbscript\u001b[33m.\u001b[39misPushOnly(richunks))\u001b[0m\n\n      at checkRedeem (src/cjs/payments/p2sh.cjs:214:17)\n      at p2sh (src/cjs/payments/p2sh.cjs:227:7)\n      at Object.<anonymous> (test/cjs/payments/p2sh/p2sh.test.js:71:20)\n\n  ● p2sh › derives input from a redeem input and output\n\n    expect(received).toEqual(expected) // deep equality\n\n    - Expected  - 0\n    + Received  + 1\n\n      Uint8Array [\n        1,\n        170,\n    +   2,\n        1,\n        187,\n      ]\n\n    \u001b[0m \u001b[90m 87 |\u001b[39m     \u001b[36mconst\u001b[39m result \u001b[33m=\u001b[39m p2sh({ redeem })\u001b[33m;\u001b[39m\n     \u001b[90m 88 |\u001b[39m\n    \u001b[31m\u001b[1m>\u001b[22m\u001b[39m\u001b[90m 89 |\u001b[39m     expect(result\u001b[33m.\u001b[39minput)\u001b[33m.\u001b[39mtoEqual(concat(redeemInput\u001b[33m,\u001b[39m redeemOutput))\u001b[33m;\u001b[39m\n     \u001b[90m    |\u001b[39m                          \u001b[31m\u001b[1m^\u001b[22m\u001b[39m\n     \u001b[90m 90 |\u001b[39m     expect(result\u001b[33m.\u001b[39mwitness)\u001b[33m.\u001b[39mtoEqual([])\u001b[33m;\u001b[39m\n     \u001b[90m 91 |\u001b[39m   })\u001b[33m;\u001b[39m\n     \u001b[90m 92 |\u001b[39m\u001b[0m\n\n      at Object.<anonymous> (test/cjs/payments/p2sh/p2sh.test.js:89:26)\n\n  ● p2sh › rejects a redeem output with too many non-push operations\n\n    expect(received).toThrow(expected)\n\n    Expected message: \"Redeem.output unspendable with more than 201 non-push ops\"\n\n    Received function did not throw\n\n    \u001b[0m \u001b[90m 154 |\u001b[39m         }\u001b[33m,\u001b[39m\n     \u001b[90m 155 |\u001b[39m       })\u001b[33m,\u001b[39m\n    \u001b[31m\u001b[1m>\u001b[22m\u001b[39m\u001b[90m 156 |\u001b[39m     )\u001b[33m.\u001b[39mtoThrow(\n     \u001b[90m     |\u001b[39m       \u001b[31m\u001b[1m^\u001b[22m\u001b[39m\n     \u001b[90m 157 |\u001b[39m       \u001b[36mnew\u001b[39m \u001b[33mTypeError\u001b[39m(\n     \u001b[90m 158 |\u001b[39m         \u001b[32m'Redeem.output unspendable with more than 201 non-push ops'\u001b[39m\u001b[33m,\u001b[39m\n     \u001b[90m 159 |\u001b[39m       )\u001b[33m,\u001b[39m\u001b[0m\n\n      at Object.<anonymous> (test/cjs/payments/p2sh/p2sh.test.js:156:7)\n\n  ● p2sh › rejects non-push-only redeem input\n\n    expect(received).toThrow(expected)\n\n    Expected message: \"Non push-only scriptSig\"\n\n    Received function did not throw\n\n    \u001b[0m \u001b[90m 192 |\u001b[39m         }\u001b[33m,\u001b[39m\n     \u001b[90m 193 |\u001b[39m       })\u001b[33m,\u001b[39m\n    \u001b[31m\u001b[1m>\u001b[22m\u001b[39m\u001b[90m 194 |\u001b[39m     )\u001b[33m.\u001b[39mtoThrow(\u001b[36mnew\u001b[39m \u001b[33mTypeError\u001b[39m(\u001b[32m'Non push-only scriptSig'\u001b[39m))\u001b[33m;\u001b[39m\n     \u001b[90m     |\u001b[39m       \u001b[31m\u001b[1m^\u001b[22m\u001b[39m\n     \u001b[90m 195 |\u001b[39m   })\u001b[33m;\u001b[39m\n     \u001b[90m 196 |\u001b[39m\n     \u001b[90m 197 |\u001b[39m   test(\u001b[32m'rejects a redeem network that differs by identity'\u001b[39m\u001b[33m,\u001b[39m () \u001b[33m=>\u001b[39m {\u001b[0m\n\n      at Object.<anonymous> (test/cjs/payments/p2sh/p2sh.test.js:194:7)\n\nTest Suites: 1 failed, 1 total\nTests:       4 failed, 17 passed, 21 total\nSnapshots:   0 total\nTime:        0.545 s\nRan all test suites within paths \"test/cjs/payments/p2sh/p2sh.test.js\".\nTest results written to: ../tmp/tmpia6icdnt/report.json"
+      },
+      "original": {
+        "returncode": 1,
+        "passed": false,
+        "total_cases": 21,
+        "target_execution": {
+          "source": "/testbed/src/cjs/payments/p2sh.cjs",
+          "reported": true,
+          "calls": 24
+        },
+        "tests": {
+          "0:p2sh derives address and output from a hash": "passed",
+          "1:p2sh derives hash and output from an address": "passed",
+          "2:p2sh derives hash and address from a redeem output": "passed",
+          "3:p2sh uses a selected network when generating an address": "passed",
+          "4:p2sh derives redeem data from an input script": "failed",
+          "5:p2sh derives input from a redeem input and output": "failed",
+          "6:p2sh includes the redeem name in the generated name": "passed",
+          "7:p2sh rejects an object without any source data": "passed",
+          "8:p2sh rejects invalid input field types": "passed",
+          "9:p2sh rejects an invalid output script": "passed",
+          "10:p2sh rejects inconsistent hashes": "passed",
+          "11:p2sh rejects an address for a different network": "passed",
+          "12:p2sh rejects a redeem output larger than 520 bytes": "passed",
+          "13:p2sh rejects a redeem output with too many non-push operations": "failed",
+          "14:p2sh rejects a redeem input with neither input data nor witness data": "passed",
+          "15:p2sh rejects redeem input and witness supplied together": "passed",
+          "16:p2sh rejects non-push-only redeem input": "failed",
+          "17:p2sh rejects a redeem network that differs by identity": "passed",
+          "18:p2sh rejects mismatched top-level and redeem witnesses": "passed",
+          "19:p2sh skips representation validation when validate is false": "passed",
+          "20:p2sh supports an OP_FALSE final chunk when validation is disabled": "passed"
+        },
+        "load_error": false,
+        "output": "    |\u001b[39m                 \u001b[31m\u001b[1m^\u001b[22m\u001b[39m\n     \u001b[90m 214 |\u001b[39m         \u001b[36mif\u001b[39m (hasInput) {\n     \u001b[90m 215 |\u001b[39m           \u001b[36mconst\u001b[39m richunks \u001b[33m=\u001b[39m bscript\u001b[33m.\u001b[39mdecompile(redeem\u001b[33m.\u001b[39minput)\u001b[33m;\u001b[39m\n     \u001b[90m 216 |\u001b[39m           \u001b[36mif\u001b[39m (\u001b[33m!\u001b[39mbscript\u001b[33m.\u001b[39misPushOnly(richunks))\u001b[0m\n\n      at checkRedeem (src/cjs/payments/p2sh.cjs:213:17)\n      at p2sh (src/cjs/payments/p2sh.cjs:226:7)\n      at Object.<anonymous> (test/cjs/payments/p2sh/p2sh.test.js:71:20)\n\n  ● p2sh › derives input from a redeem input and output\n\n    expect(received).toEqual(expected) // deep equality\n\n    - Expected  - 0\n    + Received  + 1\n\n      Uint8Array [\n        1,\n        170,\n    +   2,\n        1,\n        187,\n      ]\n\n    \u001b[0m \u001b[90m 87 |\u001b[39m     \u001b[36mconst\u001b[39m result \u001b[33m=\u001b[39m p2sh({ redeem })\u001b[33m;\u001b[39m\n     \u001b[90m 88 |\u001b[39m\n    \u001b[31m\u001b[1m>\u001b[22m\u001b[39m\u001b[90m 89 |\u001b[39m     expect(result\u001b[33m.\u001b[39minput)\u001b[33m.\u001b[39mtoEqual(concat(redeemInput\u001b[33m,\u001b[39m redeemOutput))\u001b[33m;\u001b[39m\n     \u001b[90m    |\u001b[39m                          \u001b[31m\u001b[1m^\u001b[22m\u001b[39m\n     \u001b[90m 90 |\u001b[39m     expect(result\u001b[33m.\u001b[39mwitness)\u001b[33m.\u001b[39mtoEqual([])\u001b[33m;\u001b[39m\n     \u001b[90m 91 |\u001b[39m   })\u001b[33m;\u001b[39m\n     \u001b[90m 92 |\u001b[39m\u001b[0m\n\n      at Object.<anonymous> (test/cjs/payments/p2sh/p2sh.test.js:89:26)\n\n  ● p2sh › rejects a redeem output with too many non-push operations\n\n    expect(received).toThrow(expected)\n\n    Expected message: \"Redeem.output unspendable with more than 201 non-push ops\"\n\n    Received function did not throw\n\n    \u001b[0m \u001b[90m 154 |\u001b[39m         }\u001b[33m,\u001b[39m\n     \u001b[90m 155 |\u001b[39m       })\u001b[33m,\u001b[39m\n    \u001b[31m\u001b[1m>\u001b[22m\u001b[39m\u001b[90m 156 |\u001b[39m     )\u001b[33m.\u001b[39mtoThrow(\n     \u001b[90m     |\u001b[39m       \u001b[31m\u001b[1m^\u001b[22m\u001b[39m\n     \u001b[90m 157 |\u001b[39m       \u001b[36mnew\u001b[39m \u001b[33mTypeError\u001b[39m(\n     \u001b[90m 158 |\u001b[39m         \u001b[32m'Redeem.output unspendable with more than 201 non-push ops'\u001b[39m\u001b[33m,\u001b[39m\n     \u001b[90m 159 |\u001b[39m       )\u001b[33m,\u001b[39m\u001b[0m\n\n      at Object.<anonymous> (test/cjs/payments/p2sh/p2sh.test.js:156:7)\n\n  ● p2sh › rejects non-push-only redeem input\n\n    expect(received).toThrow(expected)\n\n    Expected message: \"Non push-only scriptSig\"\n\n    Received function did not throw\n\n    \u001b[0m \u001b[90m 192 |\u001b[39m         }\u001b[33m,\u001b[39m\n     \u001b[90m 193 |\u001b[39m       })\u001b[33m,\u001b[39m\n    \u001b[31m\u001b[1m>\u001b[22m\u001b[39m\u001b[90m 194 |\u001b[39m     )\u001b[33m.\u001b[39mtoThrow(\u001b[36mnew\u001b[39m \u001b[33mTypeError\u001b[39m(\u001b[32m'Non push-only scriptSig'\u001b[39m))\u001b[33m;\u001b[39m\n     \u001b[90m     |\u001b[39m       \u001b[31m\u001b[1m^\u001b[22m\u001b[39m\n     \u001b[90m 195 |\u001b[39m   })\u001b[33m;\u001b[39m\n     \u001b[90m 196 |\u001b[39m\n     \u001b[90m 197 |\u001b[39m   test(\u001b[32m'rejects a redeem network that differs by identity'\u001b[39m\u001b[33m,\u001b[39m () \u001b[33m=>\u001b[39m {\u001b[0m\n\n      at Object.<anonymous> (test/cjs/payments/p2sh/p2sh.test.js:194:7)\n\nTest Suites: 1 failed, 1 total\nTests:       4 failed, 17 passed, 21 total\nSnapshots:   0 total\nTime:        0.468 s\nRan all test suites within paths \"test/cjs/payments/p2sh/p2sh.test.js\".\nTest results written to: ../tmp/tmpnutymmwl/report.json"
+      },
+      "status": "invalid_baseline",
+      "covered": true
+    }
+  },
+  "covered": true,
+  "validation": null,
+  "digest": "b7d962a1497ec9d5e076405b8235e242807c9d54744995bb45e8f5c6b2dfece0"
+}

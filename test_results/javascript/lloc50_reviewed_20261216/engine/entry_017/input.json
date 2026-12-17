@@ -1,0 +1,161 @@
+[
+  {
+    "name": "render",
+    "export_kind": null,
+    "exported_name": null,
+    "src_file": "src/scene/lighting/world-clusters-debug.js",
+    "test_file": "test/scene/lighting/world-clusters-debug/render.test.js",
+    "code": "render(worldClusters, scene) {\n\n        this.frameUpdate();\n\n        const device = scene.device;\n        const cells = worldClusters.cells;\n        const lightsBuffer = worldClusters.lightsBuffer;\n        const boundsMin = lightsBuffer.boundsMin;\n        const boundsDelta = lightsBuffer.boundsDelta;\n        const boundsMax = boundsMin.clone().add(boundsDelta);\n        const cellDelta = lightsBuffer.boundsDelta.clone().div(cells);\n\n        const gridPositions = this.gridPositions;\n        const gridColors = this.gridColors;\n\n        const c1 = new Color(0.3, 0.3, 0.3);\n\n        const renderCellLines = (countA, countB, minA, deltaA, minB, deltaB, minC, maxC, order) => {\n            for (let a = 0; a <= countA; a++) {\n                for (let b = 0; b <= countB; b++) {\n                    const aa = minA + a * deltaA;\n                    const bb = minB + b * deltaB;\n                    if (order === 0) {\n                        gridPositions.push(aa, minC, bb, aa, maxC, bb);\n                    } else if (order === 1) {\n                        gridPositions.push(aa, bb, minC, aa, bb, maxC);\n                    } else if (order === 2) {\n                        gridPositions.push(minC, aa, bb, maxC, aa, bb);\n                    }\n                }\n            }\n        };\n\n        // generate grid lines\n        renderCellLines(cells.x, cells.z, boundsMin.x, cellDelta.x, boundsMin.z, cellDelta.z, boundsMin.y, boundsMax.y, 0);\n        renderCellLines(cells.x, cells.y, boundsMin.x, cellDelta.x, boundsMin.y, cellDelta.y, boundsMin.z, boundsMax.z, 1);\n        renderCellLines(cells.y, cells.z, boundsMin.y, cellDelta.y, boundsMin.z, cellDelta.z, boundsMin.x, boundsMax.x, 2);\n\n        // render grid lines\n        if (gridPositions.length) {\n\n            // update colors only when needed\n            const numVerts = gridPositions.length / 3;\n            if (numVerts !== gridColors.length / 4) {\n                gridColors.length = 0;\n                for (let i = 0; i < numVerts; i++) {\n                    gridColors.push(c1.r, c1.g, c1.b, c1.a);\n                }\n            }\n\n            scene.drawLineArrays(gridPositions, gridColors);\n            gridPositions.length = 0;\n        }\n\n        // render cell occupancy\n        let mesh = this.mesh;\n        if (!mesh) {\n            mesh = new Mesh(device);\n            mesh.clear(true, true);\n            this.mesh = mesh;\n        }\n\n        const positions = [];\n        const colors = [];\n        const indices = [];\n\n        const divX = worldClusters._cells.x;\n        const divZ = worldClusters._cells.z;\n        const counts = worldClusters.counts;\n        const limit = worldClusters._maxCellLightCount;\n\n        const min = new Vec3();\n        const max = new Vec3();\n        const col = new Vec3();\n        const step = boundsDelta.clone().div(cells);\n\n        // add cubes with a color representing cell occupancy to the dynamic mesh\n        let cubes = 0;\n        for (let x = 0; x < cells.x; x++) {\n            for (let z = 0; z < cells.z; z++) {\n                for (let y = 0; y < cells.y; y++) {\n\n                    const clusterIndex = x + divX * (z + y * divZ);\n                    const count = counts[clusterIndex];\n\n                    if (count > 0) {\n\n                        // cube corners\n                        min.x = boundsMin.x + step.x * x;\n                        min.y = boundsMin.y + step.y * y;\n                        min.z = boundsMin.z + step.z * z;\n                        max.add2(min, step);\n\n                        positions.push(min.x, min.y, max.z);\n                        positions.push(max.x, min.y, max.z);\n                        positions.push(max.x, max.y, max.z);\n                        positions.push(min.x, max.y, max.z);\n\n                        positions.push(max.x, min.y, min.z);\n                        positions.push(min.x, min.y, min.z);\n                        positions.push(min.x, max.y, min.z);\n                        positions.push(max.x, max.y, min.z);\n\n                        col.lerp(this.colorLow, this.colorHigh, count / limit).round();\n                        for (let c = 0; c < 8; c++) {\n                            colors.push(col.x, col.y, col.z, 1);\n                        }\n\n                        // back\n                        indices.push(cubes * 8 + 0, cubes * 8 + 1, cubes * 8 + 3);\n                        indices.push(cubes * 8 + 3, cubes * 8 + 1, cubes * 8 + 2);\n\n                        // front\n                        indices.push(cubes * 8 + 4, cubes * 8 + 5, cubes * 8 + 7);\n                        indices.push(cubes * 8 + 7, cubes * 8 + 5, cubes * 8 + 6);\n\n                        // top\n                        indices.push(cubes * 8 + 3, cubes * 8 + 2, cubes * 8 + 6);\n                        indices.push(cubes * 8 + 2, cubes * 8 + 7, cubes * 8 + 6);\n\n                        // bottom\n                        indices.push(cubes * 8 + 1, cubes * 8 + 0, cubes * 8 + 4);\n                        indices.push(cubes * 8 + 0, cubes * 8 + 5, cubes * 8 + 4);\n\n                        // right\n                        indices.push(cubes * 8 + 1, cubes * 8 + 4, cubes * 8 + 2);\n                        indices.push(cubes * 8 + 4, cubes * 8 + 7, cubes * 8 + 2);\n\n                        // left\n                        indices.push(cubes * 8 + 5, cubes * 8 + 0, cubes * 8 + 6);\n                        indices.push(cubes * 8 + 0, cubes * 8 + 3, cubes * 8 + 6);\n\n                        cubes++;\n                    }\n                }\n            }\n        }\n\n        if (cubes) {\n            mesh.setPositions(positions);\n            mesh.setNormals(new Float32Array(positions.length));\n            mesh.setColors32(colors);\n            mesh.setIndices(indices);\n            mesh.update(PRIMITIVE_TRIANGLES, false);\n\n            if (!this.meshInstance) {\n                const material = new StandardMaterial();\n                material.useLighting = false;\n                material.emissive = new Color(1, 1, 1);\n                material.emissiveVertexColor = true;\n                material.blendType = BLEND_ADDITIVEALPHA;\n                material.depthWrite = false;\n                material.update();\n\n                const node = new GraphNode('WorldClustersDebug');\n                this.meshInstance = new MeshInstance(mesh, material, node);\n                this.meshInstance.cull = false;\n                this.meshInstance.castShadow = false;\n            }\n\n            this._pendingMeshInstance = this.meshInstance;\n            this._layer = scene.defaultDrawLayer;\n        }\n    }",
+    "is_async": false,
+    "is_exported": true,
+    "type": "method",
+    "complexity": 17,
+    "lloc": 104,
+    "lloc_metric_version": "1.2-ts",
+    "cc_metric_version": "inclusive-1.1-ts",
+    "structural_metric_version": "inclusive-1.1-ts",
+    "complexity_metrics_source": "tree_sitter",
+    "mnd": 5,
+    "max_bpc": 1,
+    "param_count": 2,
+    "unique_callee_count": 31,
+    "callable_start_line": 54,
+    "callable_start_byte": 1494,
+    "callable_end_byte": 8054,
+    "outgoing_degree": 31,
+    "start_line": 54,
+    "end_line": 217,
+    "imports": [
+      "import { Color } from '../../core/math/color.js';",
+      "import { Vec3 } from '../../core/math/vec3.js';",
+      "import { PRIMITIVE_TRIANGLES } from '../../platform/graphics/constants.js';",
+      "import { BLEND_ADDITIVEALPHA } from '../constants.js';",
+      "import { GraphNode } from '../graph-node.js';",
+      "import { Mesh } from '../mesh.js';",
+      "import { MeshInstance } from '../mesh-instance.js';",
+      "import { StandardMaterial } from '../materials/standard-material.js';"
+    ],
+    "has_variadic_params": false,
+    "class_hierarchy": [
+      "WorldClustersDebug"
+    ],
+    "class_name": "WorldClustersDebug",
+    "full_class_name": "WorldClustersDebug",
+    "class_constructor": [],
+    "class_fields": [
+      "gridPositions = []",
+      "gridColors = []",
+      "mesh = null",
+      "meshInstance = null",
+      "colorLow = new Vec3(1, 1, 1)",
+      "colorHigh = new Vec3(40, 0, 0)"
+    ],
+    "class_is_anonymous": false,
+    "class_export_kind": "esm_named",
+    "class_exported_name": "WorldClustersDebug",
+    "resolved_project_callee_count": 10,
+    "loose_project_outgoing_degree": 10,
+    "broad_project_outgoing_degree": 30,
+    "unresolved_project_candidate_call_sites": 42,
+    "unresolved_supported_target_count": 0,
+    "unresolved_name_only_target_count": 20,
+    "legacy_like_project_outgoing_degree": 52,
+    "fanout_metric_version": "2.3-inclusive",
+    "project_outgoing_degree": 10,
+    "call_metrics_status": "ok",
+    "project_root": "/data/home/cjy/Adver_bug/projects/engine",
+    "cc_percentile": 0.30625,
+    "fanout_percentile": 0.8625,
+    "mnd_percentile": 0.8,
+    "max_bpc_percentile": 0.15,
+    "complexity_score": 0.5296875,
+    "complexity_tier": "medium",
+    "direct_callers": [],
+    "dependencies": [
+      {
+        "file": "src/core/math/color.js",
+        "code": "*\n     * @overload\n     * @param {number} [r] - The r value. Defaults to 0.\n     * @param {number} [g] - The g value. Defaults to 0.\n     * @param {number} [b] - The b value. Defaults to 0.\n     * @param {number} [a] - The a value. Defaults to 1.\n     * @example\n     * const c1 = new Color(); // defaults to 0, 0, 0, 1\n     * const c2 = new Color(0.1, 0.2, 0.3, 0.4);\n     */\n    /**\n     * Creates a new Color instance.\n     *\n     * @overload\n     * @param {number[]} arr - The array to set the color values from.\n     * @example\n     * const c = new Color([0.1, 0.2, 0.3, 0.4]);\n     */\n    /**\n     * @param {number|number[]} [r] - The r value. Defaults to 0. If r is an array of length 3 or\n     * 4, the array will be used to populate all components.\n     * @param {number} [g] - The g value. Defaults to 0.\n     * @param {number} [b] - The b value. Defaults to 0.\n     * @param {number} [a] - The a value. Defaults to 1.\n     */\nconstructor(r = 0, g = 0, b = 0, a = 1) {\n        const length = r.length;\n        if (length === 3 || length === 4) {\n            this.r = r[0];\n            this.g = r[1];\n            this.b = r[2];\n            this.a = r[3] ?? 1;\n        } else {\n            this.r = r;\n            this.g = g;\n            this.b = b;\n            this.a = a;\n        }\n    }"
+      },
+      {
+        "file": "src/core/math/vec3.js",
+        "code": "/**\n     * Creates a new Vec3 instance.\n     *\n     * @overload\n     * @param {number} [x] - The x value. Defaults to 0.\n     * @param {number} [y] - The y value. Defaults to 0.\n     * @param {number} [z] - The z value. Defaults to 0.\n     * @example\n     * const v1 = new Vec3(); // defaults to 0, 0, 0\n     * const v2 = new Vec3(1, 2, 3);\n     */\n    /**\n     * Creates a new Vec3 instance.\n     *\n     * @overload\n     * @param {number[]} arr - The array to set the vector values from.\n     * @example\n     * const v = new Vec3([1, 2, 3]);\n     */\n    /**\n     * @param {number|number[]} [x] - The x value. Defaults to 0. If x is an array of length 3, the\n     * array will be used to populate all components.\n     * @param {number} [y] - The y value. Defaults to 0.\n     * @param {number} [z] - The z value. Defaults to 0.\n     */\nconstructor(x = 0, y = 0, z = 0) {\n        if (x.length === 3) {\n            this.x = x[0];\n            this.y = x[1];\n            this.z = x[2];\n        } else {\n            this.x = x;\n            this.y = y;\n            this.z = z;\n        }\n    }"
+      },
+      {
+        "file": "src/core/math/vec3.js",
+        "code": "/**\n     * Adds two 3-dimensional vectors together and returns the result.\n     *\n     * @param {Vec3} lhs - The first vector operand for the addition.\n     * @param {Vec3} rhs - The second vector operand for the addition.\n     * @returns {Vec3} Self for chaining.\n     * @example\n     * const a = new Vec3(10, 10, 10);\n     * const b = new Vec3(20, 20, 20);\n     * const r = new Vec3();\n     *\n     * r.add2(a, b);\n     * // Outputs [30, 30, 30]\n     *\n     * console.log(\"The result of the addition is: \" + r.toString());\n     */\nadd2(lhs, rhs) {\n        this.x = lhs.x + rhs.x;\n        this.y = lhs.y + rhs.y;\n        this.z = lhs.z + rhs.z;\n\n        return this;\n    }"
+      },
+      {
+        "file": "src/core/math/vec3.js",
+        "code": "/**\n     * Returns the result of a linear interpolation between two specified 3-dimensional vectors.\n     *\n     * @param {Vec3} lhs - The 3-dimensional vector to interpolate from.\n     * @param {Vec3} rhs - The 3-dimensional vector to interpolate to.\n     * @param {number} alpha - The value controlling the point of interpolation. Between 0 and 1,\n     * the linear interpolant will occur on a straight line between lhs and rhs. Outside of this\n     * range, the linear interpolant will occur on a ray extrapolated from this line.\n     * @returns {Vec3} Self for chaining.\n     * @example\n     * const a = new Vec3(0, 0, 0);\n     * const b = new Vec3(10, 10, 10);\n     * const r = new Vec3();\n     *\n     * r.lerp(a, b, 0);   // r is equal to a\n     * r.lerp(a, b, 0.5); // r is 5, 5, 5\n     * r.lerp(a, b, 1);   // r is equal to b\n     */\nlerp(lhs, rhs, alpha) {\n        this.x = lhs.x + alpha * (rhs.x - lhs.x);\n        this.y = lhs.y + alpha * (rhs.y - lhs.y);\n        this.z = lhs.z + alpha * (rhs.z - lhs.z);\n\n        return this;\n    }"
+      },
+      {
+        "file": "src/scene/graph-node.js",
+        "code": "/**\n     * Create a new GraphNode instance.\n     *\n     * @param {string} [name] - The non-unique name of a graph node. Defaults to 'Untitled'.\n     */\nconstructor(name = 'Untitled') {\n        super();\n\n        this.name = name;\n    }"
+      },
+      {
+        "file": "src/scene/lighting/world-clusters-debug.js",
+        "code": "frameUpdate() {\n        // Discard debug output if its destination layer was not rendered last frame.\n        this._pendingMeshInstance = null;\n        this._layer = null;\n    }"
+      },
+      {
+        "file": "src/scene/materials/standard-material.js",
+        "code": "*\n     * @example\n     * // Create a new Standard material\n     * const material = new StandardMaterial();\n     *\n     * // Update the material's diffuse and specular properties\n     * material.diffuse.set(1, 0, 0);\n     * material.specular.set(1, 1, 1);\n     *\n     * // Notify the material that it has been modified\n     * material.update();\n     * @example\n     * // Create a new Standard material\n     * const material = new StandardMaterial();\n     *\n     * // Assign a texture to the diffuse slot\n     * material.diffuseMap = texture;\n     *\n     * // Use the alpha channel of the texture for alpha testing with a reference value of 0.5\n     * material.opacityMap = texture;\n     * material.alphaTest = 0.5;\n     *\n     * // Notify the material that it has been modified\n     * material.update();\n     */\nconstructor() {\n        super();\n\n        // storage for texture and cubemap asset references\n        this._assetReferences = {};\n\n        this._activeParams = new Set();\n\n        this.shaderOptBuilder = new StandardMaterialOptionsBuilder();\n\n        this.reset();\n        this._specularIsBlack = isBlack(this._specular);\n    }"
+      },
+      {
+        "file": "src/scene/materials/standard-material.js",
+        "code": "/**\n     * @override\n     */\nupdate() {\n        if (this._mapTransforms.update(this)) {\n            this._dirtyShader = true;\n        }\n\n        const specularIsBlack = isBlack(this._specular);\n        if (this._specularIsBlack !== specularIsBlack) {\n            this._specularIsBlack = specularIsBlack;\n            // This is intentionally conservative: another material property might already force\n            // specular shading, in which case this transition only changes a uniform. We can avoid\n            // that redundant variant clear later by tracking the derived useSpecular state here.\n            this._dirtyShader = true;\n        }\n\n        // maps pointing at one texture share its sampler in the shader, so pointing a map at\n        // another texture changes the shader when it changes that sharing, even though the map\n        // holds a texture of the same format before and after\n        if (this._sharingCheckedVersion !== this._textureAssignmentVersion) {\n            this._sharingCheckedVersion = this._textureAssignmentVersion;\n            const textureSharing = getTextureSharing(this);\n            if (this._textureSharing !== textureSharing) {\n                this._textureSharing = textureSharing;\n                this._dirtyShader = true;\n            }\n        }\n\n        super.update();\n    }"
+      },
+      {
+        "file": "src/scene/mesh-instance.js",
+        "code": "/**\n     * Create a new MeshInstance instance.\n     *\n     * @param {Mesh} mesh - The graphics mesh to instance.\n     * @param {Material} material - The material to use for this mesh instance.\n     * @param {GraphNode} [node] - The graph node defining the transform for this instance. This\n     * parameter is optional when used with {@link RenderComponent} and will use the node the\n     * component is attached to.\n     * @example\n     * // Create a mesh instance pointing to a 1x1x1 'cube' mesh\n     * const mesh = Mesh.fromGeometry(app.graphicsDevice, new BoxGeometry());\n     * const material = new StandardMaterial();\n     *\n     * const meshInstance = new MeshInstance(mesh, material);\n     *\n     * const entity = new Entity();\n     * entity.addComponent('render', {\n     *     meshInstances: [meshInstance]\n     * });\n     *\n     * // Add the entity to the scene hierarchy\n     * this.app.scene.root.addChild(entity);\n     */\nconstructor(mesh, material, node = null) {\n        Debug.assert(!(mesh instanceof GraphNode), 'Incorrect parameters for MeshInstance\\'s constructor. Use new MeshInstance(mesh, material, node)');\n        Debug.call(() => initMeshInstanceDebug(this));\n\n        this._node = node;          // The node that defines the transform of the mesh instance\n        this._mesh = mesh;          // The mesh that this instance renders\n        mesh.incRefCount();\n        this.material = material;   // The material with which to render this instance\n\n        this._updateFormatShaderDefs(mesh.vertexBuffer);\n\n        // 64-bit integer key that defines render order of this mesh instance\n        this.updateKey();\n    }"
+      },
+      {
+        "file": "src/scene/mesh.js",
+        "code": "/**\n     * Create a new Mesh instance.\n     *\n     * @param {GraphicsDevice} graphicsDevice - The graphics device used to manage this mesh.\n     * @param {object} [options] - Object for passing optional arguments.\n     * @param {boolean} [options.storageVertex] - Defines if the vertex buffer can be used as\n     * a storage buffer by a compute shader. Defaults to false. Only supported on WebGPU.\n     * @param {boolean} [options.storageIndex] - Defines if the index buffer can be used as\n     * a storage buffer by a compute shader. Defaults to false. Only supported on WebGPU.\n     */\nconstructor(graphicsDevice, options) {\n        super();\n        this.id = id++;\n        Debug.assert(graphicsDevice, 'Mesh constructor takes a GraphicsDevice as a parameter, and it was not provided.');\n        this.device = graphicsDevice;\n\n        this._storageIndex = options?.storageIndex || false;\n        this._storageVertex = options?.storageVertex || false;\n    }"
+      }
+    ],
+    "related_tests": [
+      {
+        "file": "test/scene/lighting/world-clusters-debug.test.mjs",
+        "code": "function () {\n        const other = new WorldClustersDebug();\n        debug.render(clusters, scene);\n        other.render(clusters, scene);\n        const first = debug.meshInstance;\n        const second = other.meshInstance;\n        const material = first.material;\n        const vertexBuffer = spy(first.mesh.vertexBuffer, 'destroy');\n        const indexBuffer = spy(first.mesh.indexBuffer[0], 'destroy');\n        const destroyMaterial = spy(material, 'destroy');\n        expect(first.mesh).not.to.equal(second.mesh);\n        debug.destroy();\n        expect(vertexBuffer.calledOnce).to.be.true;\n        expect(indexBuffer.calledOnce).to.be.true;\n        expect(destroyMaterial.calledOnce).to.be.true;\n        expect(material.meshInstances.size).to.equal(0);\n        other.render(clusters, scene);\n        expect(other.meshInstance).to.equal(second);\n        other.destroy();\n    }"
+      }
+    ],
+    "related_types": [],
+    "class_context": [
+      {
+        "file": "src/scene/lighting/world-clusters-debug.js",
+        "code": "gridPositions = []"
+      },
+      {
+        "file": "src/scene/lighting/world-clusters-debug.js",
+        "code": "gridColors = []"
+      },
+      {
+        "file": "src/scene/lighting/world-clusters-debug.js",
+        "code": "mesh = null"
+      },
+      {
+        "file": "src/scene/lighting/world-clusters-debug.js",
+        "code": "meshInstance = null"
+      },
+      {
+        "file": "src/scene/lighting/world-clusters-debug.js",
+        "code": "_pendingMeshInstance = null"
+      },
+      {
+        "file": "src/scene/lighting/world-clusters-debug.js",
+        "code": "_layer = null"
+      },
+      {
+        "file": "src/scene/lighting/world-clusters-debug.js",
+        "code": "colorLow = new Vec3(1, 1, 1)"
+      },
+      {
+        "file": "src/scene/lighting/world-clusters-debug.js",
+        "code": "colorHigh = new Vec3(40, 0, 0)"
+      }
+    ],
+    "context_status": "ok",
+    "specification": "Functional Description:\nThe `render` method is responsible for visualizing the state of world clusters in a 3D scene by generating grid lines and rendering cell occupancy based on light counts. It updates the mesh and colors for the grid and dynamically creates cubes to represent the occupancy of cells, utilizing the scene's drawing capabilities.\n\nArgs:\n- `worldClusters` (Object): Represents the clusters of lights in the world, containing properties such as `cells`, `lightsBuffer`, and `counts`\n- `scene` (Object): Represents the 3D scene to which the clusters will be rendered\nReturns:\nNone - The function does not return a value.\n\nPreconditions:\nNone\nPostconditions:\n- The method updates the `gridPositions` and `gridColors` arrays with the calculated positions and colors for the grid lines.\n- If there are cubes to render, it updates the mesh with positions, colors, and indices, and creates a `MeshInstance` if it does not already exist.\n- Only when cubes is truthy, assign this.meshInstance to this._pendingMeshInstance and scene.defaultDrawLayer to this._layer. Otherwise leave both fields unchanged.\nInvariants:\nNone\nException:\nNone",
+    "specification_status": "ok"
+  }
+]

@@ -1,0 +1,351 @@
+[
+  {
+    "name": "visit",
+    "method_key": "visit(SqlIdentifier id)",
+    "src_file": "flink-table/flink-table-planner/src/main/java/org/apache/calcite/sql/validate/SqlValidatorImpl.java",
+    "code": "@Override\n        public @Nullable SqlNode visit(SqlIdentifier id) {\n            if (!id.isSimple()) {\n                return super.visit(id);\n            }\n\n            final SelectScope selectScope = validator.getRawSelectScopeNonNull(select);\n            final boolean replaceAliases = clause.shouldReplaceAliases(validator.config);\n            try {\n                // First try a standard expansion\n                if (clause == Clause.GROUP_BY) {\n                    SqlNode node = expandCommonColumn(select, id, selectScope);\n                    if (node != id) {\n                        return node;\n                    }\n                    return super.visit(id);\n                }\n            } catch (Exception ex) {\n                // This behavior is from MySQL:\n                // - if there is no column in the FROM with the name used in the GROUP BY\n                //   then look for a column alias in the SELECT\n                // - if there are multiple columns in the FROM with the name used in the GROUP BY,\n                //   then also look for a column alias in the SELECT\n                if (!Expander.isNotFoundException(ex) && !Expander.isAmbiguousException(ex)) {\n                    throw ex;\n                }\n                if (!replaceAliases) {\n                    throw ex;\n                }\n                // Continue execution, trying to replace alias\n            }\n\n            final SqlNameMatcher nameMatcher = validator.catalogReader.nameMatcher();\n\n            if (clause == Clause.HAVING) {\n                if (!replaceAliases) {\n                    return id;\n                }\n\n                // Do not expand aliases in HAVING if they are being grouped on\n                SqlNodeList list = select.getGroup();\n                if (list != null) {\n                    // HAVING can be used without GROUP BY\n                    for (SqlNode node : list) {\n                        if (node instanceof SqlIdentifier) {\n                            SqlIdentifier grouped = (SqlIdentifier) node;\n                            if (nameMatcher.matches(id.getSimple(), Util.last(grouped.names))) {\n                                return id;\n                            }\n                        }\n                    }\n                }\n            }\n            String name = id.getSimple();\n            SqlNode expr = null;\n            int n = 0;\n            for (SqlNode s : SqlNonNullableAccessors.getSelectList(select)) {\n                final @Nullable String alias = SqlValidatorUtil.alias(s);\n                if (alias != null && nameMatcher.matches(alias, name)) {\n                    expr = s;\n                    n++;\n                }\n            }\n\n            if (n == 0) {\n                return super.visit(id);\n            } else if (n > 1) {\n                // More than one column has this alias.\n                throw validator.newValidationError(id, RESOURCE.columnAmbiguous(name));\n            }\n            Iterable<SqlCall> allAggList = validator.aggFinder.findAll(ImmutableList.of(root));\n            for (SqlCall agg : allAggList) {\n                if (clause == Clause.HAVING && containsIdentifier(agg, id)) {\n                    return super.visit(id);\n                }\n            }\n\n            // expr cannot be null; in that case n = 0 would have returned\n            requireNonNull(expr, \"expr\");\n            if ((clause == Clause.SELECT\n                            && (validator.getConformance().isSelectAlias()\n                                    != SqlConformance.SelectAliasLookup.UNSUPPORTED))\n                    || clause == Clause.GROUP_BY) {\n                Map<String, SqlNode> expansions = new HashMap<>();\n                final Expander expander =\n                        new SelectExpander(validator, selectScope, select, expansions);\n                expr = expander.go(expr);\n            }\n            expr = stripAs(expr);\n            if (expr instanceof SqlIdentifier) {\n                SqlIdentifier sid = (SqlIdentifier) expr;\n                final SqlIdentifier fqId = getScope().fullyQualify(sid).identifier;\n                expr = expandDynamicStar(sid, fqId);\n            }\n\n            return expr;\n        }",
+    "is_static": false,
+    "is_abstract": false,
+    "is_simple_accessor": false,
+    "is_private": false,
+    "is_protected": false,
+    "is_public": true,
+    "lloc": 52,
+    "lloc_metric_version": "1.2-ts",
+    "complexity": 26,
+    "param_count": 1,
+    "complexity_metrics_source": "tree_sitter_inclusive",
+    "cc_metric_version": "inclusive-1.1-ts-annotation-free",
+    "structural_metric_version": "inclusive-1.1-ts-annotation-free",
+    "mnd": 5,
+    "max_bpc": 3,
+    "outgoing_degree": 29,
+    "unique_callee_count": 29,
+    "is_async": false,
+    "type": "method",
+    "class_name": "ExtendedExpander",
+    "full_class_name": "org.apache.calcite.sql.validate.SqlValidatorImpl.ExtendedExpander",
+    "modifiers": [
+      "public"
+    ],
+    "imports": [
+      "import org.apache.flink.table.api.ValidationException;",
+      "import org.apache.flink.table.planner.calcite.FlinkSqlCallBinding;",
+      "import org.apache.flink.table.planner.functions.sql.ml.SqlVectorSearchTableFunction;",
+      "import com.google.common.collect.ImmutableList;",
+      "import com.google.common.collect.ImmutableMap;",
+      "import com.google.common.collect.ImmutableSet;",
+      "import com.google.common.collect.Sets;",
+      "import org.apache.calcite.linq4j.Ord;",
+      "import org.apache.calcite.linq4j.function.Functions;",
+      "import org.apache.calcite.plan.RelOptTable;",
+      "import org.apache.calcite.plan.RelOptUtil;",
+      "import org.apache.calcite.prepare.Prepare;",
+      "import org.apache.calcite.rel.type.DynamicRecordType;",
+      "import org.apache.calcite.rel.type.RelCrossType;",
+      "import org.apache.calcite.rel.type.RelDataType;",
+      "import org.apache.calcite.rel.type.RelDataTypeFactory;",
+      "import org.apache.calcite.rel.type.RelDataTypeField;",
+      "import org.apache.calcite.rel.type.RelDataTypeSystem;",
+      "import org.apache.calcite.rel.type.RelRecordType;",
+      "import org.apache.calcite.rel.type.TimeFrame;",
+      "import org.apache.calcite.rel.type.TimeFrameSet;",
+      "import org.apache.calcite.rel.type.TimeFrames;",
+      "import org.apache.calcite.rex.RexNode;",
+      "import org.apache.calcite.rex.RexPatternFieldRef;",
+      "import org.apache.calcite.rex.RexVisitor;",
+      "import org.apache.calcite.runtime.CalciteContextException;",
+      "import org.apache.calcite.runtime.CalciteException;",
+      "import org.apache.calcite.runtime.Feature;",
+      "import org.apache.calcite.runtime.PairList;",
+      "import org.apache.calcite.runtime.Resources;",
+      "import org.apache.calcite.schema.ColumnStrategy;",
+      "import org.apache.calcite.schema.Table;",
+      "import org.apache.calcite.schema.impl.ModifiableViewTable;",
+      "import org.apache.calcite.sql.JoinConditionType;",
+      "import org.apache.calcite.sql.JoinType;",
+      "import org.apache.calcite.sql.SqlAccessEnum;",
+      "import org.apache.calcite.sql.SqlAccessType;",
+      "import org.apache.calcite.sql.SqlAggFunction;",
+      "import org.apache.calcite.sql.SqlAsOperator;",
+      "import org.apache.calcite.sql.SqlAsofJoin;",
+      "import org.apache.calcite.sql.SqlBasicCall;",
+      "import org.apache.calcite.sql.SqlCall;",
+      "import org.apache.calcite.sql.SqlCallBinding;",
+      "import org.apache.calcite.sql.SqlDataTypeSpec;",
+      "import org.apache.calcite.sql.SqlDelete;",
+      "import org.apache.calcite.sql.SqlDynamicParam;",
+      "import org.apache.calcite.sql.SqlExplain;",
+      "import org.apache.calcite.sql.SqlFunction;",
+      "import org.apache.calcite.sql.SqlFunctionCategory;",
+      "import org.apache.calcite.sql.SqlIdentifier;",
+      "import org.apache.calcite.sql.SqlInsert;",
+      "import org.apache.calcite.sql.SqlIntervalLiteral;",
+      "import org.apache.calcite.sql.SqlIntervalQualifier;",
+      "import org.apache.calcite.sql.SqlJoin;",
+      "import org.apache.calcite.sql.SqlKind;",
+      "import org.apache.calcite.sql.SqlLambda;",
+      "import org.apache.calcite.sql.SqlLiteral;",
+      "import org.apache.calcite.sql.SqlMatchRecognize;",
+      "import org.apache.calcite.sql.SqlMerge;",
+      "import org.apache.calcite.sql.SqlNode;",
+      "import org.apache.calcite.sql.SqlNodeList;",
+      "import org.apache.calcite.sql.SqlOperator;",
+      "import org.apache.calcite.sql.SqlOperatorTable;",
+      "import org.apache.calcite.sql.SqlOrderBy;",
+      "import org.apache.calcite.sql.SqlOverOperator;",
+      "import org.apache.calcite.sql.SqlPivot;",
+      "import org.apache.calcite.sql.SqlSampleSpec;",
+      "import org.apache.calcite.sql.SqlSelect;",
+      "import org.apache.calcite.sql.SqlSelectKeyword;",
+      "import org.apache.calcite.sql.SqlSnapshot;",
+      "import org.apache.calcite.sql.SqlSyntax;",
+      "import org.apache.calcite.sql.SqlTableFunction;",
+      "import org.apache.calcite.sql.SqlUnknownLiteral;",
+      "import org.apache.calcite.sql.SqlUnpivot;",
+      "import org.apache.calcite.sql.SqlUnresolvedFunction;",
+      "import org.apache.calcite.sql.SqlUpdate;",
+      "import org.apache.calcite.sql.SqlUtil;",
+      "import org.apache.calcite.sql.SqlWindow;",
+      "import org.apache.calcite.sql.SqlWindowTableFunction;",
+      "import org.apache.calcite.sql.SqlWith;",
+      "import org.apache.calcite.sql.SqlWithItem;",
+      "import org.apache.calcite.sql.TableCharacteristic;",
+      "import org.apache.calcite.sql.fun.SqlCase;",
+      "import org.apache.calcite.sql.fun.SqlInternalOperators;",
+      "import org.apache.calcite.sql.fun.SqlStdOperatorTable;",
+      "import org.apache.calcite.sql.parser.SqlParserPos;",
+      "import org.apache.calcite.sql.type.AssignableOperandTypeChecker;",
+      "import org.apache.calcite.sql.type.OperandTypes;",
+      "import org.apache.calcite.sql.type.ReturnTypes;",
+      "import org.apache.calcite.sql.type.SqlOperandTypeChecker;",
+      "import org.apache.calcite.sql.type.SqlOperandTypeInference;",
+      "import org.apache.calcite.sql.type.SqlTypeCoercionRule;",
+      "import org.apache.calcite.sql.type.SqlTypeFamily;",
+      "import org.apache.calcite.sql.type.SqlTypeName;",
+      "import org.apache.calcite.sql.type.SqlTypeUtil;",
+      "import org.apache.calcite.sql.util.IdPair;",
+      "import org.apache.calcite.sql.util.SqlBasicVisitor;",
+      "import org.apache.calcite.sql.util.SqlShuttle;",
+      "import org.apache.calcite.sql.util.SqlVisitor;",
+      "import org.apache.calcite.sql.validate.implicit.TypeCoercion;",
+      "import org.apache.calcite.util.BitString;",
+      "import org.apache.calcite.util.Bug;",
+      "import org.apache.calcite.util.ImmutableBitSet;",
+      "import org.apache.calcite.util.ImmutableIntList;",
+      "import org.apache.calcite.util.ImmutableNullableList;",
+      "import org.apache.calcite.util.Litmus;",
+      "import org.apache.calcite.util.Optionality;",
+      "import org.apache.calcite.util.Pair;",
+      "import org.apache.calcite.util.Static;",
+      "import org.apache.calcite.util.Util;",
+      "import org.apache.calcite.util.trace.CalciteTrace;",
+      "import org.apiguardian.api.API;",
+      "import org.checkerframework.checker.nullness.qual.KeyFor;",
+      "import org.checkerframework.checker.nullness.qual.NonNull;",
+      "import org.checkerframework.checker.nullness.qual.Nullable;",
+      "import org.checkerframework.checker.nullness.qual.PolyNull;",
+      "import org.checkerframework.checker.nullness.qual.RequiresNonNull;",
+      "import org.checkerframework.dataflow.qual.Pure;",
+      "import org.slf4j.Logger;",
+      "import java.math.BigDecimal;",
+      "import java.util.AbstractList;",
+      "import java.util.ArrayDeque;",
+      "import java.util.ArrayList;",
+      "import java.util.Arrays;",
+      "import java.util.BitSet;",
+      "import java.util.Calendar;",
+      "import java.util.Collection;",
+      "import java.util.Collections;",
+      "import java.util.Deque;",
+      "import java.util.GregorianCalendar;",
+      "import java.util.HashMap;",
+      "import java.util.HashSet;",
+      "import java.util.IdentityHashMap;",
+      "import java.util.LinkedHashSet;",
+      "import java.util.List;",
+      "import java.util.Locale;",
+      "import java.util.Map;",
+      "import java.util.Objects;",
+      "import java.util.Set;",
+      "import java.util.TreeSet;",
+      "import java.util.function.BiFunction;",
+      "import java.util.function.Consumer;",
+      "import java.util.function.Supplier;",
+      "import java.util.function.UnaryOperator;",
+      "import java.util.stream.Collectors;",
+      "import java.util.stream.Stream;",
+      "import static com.google.common.base.Preconditions.checkArgument;",
+      "import static com.google.common.base.Preconditions.checkState;",
+      "import static java.util.Collections.emptyList;",
+      "import static java.util.Objects.requireNonNull;",
+      "import static java.util.stream.Collectors.joining;",
+      "import static org.apache.calcite.linq4j.Nullness.castNonNull;",
+      "import static org.apache.calcite.linq4j.Ord.forEach;",
+      "import static org.apache.calcite.sql.SqlUtil.stripAs;",
+      "import static org.apache.calcite.sql.type.NonNullableAccessors.getCharset;",
+      "import static org.apache.calcite.sql.type.NonNullableAccessors.getCollation;",
+      "import static org.apache.calcite.sql.validate.SqlNonNullableAccessors.getCondition;",
+      "import static org.apache.calcite.sql.validate.SqlNonNullableAccessors.getMatchCondition;",
+      "import static org.apache.calcite.sql.validate.SqlNonNullableAccessors.getTable;",
+      "import static org.apache.calcite.util.Static.RESOURCE;",
+      "import static org.apache.calcite.util.Util.first;"
+    ],
+    "start_line": 7757,
+    "end_line": 7853,
+    "class_constructor": [
+      "ExtendedExpander(\n                SqlValidatorImpl validator,\n                SqlValidatorScope scope,\n                SqlSelect select,\n                SqlNode root,\n                Clause clause) {\n            super(validator, scope);\n            this.select = select;\n            this.root = root;\n            this.clause = clause;\n            if (clause == Clause.GROUP_BY) {\n                addExpandableOrdinals();\n            }\n        }"
+    ],
+    "class_fields": [
+      "final SqlSelect select;",
+      "final SqlNode root;",
+      "final Clause clause;",
+      "final Set<SqlNode> aliasOrdinalExpandSet = Sets.newIdentityHashSet();"
+    ],
+    "resolved_project_callee_count": 9,
+    "loose_project_outgoing_degree": 10,
+    "broad_project_outgoing_degree": 21,
+    "unresolved_project_candidate_call_sites": 16,
+    "unresolved_supported_target_count": 1,
+    "unresolved_name_only_target_count": 11,
+    "legacy_like_project_outgoing_degree": 25,
+    "fanout_metric_version": "2.3-inclusive",
+    "project_outgoing_degree": 9,
+    "call_metrics_status": "ok",
+    "cc_percentile": 0.6298076923076923,
+    "fanout_percentile": 0.42788461538461536,
+    "mnd_percentile": 0.8461538461538461,
+    "max_bpc_percentile": 0.9230769230769231,
+    "complexity_score": 0.7067307692307693,
+    "complexity_tier": "high",
+    "project_root": "/data/home/cjy/Adver_bug/projects/flink",
+    "test_file": "flink-table/flink-table-planner/src/test/java/org/apache/calcite/sql/validate/SqlValidatorImplVisitTests.java",
+    "context": {
+      "target_function": {
+        "file": "flink-table/flink-table-planner/src/main/java/org/apache/calcite/sql/validate/SqlValidatorImpl.java",
+        "code": "@Override\n        public @Nullable SqlNode visit(SqlIdentifier id) {\n            if (!id.isSimple()) {\n                return super.visit(id);\n            }\n\n            final SelectScope selectScope = validator.getRawSelectScopeNonNull(select);\n            final boolean replaceAliases = clause.shouldReplaceAliases(validator.config);\n            try {\n                // First try a standard expansion\n                if (clause == Clause.GROUP_BY) {\n                    SqlNode node = expandCommonColumn(select, id, selectScope);\n                    if (node != id) {\n                        return node;\n                    }\n                    return super.visit(id);\n                }\n            } catch (Exception ex) {\n                // This behavior is from MySQL:\n                // - if there is no column in the FROM with the name used in the GROUP BY\n                //   then look for a column alias in the SELECT\n                // - if there are multiple columns in the FROM with the name used in the GROUP BY,\n                //   then also look for a column alias in the SELECT\n                if (!Expander.isNotFoundException(ex) && !Expander.isAmbiguousException(ex)) {\n                    throw ex;\n                }\n                if (!replaceAliases) {\n                    throw ex;\n                }\n                // Continue execution, trying to replace alias\n            }\n\n            final SqlNameMatcher nameMatcher = validator.catalogReader.nameMatcher();\n\n            if (clause == Clause.HAVING) {\n                if (!replaceAliases) {\n                    return id;\n                }\n\n                // Do not expand aliases in HAVING if they are being grouped on\n                SqlNodeList list = select.getGroup();\n                if (list != null) {\n                    // HAVING can be used without GROUP BY\n                    for (SqlNode node : list) {\n                        if (node instanceof SqlIdentifier) {\n                            SqlIdentifier grouped = (SqlIdentifier) node;\n                            if (nameMatcher.matches(id.getSimple(), Util.last(grouped.names))) {\n                                return id;\n                            }\n                        }\n                    }\n                }\n            }\n            String name = id.getSimple();\n            SqlNode expr = null;\n            int n = 0;\n            for (SqlNode s : SqlNonNullableAccessors.getSelectList(select)) {\n                final @Nullable String alias = SqlValidatorUtil.alias(s);\n                if (alias != null && nameMatcher.matches(alias, name)) {\n                    expr = s;\n                    n++;\n                }\n            }\n\n            if (n == 0) {\n                return super.visit(id);\n            } else if (n > 1) {\n                // More than one column has this alias.\n                throw validator.newValidationError(id, RESOURCE.columnAmbiguous(name));\n            }\n            Iterable<SqlCall> allAggList = validator.aggFinder.findAll(ImmutableList.of(root));\n            for (SqlCall agg : allAggList) {\n                if (clause == Clause.HAVING && containsIdentifier(agg, id)) {\n                    return super.visit(id);\n                }\n            }\n\n            // expr cannot be null; in that case n = 0 would have returned\n            requireNonNull(expr, \"expr\");\n            if ((clause == Clause.SELECT\n                            && (validator.getConformance().isSelectAlias()\n                                    != SqlConformance.SelectAliasLookup.UNSUPPORTED))\n                    || clause == Clause.GROUP_BY) {\n                Map<String, SqlNode> expansions = new HashMap<>();\n                final Expander expander =\n                        new SelectExpander(validator, selectScope, select, expansions);\n                expr = expander.go(expr);\n            }\n            expr = stripAs(expr);\n            if (expr instanceof SqlIdentifier) {\n                SqlIdentifier sid = (SqlIdentifier) expr;\n                final SqlIdentifier fqId = getScope().fullyQualify(sid).identifier;\n                expr = expandDynamicStar(sid, fqId);\n            }\n\n            return expr;\n        }",
+        "imports": [
+          "import com.google.common.collect.ImmutableList;",
+          "import org.apache.calcite.sql.SqlCall;",
+          "import org.apache.calcite.sql.SqlIdentifier;",
+          "import org.apache.calcite.sql.SqlNode;",
+          "import org.apache.calcite.sql.SqlNodeList;",
+          "import org.apache.calcite.util.Util;",
+          "import org.checkerframework.checker.nullness.qual.Nullable;",
+          "import java.util.HashMap;",
+          "import java.util.Map;",
+          "import static java.util.Objects.requireNonNull;",
+          "import static org.apache.calcite.sql.SqlUtil.stripAs;",
+          "import static org.apache.calcite.util.Static.RESOURCE;"
+        ]
+      },
+      "related_tests": [],
+      "direct_callers": [],
+      "dependencies": [
+        {
+          "file": "flink-table/flink-table-planner/src/main/java/org/apache/calcite/sql/validate/SqlValidatorImpl.java",
+          "code": "public SqlConformance getConformance() {\n        return config.conformance();\n    }"
+        },
+        {
+          "file": "flink-table/flink-table-planner/src/main/java/org/apache/calcite/sql/validate/SqlValidatorImpl.java",
+          "code": "private SelectScope getRawSelectScopeNonNull(SqlSelect select) {\n        return requireNonNull(getRawSelectScope(select), () -> \"getRawSelectScope for \" + select);\n    }"
+        },
+        {
+          "file": "flink-table/flink-table-planner/src/main/java/org/apache/calcite/sql/validate/SqlValidatorImpl.java",
+          "code": "@Override\n    public CalciteContextException newValidationError(\n            SqlNode node, Resources.ExInst<SqlValidatorException> e) {\n        requireNonNull(node, \"node\");\n        final SqlParserPos pos = node.getParserPosition();\n        return SqlUtil.newContextException(pos, e);\n    }"
+        },
+        {
+          "file": "flink-table/flink-table-planner/src/main/java/org/apache/calcite/sql/validate/SqlValidatorImpl.java",
+          "code": "public SqlNode go(SqlNode root) {\n            return requireNonNull(root.accept(this), () -> this + \" returned null for \" + root);\n        }"
+        },
+        {
+          "file": "flink-table/flink-table-planner/src/main/java/org/apache/calcite/sql/validate/SqlValidatorImpl.java",
+          "code": "/** True if the exception ex indicates that name lookup has failed. */\npublic static boolean isNotFoundException(Exception ex) {\n            if (!(ex instanceof CalciteContextException)) {\n                return false;\n            }\n            String message = ex.getMessage();\n            if (message == null || !message.contains(\"not found\")) {\n                return false;\n            }\n            return true;\n        }"
+        },
+        {
+          "file": "flink-table/flink-table-planner/src/main/java/org/apache/calcite/sql/validate/SqlValidatorImpl.java",
+          "code": "/** True if the exception ex indicates that a column is ambiguous. */\npublic static boolean isAmbiguousException(Exception ex) {\n            if (!(ex instanceof CalciteContextException)) {\n                return false;\n            }\n            String message = ex.getMessage();\n            if (message == null || !message.contains(\"is ambiguous\")) {\n                return false;\n            }\n            return true;\n        }"
+        },
+        {
+          "file": "flink-table/flink-table-planner/src/main/java/org/apache/calcite/sql/validate/SqlValidatorImpl.java",
+          "code": "/**\n         * Creates an expander for the items in a SELECT list.\n         *\n         * @param validator Validator to use.\n         * @param scope Scope to lookup identifiers in.\n         * @param select Select that is being expanded.\n         * @param expansions List of expansions computed for identifiers that are defined in the\n         *     current select list and also used in the select list. Only used if {@link\n         *     SqlConformance#isSelectAlias()} requires it.\n         */\nprivate SelectExpander(\n                SqlValidatorImpl validator,\n                SelectScope scope,\n                SqlSelect select,\n                Map<String, SqlNode> expansions) {\n            this(validator, scope, select, expansions, new HashSet<>());\n        }"
+        },
+        {
+          "file": "flink-table/flink-table-planner/src/main/java/org/apache/calcite/sql/validate/SqlValidatorImpl.java",
+          "code": "/**\n         * Returns whether a given node contains a {@link SqlIdentifier}.\n         *\n         * @param sqlNode a SqlNode\n         * @param target a SqlIdentifier\n         */\nprivate boolean containsIdentifier(SqlNode sqlNode, SqlIdentifier target) {\n            try {\n                SqlVisitor<Void> visitor =\n                        new SqlBasicVisitor<Void>() {\n                            @Override\n                            public Void visit(SqlIdentifier identifier) {\n                                if (identifier.equalsDeep(target, Litmus.IGNORE)) {\n                                    throw new Util.FoundOne(target);\n                                }\n                                return super.visit(identifier);\n                            }\n                        };\n                sqlNode.accept(visitor);\n                return false;\n            } catch (Util.FoundOne e) {\n                Util.swallow(e, null);\n                return true;\n            }\n        }"
+        },
+        {
+          "file": "flink-table/flink-table-planner/src/main/java/org/apache/calcite/sql/validate/SqlValidatorImpl.java",
+          "code": "* <blockquote>\n         *\n         * <pre>{@code\n         * SELECT a + a as twoA\n         * GROUP BY twoA\n         * }</pre>\n         *\n         * </blockquote>\n         *\n         * <p>turns into\n         *\n         * <blockquote>\n         *\n         * <pre>{@code\n         * SELECT a + a as twoA\n         * GROUP BY a + a\n         * }</pre>\n         *\n         * </blockquote>\n         *\n         * <p>This is determined both by the clause and the config.\n         *\n         * @param config The configuration\n         * @return Whether we should replace the alias with its expanded value\n         */\nboolean shouldReplaceAliases(Config config) {\n            switch (this) {\n                case GROUP_BY:\n                    return config.conformance().isGroupByAlias();\n\n                case HAVING:\n                    return config.conformance().isHavingAlias();\n\n                case QUALIFY:\n                    return true;\n\n                default:\n                    throw Util.unexpected(this);\n            }\n        }"
+        }
+      ],
+      "class_context": [
+        {
+          "file": "flink-table/flink-table-planner/src/main/java/org/apache/calcite/sql/validate/SqlValidatorImpl.java",
+          "code": "ExtendedExpander(\n                SqlValidatorImpl validator,\n                SqlValidatorScope scope,\n                SqlSelect select,\n                SqlNode root,\n                Clause clause) {\n            super(validator, scope);\n            this.select = select;\n            this.root = root;\n            this.clause = clause;\n            if (clause == Clause.GROUP_BY) {\n                addExpandableOrdinals();\n            }\n        }"
+        },
+        {
+          "file": "flink-table/flink-table-planner/src/main/java/org/apache/calcite/sql/validate/SqlValidatorImpl.java",
+          "code": "final SqlSelect select;"
+        },
+        {
+          "file": "flink-table/flink-table-planner/src/main/java/org/apache/calcite/sql/validate/SqlValidatorImpl.java",
+          "code": "final SqlNode root;"
+        },
+        {
+          "file": "flink-table/flink-table-planner/src/main/java/org/apache/calcite/sql/validate/SqlValidatorImpl.java",
+          "code": "final Clause clause;"
+        },
+        {
+          "file": "flink-table/flink-table-planner/src/main/java/org/apache/calcite/sql/validate/SqlValidatorImpl.java",
+          "code": "final Set<SqlNode> aliasOrdinalExpandSet = Sets.newIdentityHashSet();"
+        }
+      ],
+      "related_types": []
+    },
+    "direct_callers": [],
+    "dependencies": [
+      {
+        "file": "flink-table/flink-table-planner/src/main/java/org/apache/calcite/sql/validate/SqlValidatorImpl.java",
+        "code": "public SqlConformance getConformance() {\n        return config.conformance();\n    }"
+      },
+      {
+        "file": "flink-table/flink-table-planner/src/main/java/org/apache/calcite/sql/validate/SqlValidatorImpl.java",
+        "code": "private SelectScope getRawSelectScopeNonNull(SqlSelect select) {\n        return requireNonNull(getRawSelectScope(select), () -> \"getRawSelectScope for \" + select);\n    }"
+      },
+      {
+        "file": "flink-table/flink-table-planner/src/main/java/org/apache/calcite/sql/validate/SqlValidatorImpl.java",
+        "code": "@Override\n    public CalciteContextException newValidationError(\n            SqlNode node, Resources.ExInst<SqlValidatorException> e) {\n        requireNonNull(node, \"node\");\n        final SqlParserPos pos = node.getParserPosition();\n        return SqlUtil.newContextException(pos, e);\n    }"
+      },
+      {
+        "file": "flink-table/flink-table-planner/src/main/java/org/apache/calcite/sql/validate/SqlValidatorImpl.java",
+        "code": "public SqlNode go(SqlNode root) {\n            return requireNonNull(root.accept(this), () -> this + \" returned null for \" + root);\n        }"
+      },
+      {
+        "file": "flink-table/flink-table-planner/src/main/java/org/apache/calcite/sql/validate/SqlValidatorImpl.java",
+        "code": "/** True if the exception ex indicates that name lookup has failed. */\npublic static boolean isNotFoundException(Exception ex) {\n            if (!(ex instanceof CalciteContextException)) {\n                return false;\n            }\n            String message = ex.getMessage();\n            if (message == null || !message.contains(\"not found\")) {\n                return false;\n            }\n            return true;\n        }"
+      },
+      {
+        "file": "flink-table/flink-table-planner/src/main/java/org/apache/calcite/sql/validate/SqlValidatorImpl.java",
+        "code": "/** True if the exception ex indicates that a column is ambiguous. */\npublic static boolean isAmbiguousException(Exception ex) {\n            if (!(ex instanceof CalciteContextException)) {\n                return false;\n            }\n            String message = ex.getMessage();\n            if (message == null || !message.contains(\"is ambiguous\")) {\n                return false;\n            }\n            return true;\n        }"
+      },
+      {
+        "file": "flink-table/flink-table-planner/src/main/java/org/apache/calcite/sql/validate/SqlValidatorImpl.java",
+        "code": "/**\n         * Creates an expander for the items in a SELECT list.\n         *\n         * @param validator Validator to use.\n         * @param scope Scope to lookup identifiers in.\n         * @param select Select that is being expanded.\n         * @param expansions List of expansions computed for identifiers that are defined in the\n         *     current select list and also used in the select list. Only used if {@link\n         *     SqlConformance#isSelectAlias()} requires it.\n         */\nprivate SelectExpander(\n                SqlValidatorImpl validator,\n                SelectScope scope,\n                SqlSelect select,\n                Map<String, SqlNode> expansions) {\n            this(validator, scope, select, expansions, new HashSet<>());\n        }"
+      },
+      {
+        "file": "flink-table/flink-table-planner/src/main/java/org/apache/calcite/sql/validate/SqlValidatorImpl.java",
+        "code": "/**\n         * Returns whether a given node contains a {@link SqlIdentifier}.\n         *\n         * @param sqlNode a SqlNode\n         * @param target a SqlIdentifier\n         */\nprivate boolean containsIdentifier(SqlNode sqlNode, SqlIdentifier target) {\n            try {\n                SqlVisitor<Void> visitor =\n                        new SqlBasicVisitor<Void>() {\n                            @Override\n                            public Void visit(SqlIdentifier identifier) {\n                                if (identifier.equalsDeep(target, Litmus.IGNORE)) {\n                                    throw new Util.FoundOne(target);\n                                }\n                                return super.visit(identifier);\n                            }\n                        };\n                sqlNode.accept(visitor);\n                return false;\n            } catch (Util.FoundOne e) {\n                Util.swallow(e, null);\n                return true;\n            }\n        }"
+      },
+      {
+        "file": "flink-table/flink-table-planner/src/main/java/org/apache/calcite/sql/validate/SqlValidatorImpl.java",
+        "code": "* <blockquote>\n         *\n         * <pre>{@code\n         * SELECT a + a as twoA\n         * GROUP BY twoA\n         * }</pre>\n         *\n         * </blockquote>\n         *\n         * <p>turns into\n         *\n         * <blockquote>\n         *\n         * <pre>{@code\n         * SELECT a + a as twoA\n         * GROUP BY a + a\n         * }</pre>\n         *\n         * </blockquote>\n         *\n         * <p>This is determined both by the clause and the config.\n         *\n         * @param config The configuration\n         * @return Whether we should replace the alias with its expanded value\n         */\nboolean shouldReplaceAliases(Config config) {\n            switch (this) {\n                case GROUP_BY:\n                    return config.conformance().isGroupByAlias();\n\n                case HAVING:\n                    return config.conformance().isHavingAlias();\n\n                case QUALIFY:\n                    return true;\n\n                default:\n                    throw Util.unexpected(this);\n            }\n        }"
+      }
+    ],
+    "related_tests": [],
+    "related_types": [],
+    "context_status": "ok",
+    "specification": "Functional Description:\nFor a non-simple identifier, the method delegates directly to `super.visit`. For a simple identifier, it uses the current clause, select scope, and validator configuration to try clause-specific handling, find matching SELECT-list aliases, and either delegate or return an expanded expression.\nArgs:\n- `id` (`SqlIdentifier`): The identifier to visit; its simplicity and name are used to select the handling path and match aliases. No additional constraint is explicitly validated.\nReturns:\n- `@Nullable SqlNode`: For a non-simple identifier, returns the result of `super.visit(id)`.\n- For a simple identifier in `GROUP_BY`, returns the result of `expandCommonColumn` if it is not the same object as `id`; if it is the same object, returns `super.visit(id)`.\n- In other simple-identifier paths, may return `id` for the stated `HAVING` cases, return `super.visit(id)` when no alias matches or a matching aggregate condition applies, or throw for multiple matching aliases.\n- With exactly one matching alias and no earlier return, returns the alias expression after the applicable expansion, `stripAs`, and, when it is an identifier, qualification and dynamic-star expansion.\nPreconditions:\nNone\nPostconditions:\n- If alias lookup finds no match, the method returns `super.visit(id)`.\n- If alias lookup finds exactly one match and reaches the expression-processing path, it applies `SelectExpander` when the clause is `GROUP_BY`, or when the clause is `SELECT` and select-alias lookup is supported; it then strips `AS`. If the resulting expression is an identifier, it fully qualifies it and passes it to `expandDynamicStar`.\n- In `HAVING`, when alias replacement is disabled, or when its simple name matches the last name component of a SqlIdentifier in the select’s group list (including qualified identifiers), the method returns the original `id`.\n- In `HAVING`, if a found aggregate contains the identifier, the method returns `super.visit(id)`.\nInvariants:\nNone\nException:\n- A caught `Exception` from the `GROUP_BY` try block, including from `expandCommonColumn` or `super.visit(id)`, is rethrown if it is neither a not-found nor an ambiguous exception, or if alias replacement is disabled. If it is a not-found or ambiguous exception and alias replacement is enabled, it is not rethrown and execution continues to alias lookup.\n- If alias lookup finds more than one match and no earlier return has occurred, the method throws the validation exception produced by `validator.newValidationError`.\n- If execution reaches `requireNonNull(expr, \"expr\")` with `expr` null, it throws `NullPointerException`.",
+    "specification_status": "ok"
+  }
+]

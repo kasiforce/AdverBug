@@ -1,0 +1,597 @@
+[
+    {
+        "name": "prepareNextPartition",
+        "method_key": "prepareNextPartition()",
+        "src_file": "flink-runtime/src/main/java/org/apache/flink/runtime/operators/hash/MutableHashTable.java",
+        "code": "protected boolean prepareNextPartition() throws IOException {\n        // finalize and cleanup the partitions of the current table\n        int buffersAvailable = 0;\n        for (int i = 0; i < this.partitionsBeingBuilt.size(); i++) {\n            final HashPartition<BT, PT> p = this.partitionsBeingBuilt.get(i);\n            p.setFurtherPatitioning(this.furtherPartitioning);\n            buffersAvailable +=\n                    p.finalizeProbePhase(\n                            this.availableMemory, this.partitionsPending, this.buildSideOuterJoin);\n        }\n\n        this.partitionsBeingBuilt.clear();\n        this.writeBehindBuffersAvailable += buffersAvailable;\n\n        releaseTable();\n\n        if (this.currentSpilledBuildSide != null) {\n            this.currentSpilledBuildSide.closeAndDelete();\n            this.currentSpilledBuildSide = null;\n        }\n\n        if (this.currentSpilledProbeSide != null) {\n            this.currentSpilledProbeSide.closeAndDelete();\n            this.currentSpilledProbeSide = null;\n        }\n\n        if (this.partitionsPending.isEmpty()) {\n            // no more data\n            return false;\n        }\n\n        // there are pending partitions\n        final HashPartition<BT, PT> p = this.partitionsPending.get(0);\n\n        if (p.probeSideRecordCounter == 0) {\n            // unprobed spilled partitions are only re-processed for a build-side outer join;\n            // there is no need to create a hash table since there are no probe-side records\n\n            List<MemorySegment> memory = new ArrayList<MemorySegment>();\n            MemorySegment seg1 = getNextBuffer();\n            if (seg1 != null) {\n                memory.add(seg1);\n                MemorySegment seg2 = getNextBuffer();\n                if (seg2 != null) {\n                    memory.add(seg2);\n                }\n            } else {\n                throw new IllegalStateException(\n                        \"Attempting to begin reading spilled partition without any memory available\");\n            }\n\n            this.currentSpilledBuildSide =\n                    this.ioManager.createBlockChannelReader(p.getBuildSideChannel().getChannelID());\n            final ChannelReaderInputView inView =\n                    new HeaderlessChannelReaderInputView(\n                            currentSpilledBuildSide,\n                            memory,\n                            p.getBuildSideBlockCount(),\n                            p.getLastSegmentLimit(),\n                            false);\n            final ChannelReaderInputViewIterator<BT> inIter =\n                    new ChannelReaderInputViewIterator<BT>(\n                            inView, this.availableMemory, this.buildSideSerializer);\n\n            this.unmatchedBuildIterator = inIter;\n\n            this.partitionsPending.remove(0);\n\n            return true;\n        }\n\n        this.probeMatchedPhase = true;\n        this.unmatchedBuildVisited = false;\n\n        // build the next table; memory must be allocated after this call\n        buildTableFromSpilledPartition(p);\n\n        // set the probe side - gather memory segments for reading\n        LinkedBlockingQueue<MemorySegment> returnQueue = new LinkedBlockingQueue<MemorySegment>();\n        this.currentSpilledProbeSide =\n                this.ioManager.createBlockChannelReader(\n                        p.getProbeSideChannel().getChannelID(), returnQueue);\n\n        List<MemorySegment> memory = new ArrayList<MemorySegment>();\n        MemorySegment seg1 = getNextBuffer();\n        if (seg1 != null) {\n            memory.add(seg1);\n            MemorySegment seg2 = getNextBuffer();\n            if (seg2 != null) {\n                memory.add(seg2);\n            }\n        } else {\n            throw new IllegalStateException(\n                    \"Attempting to begin probing of partition without any memory available\");\n        }\n\n        ChannelReaderInputViewIterator<PT> probeReader =\n                new ChannelReaderInputViewIterator<PT>(\n                        this.currentSpilledProbeSide,\n                        returnQueue,\n                        memory,\n                        this.availableMemory,\n                        this.probeSideSerializer,\n                        p.getProbeSideBlockCount());\n        this.probeIterator.set(probeReader);\n\n        // unregister the pending partition\n        this.partitionsPending.remove(0);\n        this.currentRecursionDepth = p.getRecursionLevel() + 1;\n\n        // recursively get the next\n        return nextRecord();\n    }",
+        "is_static": false,
+        "is_abstract": false,
+        "is_simple_accessor": false,
+        "is_private": false,
+        "is_protected": true,
+        "is_public": false,
+        "lloc": 50,
+        "lloc_metric_version": "1.2-ts",
+        "complexity": 10,
+        "param_count": 0,
+        "complexity_metrics_source": "tree_sitter_inclusive",
+        "cc_metric_version": "inclusive-1.1-ts-annotation-free",
+        "structural_metric_version": "inclusive-1.1-ts-annotation-free",
+        "mnd": 3,
+        "max_bpc": 1,
+        "outgoing_degree": 31,
+        "unique_callee_count": 31,
+        "is_async": false,
+        "type": "method",
+        "class_name": "MutableHashTable",
+        "full_class_name": "org.apache.flink.runtime.operators.hash.MutableHashTable",
+        "modifiers": [
+            "protected"
+        ],
+        "imports": [
+            "import org.apache.flink.api.common.typeutils.TypeComparator;",
+            "import org.apache.flink.api.common.typeutils.TypePairComparator;",
+            "import org.apache.flink.api.common.typeutils.TypeSerializer;",
+            "import org.apache.flink.core.memory.MemorySegment;",
+            "import org.apache.flink.core.memory.MemorySegmentSource;",
+            "import org.apache.flink.core.memory.SeekableDataOutputView;",
+            "import org.apache.flink.runtime.io.disk.ChannelReaderInputViewIterator;",
+            "import org.apache.flink.runtime.io.disk.iomanager.BlockChannelReader;",
+            "import org.apache.flink.runtime.io.disk.iomanager.BulkBlockChannelReader;",
+            "import org.apache.flink.runtime.io.disk.iomanager.ChannelReaderInputView;",
+            "import org.apache.flink.runtime.io.disk.iomanager.FileIOChannel;",
+            "import org.apache.flink.runtime.io.disk.iomanager.HeaderlessChannelReaderInputView;",
+            "import org.apache.flink.runtime.io.disk.iomanager.IOManager;",
+            "import org.apache.flink.runtime.operators.util.BitSet;",
+            "import org.apache.flink.runtime.operators.util.BloomFilter;",
+            "import org.apache.flink.util.MathUtils;",
+            "import org.apache.flink.util.MutableObjectIterator;",
+            "import org.slf4j.Logger;",
+            "import org.slf4j.LoggerFactory;",
+            "import java.io.IOException;",
+            "import java.util.ArrayList;",
+            "import java.util.List;",
+            "import java.util.concurrent.LinkedBlockingQueue;",
+            "import java.util.concurrent.atomic.AtomicBoolean;"
+        ],
+        "start_line": 574,
+        "end_line": 686,
+        "class_constructor": [
+            "public MutableHashTable(\n            TypeSerializer<BT> buildSideSerializer,\n            TypeSerializer<PT> probeSideSerializer,\n            TypeComparator<BT> buildSideComparator,\n            TypeComparator<PT> probeSideComparator,\n            TypePairComparator<PT, BT> comparator,\n            List<MemorySegment> memorySegments,\n            IOManager ioManager) {\n        this(\n                buildSideSerializer,\n                probeSideSerializer,\n                buildSideComparator,\n                probeSideComparator,\n                comparator,\n                memorySegments,\n                ioManager,\n                true);\n    }",
+            "public MutableHashTable(\n            TypeSerializer<BT> buildSideSerializer,\n            TypeSerializer<PT> probeSideSerializer,\n            TypeComparator<BT> buildSideComparator,\n            TypeComparator<PT> probeSideComparator,\n            TypePairComparator<PT, BT> comparator,\n            List<MemorySegment> memorySegments,\n            IOManager ioManager,\n            boolean useBloomFilters) {\n        this(\n                buildSideSerializer,\n                probeSideSerializer,\n                buildSideComparator,\n                probeSideComparator,\n                comparator,\n                memorySegments,\n                ioManager,\n                DEFAULT_RECORD_LEN,\n                useBloomFilters);\n    }",
+            "public MutableHashTable(\n            TypeSerializer<BT> buildSideSerializer,\n            TypeSerializer<PT> probeSideSerializer,\n            TypeComparator<BT> buildSideComparator,\n            TypeComparator<PT> probeSideComparator,\n            TypePairComparator<PT, BT> comparator,\n            List<MemorySegment> memorySegments,\n            IOManager ioManager,\n            int avgRecordLen,\n            boolean useBloomFilters) {\n        // some sanity checks first\n        if (memorySegments == null) {\n            throw new NullPointerException();\n        }\n        if (memorySegments.size() < MIN_NUM_MEMORY_SEGMENTS) {\n            throw new IllegalArgumentException(\n                    \"Too few memory segments provided. Hash Join needs at least \"\n                            + MIN_NUM_MEMORY_SEGMENTS\n                            + \" memory segments.\");\n        }\n\n        // assign the members\n        this.buildSideSerializer = buildSideSerializer;\n        this.probeSideSerializer = probeSideSerializer;\n        this.buildSideComparator = buildSideComparator;\n        this.probeSideComparator = probeSideComparator;\n        this.recordComparator = comparator;\n        this.availableMemory = memorySegments;\n        this.ioManager = ioManager;\n        this.useBloomFilters = useBloomFilters;\n\n        this.avgRecordLen =\n                avgRecordLen > 0\n                        ? avgRecordLen\n                        : buildSideSerializer.getLength() == -1\n                                ? DEFAULT_RECORD_LEN\n                                : buildSideSerializer.getLength();\n\n        // check the size of the first buffer and record it. all further buffers must have the same\n        // size.\n        // the size must also be a power of 2\n        this.totalNumBuffers = memorySegments.size();\n        this.segmentSize = memorySegments.get(0).size();\n        if ((this.segmentSize & this.segmentSize - 1) != 0) {\n            throw new IllegalArgumentException(\n                    \"Hash Table requires buffers whose size is a power of 2.\");\n        }\n        int bucketsPerSegment = this.segmentSize >> NUM_INTRA_BUCKET_BITS;\n        if (bucketsPerSegment == 0) {\n            throw new IllegalArgumentException(\n                    \"Hash Table requires buffers of at least \" + HASH_BUCKET_SIZE + \" bytes.\");\n        }\n        this.bucketsPerSegmentMask = bucketsPerSegment - 1;\n        this.bucketsPerSegmentBits = MathUtils.log2strict(bucketsPerSegment);\n\n        // take away the write behind buffers\n        this.writeBehindBuffers = new LinkedBlockingQueue<MemorySegment>();\n        this.numWriteBehindBuffers = getNumWriteBehindBuffers(memorySegments.size());\n\n        this.partitionsBeingBuilt = new ArrayList<HashPartition<BT, PT>>();\n        this.partitionsPending = new ArrayList<HashPartition<BT, PT>>();\n\n        // because we allow to open and close multiple times, the state is initially closed\n        this.closed.set(true);\n    }"
+        ],
+        "class_fields": [
+            "static final int NUM_INTRA_BUCKET_BITS = 7;",
+            "static final int HASH_BUCKET_SIZE = 0x1 << NUM_INTRA_BUCKET_BITS;",
+            "static final int BUCKET_HEADER_LENGTH = 16;",
+            "static final int HEADER_PROBED_FLAGS_OFFSET = 12;",
+            "protected final TypeSerializer<BT> buildSideSerializer;",
+            "protected final TypeSerializer<PT> probeSideSerializer;",
+            "protected final TypeComparator<BT> buildSideComparator;",
+            "protected final List<MemorySegment> availableMemory;",
+            "protected final LinkedBlockingQueue<MemorySegment> writeBehindBuffers;",
+            "protected final IOManager ioManager;",
+            "protected final int segmentSize;",
+            "protected final int bucketsPerSegmentMask;",
+            "protected final int bucketsPerSegmentBits;",
+            "protected final ArrayList<HashPartition<BT, PT>> partitionsBeingBuilt;",
+            "protected ProbeIterator<PT> probeIterator;",
+            "protected FileIOChannel.Enumerator currentEnumerator;",
+            "protected MemorySegment[] buckets;",
+            "protected int numBuckets;",
+            "protected int writeBehindBuffersAvailable;",
+            "protected int currentRecursionDepth;",
+            "protected AtomicBoolean closed = new AtomicBoolean();",
+            "protected boolean keepBuildSidePartitions;",
+            "protected boolean furtherPartitioning;"
+        ],
+        "resolved_project_callee_count": 18,
+        "loose_project_outgoing_degree": 19,
+        "broad_project_outgoing_degree": 28,
+        "unresolved_project_candidate_call_sites": 14,
+        "unresolved_supported_target_count": 1,
+        "unresolved_name_only_target_count": 9,
+        "legacy_like_project_outgoing_degree": 32,
+        "fanout_metric_version": "2.3-inclusive",
+        "project_outgoing_degree": 18,
+        "call_metrics_status": "ok",
+        "cc_percentile": 0.07211538461538461,
+        "fanout_percentile": 0.6346153846153846,
+        "mnd_percentile": 0.4182692307692308,
+        "max_bpc_percentile": 0.25,
+        "complexity_score": 0.34375,
+        "complexity_tier": "low",
+        "project_root": "/data/home/cjy/Adver_bug/projects/flink",
+        "test_file": "flink-runtime/src/test/java/org/apache/flink/runtime/operators/hash/MutableHashTablePrepareNextPartitionTests.java",
+        "context": {
+            "target_function": {
+                "file": "flink-runtime/src/main/java/org/apache/flink/runtime/operators/hash/MutableHashTable.java",
+                "code": "protected boolean prepareNextPartition() throws IOException {\n        // finalize and cleanup the partitions of the current table\n        int buffersAvailable = 0;\n        for (int i = 0; i < this.partitionsBeingBuilt.size(); i++) {\n            final HashPartition<BT, PT> p = this.partitionsBeingBuilt.get(i);\n            p.setFurtherPatitioning(this.furtherPartitioning);\n            buffersAvailable +=\n                    p.finalizeProbePhase(\n                            this.availableMemory, this.partitionsPending, this.buildSideOuterJoin);\n        }\n\n        this.partitionsBeingBuilt.clear();\n        this.writeBehindBuffersAvailable += buffersAvailable;\n\n        releaseTable();\n\n        if (this.currentSpilledBuildSide != null) {\n            this.currentSpilledBuildSide.closeAndDelete();\n            this.currentSpilledBuildSide = null;\n        }\n\n        if (this.currentSpilledProbeSide != null) {\n            this.currentSpilledProbeSide.closeAndDelete();\n            this.currentSpilledProbeSide = null;\n        }\n\n        if (this.partitionsPending.isEmpty()) {\n            // no more data\n            return false;\n        }\n\n        // there are pending partitions\n        final HashPartition<BT, PT> p = this.partitionsPending.get(0);\n\n        if (p.probeSideRecordCounter == 0) {\n            // unprobed spilled partitions are only re-processed for a build-side outer join;\n            // there is no need to create a hash table since there are no probe-side records\n\n            List<MemorySegment> memory = new ArrayList<MemorySegment>();\n            MemorySegment seg1 = getNextBuffer();\n            if (seg1 != null) {\n                memory.add(seg1);\n                MemorySegment seg2 = getNextBuffer();\n                if (seg2 != null) {\n                    memory.add(seg2);\n                }\n            } else {\n                throw new IllegalStateException(\n                        \"Attempting to begin reading spilled partition without any memory available\");\n            }\n\n            this.currentSpilledBuildSide =\n                    this.ioManager.createBlockChannelReader(p.getBuildSideChannel().getChannelID());\n            final ChannelReaderInputView inView =\n                    new HeaderlessChannelReaderInputView(\n                            currentSpilledBuildSide,\n                            memory,\n                            p.getBuildSideBlockCount(),\n                            p.getLastSegmentLimit(),\n                            false);\n            final ChannelReaderInputViewIterator<BT> inIter =\n                    new ChannelReaderInputViewIterator<BT>(\n                            inView, this.availableMemory, this.buildSideSerializer);\n\n            this.unmatchedBuildIterator = inIter;\n\n            this.partitionsPending.remove(0);\n\n            return true;\n        }\n\n        this.probeMatchedPhase = true;\n        this.unmatchedBuildVisited = false;\n\n        // build the next table; memory must be allocated after this call\n        buildTableFromSpilledPartition(p);\n\n        // set the probe side - gather memory segments for reading\n        LinkedBlockingQueue<MemorySegment> returnQueue = new LinkedBlockingQueue<MemorySegment>();\n        this.currentSpilledProbeSide =\n                this.ioManager.createBlockChannelReader(\n                        p.getProbeSideChannel().getChannelID(), returnQueue);\n\n        List<MemorySegment> memory = new ArrayList<MemorySegment>();\n        MemorySegment seg1 = getNextBuffer();\n        if (seg1 != null) {\n            memory.add(seg1);\n            MemorySegment seg2 = getNextBuffer();\n            if (seg2 != null) {\n                memory.add(seg2);\n            }\n        } else {\n            throw new IllegalStateException(\n                    \"Attempting to begin probing of partition without any memory available\");\n        }\n\n        ChannelReaderInputViewIterator<PT> probeReader =\n                new ChannelReaderInputViewIterator<PT>(\n                        this.currentSpilledProbeSide,\n                        returnQueue,\n                        memory,\n                        this.availableMemory,\n                        this.probeSideSerializer,\n                        p.getProbeSideBlockCount());\n        this.probeIterator.set(probeReader);\n\n        // unregister the pending partition\n        this.partitionsPending.remove(0);\n        this.currentRecursionDepth = p.getRecursionLevel() + 1;\n\n        // recursively get the next\n        return nextRecord();\n    }",
+                "imports": [
+                    "import org.apache.flink.core.memory.MemorySegment;",
+                    "import org.apache.flink.runtime.io.disk.ChannelReaderInputViewIterator;",
+                    "import org.apache.flink.runtime.io.disk.iomanager.ChannelReaderInputView;",
+                    "import org.apache.flink.runtime.io.disk.iomanager.HeaderlessChannelReaderInputView;",
+                    "import java.io.IOException;",
+                    "import java.util.ArrayList;",
+                    "import java.util.List;",
+                    "import java.util.concurrent.LinkedBlockingQueue;"
+                ]
+            },
+            "related_tests": [],
+            "direct_callers": [
+                {
+                    "file": "flink-runtime/src/main/java/org/apache/flink/runtime/operators/hash/MutableHashTable.java",
+                    "code": "public boolean nextRecord() throws IOException {\n        if (buildSideOuterJoin) {\n            return processProbeIter() || processUnmatchedBuildIter() || prepareNextPartition();\n        } else {\n            return processProbeIter() || prepareNextPartition();\n        }\n    }"
+                },
+                {
+                    "file": "flink-runtime/src/main/java/org/apache/flink/runtime/operators/hash/ReOpenableMutableHashTable.java",
+                    "code": "@Override\n    protected boolean prepareNextPartition() throws IOException {\n        // check if there will be further partition processing.\n        this.furtherPartitioning = false;\n        for (int i = 0; i < this.partitionsBeingBuilt.size(); i++) {\n            final HashPartition<BT, PT> p = this.partitionsBeingBuilt.get(i);\n            if (!p.isInMemory() && p.getProbeSideRecordCount() != 0) {\n                furtherPartitioning = true;\n                break;\n            }\n        }\n        if (furtherPartitioning) {\n            ((ReOpenableMutableHashTable<BT, PT>) this).storeInitialHashTable();\n        }\n        return super.prepareNextPartition();\n    }"
+                }
+            ],
+            "dependencies": [
+                {
+                    "file": "flink-runtime/src/main/java/org/apache/flink/runtime/io/disk/ChannelReaderInputViewIterator.java",
+                    "code": "public ChannelReaderInputViewIterator(\n            AbstractChannelReaderInputView inView,\n            List<MemorySegment> freeMemTarget,\n            TypeSerializer<E> accessors) {\n        this.inView = inView;\n        this.freeMemTarget = freeMemTarget;\n        this.accessors = accessors;\n    }"
+                },
+                {
+                    "file": "flink-runtime/src/main/java/org/apache/flink/runtime/io/disk/iomanager/FileIOChannel.java",
+                    "code": "/**\n     * Closes the channel and deletes the underlying file. For asynchronous implementations, this\n     * method waits until all pending requests are handled.\n     *\n     * @throws IOException Thrown, if an error occurred while waiting for pending requests.\n     */\nvoid closeAndDelete() throws IOException;"
+                },
+                {
+                    "file": "flink-runtime/src/main/java/org/apache/flink/runtime/io/disk/iomanager/HeaderlessChannelReaderInputView.java",
+                    "code": "/**\n     * Creates a new channel reader that reads from the given channel, expecting a specified number\n     * of blocks in the channel, and returns only a specified number of bytes from the last block.\n     *\n     * <p>WARNING: If the number of blocks given here is higher than the number of blocks in the\n     * channel, then the last blocks will not be filled by the reader and will contain undefined\n     * data.\n     *\n     * @param reader The reader that reads the data from disk back into memory.\n     * @param memory A list of memory segments that the reader uses for reading the data in. If the\n     *     list contains more than one segment, the reader will asynchronously pre-fetch blocks\n     *     ahead.\n     * @param numBlocks The number of blocks this channel will read.\n     * @param numBytesInLastBlock The number of valid bytes in the last block.\n     * @param waitForFirstBlock A flag indicating weather this constructor call should block until\n     *     the first block has returned from the asynchronous I/O reader.\n     * @throws IOException Thrown, if the read requests for the first blocks fail to be served by\n     *     the reader.\n     */\npublic HeaderlessChannelReaderInputView(\n            BlockChannelReader<MemorySegment> reader,\n            List<MemorySegment> memory,\n            int numBlocks,\n            int numBytesInLastBlock,\n            boolean waitForFirstBlock)\n            throws IOException {\n        this(reader, memory, numBlocks, numBytesInLastBlock, waitForFirstBlock, 0);\n    }"
+                },
+                {
+                    "file": "flink-runtime/src/main/java/org/apache/flink/runtime/io/disk/iomanager/IOManager.java",
+                    "code": "/**\n     * Creates a block channel reader that reads blocks from the given channel. The reader pushed\n     * full memory segments (with the read data) to its \"return queue\", to allow for asynchronous\n     * read implementations.\n     *\n     * @param channelID The descriptor for the channel to write to.\n     * @return A block channel reader that reads from the given channel.\n     * @throws IOException Thrown, if the channel for the reader could not be opened.\n     */\npublic BlockChannelReader<MemorySegment> createBlockChannelReader(ID channelID)\n            throws IOException {\n        return createBlockChannelReader(channelID, new LinkedBlockingQueue<>());\n    }"
+                },
+                {
+                    "file": "flink-runtime/src/main/java/org/apache/flink/runtime/io/disk/iomanager/IOManager.java",
+                    "code": "/**\n     * Creates a block channel reader that reads blocks from the given channel. The reader pushes\n     * the full segments to the given queue, to allow for asynchronous implementations.\n     *\n     * @param channelID The descriptor for the channel to write to.\n     * @param returnQueue The queue to put the full buffers into.\n     * @return A block channel reader that reads from the given channel.\n     * @throws IOException Thrown, if the channel for the reader could not be opened.\n     */\npublic abstract BlockChannelReader<MemorySegment> createBlockChannelReader(\n            ID channelID, LinkedBlockingQueue<MemorySegment> returnQueue) throws IOException;"
+                },
+                {
+                    "file": "flink-runtime/src/main/java/org/apache/flink/runtime/operators/hash/HashPartition.java",
+                    "code": "protected void setFurtherPatitioning(boolean v) {\n        furtherPartitioning = v;\n    }"
+                },
+                {
+                    "file": "flink-runtime/src/main/java/org/apache/flink/runtime/operators/hash/HashPartition.java",
+                    "code": "/**\n     * Gets this partition's recursion level.\n     *\n     * @return The partition's recursion level.\n     */\npublic int getRecursionLevel() {\n        return this.recursionLevel;\n    }"
+                },
+                {
+                    "file": "flink-runtime/src/main/java/org/apache/flink/runtime/operators/hash/HashPartition.java",
+                    "code": "public int getBuildSideBlockCount() {\n        return this.partitionBuffers == null\n                ? this.buildSideWriteBuffer.getBlockCount()\n                : this.partitionBuffers.length;\n    }"
+                },
+                {
+                    "file": "flink-runtime/src/main/java/org/apache/flink/runtime/operators/hash/HashPartition.java",
+                    "code": "public int getProbeSideBlockCount() {\n        return this.probeSideBuffer == null ? -1 : this.probeSideBuffer.getBlockCount();\n    }"
+                },
+                {
+                    "file": "flink-runtime/src/main/java/org/apache/flink/runtime/operators/hash/HashPartition.java",
+                    "code": "public BlockChannelWriter<MemorySegment> getBuildSideChannel() {\n        return this.buildSideChannel;\n    }"
+                },
+                {
+                    "file": "flink-runtime/src/main/java/org/apache/flink/runtime/operators/hash/HashPartition.java",
+                    "code": "public BlockChannelWriter<MemorySegment> getProbeSideChannel() {\n        return this.probeSideChannel;\n    }"
+                },
+                {
+                    "file": "flink-runtime/src/main/java/org/apache/flink/runtime/operators/hash/HashPartition.java",
+                    "code": "/**\n     * @param keepUnprobedSpilledPartitions If true then partitions that were spilled but received\n     *     no further probe requests will be retained; used for build-side outer joins.\n     * @return The number of write-behind buffers reclaimable after this method call.\n     * @throws IOException\n     */\npublic int finalizeProbePhase(\n            List<MemorySegment> freeMemory,\n            List<HashPartition<BT, PT>> spilledPartitions,\n            boolean keepUnprobedSpilledPartitions)\n            throws IOException {\n        if (isInMemory()) {\n            // in this case, return all memory buffers\n\n            // return the overflow segments\n            for (int k = 0; k < this.numOverflowSegments; k++) {\n                freeMemory.add(this.overflowSegments[k]);\n            }\n            this.overflowSegments = null;\n            this.numOverflowSegments = 0;\n            this.nextOverflowBucket = 0;\n            // return the partition buffers\n            for (MemorySegment partitionBuffer : this.partitionBuffers) {\n                freeMemory.add(partitionBuffer);\n            }\n            this.partitionBuffers = null;\n            return 0;\n        } else if (this.probeSideRecordCounter == 0 && !keepUnprobedSpilledPartitions) {\n            // partition is empty, no spilled buffers\n            // return the memory buffer\n            freeMemory.add(this.probeSideBuffer.getCurrentSegment());\n\n            // delete the spill files\n            this.probeSideChannel.close();\n            this.buildSideChannel.deleteChannel();\n            this.probeSideChannel.deleteChannel();\n            return 0;\n        } else {\n            // flush the last probe side buffer and register this partition as pending\n            this.probeSideBuffer.close();\n            this.probeSideChannel.close();\n            spilledPartitions.add(this);\n            return 1;\n        }\n    }"
+                },
+                {
+                    "file": "flink-runtime/src/main/java/org/apache/flink/runtime/operators/hash/HashPartition.java",
+                    "code": "final int getLastSegmentLimit() {\n        return this.finalBufferLimit;\n    }"
+                },
+                {
+                    "file": "flink-runtime/src/main/java/org/apache/flink/runtime/operators/hash/MutableHashTable.java",
+                    "code": "public boolean nextRecord() throws IOException {\n        if (buildSideOuterJoin) {\n            return processProbeIter() || processUnmatchedBuildIter() || prepareNextPartition();\n        } else {\n            return processProbeIter() || prepareNextPartition();\n        }\n    }"
+                },
+                {
+                    "file": "flink-runtime/src/main/java/org/apache/flink/runtime/operators/hash/MutableHashTable.java",
+                    "code": "protected void buildTableFromSpilledPartition(final HashPartition<BT, PT> p)\n            throws IOException {\n\n        final int nextRecursionLevel = p.getRecursionLevel() + 1;\n        if (nextRecursionLevel > MAX_RECURSION_DEPTH) {\n            throw new RuntimeException(\n                    \"Hash join exceeded maximum number of recursions, without reducing \"\n                            + \"partitions enough to be memory resident. Probably cause: Too many duplicate keys.\");\n        }\n\n        // we distinguish two cases here:\n        // 1) The partition fits entirely into main memory. That is the case if we have enough\n        // buffers for\n        //    all partition segments, plus enough buffers to hold the table structure.\n        //    --> We read the partition in as it is and create a hashtable that references only\n        //        that single partition.\n        // 2) We can not guarantee that enough memory segments are available and read the partition\n        //    in, distributing its data among newly created partitions.\n        final int totalBuffersAvailable =\n                this.availableMemory.size() + this.writeBehindBuffersAvailable;\n        if (totalBuffersAvailable != this.totalNumBuffers - this.numWriteBehindBuffers) {\n            throw new RuntimeException(\n                    \"Hash Join bug in memory management: Memory buffers leaked.\");\n        }\n\n        long numBuckets = p.getBuildSideRecordCount() / NUM_ENTRIES_PER_BUCKET + 1;\n\n        // we need to consider the worst case where everything hashes to one bucket which needs to\n        // overflow by the same\n        // number of total buckets again. Also, one buffer needs to remain for the probing\n        final long totalBuffersNeeded =\n                2 * (numBuckets / (this.bucketsPerSegmentMask + 1))\n                        + p.getBuildSideBlockCount()\n                        + 2;\n\n        if (totalBuffersNeeded < totalBuffersAvailable) {\n            // we are guaranteed to stay in memory\n            ensureNumBuffersReturned(p.getBuildSideBlockCount());\n\n            // first read the partition in\n            final BulkBlockChannelReader reader =\n                    this.ioManager.createBulkBlockChannelReader(\n                            p.getBuildSideChannel().getChannelID(),\n                            this.availableMemory,\n                            p.getBuildSideBlockCount());\n            // call waits until all is read\n            if (keepBuildSidePartitions && p.recursionLevel == 0) {\n                reader.close(); // keep the partitions\n            } else {\n                reader.closeAndDelete();\n            }\n\n            final List<MemorySegment> partitionBuffers = reader.getFullSegments();\n            final HashPartition<BT, PT> newPart =\n                    new HashPartition<BT, PT>(\n                            this.buildSideSerializer,\n                            this.probeSideSerializer,\n                            0,\n                            nextRecursionLevel,\n                            partitionBuffers,\n                            p.getBuildSideRecordCount(),\n                            this.segmentSize,\n                            p.getLastSegmentLimit());\n\n            this.partitionsBeingBuilt.add(newPart);\n\n            // erect the buckets\n            initTable((int) numBuckets, (byte) 1);\n\n            // now, index the partition through a hash table\n            final HashPartition<BT, PT>.PartitionIterator pIter =\n                    newPart.getPartitionIterator(this.buildSideComparator);\n            BT record = this.buildSideSerializer.createInstance();\n\n            while ((record = pIter.next(record)) != null) {\n                final int hashCode = hash(pIter.getCurrentHashCode(), nextRecursionLevel);\n                final int posHashCode = hashCode % this.numBuckets;\n                final long pointer = pIter.getPointer();\n\n                // get the bucket for the given hash code\n                final int bucketArrayPos = posHashCode >> this.bucketsPerSegmentBits;\n                final int bucketInSegmentPos =\n                        (posHashCode & this.bucketsPerSegmentMask) << NUM_INTRA_BUCKET_BITS;\n                final MemorySegment bucket = this.buckets[bucketArrayPos];\n\n                insertBucketEntry(newPart, bucket, bucketInSegmentPos, hashCode, pointer, false);\n            }\n        } else {\n            // we need to partition and partially spill\n            final int avgRecordLenPartition =\n                    (int)\n                            (((long) p.getBuildSideBlockCount())\n                                    * this.segmentSize\n                                    / p.getBuildSideRecordCount());\n\n            final int bucketCount =\n                    getInitialTableSize(\n                            totalBuffersAvailable,\n                            this.segmentSize,\n                            getPartitioningFanOutNoEstimates(totalBuffersAvailable),\n                            avgRecordLenPartition);\n\n            // compute in how many splits, we'd need to partition the result\n            final int splits = (int) (totalBuffersNeeded / totalBuffersAvailable) + 1;\n            final int partitionFanOut =\n                    Math.min(10 * splits /* being conservative */, MAX_NUM_PARTITIONS);\n\n            createPartitions(partitionFanOut, nextRecursionLevel);\n\n            // set up the table structure. the write behind buffers are taken away, as are one\n            // buffer per partition\n            initTable(bucketCount, (byte) partitionFanOut);\n\n            // go over the complete input and insert every element into the hash table\n            // first set up the reader with some memory.\n            final List<MemorySegment> segments = new ArrayList<MemorySegment>(2);\n            segments.add(getNextBuffer());\n            segments.add(getNextBuffer());\n\n            final BlockChannelReader<MemorySegment> inReader =\n                    this.ioManager.createBlockChannelReader(p.getBuildSideChannel().getChannelID());\n            final ChannelReaderInputView inView =\n                    new HeaderlessChannelReaderInputView(\n                            inReader,\n                            segments,\n                            p.getBuildSideBlockCount(),\n                            p.getLastSegmentLimit(),\n                            false);\n            final ChannelReaderInputViewIterator<BT> inIter =\n                    new ChannelReaderInputViewIterator<BT>(\n                            inView, this.availableMemory, this.buildSideSerializer);\n            final TypeComparator<BT> btComparator = this.buildSideComparator;\n            BT rec = this.buildSideSerializer.createInstance();\n            while ((rec = inIter.next(rec)) != null) {\n                final int hashCode = hash(btComparator.hash(rec), nextRecursionLevel);\n                insertIntoTable(rec, hashCode);\n            }\n\n            if (keepBuildSidePartitions && p.recursionLevel == 0) {\n                inReader.close(); // keep the partitions\n            } else {\n                inReader.closeAndDelete();\n            }\n\n            // finalize the partitions\n            for (int i = 0; i < this.partitionsBeingBuilt.size(); i++) {\n                HashPartition<BT, PT> part = this.partitionsBeingBuilt.get(i);\n                part.finalizeBuildPhase(\n                        this.ioManager, this.currentEnumerator, this.writeBehindBuffers);\n            }\n        }\n    }"
+                },
+                {
+                    "file": "flink-runtime/src/main/java/org/apache/flink/runtime/operators/hash/MutableHashTable.java",
+                    "code": "/**\n     * Releases the table (the array of buckets) and returns the occupied memory segments to the\n     * list of free segments.\n     */\nprotected void releaseTable() {\n        // set the counters back\n        this.numBuckets = 0;\n\n        if (this.buckets != null) {\n            for (MemorySegment bucket : this.buckets) {\n                this.availableMemory.add(bucket);\n            }\n            this.buckets = null;\n        }\n    }"
+                },
+                {
+                    "file": "flink-runtime/src/main/java/org/apache/flink/runtime/operators/hash/MutableHashTable.java",
+                    "code": "/**\n     * Gets the next buffer to be used with the hash-table, either for an in-memory partition, or\n     * for the table buckets. This method returns <tt>null</tt>, if no more buffer is available.\n     * Spilling a partition may free new buffers then.\n     *\n     * @return The next buffer to be used by the hash-table, or null, if no buffer remains.\n     */\nfinal MemorySegment getNextBuffer() {\n        // check if the list directly offers memory\n        int s = this.availableMemory.size();\n        if (s > 0) {\n            return this.availableMemory.remove(s - 1);\n        }\n\n        // check if there are write behind buffers that actually are to be used for the hash table\n        if (this.writeBehindBuffersAvailable > 0) {\n            // grab at least one, no matter what\n            MemorySegment toReturn;\n            try {\n                toReturn = this.writeBehindBuffers.take();\n            } catch (InterruptedException iex) {\n                throw new RuntimeException(\n                        \"Hybrid Hash Join was interrupted while taking a buffer.\");\n            }\n            this.writeBehindBuffersAvailable--;\n\n            // grab as many more buffers as are available directly\n            MemorySegment currBuff;\n            while (this.writeBehindBuffersAvailable > 0\n                    && (currBuff = this.writeBehindBuffers.poll()) != null) {\n                this.availableMemory.add(currBuff);\n                this.writeBehindBuffersAvailable--;\n            }\n            return toReturn;\n        } else {\n            // no memory available\n            return null;\n        }\n    }"
+                },
+                {
+                    "file": "flink-runtime/src/main/java/org/apache/flink/runtime/operators/hash/MutableHashTable.java",
+                    "code": "void set(MutableObjectIterator<PT> source) {\n            this.source = source;\n        }"
+                }
+            ],
+            "class_context": [
+                {
+                    "file": "flink-runtime/src/main/java/org/apache/flink/runtime/operators/hash/MutableHashTable.java",
+                    "code": "public MutableHashTable(\n            TypeSerializer<BT> buildSideSerializer,\n            TypeSerializer<PT> probeSideSerializer,\n            TypeComparator<BT> buildSideComparator,\n            TypeComparator<PT> probeSideComparator,\n            TypePairComparator<PT, BT> comparator,\n            List<MemorySegment> memorySegments,\n            IOManager ioManager) {\n        this(\n                buildSideSerializer,\n                probeSideSerializer,\n                buildSideComparator,\n                probeSideComparator,\n                comparator,\n                memorySegments,\n                ioManager,\n                true);\n    }"
+                },
+                {
+                    "file": "flink-runtime/src/main/java/org/apache/flink/runtime/operators/hash/MutableHashTable.java",
+                    "code": "public MutableHashTable(\n            TypeSerializer<BT> buildSideSerializer,\n            TypeSerializer<PT> probeSideSerializer,\n            TypeComparator<BT> buildSideComparator,\n            TypeComparator<PT> probeSideComparator,\n            TypePairComparator<PT, BT> comparator,\n            List<MemorySegment> memorySegments,\n            IOManager ioManager,\n            boolean useBloomFilters) {\n        this(\n                buildSideSerializer,\n                probeSideSerializer,\n                buildSideComparator,\n                probeSideComparator,\n                comparator,\n                memorySegments,\n                ioManager,\n                DEFAULT_RECORD_LEN,\n                useBloomFilters);\n    }"
+                },
+                {
+                    "file": "flink-runtime/src/main/java/org/apache/flink/runtime/operators/hash/MutableHashTable.java",
+                    "code": "public MutableHashTable(\n            TypeSerializer<BT> buildSideSerializer,\n            TypeSerializer<PT> probeSideSerializer,\n            TypeComparator<BT> buildSideComparator,\n            TypeComparator<PT> probeSideComparator,\n            TypePairComparator<PT, BT> comparator,\n            List<MemorySegment> memorySegments,\n            IOManager ioManager,\n            int avgRecordLen,\n            boolean useBloomFilters) {\n        // some sanity checks first\n        if (memorySegments == null) {\n            throw new NullPointerException();\n        }\n        if (memorySegments.size() < MIN_NUM_MEMORY_SEGMENTS) {\n            throw new IllegalArgumentException(\n                    \"Too few memory segments provided. Hash Join needs at least \"\n                            + MIN_NUM_MEMORY_SEGMENTS\n                            + \" memory segments.\");\n        }\n\n        // assign the members\n        this.buildSideSerializer = buildSideSerializer;\n        this.probeSideSerializer = probeSideSerializer;\n        this.buildSideComparator = buildSideComparator;\n        this.probeSideComparator = probeSideComparator;\n        this.recordComparator = comparator;\n        this.availableMemory = memorySegments;\n        this.ioManager = ioManager;\n        this.useBloomFilters = useBloomFilters;\n\n        this.avgRecordLen =\n                avgRecordLen > 0\n                        ? avgRecordLen\n                        : buildSideSerializer.getLength() == -1\n                                ? DEFAULT_RECORD_LEN\n                                : buildSideSerializer.getLength();\n\n        // check the size of the first buffer and record it. all further buffers must have the same\n        // size.\n        // the size must also be a power of 2\n        this.totalNumBuffers = memorySegments.size();\n        this.segmentSize = memorySegments.get(0).size();\n        if ((this.segmentSize & this.segmentSize - 1) != 0) {\n            throw new IllegalArgumentException(\n                    \"Hash Table requires buffers whose size is a power of 2.\");\n        }\n        int bucketsPerSegment = this.segmentSize >> NUM_INTRA_BUCKET_BITS;\n        if (bucketsPerSegment == 0) {\n            throw new IllegalArgumentException(\n                    \"Hash Table requires buffers of at least \" + HASH_BUCKET_SIZE + \" bytes.\");\n        }\n        this.bucketsPerSegmentMask = bucketsPerSegment - 1;\n        this.bucketsPerSegmentBits = MathUtils.log2strict(bucketsPerSegment);\n\n        // take away the write behind buffers\n        this.writeBehindBuffers = new LinkedBlockingQueue<MemorySegment>();\n        this.numWriteBehindBuffers = getNumWriteBehindBuffers(memorySegments.size());\n\n        this.partitionsBeingBuilt = new ArrayList<HashPartition<BT, PT>>();\n        this.partitionsPending = new ArrayList<HashPartition<BT, PT>>();\n\n        // because we allow to open and close multiple times, the state is initially closed\n        this.closed.set(true);\n    }"
+                },
+                {
+                    "file": "flink-runtime/src/main/java/org/apache/flink/runtime/operators/hash/MutableHashTable.java",
+                    "code": "private static final Logger LOG = LoggerFactory.getLogger(MutableHashTable.class);"
+                },
+                {
+                    "file": "flink-runtime/src/main/java/org/apache/flink/runtime/operators/hash/MutableHashTable.java",
+                    "code": "private static final int MAX_RECURSION_DEPTH = 3;"
+                },
+                {
+                    "file": "flink-runtime/src/main/java/org/apache/flink/runtime/operators/hash/MutableHashTable.java",
+                    "code": "private static final int MIN_NUM_MEMORY_SEGMENTS = 33;"
+                },
+                {
+                    "file": "flink-runtime/src/main/java/org/apache/flink/runtime/operators/hash/MutableHashTable.java",
+                    "code": "private static final int MAX_NUM_PARTITIONS = Byte.MAX_VALUE;"
+                },
+                {
+                    "file": "flink-runtime/src/main/java/org/apache/flink/runtime/operators/hash/MutableHashTable.java",
+                    "code": "private static final int DEFAULT_RECORD_LEN = 24;"
+                },
+                {
+                    "file": "flink-runtime/src/main/java/org/apache/flink/runtime/operators/hash/MutableHashTable.java",
+                    "code": "private static final int HASH_CODE_LEN = 4;"
+                },
+                {
+                    "file": "flink-runtime/src/main/java/org/apache/flink/runtime/operators/hash/MutableHashTable.java",
+                    "code": "private static final int POINTER_LEN = 8;"
+                },
+                {
+                    "file": "flink-runtime/src/main/java/org/apache/flink/runtime/operators/hash/MutableHashTable.java",
+                    "code": "private static final int RECORD_TABLE_BYTES = HASH_CODE_LEN + POINTER_LEN;"
+                },
+                {
+                    "file": "flink-runtime/src/main/java/org/apache/flink/runtime/operators/hash/MutableHashTable.java",
+                    "code": "static final int NUM_INTRA_BUCKET_BITS = 7;"
+                },
+                {
+                    "file": "flink-runtime/src/main/java/org/apache/flink/runtime/operators/hash/MutableHashTable.java",
+                    "code": "static final int HASH_BUCKET_SIZE = 0x1 << NUM_INTRA_BUCKET_BITS;"
+                },
+                {
+                    "file": "flink-runtime/src/main/java/org/apache/flink/runtime/operators/hash/MutableHashTable.java",
+                    "code": "static final int BUCKET_HEADER_LENGTH = 16;"
+                },
+                {
+                    "file": "flink-runtime/src/main/java/org/apache/flink/runtime/operators/hash/MutableHashTable.java",
+                    "code": "private static final int NUM_ENTRIES_PER_BUCKET =\n            (HASH_BUCKET_SIZE - BUCKET_HEADER_LENGTH) / RECORD_TABLE_BYTES;"
+                },
+                {
+                    "file": "flink-runtime/src/main/java/org/apache/flink/runtime/operators/hash/MutableHashTable.java",
+                    "code": "private static final int BUCKET_POINTER_START_OFFSET =\n            BUCKET_HEADER_LENGTH + (NUM_ENTRIES_PER_BUCKET * HASH_CODE_LEN);"
+                },
+                {
+                    "file": "flink-runtime/src/main/java/org/apache/flink/runtime/operators/hash/MutableHashTable.java",
+                    "code": "private static final int HEADER_PARTITION_OFFSET = 0;"
+                },
+                {
+                    "file": "flink-runtime/src/main/java/org/apache/flink/runtime/operators/hash/MutableHashTable.java",
+                    "code": "private static final int HEADER_STATUS_OFFSET = 1;"
+                },
+                {
+                    "file": "flink-runtime/src/main/java/org/apache/flink/runtime/operators/hash/MutableHashTable.java",
+                    "code": "private static final int HEADER_COUNT_OFFSET = 2;"
+                },
+                {
+                    "file": "flink-runtime/src/main/java/org/apache/flink/runtime/operators/hash/MutableHashTable.java",
+                    "code": "private static final int HEADER_FORWARD_OFFSET = 4;"
+                },
+                {
+                    "file": "flink-runtime/src/main/java/org/apache/flink/runtime/operators/hash/MutableHashTable.java",
+                    "code": "static final int HEADER_PROBED_FLAGS_OFFSET = 12;"
+                },
+                {
+                    "file": "flink-runtime/src/main/java/org/apache/flink/runtime/operators/hash/MutableHashTable.java",
+                    "code": "private static final long BUCKET_FORWARD_POINTER_NOT_SET = ~0x0L;"
+                },
+                {
+                    "file": "flink-runtime/src/main/java/org/apache/flink/runtime/operators/hash/MutableHashTable.java",
+                    "code": "private static final byte BUCKET_STATUS_IN_MEMORY = 0;"
+                },
+                {
+                    "file": "flink-runtime/src/main/java/org/apache/flink/runtime/operators/hash/MutableHashTable.java",
+                    "code": "private static final byte BUCKET_STATUS_IN_FILTER = 1;"
+                },
+                {
+                    "file": "flink-runtime/src/main/java/org/apache/flink/runtime/operators/hash/MutableHashTable.java",
+                    "code": "protected final TypeSerializer<BT> buildSideSerializer;"
+                },
+                {
+                    "file": "flink-runtime/src/main/java/org/apache/flink/runtime/operators/hash/MutableHashTable.java",
+                    "code": "protected final TypeSerializer<PT> probeSideSerializer;"
+                },
+                {
+                    "file": "flink-runtime/src/main/java/org/apache/flink/runtime/operators/hash/MutableHashTable.java",
+                    "code": "protected final TypeComparator<BT> buildSideComparator;"
+                },
+                {
+                    "file": "flink-runtime/src/main/java/org/apache/flink/runtime/operators/hash/MutableHashTable.java",
+                    "code": "private final TypeComparator<PT> probeSideComparator;"
+                },
+                {
+                    "file": "flink-runtime/src/main/java/org/apache/flink/runtime/operators/hash/MutableHashTable.java",
+                    "code": "private final TypePairComparator<PT, BT> recordComparator;"
+                },
+                {
+                    "file": "flink-runtime/src/main/java/org/apache/flink/runtime/operators/hash/MutableHashTable.java",
+                    "code": "protected final List<MemorySegment> availableMemory;"
+                },
+                {
+                    "file": "flink-runtime/src/main/java/org/apache/flink/runtime/operators/hash/MutableHashTable.java",
+                    "code": "protected final LinkedBlockingQueue<MemorySegment> writeBehindBuffers;"
+                },
+                {
+                    "file": "flink-runtime/src/main/java/org/apache/flink/runtime/operators/hash/MutableHashTable.java",
+                    "code": "protected final IOManager ioManager;"
+                },
+                {
+                    "file": "flink-runtime/src/main/java/org/apache/flink/runtime/operators/hash/MutableHashTable.java",
+                    "code": "protected final int segmentSize;"
+                },
+                {
+                    "file": "flink-runtime/src/main/java/org/apache/flink/runtime/operators/hash/MutableHashTable.java",
+                    "code": "private final int totalNumBuffers;"
+                },
+                {
+                    "file": "flink-runtime/src/main/java/org/apache/flink/runtime/operators/hash/MutableHashTable.java",
+                    "code": "private final int numWriteBehindBuffers;"
+                },
+                {
+                    "file": "flink-runtime/src/main/java/org/apache/flink/runtime/operators/hash/MutableHashTable.java",
+                    "code": "protected final int bucketsPerSegmentMask;"
+                },
+                {
+                    "file": "flink-runtime/src/main/java/org/apache/flink/runtime/operators/hash/MutableHashTable.java",
+                    "code": "protected final int bucketsPerSegmentBits;"
+                },
+                {
+                    "file": "flink-runtime/src/main/java/org/apache/flink/runtime/operators/hash/MutableHashTable.java",
+                    "code": "private final int avgRecordLen;"
+                },
+                {
+                    "file": "flink-runtime/src/main/java/org/apache/flink/runtime/operators/hash/MutableHashTable.java",
+                    "code": "private final boolean useBloomFilters;"
+                },
+                {
+                    "file": "flink-runtime/src/main/java/org/apache/flink/runtime/operators/hash/MutableHashTable.java",
+                    "code": "protected final ArrayList<HashPartition<BT, PT>> partitionsBeingBuilt;"
+                },
+                {
+                    "file": "flink-runtime/src/main/java/org/apache/flink/runtime/operators/hash/MutableHashTable.java",
+                    "code": "private final ArrayList<HashPartition<BT, PT>> partitionsPending;"
+                },
+                {
+                    "file": "flink-runtime/src/main/java/org/apache/flink/runtime/operators/hash/MutableHashTable.java",
+                    "code": "private HashBucketIterator<BT, PT> bucketIterator;"
+                },
+                {
+                    "file": "flink-runtime/src/main/java/org/apache/flink/runtime/operators/hash/MutableHashTable.java",
+                    "code": "protected ProbeIterator<PT> probeIterator;"
+                },
+                {
+                    "file": "flink-runtime/src/main/java/org/apache/flink/runtime/operators/hash/MutableHashTable.java",
+                    "code": "private BlockChannelReader<MemorySegment> currentSpilledBuildSide;"
+                },
+                {
+                    "file": "flink-runtime/src/main/java/org/apache/flink/runtime/operators/hash/MutableHashTable.java",
+                    "code": "private BlockChannelReader<MemorySegment> currentSpilledProbeSide;"
+                },
+                {
+                    "file": "flink-runtime/src/main/java/org/apache/flink/runtime/operators/hash/MutableHashTable.java",
+                    "code": "protected FileIOChannel.Enumerator currentEnumerator;"
+                },
+                {
+                    "file": "flink-runtime/src/main/java/org/apache/flink/runtime/operators/hash/MutableHashTable.java",
+                    "code": "protected MemorySegment[] buckets;"
+                },
+                {
+                    "file": "flink-runtime/src/main/java/org/apache/flink/runtime/operators/hash/MutableHashTable.java",
+                    "code": "private BloomFilter bloomFilter;"
+                },
+                {
+                    "file": "flink-runtime/src/main/java/org/apache/flink/runtime/operators/hash/MutableHashTable.java",
+                    "code": "protected int numBuckets;"
+                },
+                {
+                    "file": "flink-runtime/src/main/java/org/apache/flink/runtime/operators/hash/MutableHashTable.java",
+                    "code": "protected int writeBehindBuffersAvailable;"
+                },
+                {
+                    "file": "flink-runtime/src/main/java/org/apache/flink/runtime/operators/hash/MutableHashTable.java",
+                    "code": "protected int currentRecursionDepth;"
+                },
+                {
+                    "file": "flink-runtime/src/main/java/org/apache/flink/runtime/operators/hash/MutableHashTable.java",
+                    "code": "protected AtomicBoolean closed = new AtomicBoolean();"
+                },
+                {
+                    "file": "flink-runtime/src/main/java/org/apache/flink/runtime/operators/hash/MutableHashTable.java",
+                    "code": "protected boolean keepBuildSidePartitions;"
+                },
+                {
+                    "file": "flink-runtime/src/main/java/org/apache/flink/runtime/operators/hash/MutableHashTable.java",
+                    "code": "private final BitSet probedSet = new BitSet(2);"
+                },
+                {
+                    "file": "flink-runtime/src/main/java/org/apache/flink/runtime/operators/hash/MutableHashTable.java",
+                    "code": "protected boolean furtherPartitioning;"
+                },
+                {
+                    "file": "flink-runtime/src/main/java/org/apache/flink/runtime/operators/hash/MutableHashTable.java",
+                    "code": "private boolean running = true;"
+                },
+                {
+                    "file": "flink-runtime/src/main/java/org/apache/flink/runtime/operators/hash/MutableHashTable.java",
+                    "code": "private boolean buildSideOuterJoin = false;"
+                },
+                {
+                    "file": "flink-runtime/src/main/java/org/apache/flink/runtime/operators/hash/MutableHashTable.java",
+                    "code": "private MutableObjectIterator<BT> unmatchedBuildIterator;"
+                },
+                {
+                    "file": "flink-runtime/src/main/java/org/apache/flink/runtime/operators/hash/MutableHashTable.java",
+                    "code": "private boolean probeMatchedPhase = true;"
+                },
+                {
+                    "file": "flink-runtime/src/main/java/org/apache/flink/runtime/operators/hash/MutableHashTable.java",
+                    "code": "private boolean unmatchedBuildVisited = false;"
+                }
+            ],
+            "related_types": []
+        },
+        "direct_callers": [
+            {
+                "file": "flink-runtime/src/main/java/org/apache/flink/runtime/operators/hash/MutableHashTable.java",
+                "code": "public boolean nextRecord() throws IOException {\n        if (buildSideOuterJoin) {\n            return processProbeIter() || processUnmatchedBuildIter() || prepareNextPartition();\n        } else {\n            return processProbeIter() || prepareNextPartition();\n        }\n    }"
+            },
+            {
+                "file": "flink-runtime/src/main/java/org/apache/flink/runtime/operators/hash/ReOpenableMutableHashTable.java",
+                "code": "@Override\n    protected boolean prepareNextPartition() throws IOException {\n        // check if there will be further partition processing.\n        this.furtherPartitioning = false;\n        for (int i = 0; i < this.partitionsBeingBuilt.size(); i++) {\n            final HashPartition<BT, PT> p = this.partitionsBeingBuilt.get(i);\n            if (!p.isInMemory() && p.getProbeSideRecordCount() != 0) {\n                furtherPartitioning = true;\n                break;\n            }\n        }\n        if (furtherPartitioning) {\n            ((ReOpenableMutableHashTable<BT, PT>) this).storeInitialHashTable();\n        }\n        return super.prepareNextPartition();\n    }"
+            }
+        ],
+        "dependencies": [
+            {
+                "file": "flink-runtime/src/main/java/org/apache/flink/runtime/io/disk/ChannelReaderInputViewIterator.java",
+                "code": "public ChannelReaderInputViewIterator(\n            AbstractChannelReaderInputView inView,\n            List<MemorySegment> freeMemTarget,\n            TypeSerializer<E> accessors) {\n        this.inView = inView;\n        this.freeMemTarget = freeMemTarget;\n        this.accessors = accessors;\n    }"
+            },
+            {
+                "file": "flink-runtime/src/main/java/org/apache/flink/runtime/io/disk/iomanager/FileIOChannel.java",
+                "code": "/**\n     * Closes the channel and deletes the underlying file. For asynchronous implementations, this\n     * method waits until all pending requests are handled.\n     *\n     * @throws IOException Thrown, if an error occurred while waiting for pending requests.\n     */\nvoid closeAndDelete() throws IOException;"
+            },
+            {
+                "file": "flink-runtime/src/main/java/org/apache/flink/runtime/io/disk/iomanager/HeaderlessChannelReaderInputView.java",
+                "code": "/**\n     * Creates a new channel reader that reads from the given channel, expecting a specified number\n     * of blocks in the channel, and returns only a specified number of bytes from the last block.\n     *\n     * <p>WARNING: If the number of blocks given here is higher than the number of blocks in the\n     * channel, then the last blocks will not be filled by the reader and will contain undefined\n     * data.\n     *\n     * @param reader The reader that reads the data from disk back into memory.\n     * @param memory A list of memory segments that the reader uses for reading the data in. If the\n     *     list contains more than one segment, the reader will asynchronously pre-fetch blocks\n     *     ahead.\n     * @param numBlocks The number of blocks this channel will read.\n     * @param numBytesInLastBlock The number of valid bytes in the last block.\n     * @param waitForFirstBlock A flag indicating weather this constructor call should block until\n     *     the first block has returned from the asynchronous I/O reader.\n     * @throws IOException Thrown, if the read requests for the first blocks fail to be served by\n     *     the reader.\n     */\npublic HeaderlessChannelReaderInputView(\n            BlockChannelReader<MemorySegment> reader,\n            List<MemorySegment> memory,\n            int numBlocks,\n            int numBytesInLastBlock,\n            boolean waitForFirstBlock)\n            throws IOException {\n        this(reader, memory, numBlocks, numBytesInLastBlock, waitForFirstBlock, 0);\n    }"
+            },
+            {
+                "file": "flink-runtime/src/main/java/org/apache/flink/runtime/io/disk/iomanager/IOManager.java",
+                "code": "/**\n     * Creates a block channel reader that reads blocks from the given channel. The reader pushed\n     * full memory segments (with the read data) to its \"return queue\", to allow for asynchronous\n     * read implementations.\n     *\n     * @param channelID The descriptor for the channel to write to.\n     * @return A block channel reader that reads from the given channel.\n     * @throws IOException Thrown, if the channel for the reader could not be opened.\n     */\npublic BlockChannelReader<MemorySegment> createBlockChannelReader(ID channelID)\n            throws IOException {\n        return createBlockChannelReader(channelID, new LinkedBlockingQueue<>());\n    }"
+            },
+            {
+                "file": "flink-runtime/src/main/java/org/apache/flink/runtime/io/disk/iomanager/IOManager.java",
+                "code": "/**\n     * Creates a block channel reader that reads blocks from the given channel. The reader pushes\n     * the full segments to the given queue, to allow for asynchronous implementations.\n     *\n     * @param channelID The descriptor for the channel to write to.\n     * @param returnQueue The queue to put the full buffers into.\n     * @return A block channel reader that reads from the given channel.\n     * @throws IOException Thrown, if the channel for the reader could not be opened.\n     */\npublic abstract BlockChannelReader<MemorySegment> createBlockChannelReader(\n            ID channelID, LinkedBlockingQueue<MemorySegment> returnQueue) throws IOException;"
+            },
+            {
+                "file": "flink-runtime/src/main/java/org/apache/flink/runtime/operators/hash/HashPartition.java",
+                "code": "protected void setFurtherPatitioning(boolean v) {\n        furtherPartitioning = v;\n    }"
+            },
+            {
+                "file": "flink-runtime/src/main/java/org/apache/flink/runtime/operators/hash/HashPartition.java",
+                "code": "/**\n     * Gets this partition's recursion level.\n     *\n     * @return The partition's recursion level.\n     */\npublic int getRecursionLevel() {\n        return this.recursionLevel;\n    }"
+            },
+            {
+                "file": "flink-runtime/src/main/java/org/apache/flink/runtime/operators/hash/HashPartition.java",
+                "code": "public int getBuildSideBlockCount() {\n        return this.partitionBuffers == null\n                ? this.buildSideWriteBuffer.getBlockCount()\n                : this.partitionBuffers.length;\n    }"
+            },
+            {
+                "file": "flink-runtime/src/main/java/org/apache/flink/runtime/operators/hash/HashPartition.java",
+                "code": "public int getProbeSideBlockCount() {\n        return this.probeSideBuffer == null ? -1 : this.probeSideBuffer.getBlockCount();\n    }"
+            },
+            {
+                "file": "flink-runtime/src/main/java/org/apache/flink/runtime/operators/hash/HashPartition.java",
+                "code": "public BlockChannelWriter<MemorySegment> getBuildSideChannel() {\n        return this.buildSideChannel;\n    }"
+            },
+            {
+                "file": "flink-runtime/src/main/java/org/apache/flink/runtime/operators/hash/HashPartition.java",
+                "code": "public BlockChannelWriter<MemorySegment> getProbeSideChannel() {\n        return this.probeSideChannel;\n    }"
+            },
+            {
+                "file": "flink-runtime/src/main/java/org/apache/flink/runtime/operators/hash/HashPartition.java",
+                "code": "/**\n     * @param keepUnprobedSpilledPartitions If true then partitions that were spilled but received\n     *     no further probe requests will be retained; used for build-side outer joins.\n     * @return The number of write-behind buffers reclaimable after this method call.\n     * @throws IOException\n     */\npublic int finalizeProbePhase(\n            List<MemorySegment> freeMemory,\n            List<HashPartition<BT, PT>> spilledPartitions,\n            boolean keepUnprobedSpilledPartitions)\n            throws IOException {\n        if (isInMemory()) {\n            // in this case, return all memory buffers\n\n            // return the overflow segments\n            for (int k = 0; k < this.numOverflowSegments; k++) {\n                freeMemory.add(this.overflowSegments[k]);\n            }\n            this.overflowSegments = null;\n            this.numOverflowSegments = 0;\n            this.nextOverflowBucket = 0;\n            // return the partition buffers\n            for (MemorySegment partitionBuffer : this.partitionBuffers) {\n                freeMemory.add(partitionBuffer);\n            }\n            this.partitionBuffers = null;\n            return 0;\n        } else if (this.probeSideRecordCounter == 0 && !keepUnprobedSpilledPartitions) {\n            // partition is empty, no spilled buffers\n            // return the memory buffer\n            freeMemory.add(this.probeSideBuffer.getCurrentSegment());\n\n            // delete the spill files\n            this.probeSideChannel.close();\n            this.buildSideChannel.deleteChannel();\n            this.probeSideChannel.deleteChannel();\n            return 0;\n        } else {\n            // flush the last probe side buffer and register this partition as pending\n            this.probeSideBuffer.close();\n            this.probeSideChannel.close();\n            spilledPartitions.add(this);\n            return 1;\n        }\n    }"
+            },
+            {
+                "file": "flink-runtime/src/main/java/org/apache/flink/runtime/operators/hash/HashPartition.java",
+                "code": "final int getLastSegmentLimit() {\n        return this.finalBufferLimit;\n    }"
+            },
+            {
+                "file": "flink-runtime/src/main/java/org/apache/flink/runtime/operators/hash/MutableHashTable.java",
+                "code": "public boolean nextRecord() throws IOException {\n        if (buildSideOuterJoin) {\n            return processProbeIter() || processUnmatchedBuildIter() || prepareNextPartition();\n        } else {\n            return processProbeIter() || prepareNextPartition();\n        }\n    }"
+            },
+            {
+                "file": "flink-runtime/src/main/java/org/apache/flink/runtime/operators/hash/MutableHashTable.java",
+                "code": "protected void buildTableFromSpilledPartition(final HashPartition<BT, PT> p)\n            throws IOException {\n\n        final int nextRecursionLevel = p.getRecursionLevel() + 1;\n        if (nextRecursionLevel > MAX_RECURSION_DEPTH) {\n            throw new RuntimeException(\n                    \"Hash join exceeded maximum number of recursions, without reducing \"\n                            + \"partitions enough to be memory resident. Probably cause: Too many duplicate keys.\");\n        }\n\n        // we distinguish two cases here:\n        // 1) The partition fits entirely into main memory. That is the case if we have enough\n        // buffers for\n        //    all partition segments, plus enough buffers to hold the table structure.\n        //    --> We read the partition in as it is and create a hashtable that references only\n        //        that single partition.\n        // 2) We can not guarantee that enough memory segments are available and read the partition\n        //    in, distributing its data among newly created partitions.\n        final int totalBuffersAvailable =\n                this.availableMemory.size() + this.writeBehindBuffersAvailable;\n        if (totalBuffersAvailable != this.totalNumBuffers - this.numWriteBehindBuffers) {\n            throw new RuntimeException(\n                    \"Hash Join bug in memory management: Memory buffers leaked.\");\n        }\n\n        long numBuckets = p.getBuildSideRecordCount() / NUM_ENTRIES_PER_BUCKET + 1;\n\n        // we need to consider the worst case where everything hashes to one bucket which needs to\n        // overflow by the same\n        // number of total buckets again. Also, one buffer needs to remain for the probing\n        final long totalBuffersNeeded =\n                2 * (numBuckets / (this.bucketsPerSegmentMask + 1))\n                        + p.getBuildSideBlockCount()\n                        + 2;\n\n        if (totalBuffersNeeded < totalBuffersAvailable) {\n            // we are guaranteed to stay in memory\n            ensureNumBuffersReturned(p.getBuildSideBlockCount());\n\n            // first read the partition in\n            final BulkBlockChannelReader reader =\n                    this.ioManager.createBulkBlockChannelReader(\n                            p.getBuildSideChannel().getChannelID(),\n                            this.availableMemory,\n                            p.getBuildSideBlockCount());\n            // call waits until all is read\n            if (keepBuildSidePartitions && p.recursionLevel == 0) {\n                reader.close(); // keep the partitions\n            } else {\n                reader.closeAndDelete();\n            }\n\n            final List<MemorySegment> partitionBuffers = reader.getFullSegments();\n            final HashPartition<BT, PT> newPart =\n                    new HashPartition<BT, PT>(\n                            this.buildSideSerializer,\n                            this.probeSideSerializer,\n                            0,\n                            nextRecursionLevel,\n                            partitionBuffers,\n                            p.getBuildSideRecordCount(),\n                            this.segmentSize,\n                            p.getLastSegmentLimit());\n\n            this.partitionsBeingBuilt.add(newPart);\n\n            // erect the buckets\n            initTable((int) numBuckets, (byte) 1);\n\n            // now, index the partition through a hash table\n            final HashPartition<BT, PT>.PartitionIterator pIter =\n                    newPart.getPartitionIterator(this.buildSideComparator);\n            BT record = this.buildSideSerializer.createInstance();\n\n            while ((record = pIter.next(record)) != null) {\n                final int hashCode = hash(pIter.getCurrentHashCode(), nextRecursionLevel);\n                final int posHashCode = hashCode % this.numBuckets;\n                final long pointer = pIter.getPointer();\n\n                // get the bucket for the given hash code\n                final int bucketArrayPos = posHashCode >> this.bucketsPerSegmentBits;\n                final int bucketInSegmentPos =\n                        (posHashCode & this.bucketsPerSegmentMask) << NUM_INTRA_BUCKET_BITS;\n                final MemorySegment bucket = this.buckets[bucketArrayPos];\n\n                insertBucketEntry(newPart, bucket, bucketInSegmentPos, hashCode, pointer, false);\n            }\n        } else {\n            // we need to partition and partially spill\n            final int avgRecordLenPartition =\n                    (int)\n                            (((long) p.getBuildSideBlockCount())\n                                    * this.segmentSize\n                                    / p.getBuildSideRecordCount());\n\n            final int bucketCount =\n                    getInitialTableSize(\n                            totalBuffersAvailable,\n                            this.segmentSize,\n                            getPartitioningFanOutNoEstimates(totalBuffersAvailable),\n                            avgRecordLenPartition);\n\n            // compute in how many splits, we'd need to partition the result\n            final int splits = (int) (totalBuffersNeeded / totalBuffersAvailable) + 1;\n            final int partitionFanOut =\n                    Math.min(10 * splits /* being conservative */, MAX_NUM_PARTITIONS);\n\n            createPartitions(partitionFanOut, nextRecursionLevel);\n\n            // set up the table structure. the write behind buffers are taken away, as are one\n            // buffer per partition\n            initTable(bucketCount, (byte) partitionFanOut);\n\n            // go over the complete input and insert every element into the hash table\n            // first set up the reader with some memory.\n            final List<MemorySegment> segments = new ArrayList<MemorySegment>(2);\n            segments.add(getNextBuffer());\n            segments.add(getNextBuffer());\n\n            final BlockChannelReader<MemorySegment> inReader =\n                    this.ioManager.createBlockChannelReader(p.getBuildSideChannel().getChannelID());\n            final ChannelReaderInputView inView =\n                    new HeaderlessChannelReaderInputView(\n                            inReader,\n                            segments,\n                            p.getBuildSideBlockCount(),\n                            p.getLastSegmentLimit(),\n                            false);\n            final ChannelReaderInputViewIterator<BT> inIter =\n                    new ChannelReaderInputViewIterator<BT>(\n                            inView, this.availableMemory, this.buildSideSerializer);\n            final TypeComparator<BT> btComparator = this.buildSideComparator;\n            BT rec = this.buildSideSerializer.createInstance();\n            while ((rec = inIter.next(rec)) != null) {\n                final int hashCode = hash(btComparator.hash(rec), nextRecursionLevel);\n                insertIntoTable(rec, hashCode);\n            }\n\n            if (keepBuildSidePartitions && p.recursionLevel == 0) {\n                inReader.close(); // keep the partitions\n            } else {\n                inReader.closeAndDelete();\n            }\n\n            // finalize the partitions\n            for (int i = 0; i < this.partitionsBeingBuilt.size(); i++) {\n                HashPartition<BT, PT> part = this.partitionsBeingBuilt.get(i);\n                part.finalizeBuildPhase(\n                        this.ioManager, this.currentEnumerator, this.writeBehindBuffers);\n            }\n        }\n    }"
+            },
+            {
+                "file": "flink-runtime/src/main/java/org/apache/flink/runtime/operators/hash/MutableHashTable.java",
+                "code": "/**\n     * Releases the table (the array of buckets) and returns the occupied memory segments to the\n     * list of free segments.\n     */\nprotected void releaseTable() {\n        // set the counters back\n        this.numBuckets = 0;\n\n        if (this.buckets != null) {\n            for (MemorySegment bucket : this.buckets) {\n                this.availableMemory.add(bucket);\n            }\n            this.buckets = null;\n        }\n    }"
+            },
+            {
+                "file": "flink-runtime/src/main/java/org/apache/flink/runtime/operators/hash/MutableHashTable.java",
+                "code": "/**\n     * Gets the next buffer to be used with the hash-table, either for an in-memory partition, or\n     * for the table buckets. This method returns <tt>null</tt>, if no more buffer is available.\n     * Spilling a partition may free new buffers then.\n     *\n     * @return The next buffer to be used by the hash-table, or null, if no buffer remains.\n     */\nfinal MemorySegment getNextBuffer() {\n        // check if the list directly offers memory\n        int s = this.availableMemory.size();\n        if (s > 0) {\n            return this.availableMemory.remove(s - 1);\n        }\n\n        // check if there are write behind buffers that actually are to be used for the hash table\n        if (this.writeBehindBuffersAvailable > 0) {\n            // grab at least one, no matter what\n            MemorySegment toReturn;\n            try {\n                toReturn = this.writeBehindBuffers.take();\n            } catch (InterruptedException iex) {\n                throw new RuntimeException(\n                        \"Hybrid Hash Join was interrupted while taking a buffer.\");\n            }\n            this.writeBehindBuffersAvailable--;\n\n            // grab as many more buffers as are available directly\n            MemorySegment currBuff;\n            while (this.writeBehindBuffersAvailable > 0\n                    && (currBuff = this.writeBehindBuffers.poll()) != null) {\n                this.availableMemory.add(currBuff);\n                this.writeBehindBuffersAvailable--;\n            }\n            return toReturn;\n        } else {\n            // no memory available\n            return null;\n        }\n    }"
+            },
+            {
+                "file": "flink-runtime/src/main/java/org/apache/flink/runtime/operators/hash/MutableHashTable.java",
+                "code": "void set(MutableObjectIterator<PT> source) {\n            this.source = source;\n        }"
+            }
+        ],
+        "related_tests": [],
+        "related_types": [],
+        "context_status": "ok",
+        "specification": "Functional Description:\nFinalizes the partitions currently being built, releases the table and any current spill readers, then processes the first pending partition if one exists. A partition with no probe-side records is set up for unmatched-build iteration; otherwise the method builds a table from the spilled partition, initializes probe reading, and returns the result of `nextRecord()`.\nArgs:\nNone\nReturns:\n`boolean` — Returns `false` if `partitionsPending` is empty after current-partition cleanup. Returns `true` after setting up unmatched-build iteration when the first pending partition has a zero `probeSideRecordCounter`. Otherwise returns the value returned by `nextRecord()` after setting up the first pending partition for probing.\nPreconditions:\nNone\nPostconditions:\n- For each entry in `partitionsBeingBuilt`, calls `setFurtherPatitioning(furtherPartitioning)` and `finalizeProbePhase(...)`; adds the sum of their returned buffer counts to `writeBehindBuffersAvailable`.\n- Clears `partitionsBeingBuilt` and calls `releaseTable()`.\n- If `currentSpilledBuildSide` or `currentSpilledProbeSide` is non-null, calls `closeAndDelete()` on it and sets that field to null.\n- If no partitions are pending, returns `false` after the cleanup above.\n- If the first pending partition has a zero probe-side record counter, obtains one required buffer and a second if available, creates a build-side reader and iterator, assigns the iterator to `unmatchedBuildIterator`, removes the first pending partition, and returns `true`.\n- Otherwise, sets `probeMatchedPhase` to `true` and `unmatchedBuildVisited` to `false`, calls `buildTableFromSpilledPartition(p)`, creates and installs a probe-side iterator, removes the first pending partition, sets `currentRecursionDepth` to the partition’s recursion level plus one, and returns the result of `nextRecord()`.\nInvariants:\nNone\nException:\n- `IllegalStateException` is thrown if the first pending partition has a zero probe-side record counter and the first `getNextBuffer()` call returns `null`; in that case the build-side reader setup is not reached.\n- `IllegalStateException` is thrown if the first pending partition has a nonzero probe-side record counter, `buildTableFromSpilledPartition(p)` completes, and the subsequent first `getNextBuffer()` call returns `null`.\n- `IOException` can escape from a `finalizeProbePhase(...)` call for an entry in `partitionsBeingBuilt`; from `closeAndDelete()` when the corresponding current spill reader is non-null; or from reader creation and input-view construction in the zero-counter branch after the required buffer is obtained. In the nonzero-counter branch, it can also escape from `buildTableFromSpilledPartition(p)`, probe-reader creation, or `nextRecord()`.\n- `RuntimeException` can escape from `buildTableFromSpilledPartition(p)` in the nonzero-counter branch if its next recursion level exceeds `MAX_RECURSION_DEPTH` or its buffer-accounting check fails.",
+        "specification_status": "ok",
+        "buggy_code": [
+            "protected boolean prepareNextPartition() throws IOException {\n        // finalize and cleanup the partitions of the current table\n        int buffersAvailable = 0;\n        for (int i = 0; i < this.partitionsBeingBuilt.size(); i++) {\n            final HashPartition<BT, PT> p = this.partitionsBeingBuilt.get(i);\n            p.setFurtherPatitioning(this.furtherPartitioning);\n            buffersAvailable +=\n                    p.finalizeProbePhase(\n                            this.availableMemory, this.partitionsPending, this.buildSideOuterJoin);\n        }\n\n        this.partitionsBeingBuilt.clear();\n        this.writeBehindBuffersAvailable += buffersAvailable;\n\n        releaseTable();\n\n        if (this.currentSpilledBuildSide != null) {\n            this.currentSpilledBuildSide.closeAndDelete();\n            this.currentSpilledBuildSide = null;\n        }\n\n        if (this.currentSpilledProbeSide != null) {\n            this.currentSpilledProbeSide.closeAndDelete();\n            this.currentSpilledProbeSide = null;\n        }\n\n        if (this.partitionsPending.isEmpty()) {\n            // no more data\n            return false;\n        }\n\n        // there are pending partitions\n        final HashPartition<BT, PT> p = this.partitionsPending.get(0);\n\n        if (p.probeSideRecordCounter == 0) {\n            // unprobed spilled partitions are only re-processed for a build-side outer join;\n            // there is no need to create a hash table since there are no probe-side records\n\n            List<MemorySegment> memory = new ArrayList<MemorySegment>();\n            MemorySegment seg1 = getNextBuffer();\n            if (seg1 != null) {\n                memory.add(seg1);\n                MemorySegment seg2 = getNextBuffer();\n                if (seg2 != null) {\n                    memory.add(seg2);\n                }\n            } else {\n                throw new IllegalStateException(\n                        \"Attempting to begin reading spilled partition without any memory available\");\n            }\n\n            this.currentSpilledBuildSide =\n                    this.ioManager.createBlockChannelReader(p.getBuildSideChannel().getChannelID());\n            final ChannelReaderInputView inView =\n                    new HeaderlessChannelReaderInputView(\n                            currentSpilledBuildSide,\n                            memory,\n                            p.getBuildSideBlockCount(),\n                            p.getLastSegmentLimit(),\n                            false);\n            final ChannelReaderInputViewIterator<BT> inIter =\n                    new ChannelReaderInputViewIterator<BT>(\n                            inView, memory, this.buildSideSerializer);\n\n            this.unmatchedBuildIterator = inIter;\n\n            this.partitionsPending.remove(0);\n\n            return true;\n        }\n\n        this.probeMatchedPhase = true;\n        this.unmatchedBuildVisited = false;\n\n        // build the next table; memory must be allocated after this call\n        buildTableFromSpilledPartition(p);\n\n        // set the probe side - gather memory segments for reading\n        LinkedBlockingQueue<MemorySegment> returnQueue = new LinkedBlockingQueue<MemorySegment>();\n        this.currentSpilledProbeSide =\n                this.ioManager.createBlockChannelReader(\n                        p.getProbeSideChannel().getChannelID(), returnQueue);\n\n        List<MemorySegment> memory = new ArrayList<MemorySegment>();\n        MemorySegment seg1 = getNextBuffer();\n        if (seg1 != null) {\n            memory.add(seg1);\n            MemorySegment seg2 = getNextBuffer();\n            if (seg2 != null) {\n                memory.add(seg2);\n            }\n        } else {\n            throw new IllegalStateException(\n                    \"Attempting to begin probing of partition without any memory available\");\n        }\n\n        ChannelReaderInputViewIterator<PT> probeReader =\n                new ChannelReaderInputViewIterator<PT>(\n                        this.currentSpilledProbeSide,\n                        returnQueue,\n                        memory,\n                        this.availableMemory,\n                        this.probeSideSerializer,\n                        p.getProbeSideBlockCount());\n        this.probeIterator.set(probeReader);\n\n        // unregister the pending partition\n        this.partitionsPending.remove(0);\n        this.currentRecursionDepth = p.getRecursionLevel() + 1;\n\n        // recursively get the next\n        return nextRecord();\n    }"
+        ],
+        "tests": [
+            "package org.apache.flink.runtime.operators.hash;\n\nimport org.apache.flink.api.common.typeutils.TypeComparator;\nimport org.apache.flink.api.common.typeutils.TypePairComparator;\nimport org.apache.flink.api.common.typeutils.TypeSerializer;\nimport org.apache.flink.core.memory.MemorySegment;\nimport org.apache.flink.runtime.io.disk.iomanager.IOManager;\nimport org.apache.flink.core.memory.MemorySegmentSource;\nimport org.junit.jupiter.api.Test;\n\nimport java.io.IOException;\nimport java.util.ArrayList;\nimport java.util.List;\n\nimport static org.junit.jupiter.api.Assertions.assertFalse;\nimport static org.mockito.Mockito.mock;\n\n/**\n * Unit tests for the protected prepareNextPartition() method of MutableHashTable.\n * The tests rely on a lightweight subclass that overrides resource cleanup to avoid\n * heavy IO initialization during the test.\n */\npublic class MutableHashTablePrepareNextPartitionTests {\n\n    // Lightweight subclass to expose prepareNextPartition for testing\n    @SuppressWarnings(\"unchecked\")\n    public static class TestMutableHashTable<BT, PT> extends MutableHashTable<BT, PT> {\n\n        public TestMutableHashTable(\n                TypeSerializer<BT> buildSideSerializer,\n                TypeSerializer<PT> probeSideSerializer,\n                TypeComparator<BT> buildSideComparator,\n                TypeComparator<PT> probeSideComparator,\n                TypePairComparator<PT, BT> comparator,\n                List<MemorySegment> memorySegments,\n                IOManager ioManager,\n                int avgRecordLen,\n                boolean useBloomFilters) throws IOException {\n            super(\n                    buildSideSerializer,\n                    probeSideSerializer,\n                    buildSideComparator,\n                    probeSideComparator,\n                    comparator,\n                    memorySegments,\n                    ioManager,\n                    avgRecordLen,\n                    useBloomFilters);\n        }\n\n        // Override cleanup to avoid touching resources in test environment\n        @Override protected void releaseTable() {\n            // Do nothing for test harness\n        }\n\n        // Expose the protected method for testing\n        public boolean callPrepareNextPartition() throws IOException {\n            return prepareNextPartition();\n        }\n    }\n\n    @Test\n    public void testPrepareNextPartitionReturnsFalseWhenNoPendingPartitions() throws IOException {\n        // Mock dependencies\n        TypeSerializer<Integer> buildSideSerializer = mock(TypeSerializer.class);\n        TypeSerializer<Integer> probeSideSerializer = mock(TypeSerializer.class);\n        TypeComparator<Integer> buildSideComparator = mock(TypeComparator.class);\n        TypeComparator<Integer> probeSideComparator = mock(TypeComparator.class);\n        TypePairComparator<Integer, Integer> comparator = mock(TypePairComparator.class);\n        IOManager ioManager = mock(IOManager.class);\n\n        // Create 33 MemorySegment mocks to satisfy MIN_NUM_MEMORY_SEGMENTS (33)\n        List<MemorySegment> memorySegments = new ArrayList<MemorySegment>(33);\n        for (int i = 0; i < 33; i++) {\n            MemorySegment seg = mock(MemorySegment.class);\n            // The constructor uses segment.size() to derive segmentSize; ensure a positive power-of-two size\n            // We choose 1024 for the first segment; others are not used in this test path.\n            if (i == 0) {\n                // size() must be consistent with the constructor's expectations\n                //noinspection unchecked\n                org.mockito.Mockito.when(seg.size()).thenReturn(1024);\n            } else {\n                // Other segments arbitrary, not used in this specific test path\n                org.mockito.Mockito.when(seg.size()).thenReturn(1024);\n            }\n            memorySegments.add(seg);\n        }\n\n        // Construct the test hash table instance\n        TestMutableHashTable<Integer, Integer> testTable =\n                new TestMutableHashTable<>(\n                        buildSideSerializer,\n                        probeSideSerializer,\n                        buildSideComparator,\n                        probeSideComparator,\n                        comparator,\n                        memorySegments,\n                        ioManager,\n                        24,\n                        true);\n\n        // Ensure there are no partitions currently to process\n        // The protected state defaults to empty lists; this path exercises the \"no partitions pending\" case.\n        boolean result = testTable.callPrepareNextPartition();\n\n        // Expect false as per specification when no partitions are pending after cleanup\n        assertFalse(result);\n    }\n}",
+            "package org.apache.flink.runtime.operators.hash;\n\nimport org.apache.flink.core.memory.MemorySegment;\nimport org.apache.flink.core.memory.MemorySegmentFactory;\nimport org.apache.flink.api.common.typeutils.TypeSerializer;\n\nimport org.junit.jupiter.api.Test;\n\nimport java.util.ArrayList;\nimport java.util.List;\n\nimport static org.junit.jupiter.api.Assertions.assertFalse;\nimport static org.junit.jupiter.api.Assertions.assertEquals;\nimport static org.mockito.ArgumentMatchers.anyBoolean;\nimport static org.mockito.ArgumentMatchers.anyList;\nimport static org.mockito.Mockito.mock;\nimport static org.mockito.Mockito.verify;\nimport static org.mockito.Mockito.when;\n\nclass MutableHashTablePrepareNextPartitionTests {\n\n    @Test\n    void finalizesCurrentPartitionsAndReturnsFalseWhenNoPartitionsRemain() throws Exception {\n        List<MemorySegment> memorySegments = new ArrayList<>();\n        for (int i = 0; i < 33; i++) {\n            memorySegments.add(MemorySegmentFactory.allocateUnpooledSegment(32 * 1024));\n        }\n\n        TestTable table = new TestTable(memorySegments);\n        HashPartition<Object, Object> first = mock(HashPartition.class);\n        HashPartition<Object, Object> second = mock(HashPartition.class);\n\n        when(first.finalizeProbePhase(anyList(), anyList(), anyBoolean())).thenReturn(4);\n        when(second.finalizeProbePhase(anyList(), anyList(), anyBoolean())).thenReturn(7);\n\n        table.furtherPartitioning = true;\n        table.partitionsBeingBuilt.add(first);\n        table.partitionsBeingBuilt.add(second);\n\n        assertFalse(table.invokePrepareNextPartition());\n\n        verify(first).setFurtherPatitioning(true);\n        verify(second).setFurtherPatitioning(true);\n        verify(first).finalizeProbePhase(anyList(), anyList(), anyBoolean());\n        verify(second).finalizeProbePhase(anyList(), anyList(), anyBoolean());\n\n        assertEquals(11, table.getWriteBehindBuffersAvailable());\n        assertEquals(0, table.partitionsBeingBuilt.size());\n        assertEquals(1, table.releaseTableCalls);\n    }\n\n    private static final class TestTable extends MutableHashTable<Object, Object> {\n        private int releaseTableCalls;\n\n        private TestTable(List<MemorySegment> memorySegments) {\n            super(\n                    (TypeSerializer<Object>) null,\n                    (TypeSerializer<Object>) null,\n                    null,\n                    null,\n                    null,\n                    memorySegments,\n                    null,\n                    1,\n                    false);\n        }\n\n        private boolean invokePrepareNextPartition() throws java.io.IOException {\n            return prepareNextPartition();\n        }\n\n        private int getWriteBehindBuffersAvailable() {\n            return writeBehindBuffersAvailable;\n        }\n\n        @Override\n        protected void releaseTable() {\n            releaseTableCalls++;\n        }\n    }\n}"
+        ],
+        "bug_summary": "In the unmatched-build path, the iterator is given the temporary list of buffers already assigned to the input view instead of the table's available-memory pool. When processing requires buffer recycling or additional buffers, the iterator can draw from or return buffers to the wrong collection, causing memory exhaustion or invalid buffer reuse.",
+        "flag": "dual_filter_pass",
+        "status": "accepted",
+        "filter_results": {
+            "model_a": {
+                "detected": false,
+                "total_cases": 1,
+                "note": "passed_on_buggy",
+                "auto_repairs": [],
+                "repair_history": [],
+                "suite": 2,
+                "repair_attempts": 0,
+                "suite_diagnostics": [
+                    {
+                        "suite": 1,
+                        "repair_attempts": 5,
+                        "reason": "link/runtime/operators/hash/MutableHashTablePrepareNextPartitionTests.java:[72,9] method does not override or implement a method from a supertype\n[ERROR] /testbed/flink-runtime/src/test/java/org/apache/flink/runtime/operators/hash/MutableHashTablePrepareNextPartitionTests.java:[79,12] org.apache.flink.runtime.operators.hash.MutableHashTablePrepareNextPartitionTests.DummyPairComparator is not abstract and does not override abstract method equalToReference(org.apache.flink.runtime.operators.hash.MutableHashTablePrepareNextPartitionTests.DummyBT) in org.apache.flink.api.common.typeutils.TypePairComparator\n[ERROR] /testbed/flink-runtime/src/test/java/org/apache/flink/runtime/operators/hash/MutableHashTablePrepareNextPartitionTests.java:[80,9] method does not override or implement a method from a supertype\n[ERROR] Failed to execute goal org.apache.maven.plugins:maven-compiler-plugin:3.16.0:testCompile (default-testCompile) on project flink-runtime: Compilation failure: Compilation failure: \n[ERROR] /testbed/flink-runtime/src/test/java/org/apache/flink/runtime/operators/hash/MutableHashTablePrepareNextPartitionTests.java:[29,12] org.apache.flink.runtime.operators.hash.MutableHashTablePrepareNextPartitionTests.DummySerializer is not abstract and does not override abstract method equals(java.lang.Object) in org.apache.flink.api.common.typeutils.TypeSerializer\n[ERROR] /testbed/flink-runtime/src/test/java/org/apache/flink/runtime/operators/hash/MutableHashTablePrepareNextPartitionTests.java:[44,9] method does not override or implement a method from a supertype\n[ERROR] /testbed/flink-runtime/src/test/java/org/apache/flink/runtime/operators/hash/MutableHashTablePrepareNextPartitionTests.java:[47,9] method does not override or implement a method from a supertype\n[ERROR] /testbed/flink-runtime/src/test/java/org/apache/flink/runtime/operators/hash/MutableHashTablePrepareNextPartitionTests.java:[59,12] org.apache.flink.runtime.operators.hash.MutableHashTablePrepareNextPartitionTests.DummyBTComparator is not abstract and does not override abstract method getFlatComparators() in org.apache.flink.api.common.typeutils.TypeComparator\n[ERROR] /testbed/flink-runtime/src/test/java/org/apache/flink/runtime/operators/hash/MutableHashTablePrepareNextPartitionTests.java:[62,9] method does not override or implement a method from a supertype\n[ERROR] /testbed/flink-runtime/src/test/java/org/apache/flink/runtime/operators/hash/MutableHashTablePrepareNextPartitionTests.java:[63,9] method does not override or implement a method from a supertype\n[ERROR] /testbed/flink-runtime/src/test/java/org/apache/flink/runtime/operators/hash/MutableHashTablePrepareNextPartitionTests.java:[68,12] org.apache.flink.runtime.operators.hash.MutableHashTablePrepareNextPartitionTests.DummyPTComparator is not abstract and does not override abstract method getFlatComparators() in org.apache.flink.api.common.typeutils.TypeComparator\n[ERROR] /testbed/flink-runtime/src/test/java/org/apache/flink/runtime/operators/hash/MutableHashTablePrepareNextPartitionTests.java:[71,9] method does not override or implement a method from a supertype\n[ERROR] /testbed/flink-runtime/src/test/java/org/apache/flink/runtime/operators/hash/MutableHashTablePrepareNextPartitionTests.java:[72,9] method does not override or implement a method from a supertype\n[ERROR] /testbed/flink-runtime/src/test/java/org/apache/flink/runtime/operators/hash/MutableHashTablePrepareNextPartitionTests.java:[79,12] org.apache.flink.runtime.operators.hash.MutableHashTablePrepareNextPartitionTests.DummyPairComparator is not abstract and does not override abstract method equalToReference(org.apache.flink.runtime.operators.hash.MutableHashTablePrepareNextPartitionTests.DummyBT) in org.apache.flink.api.common.typeutils.TypePairComparator\n[ERROR] /testbed/flink-runtime/src/test/java/org/apache/flink/runtime/operators/hash/MutableHashTablePrepareNextPartitionTests.java:[80,9] method does not override or implement a method from a supertype"
+                    },
+                    {
+                        "suite": 2,
+                        "repair_attempts": 0,
+                        "reason": "passed_on_buggy"
+                    }
+                ],
+                "model": "gpt-5-nano"
+            },
+            "model_b": {
+                "detected": false,
+                "total_cases": 1,
+                "note": "passed_on_buggy",
+                "auto_repairs": [],
+                "repair_history": [],
+                "suite": 1,
+                "repair_attempts": 0,
+                "suite_diagnostics": [
+                    {
+                        "suite": 1,
+                        "repair_attempts": 0,
+                        "reason": "passed_on_buggy"
+                    }
+                ],
+                "model": "gpt-5.6-luna"
+            }
+        },
+        "validation_result": {
+            "is_valid_bug": true,
+            "reason": "The buggy code passes the locally allocated input-buffer list `memory` to `ChannelReaderInputViewIterator` instead of the table's shared `availableMemory` list. When the iterator finishes, released memory segments are therefore returned to the local list rather than the global pool, causing memory segments to be lost from `availableMemory` and potentially leading to memory starvation or later failures while processing partitions. The difference is observable on the unprobed-spilled-partition path."
+        },
+        "filter_attempts": 2
+    }
+]

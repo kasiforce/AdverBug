@@ -1,0 +1,106 @@
+[
+  {
+    "name": "p2wsh",
+    "export_kind": "esm_named",
+    "exported_name": "p2wsh",
+    "src_file": "src/esm/payments/p2wsh.js",
+    "test_file": "test/esm/payments/p2wsh/p2wsh.test.js",
+    "code": "function p2wsh(a, opts) {\n  if (!a.address && !a.hash && !a.output && !a.redeem && !a.witness)\n    throw new TypeError('Not enough data');\n  opts = Object.assign({ validate: true }, opts || {});\n  v.parse(\n    NullablePartial({\n      network: v.object({}),\n      address: v.string(),\n      hash: Buffer256bitSchema,\n      output: NBufferSchemaFactory(34),\n      redeem: NullablePartial({\n        input: BufferSchema,\n        network: v.object({}),\n        output: BufferSchema,\n        witness: v.array(BufferSchema),\n      }),\n      input: NBufferSchemaFactory(0),\n      witness: v.array(BufferSchema),\n    }),\n    a,\n  );\n  const _address = lazy.value(() => {\n    const result = bech32.decode(a.address);\n    const version = result.words.shift();\n    const data = bech32.fromWords(result.words);\n    return {\n      version,\n      prefix: result.prefix,\n      data: Uint8Array.from(data),\n    };\n  });\n  const _rchunks = lazy.value(() => {\n    return bscript.decompile(a.redeem.input);\n  });\n  let network = a.network;\n  if (!network) {\n    network = (a.redeem && a.redeem.network) || BITCOIN_NETWORK;\n  }\n  const o = { network };\n  lazy.prop(o, 'address', () => {\n    if (!o.hash) return;\n    const words = bech32.toWords(o.hash);\n    words.unshift(0x00);\n    return bech32.encode(network.bech32, words);\n  });\n  lazy.prop(o, 'hash', () => {\n    if (a.output) return a.output.slice(2);\n    if (a.address) return _address().data;\n    if (o.redeem && o.redeem.output) return sha256(o.redeem.output);\n  });\n  lazy.prop(o, 'output', () => {\n    if (!o.hash) return;\n    return bscript.compile([OPS.OP_0, o.hash]);\n  });\n  lazy.prop(o, 'redeem', () => {\n    if (!a.witness) return;\n    return {\n      output: a.witness[a.witness.length - 1],\n      input: EMPTY_BUFFER,\n      witness: a.witness.slice(0, -1),\n    };\n  });\n  lazy.prop(o, 'input', () => {\n    if (!o.witness) return;\n    return EMPTY_BUFFER;\n  });\n  lazy.prop(o, 'witness', () => {\n    // transform redeem input to witness stack?\n    if (\n      a.redeem &&\n      a.redeem.input &&\n      a.redeem.input.length > 0 &&\n      a.redeem.output &&\n      a.redeem.output.length > 0\n    ) {\n      const stack = bscript.toStack(_rchunks());\n      // assign, and blank the existing input\n      o.redeem = Object.assign({ witness: stack }, a.redeem);\n      o.redeem.input = EMPTY_BUFFER;\n      return [].concat(stack, a.redeem.output);\n    }\n    if (!a.redeem) return;\n    if (!a.redeem.output) return;\n    if (!a.redeem.witness) return;\n    return [].concat(a.redeem.witness, a.redeem.output);\n  });\n  lazy.prop(o, 'name', () => {\n    const nameParts = ['p2wsh'];\n    if (o.redeem !== undefined && o.redeem.name !== undefined)\n      nameParts.push(o.redeem.name);\n    return nameParts.join('-');\n  });\n  // extended validation\n  if (opts.validate) {\n    let hash = Uint8Array.from([]);\n    if (a.address) {\n      if (_address().prefix !== network.bech32)\n        throw new TypeError('Invalid prefix or Network mismatch');\n      if (_address().version !== 0x00)\n        throw new TypeError('Invalid address version');\n      if (_address().data.length !== 32)\n        throw new TypeError('Invalid address data');\n      hash = _address().data;\n    }\n    if (a.hash) {\n      if (hash.length > 0 && tools.compare(hash, a.hash) !== 0)\n        throw new TypeError('Hash mismatch');\n      else hash = a.hash;\n    }\n    if (a.output) {\n      if (\n        a.output.length !== 34 ||\n        a.output[0] !== OPS.OP_0 ||\n        a.output[1] !== 0x20\n      )\n        throw new TypeError('Output is invalid');\n      const hash2 = a.output.slice(2);\n      if (hash.length > 0 && tools.compare(hash, hash2) !== 0)\n        throw new TypeError('Hash mismatch');\n      else hash = hash2;\n    }\n    if (a.redeem) {\n      if (a.redeem.network && a.redeem.network !== network)\n        throw new TypeError('Network mismatch');\n      // is there two redeem sources?\n      if (\n        a.redeem.input &&\n        a.redeem.input.length > 0 &&\n        a.redeem.witness &&\n        a.redeem.witness.length > 0\n      )\n        throw new TypeError('Ambiguous witness source');\n      // is the redeem output non-empty/valid?\n      if (a.redeem.output) {\n        const decompile = bscript.decompile(a.redeem.output);\n        if (!decompile || decompile.length < 1)\n          throw new TypeError('Redeem.output is invalid');\n        if (a.redeem.output.byteLength > 3600)\n          throw new TypeError(\n            'Redeem.output unspendable if larger than 3600 bytes',\n          );\n        if (bscript.countNonPushOnlyOPs(decompile) > 201)\n          throw new TypeError(\n            'Redeem.output unspendable with more than 201 non-push ops',\n          );\n        // match hash against other sources\n        const hash2 = sha256(a.redeem.output);\n        if (hash.length > 0 && tools.compare(hash, hash2) !== 0)\n          throw new TypeError('Hash mismatch');\n        else hash = hash2;\n      }\n      if (a.redeem.input && !bscript.isPushOnly(_rchunks()))\n        throw new TypeError('Non push-only scriptSig');\n      if (\n        a.witness &&\n        a.redeem.witness &&\n        !stacksEqual(a.witness, a.redeem.witness)\n      )\n        throw new TypeError('Witness and redeem.witness mismatch');\n      if (\n        (a.redeem.input && _rchunks().some(chunkHasUncompressedPubkey)) ||\n        (a.redeem.output &&\n          (bscript.decompile(a.redeem.output) || []).some(\n            chunkHasUncompressedPubkey,\n          ))\n      ) {\n        throw new TypeError(\n          'redeem.input or redeem.output contains uncompressed pubkey',\n        );\n      }\n    }\n    if (a.witness && a.witness.length > 0) {\n      const wScript = a.witness[a.witness.length - 1];\n      if (\n        a.redeem &&\n        a.redeem.output &&\n        tools.compare(a.redeem.output, wScript) !== 0\n      )\n        throw new TypeError('Witness and redeem.output mismatch');\n      if (\n        a.witness.some(chunkHasUncompressedPubkey) ||\n        (bscript.decompile(wScript) || []).some(chunkHasUncompressedPubkey)\n      )\n        throw new TypeError('Witness contains uncompressed pubkey');\n    }\n  }\n  return Object.assign(o, a);\n}",
+    "is_async": false,
+    "is_exported": true,
+    "type": "function",
+    "complexity": 74,
+    "lloc": 109,
+    "lloc_metric_version": "1.2-ts",
+    "cc_metric_version": "inclusive-1.1-ts",
+    "structural_metric_version": "inclusive-1.1-ts",
+    "complexity_metrics_source": "tree_sitter",
+    "mnd": 4,
+    "max_bpc": 5,
+    "param_count": 2,
+    "unique_callee_count": 36,
+    "callable_start_line": 41,
+    "callable_start_byte": 1104,
+    "callable_end_byte": 7226,
+    "outgoing_degree": 36,
+    "start_line": 41,
+    "end_line": 228,
+    "imports": [
+      "import { sha256 } from '@noble/hashes/sha256';",
+      "import { bitcoin as BITCOIN_NETWORK } from '../networks.js';",
+      "import * as bscript from '../script.js';",
+      "import {\n  Buffer256bitSchema,\n  BufferSchema,\n  isPoint,\n  NBufferSchemaFactory,\n  stacksEqual,\n  NullablePartial,\n} from '../types.js';",
+      "import * as lazy from './lazy.js';",
+      "import { bech32 } from 'bech32';",
+      "import * as tools from 'uint8array-tools';",
+      "import * as v from 'valibot';"
+    ],
+    "has_variadic_params": false,
+    "resolved_project_callee_count": 10,
+    "loose_project_outgoing_degree": 10,
+    "broad_project_outgoing_degree": 12,
+    "unresolved_project_candidate_call_sites": 2,
+    "unresolved_supported_target_count": 0,
+    "unresolved_name_only_target_count": 2,
+    "legacy_like_project_outgoing_degree": 12,
+    "fanout_metric_version": "2.3-inclusive",
+    "project_outgoing_degree": 10,
+    "call_metrics_status": "ok",
+    "project_root": "/data/home/cjy/Adver_bug/projects/bitcoinjs-lib",
+    "cc_percentile": 0.8333333333333334,
+    "fanout_percentile": 0.8666666666666667,
+    "mnd_percentile": 0.8333333333333334,
+    "max_bpc_percentile": 0.5,
+    "complexity_score": 0.7583333333333333,
+    "complexity_tier": "high",
+    "direct_callers": [],
+    "dependencies": [
+      {
+        "file": "src/esm/payments/lazy.js",
+        "code": "function prop(object, name, f) {\n  Object.defineProperty(object, name, {\n    configurable: true,\n    enumerable: true,\n    get() {\n      const _value = f.call(this);\n      this[name] = _value;\n      return _value;\n    },\n    set(_value) {\n      Object.defineProperty(this, name, {\n        configurable: true,\n        enumerable: true,\n        value: _value,\n        writable: true,\n      });\n    },\n  });\n}"
+      },
+      {
+        "file": "src/esm/payments/lazy.js",
+        "code": "function value(f) {\n  let _value;\n  return () => {\n    if (_value !== undefined) return _value;\n    _value = f();\n    return _value;\n  };\n}"
+      },
+      {
+        "file": "src/esm/script.js",
+        "code": "/**\n * Determines if a stack consists of only push operations.\n *\n * @param value - The stack to check.\n * @returns True if all elements in the stack are push-only, false otherwise.\n */\nfunction isPushOnly(value) {\n  return v.is(v.pipe(v.any(), v.everyItem(isPushOnlyChunk)), value);\n}"
+      },
+      {
+        "file": "src/esm/script.js",
+        "code": "/**\n * Counts the number of non-push-only opcodes in a stack.\n *\n * @param value - The stack to analyze.\n * @returns The count of non-push-only opcodes.\n */\nfunction countNonPushOnlyOPs(value) {\n  return value.length - value.filter(isPushOnlyChunk).length;\n}"
+      },
+      {
+        "file": "src/esm/script.js",
+        "code": "/**\n * Compiles an array of script chunks into a Uint8Array.\n *\n * @param chunks - The chunks to compile.\n * @returns The compiled script as a Uint8Array.\n * @throws Error if compilation fails.\n */\nfunction compile(chunks) {\n  if (chunksIsBuffer(chunks)) return chunks;\n  v.parse(StackSchema, chunks);\n  const bufferSize = chunks.reduce((accum, chunk) => {\n    if (singleChunkIsBuffer(chunk)) {\n      // adhere to BIP62.3, minimal push policy\n      if (chunk.length === 1 && asMinimalOP(chunk) !== undefined) {\n        return accum + 1;\n      }\n      return accum + pushdata.encodingLength(chunk.length) + chunk.length;\n    }\n    return accum + 1;\n  }, 0);\n  const buffer = new Uint8Array(bufferSize);\n  let offset = 0;\n  chunks.forEach(chunk => {\n    if (singleChunkIsBuffer(chunk)) {\n      // adhere to BIP62.3, minimal push policy\n      const opcode = asMinimalOP(chunk);\n      if (opcode !== undefined) {\n        tools.writeUInt8(buffer, offset, opcode);\n        offset += 1;\n        return;\n      }\n      offset += pushdata.encode(buffer, chunk.length, offset);\n      buffer.set(chunk, offset);\n      offset += chunk.length;\n      // opcode\n    } else {\n      tools.writeUInt8(buffer, offset, chunk);\n      offset += 1;\n    }\n  });\n  if (offset !== buffer.length) throw new Error('Could not decode chunks');\n  return buffer;\n}"
+      },
+      {
+        "file": "src/esm/script.js",
+        "code": "/**\n * Decompiles a script buffer into an array of chunks.\n *\n * @param buffer - The script buffer to decompile.\n * @returns The decompiled chunks or null if decompilation fails.\n */\nfunction decompile(buffer) {\n  if (chunksIsArray(buffer)) return buffer;\n  v.parse(types.BufferSchema, buffer);\n  const chunks = [];\n  let i = 0;\n  while (i < buffer.length) {\n    const opcode = buffer[i];\n    if (opcode > OPS.OP_0 && opcode <= OPS.OP_PUSHDATA4) {\n      const d = pushdata.decode(buffer, i);\n      // did reading a pushDataInt fail?\n      if (d === null) return null;\n      i += d.size;\n      // attempt to read too much data?\n      if (i + d.number > buffer.length) return null;\n      const data = buffer.slice(i, i + d.number);\n      i += d.number;\n      // decompile minimally\n      const op = asMinimalOP(data);\n      if (op !== undefined) {\n        chunks.push(op);\n      } else {\n        chunks.push(data);\n      }\n    } else {\n      chunks.push(opcode);\n      i += 1;\n    }\n  }\n  return chunks;\n}"
+      },
+      {
+        "file": "src/esm/script.js",
+        "code": "/**\n * Converts the given chunks into a stack of buffers.\n *\n * @param chunks - The chunks to convert.\n * @returns The stack of buffers.\n */\nfunction toStack(chunks) {\n  chunks = decompile(chunks);\n  v.parse(v.custom(isPushOnly), chunks);\n  return chunks.map(op => {\n    if (singleChunkIsBuffer(op)) return op;\n    if (op === OPS.OP_0) return new Uint8Array(0);\n    return scriptNumber.encode(op - OP_INT_BASE);\n  });\n}"
+      },
+      {
+        "file": "src/esm/types.js",
+        "code": "size =>\n  v.pipe(v.instance(Uint8Array), v.length(size))"
+      },
+      {
+        "file": "src/esm/types.js",
+        "code": "/**\n * Checks if two arrays of Buffers are equal.\n * @param a - The first array of Buffers.\n * @param b - The second array of Buffers.\n * @returns True if the arrays are equal, false otherwise.\n */\nfunction stacksEqual(a, b) {\n  if (a.length !== b.length) return false;\n  return a.every((x, i) => {\n    return tools.compare(x, b[i]) === 0;\n  });\n}"
+      },
+      {
+        "file": "src/esm/types.js",
+        "code": "a =>\n  v.object(\n    Object.entries(a).reduce(\n      (acc, next) => ({ ...acc, [next[0]]: v.nullish(next[1]) }),\n      {},\n    ),\n  )"
+      }
+    ],
+    "related_tests": [],
+    "related_types": [],
+    "class_context": [],
+    "context_status": "ok",
+    "specification": "Functional Description:\n`p2wsh` accepts an input object and optional options, validates the input shape, selects a network, and builds an object with lazily computed address, hash, output, redeem, input, witness, and name properties. With validation enabled, it checks consistency among supplied address, hash, output, redeem, and witness data; it then returns the constructed object with the original input properties assigned over it.\n\nArgs:\n- `a` (`UNSPECIFIED`): Input object used for schema validation, network selection, lazy property calculations, and optional cross-checks. If all of `address`, `hash`, `output`, `redeem`, and `witness` are falsy, the function throws `TypeError('Not enough data')`. The accepted shape is checked by `v.parse` against the schema in the function.\n- `opts` (`UNSPECIFIED`): Options object; falsy values are replaced with `{}`, then merged over `{ validate: true }`. When the resulting `validate` property is truthy, extended validation runs.\n\nReturns:\n- An object formed by assigning `a` onto the constructed object `o`. Its `network` is selected before assignment; properties for address, hash, output, redeem, input, witness, and name are initially defined as lazy getters and may be evaluated during validation or assignment. Supplied properties on `a` take precedence in the final assignment.\n\nPreconditions:\n- None\n\nPostconditions:\n- If `a.network` is falsy, the constructed object’s initial `network` is `a.redeem.network` when truthy, or `BITCOIN_NETWORK` otherwise; if `a.network` is truthy, it is used.\n- If a lazy getter is evaluated, the lazy-property helper replaces that getter with the computed value as a writable, enumerable data property.\n- When the redeem-input-to-witness branch of the `witness` getter runs, it assigns `o.redeem` to an object combining `{ witness: stack }` with `a.redeem`, sets `o.redeem.input` to `EMPTY_BUFFER`, and returns the stack concatenated with `a.redeem.output`.\n- If validation completes normally and the function returns, the returned object has the properties of `a` assigned over the constructed object, replacing same-named properties.\n\nInvariants:\n- None\n\nException:\n- If all of `a.address`, `a.hash`, `a.output`, `a.redeem`, and `a.witness` are falsy, the initial guard throws `TypeError('Not enough data')`.\n- If that guard does not throw and `v.parse` rejects `a` against the supplied schema, the validation call throws; the exact exception is unspecified.\n- If `opts.validate` is truthy after options merging, and `a.address` is truthy, validation throws `TypeError('Invalid prefix or Network mismatch')` when the decoded address prefix differs from `network.bech32`; otherwise it throws `TypeError('Invalid address version')` if the decoded version is not `0x00`, or `TypeError('Invalid address data')` if the decoded data length is not 32.\n- If validation is enabled and the address checks do not throw, a truthy `a.hash` throws `TypeError('Hash mismatch')` if it differs from a previously established nonempty hash from the address; otherwise it becomes the current hash.\n- If validation is enabled and prior checks do not throw, a truthy `a.output` throws `TypeError('Output is invalid')` if its length is not 34, its first byte is not `OPS.OP_0`, or its second byte is not `0x20`. If that format check passes, it throws `TypeError('Hash mismatch')` when its extracted hash differs from a previously established nonempty hash.\n- If validation is enabled and prior checks do not throw, a truthy `a.redeem.network` throws `TypeError('Network mismatch')` if it is not the same object as `network`. A nonempty redeem input together with a nonempty redeem witness throws `TypeError('Ambiguous witness source')`.\n- If validation is enabled and prior checks do not throw, a truthy `a.redeem.output` throws `TypeError('Redeem.output is invalid')` if decompilation is falsy or has fewer than one chunk; it throws the stated unspendable-script `TypeError` if its byte length exceeds 3600 or its decompiled chunks contain more than 201 non-push-only opcodes. After these checks, it throws `TypeError('Hash mismatch')` if its SHA-256 differs from a previously established nonempty hash.\n- If validation is enabled and prior checks do not throw, a truthy `a.redeem.input` throws `TypeError('Non push-only scriptSig')` when its decompiled chunks are not push-only.\n- If validation is enabled and prior checks do not throw, when both `a.witness` and `a.redeem.witness` are truthy, unequal stacks throw `TypeError('Witness and redeem.witness mismatch')`.\n- If validation is enabled and prior checks do not throw, redeem input or output containing an uncompressed public key throws the corresponding `TypeError` when the conditions in the source’s combined check are met.\n- If validation is enabled and prior checks do not throw, a nonempty `a.witness` throws `TypeError('Witness and redeem.output mismatch')` when both a redeem output exists and differs from the last witness item; it throws `TypeError('Witness contains uncompressed pubkey')` when a witness item or the decompiled last witness item contains an uncompressed public key.",
+    "specification_status": "ok"
+  }
+]

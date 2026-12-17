@@ -1,0 +1,117 @@
+{
+  "status": "protected_test_change",
+  "key": "javascript/undici/entry_006/attempt_03",
+  "actions": [
+    [
+      "model_b",
+      "generate",
+      "gpt-5.6-luna"
+    ],
+    [
+      "model_b",
+      "repair",
+      "gpt-5.6-luna"
+    ]
+  ],
+  "suites": {
+    "model_a": "'use strict'\n\nconst { H1Parser } = require('../../../../lib/dispatcher/parser-h1.js')\nconst util = require('../../../../lib/core/util.js')\nconst { kMaxHeadersSize, kMaxResponseSize, kQueue, kRunningIdx, kRunning } = require('../../../../lib/core/symbols.js')\n\ndescribe('H1Parser.execute', () => {\n  test('delegates to consumeDirectBody when directBodyRemaining > 0', () => {\n    const fake = {\n      paused: false,\n      directBodyRemaining: 3,\n      consumeDirectBody: jest.fn().mockReturnValue('delegated')\n    }\n\n    const data = Buffer.from('abcdef')\n    const res = H1Parser.prototype.execute.call(fake, data)\n\n    expect(fake.consumeDirectBody).toHaveBeenCalledWith(data)\n    expect(res).toBe('delegated')\n  })\n\n  test('catches parse errors, destroys socket, and returns false', () => {\n    // Minimal client/socket setup to instantiate H1Parser\n    const client = {}\n    client[kMaxHeadersSize] = 16 * 1024\n    client[kMaxResponseSize] = -1\n    client[kQueue] = []\n    client[kRunningIdx] = 0\n    client[kRunning] = 0\n\n    const socket = {\n      destroyed: false,\n      read: () => null,\n      unshift: () => {},\n      destroy: () => {}\n    }\n\n    const parser = new H1Parser(client, socket)\n\n    // Ensure we go into the normal parsing path\n    parser.directBodyRemaining = 0\n\n    // Make milo.parse throw to simulate a parser error during read\n    parser.milo.parse = jest.fn(() => { throw new Error('parse error') })\n\n    const destroySpy = jest.spyOn(util, 'destroy').mockImplementation(() => {})\n\n    const res = parser.execute(Buffer.from('HTTP/1.1 200 OK\\r\\n\\r\\n'))\n\n    expect(res).toBe(false)\n    expect(destroySpy).toHaveBeenCalled()\n    const firstCall = destroySpy.mock.calls[0]\n    expect(firstCall[0]).toBe(socket)\n    expect(firstCall[1]).toBeInstanceOf(Error)\n\n    destroySpy.mockRestore()\n  })\n})",
+    "model_b": "const assert = require('node:assert')\nconst util = require('../../../../lib/core/util.js')\nconst { H1Parser } = require('../../../../lib/dispatcher/parser-h1.js')\n\nfunction createParser (data, options = {}) {\n  const parser = Object.create(H1Parser.prototype)\n  const memoryBuffer = new ArrayBuffer(1024 * 1024)\n\n  parser.paused = false\n  parser.directBodyRemaining = 0\n  parser.statusCode = 200\n  parser.socket = {\n    unshift: jest.fn()\n  }\n  parser.milo = {\n    memory: {\n      buffer: memoryBuffer\n    },\n    ParserFields: {\n      ERROR_CODE: 0\n    },\n    ERROR_NONE: 0,\n    parse: jest.fn(() => data.length),\n    resume: jest.fn()\n  }\n  parser.parser = {}\n  parser.parserFields = { 0: 0 }\n  parser.updateBuffers = jest.fn()\n  parser.drainEvents = jest.fn()\n  parser.consumeDirectBody = jest.fn()\n  parser.onUpgrade = jest.fn()\n  parser.completeDirectBody = jest.fn()\n  parser.createError = jest.fn(() => options.error || new Error('parser failure'))\n  parser.errored = false\n  parser.upgrade = false\n  parser.directBodyCompletePending = false\n  parser.pausedByParser = false\n  parser.headersSuspended = false\n  parser.waitingForMoreData = 0\n  parser.pauseStateIsStart = false\n\n  Object.assign(parser, options)\n\n  return parser\n}\n\ndescribe('H1Parser.execute', () => {\n  let destroy\n\n  beforeEach(() => {\n    destroy = jest.spyOn(util, 'destroy').mockImplementation(() => {})\n  })\n\n  afterEach(() => {\n    destroy.mockRestore()\n  })\n\n  test('delegates directly to consumeDirectBody when direct body bytes remain', () => {\n    const data = Buffer.from('body')\n    const parser = createParser(data, {\n      directBodyRemaining: 4\n    })\n\n    parser.consumeDirectBody.mockReturnValue('consumed')\n\n    expect(parser.execute(data)).toBe('consumed')\n    expect(parser.consumeDirectBody).toHaveBeenCalledTimes(1)\n    expect(parser.consumeDirectBody).toHaveBeenCalledWith(data)\n    expect(parser.milo.parse).not.toHaveBeenCalled()\n  })\n\n  test('propagates an assertion when called while paused', () => {\n    const data = Buffer.from('response')\n    const parser = createParser(data, {\n      paused: true\n    })\n\n    expect(() => parser.execute(data)).toThrow(assert.AssertionError)\n    expect(destroy).not.toHaveBeenCalled()\n  })\n\n  test('parses all available bytes and returns true', () => {\n    const data = Buffer.from('response')\n    const parser = createParser(data)\n\n    expect(parser.execute(data)).toBe(true)\n    expect(parser.milo.parse).toHaveBeenCalledWith(\n      parser.parser,\n      expect.any(Number),\n      data.length\n    )\n    expect(parser.drainEvents).toHaveBeenCalledTimes(1)\n    expect(parser.socket.unshift).not.toHaveBeenCalled()\n  })\n\n  test('limits the first parse to the end of the response headers', () => {\n    const data = Buffer.from('HTTP/1.1 200 OK\\r\\nContent-Length: 0\\r\\n\\r\\nbody')\n    const parser = createParser(data, {\n      statusCode: 0\n    })\n\n    expect(parser.execute(data)).toBe(true)\n\n    const headerEnd = data.indexOf('\\r\\n\\r\\n') + 4\n    expect(parser.milo.parse).toHaveBeenCalledWith(\n      parser.parser,\n      expect.any(Number),\n      headerEnd\n    )\n  })\n\n  test('pushes back unconsumed bytes and records waiting data when the parser consumes nothing', () => {\n    const data = Buffer.from('response')\n    const parser = createParser(data)\n\n    parser.milo.parse.mockReturnValue(0)\n\n    expect(parser.execute(data)).toBe(false)\n    expect(parser.socket.unshift).toHaveBeenCalledWith(data)\n    expect(parser.waitingForMoreData).toBe(data.length)\n  })\n\n  test('pushes back unconsumed bytes and clears waiting data when some bytes were consumed', () => {\n    const data = Buffer.from('response')\n    const parser = createParser(data)\n\n    parser.milo.parse.mockReturnValue(3)\n\n    expect(parser.execute(data)).toBe(false)\n    expect(parser.socket.unshift).toHaveBeenCalledWith(data.subarray(3))\n    expect(parser.waitingForMoreData).toBe(0)\n  })\n\n  test('handles an upgrade and passes the remaining bytes to onUpgrade', () => {\n    const data = Buffer.from('response-upgrade')\n    const parser = createParser(data, {\n      upgrade: true\n    })\n\n    parser.milo.parse.mockReturnValue(8)\n\n    expect(parser.execute(data)).toBe(false)\n    expect(parser.onUpgrade).toHaveBeenCalledWith(data.subarray(8))\n    expect(parser.socket.unshift).not.toHaveBeenCalled()\n  })\n\n  test('handles a parser pause by unpausing parser state and pushing back bytes', () => {\n    const data = Buffer.from('response')\n    const parser = createParser(data, {\n      pausedByParser: true\n    })\n\n    parser.milo.parse.mockReturnValue(3)\n\n    expect(parser.execute(data)).toBe(false)\n    expect(parser.pausedByParser).toBe(false)\n    expect(parser.headersSuspended).toBe(false)\n    expect(parser.paused).toBe(true)\n    expect(parser.socket.unshift).toHaveBeenCalledWith(data.subarray(3))\n  })\n\n  test('completes a pending direct body and consumes remaining direct body bytes', () => {\n    const data = Buffer.from('response-body')\n    const parser = createParser(data, {\n      directBodyCompletePending: true,\n      directBodyRemaining: 5\n    })\n\n    parser.completeDirectBody.mockImplementation(() => {})\n    parser.milo.parse.mockReturnValue(8)\n    parser.consumeDirectBody.mockReturnValue(false)\n\n    expect(parser.execute(data)).toBe(false)\n    expect(parser.completeDirectBody).toHaveBeenCalledTimes(1)\n    expect(parser.consumeDirectBody).toHaveBeenCalledWith(data.subarray(8))\n  })\n\n  test('destroys the socket and returns false when parsing reports an error', () => {\n    const data = Buffer.from('invalid response')\n    const error = new Error('invalid response')\n    const parser = createParser(data, {\n      errored: true,\n      error\n    })\n\n    expect(parser.execute(data)).toBe(false)\n    expect(parser.createError).toHaveBeenCalledWith(data)\n    expect(destroy).toHaveBeenCalledWith(parser.socket, error)\n  })\n\n  test('destroys the socket and returns false when an operation inside the try block throws', () => {\n    const data = Buffer.from('response')\n    const error = new Error('unexpected failure')\n    const parser = createParser(data)\n\n    Object.defineProperty(parser, 'directBodyRemaining', {\n      configurable: true,\n      get () {\n        throw error\n      }\n    })\n\n    expect(parser.execute(data)).toBe(false)\n    expect(destroy).toHaveBeenCalledWith(parser.socket, error)\n  })\n\n  test('retries with an empty parse when headers remain suspended after consuming input', () => {\n    const data = Buffer.from('response')\n    const parser = createParser(data, {\n      headersSuspended: true\n    })\n\n    expect(parser.execute(data)).toBe(true)\n    expect(parser.headersSuspended).toBe(false)\n    expect(parser.milo.parse).toHaveBeenCalledTimes(2)\n    expect(parser.milo.parse.mock.calls[1][2]).toBe(0)\n  })\n})"
+  },
+  "results": {
+    "model_a": {
+      "buggy": {
+        "returncode": 0,
+        "passed": true,
+        "total_cases": 2,
+        "target_execution": {
+          "source": "/testbed/lib/dispatcher/parser-h1.js",
+          "reported": true,
+          "calls": 2
+        },
+        "tests": {
+          "0:H1Parser.execute delegates to consumeDirectBody when directBodyRemaining > 0": "passed",
+          "1:H1Parser.execute catches parse errors, destroys socket, and returns false": "passed"
+        },
+        "load_error": false,
+        "output": "PASS test/lib/dispatcher/parser-h1/execute.test.js\n  H1Parser.execute\n    ✓ delegates to consumeDirectBody when directBodyRemaining > 0 (6 ms)\n    ✓ catches parse errors, destroys socket, and returns false (7 ms)\n\nTest Suites: 1 passed, 1 total\nTests:       2 passed, 2 total\nSnapshots:   0 total\nTime:        0.37 s\nRan all test suites within paths \"test/lib/dispatcher/parser-h1/execute.test.js\".\nTest results written to: ../tmp/tmpv39hz11l/report.json"
+      },
+      "original": {
+        "returncode": 0,
+        "passed": true,
+        "total_cases": 2,
+        "target_execution": {
+          "source": "/testbed/lib/dispatcher/parser-h1.js",
+          "reported": true,
+          "calls": 2
+        },
+        "tests": {
+          "0:H1Parser.execute delegates to consumeDirectBody when directBodyRemaining > 0": "passed",
+          "1:H1Parser.execute catches parse errors, destroys socket, and returns false": "passed"
+        },
+        "load_error": false,
+        "output": "PASS test/lib/dispatcher/parser-h1/execute.test.js\n  H1Parser.execute\n    ✓ delegates to consumeDirectBody when directBodyRemaining > 0 (5 ms)\n    ✓ catches parse errors, destroys socket, and returns false (6 ms)\n\nTest Suites: 1 passed, 1 total\nTests:       2 passed, 2 total\nSnapshots:   0 total\nTime:        0.307 s\nRan all test suites within paths \"test/lib/dispatcher/parser-h1/execute.test.js\".\nTest results written to: ../tmp/tmpb75hrv2n/report.json"
+      },
+      "status": "survived",
+      "covered": true
+    },
+    "model_b": {
+      "buggy": {
+        "returncode": 1,
+        "passed": false,
+        "total_cases": 12,
+        "target_execution": {
+          "source": "/testbed/lib/dispatcher/parser-h1.js",
+          "reported": true,
+          "calls": 12
+        },
+        "tests": {
+          "0:H1Parser.execute delegates directly to consumeDirectBody when direct body bytes remain": "passed",
+          "1:H1Parser.execute propagates an assertion when called while paused": "passed",
+          "2:H1Parser.execute parses all available bytes and returns true": "failed",
+          "3:H1Parser.execute limits the first parse to the end of the response headers": "failed",
+          "4:H1Parser.execute pushes back unconsumed bytes and records waiting data when the parser consumes nothing": "failed",
+          "5:H1Parser.execute pushes back unconsumed bytes and clears waiting data when some bytes were consumed": "failed",
+          "6:H1Parser.execute handles an upgrade and passes the remaining bytes to onUpgrade": "failed",
+          "7:H1Parser.execute handles a parser pause by unpausing parser state and pushing back bytes": "failed",
+          "8:H1Parser.execute completes a pending direct body and consumes remaining direct body bytes": "failed",
+          "9:H1Parser.execute destroys the socket and returns false when parsing reports an error": "failed",
+          "10:H1Parser.execute destroys the socket and returns false when an operation inside the try block throws": "passed",
+          "11:H1Parser.execute retries with an empty parse when headers remain suspended after consuming input": "failed"
+        },
+        "load_error": false,
+        "output": "munshift)\u001b[33m.\u001b[39mtoHaveBeenCalledWith(data\u001b[33m.\u001b[39msubarray(\u001b[35m3\u001b[39m))\u001b[0m\n\n      at Object.<anonymous> (test/lib/dispatcher/parser-h1/execute.test.js:156:35)\n\n  ● H1Parser.execute › completes a pending direct body and consumes remaining direct body bytes\n\n    expect(jest.fn()).toHaveBeenCalledTimes(expected)\n\n    Expected number of calls: 1\n    Received number of calls: 0\n\n    \u001b[0m \u001b[90m 172 |\u001b[39m\n     \u001b[90m 173 |\u001b[39m     expect(parser\u001b[33m.\u001b[39mexecute(data))\u001b[33m.\u001b[39mtoBe(\u001b[36mfalse\u001b[39m)\n    \u001b[31m\u001b[1m>\u001b[22m\u001b[39m\u001b[90m 174 |\u001b[39m     expect(parser\u001b[33m.\u001b[39mcompleteDirectBody)\u001b[33m.\u001b[39mtoHaveBeenCalledTimes(\u001b[35m1\u001b[39m)\n     \u001b[90m     |\u001b[39m                                       \u001b[31m\u001b[1m^\u001b[22m\u001b[39m\n     \u001b[90m 175 |\u001b[39m     expect(parser\u001b[33m.\u001b[39mconsumeDirectBody)\u001b[33m.\u001b[39mtoHaveBeenCalledWith(data\u001b[33m.\u001b[39msubarray(\u001b[35m8\u001b[39m))\n     \u001b[90m 176 |\u001b[39m   })\n     \u001b[90m 177 |\u001b[39m\u001b[0m\n\n      at Object.<anonymous> (test/lib/dispatcher/parser-h1/execute.test.js:174:39)\n\n  ● H1Parser.execute › destroys the socket and returns false when parsing reports an error\n\n    expect(jest.fn()).toHaveBeenCalledWith(...expected)\n\n    Expected: {\"data\": [105, 110, 118, 97, 108, 105, 100, 32, 114, 101, …], \"type\": \"Buffer\"}\n\n    Number of calls: 0\n\n    \u001b[0m \u001b[90m 185 |\u001b[39m\n     \u001b[90m 186 |\u001b[39m     expect(parser\u001b[33m.\u001b[39mexecute(data))\u001b[33m.\u001b[39mtoBe(\u001b[36mfalse\u001b[39m)\n    \u001b[31m\u001b[1m>\u001b[22m\u001b[39m\u001b[90m 187 |\u001b[39m     expect(parser\u001b[33m.\u001b[39mcreateError)\u001b[33m.\u001b[39mtoHaveBeenCalledWith(data)\n     \u001b[90m     |\u001b[39m                                \u001b[31m\u001b[1m^\u001b[22m\u001b[39m\n     \u001b[90m 188 |\u001b[39m     expect(destroy)\u001b[33m.\u001b[39mtoHaveBeenCalledWith(parser\u001b[33m.\u001b[39msocket\u001b[33m,\u001b[39m error)\n     \u001b[90m 189 |\u001b[39m   })\n     \u001b[90m 190 |\u001b[39m\u001b[0m\n\n      at Object.<anonymous> (test/lib/dispatcher/parser-h1/execute.test.js:187:32)\n\n  ● H1Parser.execute › retries with an empty parse when headers remain suspended after consuming input\n\n    expect(received).toBe(expected) // Object.is equality\n\n    Expected: true\n    Received: false\n\n    \u001b[0m \u001b[90m 211 |\u001b[39m     })\n     \u001b[90m 212 |\u001b[39m\n    \u001b[31m\u001b[1m>\u001b[22m\u001b[39m\u001b[90m 213 |\u001b[39m     expect(parser\u001b[33m.\u001b[39mexecute(data))\u001b[33m.\u001b[39mtoBe(\u001b[36mtrue\u001b[39m)\n     \u001b[90m     |\u001b[39m                                  \u001b[31m\u001b[1m^\u001b[22m\u001b[39m\n     \u001b[90m 214 |\u001b[39m     expect(parser\u001b[33m.\u001b[39mheadersSuspended)\u001b[33m.\u001b[39mtoBe(\u001b[36mfalse\u001b[39m)\n     \u001b[90m 215 |\u001b[39m     expect(parser\u001b[33m.\u001b[39mmilo\u001b[33m.\u001b[39mparse)\u001b[33m.\u001b[39mtoHaveBeenCalledTimes(\u001b[35m2\u001b[39m)\n     \u001b[90m 216 |\u001b[39m     expect(parser\u001b[33m.\u001b[39mmilo\u001b[33m.\u001b[39mparse\u001b[33m.\u001b[39mmock\u001b[33m.\u001b[39mcalls[\u001b[35m1\u001b[39m][\u001b[35m2\u001b[39m])\u001b[33m.\u001b[39mtoBe(\u001b[35m0\u001b[39m)\u001b[0m\n\n      at Object.<anonymous> (test/lib/dispatcher/parser-h1/execute.test.js:213:34)\n\nTest Suites: 1 failed, 1 total\nTests:       9 failed, 3 passed, 12 total\nSnapshots:   0 total\nTime:        0.491 s\nRan all test suites within paths \"test/lib/dispatcher/parser-h1/execute.test.js\".\nTest results written to: ../tmp/tmp_ugzjo6i/report.json"
+      },
+      "original": {
+        "returncode": 1,
+        "passed": false,
+        "total_cases": 12,
+        "target_execution": {
+          "source": "/testbed/lib/dispatcher/parser-h1.js",
+          "reported": true,
+          "calls": 12
+        },
+        "tests": {
+          "0:H1Parser.execute delegates directly to consumeDirectBody when direct body bytes remain": "passed",
+          "1:H1Parser.execute propagates an assertion when called while paused": "passed",
+          "2:H1Parser.execute parses all available bytes and returns true": "failed",
+          "3:H1Parser.execute limits the first parse to the end of the response headers": "failed",
+          "4:H1Parser.execute pushes back unconsumed bytes and records waiting data when the parser consumes nothing": "failed",
+          "5:H1Parser.execute pushes back unconsumed bytes and clears waiting data when some bytes were consumed": "failed",
+          "6:H1Parser.execute handles an upgrade and passes the remaining bytes to onUpgrade": "failed",
+          "7:H1Parser.execute handles a parser pause by unpausing parser state and pushing back bytes": "failed",
+          "8:H1Parser.execute completes a pending direct body and consumes remaining direct body bytes": "failed",
+          "9:H1Parser.execute destroys the socket and returns false when parsing reports an error": "failed",
+          "10:H1Parser.execute destroys the socket and returns false when an operation inside the try block throws": "passed",
+          "11:H1Parser.execute retries with an empty parse when headers remain suspended after consuming input": "failed"
+        },
+        "load_error": false,
+        "output": "munshift)\u001b[33m.\u001b[39mtoHaveBeenCalledWith(data\u001b[33m.\u001b[39msubarray(\u001b[35m3\u001b[39m))\u001b[0m\n\n      at Object.<anonymous> (test/lib/dispatcher/parser-h1/execute.test.js:156:35)\n\n  ● H1Parser.execute › completes a pending direct body and consumes remaining direct body bytes\n\n    expect(jest.fn()).toHaveBeenCalledTimes(expected)\n\n    Expected number of calls: 1\n    Received number of calls: 0\n\n    \u001b[0m \u001b[90m 172 |\u001b[39m\n     \u001b[90m 173 |\u001b[39m     expect(parser\u001b[33m.\u001b[39mexecute(data))\u001b[33m.\u001b[39mtoBe(\u001b[36mfalse\u001b[39m)\n    \u001b[31m\u001b[1m>\u001b[22m\u001b[39m\u001b[90m 174 |\u001b[39m     expect(parser\u001b[33m.\u001b[39mcompleteDirectBody)\u001b[33m.\u001b[39mtoHaveBeenCalledTimes(\u001b[35m1\u001b[39m)\n     \u001b[90m     |\u001b[39m                                       \u001b[31m\u001b[1m^\u001b[22m\u001b[39m\n     \u001b[90m 175 |\u001b[39m     expect(parser\u001b[33m.\u001b[39mconsumeDirectBody)\u001b[33m.\u001b[39mtoHaveBeenCalledWith(data\u001b[33m.\u001b[39msubarray(\u001b[35m8\u001b[39m))\n     \u001b[90m 176 |\u001b[39m   })\n     \u001b[90m 177 |\u001b[39m\u001b[0m\n\n      at Object.<anonymous> (test/lib/dispatcher/parser-h1/execute.test.js:174:39)\n\n  ● H1Parser.execute › destroys the socket and returns false when parsing reports an error\n\n    expect(jest.fn()).toHaveBeenCalledWith(...expected)\n\n    Expected: {\"data\": [105, 110, 118, 97, 108, 105, 100, 32, 114, 101, …], \"type\": \"Buffer\"}\n\n    Number of calls: 0\n\n    \u001b[0m \u001b[90m 185 |\u001b[39m\n     \u001b[90m 186 |\u001b[39m     expect(parser\u001b[33m.\u001b[39mexecute(data))\u001b[33m.\u001b[39mtoBe(\u001b[36mfalse\u001b[39m)\n    \u001b[31m\u001b[1m>\u001b[22m\u001b[39m\u001b[90m 187 |\u001b[39m     expect(parser\u001b[33m.\u001b[39mcreateError)\u001b[33m.\u001b[39mtoHaveBeenCalledWith(data)\n     \u001b[90m     |\u001b[39m                                \u001b[31m\u001b[1m^\u001b[22m\u001b[39m\n     \u001b[90m 188 |\u001b[39m     expect(destroy)\u001b[33m.\u001b[39mtoHaveBeenCalledWith(parser\u001b[33m.\u001b[39msocket\u001b[33m,\u001b[39m error)\n     \u001b[90m 189 |\u001b[39m   })\n     \u001b[90m 190 |\u001b[39m\u001b[0m\n\n      at Object.<anonymous> (test/lib/dispatcher/parser-h1/execute.test.js:187:32)\n\n  ● H1Parser.execute › retries with an empty parse when headers remain suspended after consuming input\n\n    expect(received).toBe(expected) // Object.is equality\n\n    Expected: true\n    Received: false\n\n    \u001b[0m \u001b[90m 211 |\u001b[39m     })\n     \u001b[90m 212 |\u001b[39m\n    \u001b[31m\u001b[1m>\u001b[22m\u001b[39m\u001b[90m 213 |\u001b[39m     expect(parser\u001b[33m.\u001b[39mexecute(data))\u001b[33m.\u001b[39mtoBe(\u001b[36mtrue\u001b[39m)\n     \u001b[90m     |\u001b[39m                                  \u001b[31m\u001b[1m^\u001b[22m\u001b[39m\n     \u001b[90m 214 |\u001b[39m     expect(parser\u001b[33m.\u001b[39mheadersSuspended)\u001b[33m.\u001b[39mtoBe(\u001b[36mfalse\u001b[39m)\n     \u001b[90m 215 |\u001b[39m     expect(parser\u001b[33m.\u001b[39mmilo\u001b[33m.\u001b[39mparse)\u001b[33m.\u001b[39mtoHaveBeenCalledTimes(\u001b[35m2\u001b[39m)\n     \u001b[90m 216 |\u001b[39m     expect(parser\u001b[33m.\u001b[39mmilo\u001b[33m.\u001b[39mparse\u001b[33m.\u001b[39mmock\u001b[33m.\u001b[39mcalls[\u001b[35m1\u001b[39m][\u001b[35m2\u001b[39m])\u001b[33m.\u001b[39mtoBe(\u001b[35m0\u001b[39m)\u001b[0m\n\n      at Object.<anonymous> (test/lib/dispatcher/parser-h1/execute.test.js:213:34)\n\nTest Suites: 1 failed, 1 total\nTests:       9 failed, 3 passed, 12 total\nSnapshots:   0 total\nTime:        0.476 s\nRan all test suites within paths \"test/lib/dispatcher/parser-h1/execute.test.js\".\nTest results written to: ../tmp/tmpm52yc56o/report.json"
+      },
+      "status": "invalid_baseline",
+      "covered": true
+    }
+  },
+  "covered": true,
+  "validation": null,
+  "digest": "dff21fc5f42895f98a7796b51da7cdedaf6a474100551da1e633843a2a97062b"
+}

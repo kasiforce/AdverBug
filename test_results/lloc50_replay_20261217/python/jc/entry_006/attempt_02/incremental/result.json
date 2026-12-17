@@ -1,0 +1,158 @@
+{
+  "status": "protected_test_change",
+  "key": "python/jc/entry_006/attempt_02",
+  "actions": [
+    [
+      "model_a",
+      "repair",
+      "gpt-5-nano"
+    ]
+  ],
+  "suites": {
+    "model_a": "import pytest\n\nfrom jc.parsers.ip_route import parse\n\n\ndef test_parse_basic_line_normal():\n    data = (\n        \"10.0.0.0/24 via 192.168.1.1 dev eth0 \"\n        \"metric 100 proto static scope global src 10.0.0.3 status up\"\n    )\n    items = parse(data, raw=False, quiet=True)\n    assert isinstance(items, list)\n    assert len(items) == 1\n    item = items[0]\n    assert item.get(\"ip\") == \"10.0.0.0/24\"\n    assert item.get(\"via\") == \"192.168.1.1\"\n    assert item.get(\"dev\") == \"eth0\"\n    assert item.get(\"metric\") == 100\n    assert item.get(\"proto\") == \"static\"\n    assert item.get(\"scope\") == \"global\"\n    assert item.get(\"src\") == \"10.0.0.3\"\n    assert item.get(\"status\") == \"up\"\n\n\ndef test_parse_raw_true_metric_string():\n    data = (\n        \"10.0.0.0/24 via 192.168.1.1 dev eth0 \"\n        \"metric 100 proto static scope global src 10.0.0.3 status up\"\n    )\n    items = parse(data, raw=True, quiet=True)\n    assert len(items) == 1\n    assert items[0][\"metric\"] == \"100\"\n    assert items[0][\"ip\"] == \"10.0.0.0/24\"\n\n\ndef test_parse_default_sets_ip():\n    data = (\n        \"default via 1.1.1.1 dev eth0 \"\n        \"metric 5 proto static scope global src 192.168.0.1 status up\"\n    )\n    items = parse(data, raw=False, quiet=True)\n    assert len(items) == 1\n    assert items[0][\"ip\"] == \"default\"\n    assert items[0][\"via\"] == \"1.1.1.1\"\n    assert items[0][\"src\"] == \"192.168.0.1\"\n    assert items[0][\"metric\"] == 5\n\n\ndef test_parse_line_with_linkdown_only_no_ip_appended():\n    data = (\n        \"10.0.0.0/24 via 192.168.1.1 dev eth0 \"\n        \"metric 1 proto static scope global src 10.0.0.2 status up linkdown\"\n    )\n    items = parse(data, raw=False, quiet=True)\n    # Line ends with 'linkdown' which results in a last y without 'ip',\n    # hence the line should not be appended per the implementation.\n    assert items == []\n\n\ndef test_parse_empty_input_returns_empty():\n    data = \"\"\n    items = parse(data, quiet=True)\n    assert isinstance(items, list)\n    assert items == []\n\n\ndef test_parse_invalid_input_type_raises_type_error():\n    with pytest.raises(TypeError):\n        parse(123, quiet=True)\n\n\ndef test_parse_multiple_lines_last_value_behavior():\n    data = (\n        \"10.0.0.0/24 via 192.168.1.1 dev eth0 \"\n        \"metric 1 proto static scope global src 10.0.0.5 status up\\n\"\n        \"default via 1.1.1.1 dev eth0 \"\n        \"metric 2 proto static scope global src 192.168.0.1 status up\"\n    )\n    items = parse(data, raw=False, quiet=True)\n    assert len(items) == 2\n    assert items[0][\"ip\"] == \"10.0.0.0/24\"\n    # The second line starts with 'default', but further tokens can override ip;\n    # per implementation, final ip on the second line should be 'default'.\n    assert items[1][\"ip\"] == \"default\"",
+    "model_b": "import pytest\n\nfrom jc.parsers import ip_route\n\n\ndef test_parse_returns_empty_list_for_empty_data():\n    assert ip_route.parse(\"\", quiet=True) == []\n\n\n@pytest.mark.parametrize(\"data\", [\" \", \"\\t\\n  \\n\"])\ndef test_parse_returns_empty_list_when_data_has_no_nonwhitespace(data):\n    assert ip_route.parse(data, quiet=True) == []\n\n\ndef test_parse_parses_route_fields_and_converts_metric():\n    data = (\n        \"10.0.0.0/24 via 10.0.0.1 dev eth0 metric 100 \"\n        \"proto kernel scope link src 10.0.0.2\"\n    )\n\n    assert ip_route.parse(data, quiet=True) == [\n        {\n            \"ip\": \"10.0.0.0/24\",\n            \"via\": \"10.0.0.1\",\n            \"dev\": \"eth0\",\n            \"metric\": 100,\n            \"proto\": \"kernel\",\n            \"scope\": \"link\",\n            \"src\": \"10.0.0.2\",\n        }\n    ]\n\n\ndef test_parse_keeps_metric_as_string_when_raw_is_truthy():\n    data = \"10.0.0.0/24 metric 007\"\n\n    assert ip_route.parse(data, raw=True, quiet=True) == [\n        {\"ip\": \"10.0.0.0/24\", \"metric\": \"007\"}\n    ]\n\n\ndef test_parse_sets_default_ip_and_linkdown_status():\n    assert ip_route.parse(\"default via 192.0.2.1 dev eth0\", quiet=True) == [\n        {\"ip\": \"default\", \"via\": \"192.0.2.1\", \"dev\": \"eth0\"}\n    ]\n    assert ip_route.parse(\"linkdown\", quiet=True) == []\n\n\ndef test_parse_later_value_replaces_earlier_value():\n    data = \"10.0.0.0/24 via 192.0.2.1 via 198.51.100.1\"\n\n    assert ip_route.parse(data, quiet=True) == [\n        {\"ip\": \"10.0.0.0/24\", \"via\": \"198.51.100.1\"}\n    ]\n\n\ndef test_parse_processes_multiple_lines():\n    data = \"default dev eth0\\n192.0.2.0/24 dev eth1\"\n\n    assert ip_route.parse(data, quiet=True) == [\n        {\"ip\": \"default\", \"dev\": \"eth0\"},\n        {\"ip\": \"192.0.2.0/24\", \"dev\": \"eth1\"},\n    ]\n\n\ndef test_parse_calls_convert_to_int_for_non_raw_metric(monkeypatch):\n    calls = []\n\n    def convert(value):\n        calls.append(value)\n        return 42\n\n    monkeypatch.setattr(ip_route.jc.utils, \"convert_to_int\", convert)\n\n    assert ip_route.parse(\"192.0.2.0/24 metric 999\", quiet=True) == [\n        {\"ip\": \"192.0.2.0/24\", \"metric\": 42}\n    ]\n    assert calls == [\"999\"]\n\n\ndef test_parse_does_not_call_convert_to_int_for_raw_metric(monkeypatch):\n    def unexpected_call(value):\n        raise AssertionError(\"convert_to_int must not be called for raw output\")\n\n    monkeypatch.setattr(ip_route.jc.utils, \"convert_to_int\", unexpected_call)\n\n    assert ip_route.parse(\"192.0.2.0/24 metric 999\", raw=True, quiet=True) == [\n        {\"ip\": \"192.0.2.0/24\", \"metric\": \"999\"}\n    ]\n\n\ndef test_parse_checks_compatibility_before_input_type(monkeypatch):\n    calls = []\n\n    def compatibility(*args):\n        calls.append((\"compatibility\", args))\n\n    def input_type_check(value):\n        calls.append((\"input_type_check\", value))\n        raise TypeError(\"invalid input\")\n\n    def has_data(value):\n        calls.append((\"has_data\", value))\n        return True\n\n    monkeypatch.setattr(ip_route.jc.utils, \"compatibility\", compatibility)\n    monkeypatch.setattr(ip_route.jc.utils, \"input_type_check\", input_type_check)\n    monkeypatch.setattr(ip_route.jc.utils, \"has_data\", has_data)\n\n    with pytest.raises(TypeError, match=\"invalid input\"):\n        ip_route.parse(None, quiet=True)\n\n    assert [call[0] for call in calls] == [\"compatibility\", \"input_type_check\"]\n\n\n@pytest.mark.parametrize(\"data\", [None, 123, b\"192.0.2.0/24\"])\ndef test_parse_rejects_non_string_input(data):\n    with pytest.raises(TypeError):\n        ip_route.parse(data, quiet=True)\n\n\ndef test_parse_returns_empty_list_when_has_data_reports_false(monkeypatch):\n    calls = []\n\n    monkeypatch.setattr(\n        ip_route.jc.utils,\n        \"compatibility\",\n        lambda *args: calls.append(\"compatibility\"),\n    )\n    monkeypatch.setattr(\n        ip_route.jc.utils,\n        \"input_type_check\",\n        lambda value: calls.append(\"input_type_check\"),\n    )\n    monkeypatch.setattr(\n        ip_route.jc.utils,\n        \"has_data\",\n        lambda value: calls.append((\"has_data\", value)) or False,\n    )\n\n    assert ip_route.parse(\"ignored\", quiet=True) == []\n    assert calls == [\"compatibility\", \"input_type_check\", (\"has_data\", \"ignored\")]\n\n\n@pytest.mark.parametrize(\"keyword\", [\"via\", \"dev\", \"metric\", \"proto\", \"scope\", \"src\", \"status\"])\ndef test_parse_raises_index_error_for_terminal_value_keyword(keyword):\n    with pytest.raises(IndexError):\n        ip_route.parse(keyword, quiet=True)\n\n\n@pytest.mark.parametrize(\"data\", [\"\\n192.0.2.0/24\", \"   \\n192.0.2.0/24\"])\ndef test_parse_raises_unbound_local_error_for_empty_line(data):\n    with pytest.raises(UnboundLocalError):\n        ip_route.parse(data, quiet=True)\n\n\ndef test_parse_passes_quiet_to_compatibility(monkeypatch):\n    calls = []\n\n    monkeypatch.setattr(\n        ip_route.jc.utils,\n        \"compatibility\",\n        lambda *args: calls.append(args),\n    )\n\n    assert ip_route.parse(\"\", quiet=True) == []\n    assert calls == [(\"jc.parsers.ip_route\", [\"linux\"], True)]\n\n\ndef test_parse_does_not_return_raw_input_text():\n    data = \"192.0.2.0/24 dev eth0\"\n\n    result = ip_route.parse(data, raw=True, quiet=True)\n\n    assert result == [{\"ip\": \"192.0.2.0/24\", \"dev\": \"eth0\"}]\n    assert result != data"
+  },
+  "results": {
+    "model_a": {
+      "buggy": {
+        "passed": true,
+        "total_cases": 7,
+        "target_execution": {
+          "source": "/testbed/jc/parsers/ip_route.py",
+          "loaded": true,
+          "calls": 7,
+          "observed_paths": [
+            "/testbed/jc/parsers/ip_route.py",
+            "/usr/local/lib/python3.11/ast.py",
+            "/usr/local/lib/python3.11/re/_parser.py"
+          ]
+        },
+        "returncode": 0,
+        "output": "",
+        "tests": {
+          "report_present": true,
+          "collection_ok": true,
+          "executed": 7,
+          "passed": 7,
+          "failed": 0,
+          "errors": 0,
+          "skipped": 0,
+          "assertion_failures": [],
+          "runtime_errors": [],
+          "collection_errors": [],
+          "no_tests": false,
+          "clean": true
+        }
+      },
+      "original": {
+        "passed": false,
+        "total_cases": 7,
+        "target_execution": {
+          "source": "/testbed/jc/parsers/ip_route.py",
+          "loaded": true,
+          "calls": 7,
+          "observed_paths": [
+            "/testbed/jc/parsers/ip_route.py",
+            "/usr/local/lib/python3.11/ast.py",
+            "/usr/local/lib/python3.11/re/_parser.py"
+          ]
+        },
+        "returncode": 1,
+        "output": "Assertion failures:\n[\n  {\n    \"nodeid\": \".adverbug_generated/model_a/test_parse_0.py::test_parse_line_with_linkdown_only_no_ip_appended\",\n    \"message\": \"E   AssertionError: assert [{'ip': '10.0...ric': 1, ...}] == []\\n      \\n      Left contains one more item: {'ip': '10.0.0.0/24', 'via': '192.168.1.1', 'dev': 'eth0', 'metric': 1, ...}\\n      Use -v to get more diff\"\n  }\n]",
+        "tests": {
+          "report_present": true,
+          "collection_ok": true,
+          "executed": 7,
+          "passed": 6,
+          "failed": 1,
+          "errors": 0,
+          "skipped": 0,
+          "assertion_failures": [
+            {
+              "nodeid": ".adverbug_generated/model_a/test_parse_0.py::test_parse_line_with_linkdown_only_no_ip_appended",
+              "message": "E   AssertionError: assert [{'ip': '10.0...ric': 1, ...}] == []\n      \n      Left contains one more item: {'ip': '10.0.0.0/24', 'via': '192.168.1.1', 'dev': 'eth0', 'metric': 1, ...}\n      Use -v to get more diff"
+            }
+          ],
+          "runtime_errors": [],
+          "collection_errors": [],
+          "no_tests": false,
+          "clean": false
+        }
+      },
+      "status": "invalid_baseline",
+      "covered": true
+    },
+    "model_b": {
+      "buggy": {
+        "passed": true,
+        "total_cases": 26,
+        "target_execution": {
+          "source": "/testbed/jc/parsers/ip_route.py",
+          "loaded": true,
+          "calls": 27,
+          "observed_paths": [
+            "/testbed/jc/parsers/ip_route.py",
+            "/usr/local/lib/python3.11/ast.py",
+            "/usr/local/lib/python3.11/re/_parser.py"
+          ]
+        },
+        "returncode": 0,
+        "output": "",
+        "tests": {
+          "report_present": true,
+          "collection_ok": true,
+          "executed": 26,
+          "passed": 26,
+          "failed": 0,
+          "errors": 0,
+          "skipped": 0,
+          "assertion_failures": [],
+          "runtime_errors": [],
+          "collection_errors": [],
+          "no_tests": false,
+          "clean": true
+        }
+      },
+      "original": {
+        "passed": false,
+        "total_cases": 26,
+        "target_execution": {
+          "source": "/testbed/jc/parsers/ip_route.py",
+          "loaded": true,
+          "calls": 27,
+          "observed_paths": [
+            "/testbed/jc/parsers/ip_route.py",
+            "/usr/local/lib/python3.11/ast.py",
+            "/usr/local/lib/python3.11/re/_parser.py"
+          ]
+        },
+        "returncode": 1,
+        "output": "Assertion failures:\n[\n  {\n    \"nodeid\": \".adverbug_generated/model_b/test_parse_0.py::test_parse_sets_default_ip_and_linkdown_status\",\n    \"message\": \"E   AssertionError: assert [{'status': 'linkdown'}] == []\\n      \\n      Left contains one more item: {'status': 'linkdown'}\\n      Use -v to get more diff\"\n  }\n]",
+        "tests": {
+          "report_present": true,
+          "collection_ok": true,
+          "executed": 26,
+          "passed": 25,
+          "failed": 1,
+          "errors": 0,
+          "skipped": 0,
+          "assertion_failures": [
+            {
+              "nodeid": ".adverbug_generated/model_b/test_parse_0.py::test_parse_sets_default_ip_and_linkdown_status",
+              "message": "E   AssertionError: assert [{'status': 'linkdown'}] == []\n      \n      Left contains one more item: {'status': 'linkdown'}\n      Use -v to get more diff"
+            }
+          ],
+          "runtime_errors": [],
+          "collection_errors": [],
+          "no_tests": false,
+          "clean": false
+        }
+      },
+      "status": "invalid_baseline",
+      "covered": true
+    }
+  },
+  "covered": true,
+  "validation": null,
+  "digest": "f26c87fe489380a8b8c179080cd304cdcbfcc19a619b4a2a38d9564fd231e326"
+}

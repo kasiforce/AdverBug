@@ -1,0 +1,137 @@
+{
+  "status": "confirmed",
+  "key": "python/textual/entry_005/attempt_01",
+  "actions": [],
+  "suites": {
+    "model_a": "import pytest\n\nfrom textual.css.stylesheet import Stylesheet\n\n\nclass _FakeStyles:\n    def extract_rules(self, base_specificity, is_default_rules, tie_breaker):\n        # Yield two style keys with distinct specificities and values\n        # This simulates that for a given base specificity, we provide a value\n        yield (\"color\", (0, 0, 0), \"red\")\n        yield (\"bg\", (1, 0, 0), \"blue\")\n\n\nclass _FakeRule:\n    selector_names = [\"class1\"]\n    pseudo_classes = set()\n    is_default_rules = False\n    tie_breaker = 0\n\n    def __init__(self, styles: _FakeStyles):\n        self.styles = styles\n\n\nclass _FakeNode:\n    # Required attributes accessed by Stylesheet.apply\n    _selector_names = {\"class1\"}\n    _parent = \"parent\"\n    _id = None\n    classes = (\"class1\",)\n    _pseudo_classes_cache_key = \"pc\"\n    _css_type_name = \"textual\"\n    css_path_nodes = []\n    _has_hover_style = False\n    _has_focus_within = False\n    _has_order_style = False\n    _has_odd_or_even = False\n\n\ndef test_apply_normal_path_applies_most_specific_rules(monkeypatch):\n    \"\"\"\n    Test that apply selects the most specific value for each style key\n    and calls replace_rules with the computed node_rules, followed by\n    processing component classes.\n    \"\"\"\n    s = Stylesheet()\n    fake_styles = _FakeStyles()\n    fake_rule = _FakeRule(fake_styles)\n    s._rules = [fake_rule]  # bypass parser, provide a single rule\n\n    # Monkeypatch to avoid relying on internal selector matching logic\n    def fake_check_rule(rule, css_path_nodes):\n        yield 0  # Simulated base_specificity\n\n    replaced = {}\n\n    def fake_replace_rules(node, node_rules, animate=False):\n        # Capture the rules that would have been applied\n        replaced[\"node\"] = node\n        replaced[\"rules\"] = dict(node_rules)\n\n        # Simulate applying: attach the computed rules to the node for assertion\n        node.applied = dict(node_rules)\n\n    def fake_process_component_classes(node):\n        node.processed = True\n\n    monkeypatch.setattr(s, \"_check_rule\", fake_check_rule, raising=True)\n    monkeypatch.setattr(s, \"replace_rules\", fake_replace_rules, raising=True)\n    monkeypatch.setattr(s, \"_process_component_classes\", fake_process_component_classes, raising=True)\n\n    node = _FakeNode()\n    s.apply(node, animate=False)\n\n    assert \"node\" in replaced\n    assert replaced[\"rules\"] == {\"color\": \"red\", \"bg\": \"blue\"}\n    assert getattr(node, \"applied\", None) == {\"color\": \"red\", \"bg\": \"blue\"}\n    assert getattr(node, \"processed\", False) is True\n    # Flags should reflect absence of pseudo-classes in the applied rules\n    assert node._has_hover_style is False\n    assert node._has_focus_within is False\n    assert node._has_order_style is False\n    assert node._has_odd_or_even is False\n\n\ndef test_apply_cache_hit_uses_cached_result(monkeypatch):\n    \"\"\"\n    Test that when a suitable cache entry exists, apply uses the cached\n    RulesMap and returns without re-evaluating the rules.\n    \"\"\"\n    s = Stylesheet()\n    fake_styles = _FakeStyles()\n    fake_rule = _FakeRule(fake_styles)\n    s._rules = [fake_rule]\n\n    def fake_check_rule(rule, css_path_nodes):\n        yield 0\n\n    # Callback to capture the applied rules from cache\n    def fake_replace_rules(node, node_rules, animate=False):\n        node.applied = dict(node_rules)\n\n    def fake_process_component_classes(node):\n        node.processed = True\n\n    monkeypatch.setattr(s, \"_check_rule\", fake_check_rule, raising=True)\n    monkeypatch.setattr(s, \"replace_rules\", fake_replace_rules, raising=True)\n    monkeypatch.setattr(s, \"_process_component_classes\", fake_process_component_classes, raising=True)\n\n    node = _FakeNode()\n\n    # Build a cache key identical to what apply would compute (with _id=None)\n    cache = {\n        (node._parent, None, node.classes, node._pseudo_classes_cache_key, node._css_type_name): {\n            \"color\": \"cached_color\",\n            \"bg\": \"cached_bg\",\n        }\n    }\n\n    s.apply(node, cache=cache, animate=False)\n\n    # Should have used the cached map\n    assert node.applied == {\"color\": \"cached_color\", \"bg\": \"cached_bg\"}\n    assert getattr(node, \"processed\", False) is True\n\n\ndef test_apply_invalid_input_raises_attribute_error():\n    \"\"\"\n    If the node passed to apply lacks required attributes, an AttributeError\n    should be raised, reflecting invalid input.\n    \"\"\"\n    s = Stylesheet()\n\n    class IncompleteNode:\n        # Missing _selector_names and other required attributes\n        pass\n\n    with pytest.raises(AttributeError):\n        s.apply(IncompleteNode())\n\n\ndef test_apply_cache_disabled_when_excluded_pseudo(monkeypatch):\n    \"\"\"\n    When a pseudo-class that is excluded from caching is present (e.g. first-child),\n    the cache path should be skipped and rules should be applied via the non-cache path.\n    \"\"\"\n    s = Stylesheet()\n    fake_styles = _FakeStyles()\n    fake_rule = _FakeRule(fake_styles)\n    s._rules = [fake_rule]\n\n    def fake_check_rule(rule, css_path_nodes):\n        yield 0\n\n    replacements = {}\n\n    def fake_replace_rules(node, node_rules, animate=False):\n        replacements[\"node\"] = dict(node_rules)\n\n    def fake_process_component_classes(node):\n        node.processed = True\n\n    monkeypatch.setattr(s, \"_check_rule\", fake_check_rule, raising=True)\n    monkeypatch.setattr(s, \"replace_rules\", fake_replace_rules, raising=True)\n    monkeypatch.setattr(s, \"_process_component_classes\", fake_process_component_classes, raising=True)\n\n    node = _FakeNode()\n    # Introduce a pseudo-class that should be excluded from cache checks\n    fake_rule.pseudo_classes = {\"first-child\"}\n\n    # Use a fresh cache to ensure we hit the non-cache path\n    cache = {}\n\n    s.apply(node, cache=cache, animate=False)\n\n    # Ensure replace_rules was called with the computed map (not from cache)\n    assert \"node\" in replacements\n    # Since our rule extraction yields color/red and bg/blue, ensure those were applied\n    assert replacements[\"node\"] == {\"color\": \"red\", \"bg\": \"blue\"}",
+    "model_b": "from __future__ import annotations\n\nfrom typing import Any\n\nimport pytest\n\nfrom textual.css.stylesheet import Stylesheet\nfrom textual.dom import DOMNode\nfrom textual.widget import Widget\n\n\nclass ParsedStylesheet(Stylesheet):\n    def parse_style(self, value: str) -> Any:\n        return super().parse_style(value).foreground\n\n\ndef make_stylesheet(css: str, *, is_default: bool = False) -> Stylesheet:\n    stylesheet = ParsedStylesheet()\n    stylesheet.add_source(css, is_default_css=is_default)\n    return stylesheet\n\n\ndef test_apply_selects_the_most_specific_matching_rule(monkeypatch: pytest.MonkeyPatch) -> None:\n    stylesheet = make_stylesheet(\n        \"\"\"\n        .target {\n            color: red;\n        }\n\n        #special {\n            color: blue;\n        }\n        \"\"\"\n    )\n    node = Widget(id=\"special\", classes=\"target\")\n    applied: list[tuple[DOMNode, dict[str, Any], bool]] = []\n\n    def replace_rules(\n        _stylesheet: Stylesheet,\n        target: DOMNode,\n        rules: dict[str, Any],\n        animate: bool = False,\n    ) -> None:\n        applied.append((target, rules, animate))\n\n    monkeypatch.setattr(Stylesheet, \"replace_rules\", replace_rules)\n    stylesheet.apply(node)\n\n    assert len(applied) == 1\n    assert applied[0][0] is node\n    assert applied[0][1][\"color\"] == stylesheet.parse_style(\"blue\")\n    assert applied[0][2] is False\n\n\ndef test_apply_uses_matching_descendant_selectors(monkeypatch: pytest.MonkeyPatch) -> None:\n    stylesheet = make_stylesheet(\n        \"\"\"\n        .container .target {\n            color: green;\n        }\n        \"\"\"\n    )\n    parent = Widget(classes=\"container\")\n    node = Widget(classes=\"target\")\n    node._attach(parent)\n    applied: list[dict[str, Any]] = []\n\n    monkeypatch.setattr(\n        Stylesheet,\n        \"replace_rules\",\n        lambda _stylesheet, _node, rules, animate=False: applied.append(rules),\n    )\n    stylesheet.apply(node)\n\n    assert len(applied) == 1\n    assert applied[0][\"color\"] == stylesheet.parse_style(\"green\")\n\n\ndef test_apply_does_not_apply_rules_for_unmatched_selector(\n    monkeypatch: pytest.MonkeyPatch,\n) -> None:\n    stylesheet = make_stylesheet(\".other { color: red; }\")\n    node = Widget(classes=\"target\")\n    replace_calls: list[dict[str, Any]] = []\n    process_calls: list[DOMNode] = []\n\n    monkeypatch.setattr(\n        Stylesheet,\n        \"replace_rules\",\n        lambda _stylesheet, _node, rules, animate=False: replace_calls.append(rules),\n    )\n    monkeypatch.setattr(\n        Stylesheet,\n        \"_process_component_classes\",\n        lambda _stylesheet, target: process_calls.append(target),\n    )\n\n    result = stylesheet.apply(node)\n\n    assert result is None\n    assert replace_calls == []\n    assert process_calls == [node]\n\n\ndef test_apply_updates_pseudo_class_flags_from_candidate_rules() -> None:\n    stylesheet = make_stylesheet(\n        \"\"\"\n        .target:hover { color: red; }\n        .target:focus-within { color: blue; }\n        .target:first-child { color: green; }\n        .target:odd { color: yellow; }\n        \"\"\"\n    )\n    node = Widget(classes=\"target\")\n\n    stylesheet.apply(node)\n\n    assert node._has_hover_style is True\n    assert node._has_focus_within is True\n    assert node._has_order_style is True\n    assert node._has_odd_or_even is True\n\n\ndef test_apply_resets_pseudo_class_flags_when_no_candidate_rules_remain() -> None:\n    stylesheet = make_stylesheet(\".target:hover { color: red; }\")\n    node = Widget(classes=\"target\")\n\n    stylesheet.apply(node)\n    assert node._has_hover_style is True\n\n    node._classes.clear()\n    stylesheet.apply(node)\n\n    assert node._has_hover_style is False\n    assert node._has_focus_within is False\n    assert node._has_order_style is False\n    assert node._has_odd_or_even is False\n\n\ndef test_apply_passes_animate_to_replace_rules(monkeypatch: pytest.MonkeyPatch) -> None:\n    stylesheet = make_stylesheet(\".target { color: red; }\")\n    node = Widget(classes=\"target\")\n    animate_values: list[bool] = []\n\n    monkeypatch.setattr(\n        Stylesheet,\n        \"replace_rules\",\n        lambda _stylesheet, _node, _rules, animate=False: animate_values.append(animate),\n    )\n\n    stylesheet.apply(node, animate=True)\n\n    assert animate_values == [True]\n\n\ndef test_apply_caches_computed_rules_and_reuses_them(\n    monkeypatch: pytest.MonkeyPatch,\n) -> None:\n    stylesheet = make_stylesheet(\".target { color: red; }\")\n    node = Widget(classes=\"target\")\n    cache: dict[tuple, dict[str, Any]] = {}\n    applied: list[dict[str, Any]] = []\n    original_check_rule = Stylesheet._check_rule\n    check_calls = 0\n\n    def check_rule(rule: Any, css_path_nodes: list[DOMNode]) -> Any:\n        nonlocal check_calls\n        check_calls += 1\n        yield from original_check_rule(rule, css_path_nodes)\n\n    monkeypatch.setattr(Stylesheet, \"_check_rule\", staticmethod(check_rule))\n    monkeypatch.setattr(\n        Stylesheet,\n        \"replace_rules\",\n        lambda _stylesheet, _node, rules, animate=False: applied.append(rules),\n    )\n\n    stylesheet.apply(node, cache=cache)\n    first_check_calls = check_calls\n    stylesheet.apply(node, cache=cache, animate=True)\n\n    assert len(cache) == 1\n    assert first_check_calls > 0\n    assert check_calls == first_check_calls\n    assert len(applied) == 2\n    assert applied[0] == applied[1]\n\n\ndef test_apply_does_not_cache_rules_with_excluded_pseudo_classes(\n    monkeypatch: pytest.MonkeyPatch,\n) -> None:\n    stylesheet = make_stylesheet(\".target:first-child { color: red; }\")\n    node = Widget(classes=\"target\")\n    cache: dict[tuple, dict[str, Any]] = {}\n    check_calls = 0\n    original_check_rule = Stylesheet._check_rule\n\n    def check_rule(rule: Any, css_path_nodes: list[DOMNode]) -> Any:\n        nonlocal check_calls\n        check_calls += 1\n        yield from original_check_rule(rule, css_path_nodes)\n\n    monkeypatch.setattr(Stylesheet, \"_check_rule\", staticmethod(check_rule))\n    monkeypatch.setattr(\n        Stylesheet,\n        \"replace_rules\",\n        lambda _stylesheet, _node, _rules, animate=False: None,\n    )\n\n    stylesheet.apply(node, cache=cache)\n    stylesheet.apply(node, cache=cache)\n\n    assert cache == {}\n    assert check_calls > 0\n\n\ndef test_apply_uses_cached_rule_map_without_rechecking(\n    monkeypatch: pytest.MonkeyPatch,\n) -> None:\n    stylesheet = make_stylesheet(\".target { color: red; }\")\n    node = Widget(classes=\"target\")\n    cache: dict[tuple, dict[str, Any]] = {}\n    applied: list[tuple[dict[str, Any], bool]] = []\n\n    monkeypatch.setattr(\n        Stylesheet,\n        \"replace_rules\",\n        lambda _stylesheet, _node, rules, animate=False: applied.append(\n            (rules, animate)\n        ),\n    )\n    stylesheet.apply(node, cache=cache)\n    cached_rules = next(iter(cache.values()))\n    stylesheet.apply(node, cache=cache, animate=True)\n\n    assert applied[-1] == (cached_rules, True)\n\n\ndef test_apply_resolves_initial_to_a_matching_default_value(\n    monkeypatch: pytest.MonkeyPatch,\n) -> None:\n    stylesheet = ParsedStylesheet()\n    stylesheet.add_source(\n        \".target { color: red; }\",\n        is_default_css=True,\n        read_from=(\"defaults\", \"css\"),\n    )\n    stylesheet.add_source(\n        \".target { color: initial; }\",\n        read_from=(\"user\", \"css\"),\n    )\n    node = Widget(classes=\"target\")\n    applied: list[dict[str, Any]] = []\n\n    monkeypatch.setattr(\n        Stylesheet,\n        \"replace_rules\",\n        lambda _stylesheet, _node, rules, animate=False: applied.append(rules),\n    )\n    stylesheet.apply(node)\n\n    assert len(applied) == 1\n    assert applied[0][\"color\"] == stylesheet.parse_style(\"red\")\n\n\ndef test_apply_processes_component_classes_on_cache_hit(\n    monkeypatch: pytest.MonkeyPatch,\n) -> None:\n    stylesheet = make_stylesheet(\".target { color: red; }\")\n    node = Widget(classes=\"target\")\n    cache: dict[tuple, dict[str, Any]] = {}\n    process_calls: list[DOMNode] = []\n\n    monkeypatch.setattr(\n        Stylesheet,\n        \"_process_component_classes\",\n        lambda _stylesheet, target: process_calls.append(target),\n    )\n    monkeypatch.setattr(\n        Stylesheet,\n        \"replace_rules\",\n        lambda _stylesheet, _node, _rules, animate=False: None,\n    )\n\n    stylesheet.apply(node, cache=cache)\n    process_calls.clear()\n    stylesheet.apply(node, cache=cache)\n\n    assert process_calls == [node]\n\n\ndef test_apply_accepts_an_empty_stylesheet(monkeypatch: pytest.MonkeyPatch) -> None:\n    stylesheet = ParsedStylesheet()\n    node = Widget()\n    replace_calls: list[object] = []\n    process_calls: list[DOMNode] = []\n\n    monkeypatch.setattr(\n        Stylesheet,\n        \"replace_rules\",\n        lambda *_args, **_kwargs: replace_calls.append(True),\n    )\n    monkeypatch.setattr(\n        Stylesheet,\n        \"_process_component_classes\",\n        lambda _stylesheet, target: process_calls.append(target),\n    )\n\n    assert stylesheet.apply(node) is None\n    assert replace_calls == []\n    assert process_calls == [node]"
+  },
+  "results": {
+    "model_a": {
+      "buggy": {
+        "passed": true,
+        "total_cases": 4,
+        "target_execution": {
+          "source": "/testbed/src/textual/css/stylesheet.py",
+          "loaded": true,
+          "calls": 4,
+          "observed_paths": [
+            "/testbed/src/textual/css/stylesheet.py"
+          ]
+        },
+        "returncode": 0,
+        "output": "",
+        "tests": {
+          "report_present": true,
+          "collection_ok": true,
+          "executed": 4,
+          "passed": 4,
+          "failed": 0,
+          "errors": 0,
+          "skipped": 0,
+          "assertion_failures": [],
+          "runtime_errors": [],
+          "collection_errors": [],
+          "no_tests": false,
+          "clean": true
+        }
+      },
+      "original": {
+        "passed": true,
+        "total_cases": 4,
+        "target_execution": {
+          "source": "/testbed/src/textual/css/stylesheet.py",
+          "loaded": true,
+          "calls": 4,
+          "observed_paths": [
+            "/testbed/src/textual/css/stylesheet.py"
+          ]
+        },
+        "returncode": 0,
+        "output": "",
+        "tests": {
+          "report_present": true,
+          "collection_ok": true,
+          "executed": 4,
+          "passed": 4,
+          "failed": 0,
+          "errors": 0,
+          "skipped": 0,
+          "assertion_failures": [],
+          "runtime_errors": [],
+          "collection_errors": [],
+          "no_tests": false,
+          "clean": true
+        }
+      },
+      "status": "survived",
+      "covered": true
+    },
+    "model_b": {
+      "buggy": {
+        "passed": true,
+        "total_cases": 12,
+        "target_execution": {
+          "source": "/testbed/src/textual/css/stylesheet.py",
+          "loaded": true,
+          "calls": 17,
+          "observed_paths": [
+            "/testbed/src/textual/css/stylesheet.py"
+          ]
+        },
+        "returncode": 0,
+        "output": "",
+        "tests": {
+          "report_present": true,
+          "collection_ok": true,
+          "executed": 12,
+          "passed": 12,
+          "failed": 0,
+          "errors": 0,
+          "skipped": 0,
+          "assertion_failures": [],
+          "runtime_errors": [],
+          "collection_errors": [],
+          "no_tests": false,
+          "clean": true
+        }
+      },
+      "original": {
+        "passed": true,
+        "total_cases": 12,
+        "target_execution": {
+          "source": "/testbed/src/textual/css/stylesheet.py",
+          "loaded": true,
+          "calls": 17,
+          "observed_paths": [
+            "/testbed/src/textual/css/stylesheet.py"
+          ]
+        },
+        "returncode": 0,
+        "output": "",
+        "tests": {
+          "report_present": true,
+          "collection_ok": true,
+          "executed": 12,
+          "passed": 12,
+          "failed": 0,
+          "errors": 0,
+          "skipped": 0,
+          "assertion_failures": [],
+          "runtime_errors": [],
+          "collection_errors": [],
+          "no_tests": false,
+          "clean": true
+        }
+      },
+      "status": "survived",
+      "covered": true
+    }
+  },
+  "covered": true,
+  "validation": {
+    "is_valid_bug": true,
+    "reason": "The mutation reverses the specificity filter when resolving DEFAULT_CSS rules set to `initial`. It selects default rules instead of non-default/user rules, so a default `initial` declaration with no overriding rule can remain `None` rather than falling back to `_DEFAULT_STYLES`, producing an observable styling difference."
+  },
+  "digest": "acad568a90bf913f78d14e5ce83c14c2a92195c8b360bf2eb8a129d31d86cee5"
+}

@@ -1,0 +1,107 @@
+[
+  {
+    "name": "cullBounds",
+    "export_kind": null,
+    "exported_name": null,
+    "src_file": "src/scene/renderer/shadow-renderer-directional.js",
+    "test_file": "test/scene/renderer/shadow-renderer-directional/cullBounds.test.js",
+    "code": "cullBounds(light, comp) {\n\n        Debug.assert(light._shadowMap, 'ShadowRendererDirectional.cullBounds requires prepareShadowMap() to have been called for the light first.');\n\n        const bounds = light._shadowBounds;\n        const lightRenderData = light.getRenderData(null, 0);\n        const shadowCam = lightRenderData.shadowCamera;\n        const shadowCamNode = shadowCam._node;\n\n        // Camera looks down the negative Z, and directional light points down the negative Y\n        shadowCamNode.setRotation(light._node.getRotation());\n        shadowCamNode.rotateLocal(-90, 0, 0);\n\n        // axis of light coordinate system\n        const right = _boundsRight.copy(shadowCamNode.right);\n        const up = _boundsUp.copy(shadowCamNode.up);\n        const lightDir = _boundsDir.copy(shadowCamNode.forward);\n\n        // the bounds in the coordinate system of the light, covered by a square, for square texels\n        const { center: boundsCenter, halfExtents } = bounds;\n        let halfSize = Math.max(projectExtent(right, halfExtents), projectExtent(up, halfExtents), 1e-4);\n        const halfDepth = projectExtent(lightDir, halfExtents);\n        let x = boundsCenter.dot(right);\n        let y = boundsCenter.dot(up);\n        const z = boundsCenter.dot(lightDir);\n\n        // the bounds map to the shadow map inside a border of empty texels. The blur of a VSM\n        // spreads the casters over its radius, which the border needs to be wider than\n        const resolution = light._shadowResolution;\n        const borderTexels = light._isVsm ? Math.max(BOUNDS_BORDER, (light._vsmBlurSize >> 1) + 1) : BOUNDS_BORDER;\n        const border = borderTexels / resolution;\n        const size = 1 - 2 * border;\n        lightRenderData.shadowViewport.set(border, border, size, size);\n        lightRenderData.shadowScissor.set(border, border, size, size);\n\n        // snap the center to whole texels, so the shadow of a static caster does not shimmer while\n        // the bounds move. The extents grow by the texel the snap can move the center by\n        const texels = resolution * size;\n        halfSize *= texels / (texels - 1);\n        const texelSize = 2 * halfSize / texels;\n        x = Math.round(x / texelSize) * texelSize;\n        y = Math.round(y / texelSize) * texelSize;\n\n        // look at the center from far away to include all casters toward the light during culling\n        _boundsCenter.copy(right).mulScalar(x);\n        _boundsCenter.add(_boundsAxis.copy(up).mulScalar(y));\n        _boundsCenter.add(_boundsAxis.copy(lightDir).mulScalar(z));\n        shadowCamNode.setPosition(_boundsCenter);\n        shadowCamNode.translateLocal(0, 0, 1000000);\n        shadowCam.nearClip = 0.01;\n        shadowCam.farClip = 2000000;\n        shadowCam.orthoHeight = halfSize;\n        shadowCam.aspectRatio = 1;\n\n        // cull shadow casters\n        shadowCam.updateFrustum();\n        const visibleCasters = lightRenderData.visibleCasters;\n        this.shadowRenderer.cullShadowCasters(comp, light, visibleCasters, shadowCam);\n\n        // keep the casters starting before the far end of the bounds, as the ones behind them cannot\n        // shadow them, and extend the depth range toward the light to the closest one\n        const far = z + halfDepth;\n        let near = z - halfDepth;\n        let numVisibleCasters = 0;\n        const origNumVisibleCasters = visibleCasters.length;\n        for (let i = 0; i < origNumVisibleCasters; i++) {\n            const meshInstance = visibleCasters[i];\n            if (meshInstance.shadowCascadeMask & 1) {\n                const aabb = meshInstance.aabb;\n                const casterNear = aabb.center.dot(lightDir) - projectExtent(lightDir, aabb.halfExtents);\n                if (casterNear <= far) {\n                    visibleCasters[numVisibleCasters++] = meshInstance;\n                    near = Math.min(near, casterNear);\n                }\n            }\n        }\n        visibleCasters.length = numVisibleCasters;\n\n        // adjust the camera to the depth range, made slightly larger to avoid clipping on near / far plane\n        shadowCamNode.setPosition(_boundsCenter);\n        shadowCamNode.translateLocal(0, 0, z - near + 0.1);\n        shadowCam.farClip = far - near + 0.2;\n\n        // the world space half size of the whole shadow map, including its border, which PCSS uses\n        // to convert between the shadow map and the world space\n        lightRenderData.projectionCompensation = halfSize / size;\n    }",
+    "is_async": false,
+    "is_exported": true,
+    "type": "method",
+    "complexity": 5,
+    "lloc": 56,
+    "lloc_metric_version": "1.2-ts",
+    "cc_metric_version": "inclusive-1.1-ts",
+    "structural_metric_version": "inclusive-1.1-ts",
+    "complexity_metrics_source": "tree_sitter",
+    "mnd": 3,
+    "max_bpc": 1,
+    "param_count": 2,
+    "unique_callee_count": 26,
+    "callable_start_line": 131,
+    "callable_start_byte": 5318,
+    "callable_end_byte": 9781,
+    "outgoing_degree": 26,
+    "start_line": 131,
+    "end_line": 217,
+    "imports": [
+      "import { Debug } from '../../core/debug.js';",
+      "import { math } from '../../core/math/math.js';",
+      "import { Vec3 } from '../../core/math/vec3.js';",
+      "import { Mat4 } from '../../core/math/mat4.js';",
+      "import { BoundingBox } from '../../core/shape/bounding-box.js';",
+      "import {\n    LIGHTTYPE_DIRECTIONAL, SHADOWUPDATE_NONE\n} from '../constants.js';",
+      "import { ShadowMap } from './shadow-map.js';",
+      "import { RenderPassShadowDirectional } from './render-pass-shadow-directional.js';"
+    ],
+    "has_variadic_params": false,
+    "class_hierarchy": [
+      "ShadowRendererDirectional"
+    ],
+    "class_name": "ShadowRendererDirectional",
+    "full_class_name": "ShadowRendererDirectional",
+    "class_constructor": [
+      "constructor(renderer, shadowRenderer) {\n        this.renderer = renderer;\n        this.shadowRenderer = shadowRenderer;\n        this.device = renderer.device;\n    }"
+    ],
+    "class_fields": [
+      "renderer",
+      "shadowRenderer",
+      "device"
+    ],
+    "class_is_anonymous": false,
+    "class_export_kind": "esm_named",
+    "class_exported_name": "ShadowRendererDirectional",
+    "resolved_project_callee_count": 2,
+    "loose_project_outgoing_degree": 2,
+    "broad_project_outgoing_degree": 26,
+    "unresolved_project_candidate_call_sites": 32,
+    "unresolved_supported_target_count": 0,
+    "unresolved_name_only_target_count": 24,
+    "legacy_like_project_outgoing_degree": 34,
+    "fanout_metric_version": "2.3-inclusive",
+    "project_outgoing_degree": 2,
+    "call_metrics_status": "ok",
+    "project_root": "/data/home/cjy/Adver_bug/projects/engine",
+    "cc_percentile": 0.0625,
+    "fanout_percentile": 0.24375,
+    "mnd_percentile": 0.34375,
+    "max_bpc_percentile": 0.15,
+    "complexity_score": 0.2,
+    "complexity_tier": "low",
+    "direct_callers": [],
+    "dependencies": [
+      {
+        "file": "src/core/debug.js",
+        "code": "/**\n     * Assertion error message. If the assertion is false, the error message is written to the log.\n     *\n     * @param {*} assertion - The assertion to check. Any falsy value fails.\n     * @param {...*} args - The values to be written to the log.\n     */\nstatic assert(assertion, ...args) {\n        if (!assertion) {\n            console.error('ASSERT FAILED: ', ...args);\n        }\n    }"
+      },
+      {
+        "file": "src/scene/renderer/shadow-renderer-directional.js",
+        "code": "// the half extent of the projection of a box with the given half extents on a normalized axis\nfunction projectExtent(axis, halfExtents) {\n    return Math.abs(axis.x) * halfExtents.x + Math.abs(axis.y) * halfExtents.y + Math.abs(axis.z) * halfExtents.z;\n}"
+      }
+    ],
+    "related_tests": [],
+    "related_types": [],
+    "class_context": [
+      {
+        "file": "src/scene/renderer/shadow-renderer-directional.js",
+        "code": "constructor(renderer, shadowRenderer) {\n        this.renderer = renderer;\n        this.shadowRenderer = shadowRenderer;\n        this.device = renderer.device;\n    }"
+      },
+      {
+        "file": "src/scene/renderer/shadow-renderer-directional.js",
+        "code": "renderer"
+      },
+      {
+        "file": "src/scene/renderer/shadow-renderer-directional.js",
+        "code": "shadowRenderer"
+      },
+      {
+        "file": "src/scene/renderer/shadow-renderer-directional.js",
+        "code": "device"
+      }
+    ],
+    "context_status": "ok",
+    "specification": "Functional Description:\n`cullBounds` positions and configures the directional light’s shadow camera from the light’s shadow bounds, then updates its frustum and asks `shadowRenderer` to cull shadow casters for `comp`. It filters the resulting caster list by cascade mask and depth relative to the bounds, adjusts the camera depth range to the retained casters, and stores a projection compensation value.\nArgs:\n- `light` — type UNSPECIFIED. Supplies shadow map state, bounds, resolution, VSM settings, render data, and the light node’s rotation; its render data and shadow camera are modified.\n- `comp` — type UNSPECIFIED. Passed to `this.shadowRenderer.cullShadowCasters` with `light`, the visible casters array, and the shadow camera.\nReturns:\nNone - The function does not return a value.\nPreconditions:\nNone\nPostconditions:\n- If execution reaches the camera setup, it sets the shadow camera node’s rotation from the light node’s rotation and rotates it locally by `(-90, 0, 0)`.\n- It sets the shadow viewport and scissor to `(border, border, size, size)`, where `border` is the selected border texel count divided by shadow resolution, and `size` is `1 - 2 * border`. For VSM lights, the selected count is the maximum of `BOUNDS_BORDER` and `(light._vsmBlurSize >> 1) + 1`; otherwise it is `BOUNDS_BORDER`.\n- It computes a square orthographic extent from the projected bounds half extents, expands it for texel snapping, and snaps the projected bounds center’s right and up coordinates to texel increments.\n- It positions and configures the shadow camera, calls `updateFrustum()`, and passes `comp`, `light`, `lightRenderData.visibleCasters`, and the camera to `this.shadowRenderer.cullShadowCasters`.\n- After that call, it retains in `visibleCasters` only the original entries whose `shadowCascadeMask & 1` is truthy and whose projected near depth is at most `z + halfDepth`. For each retained entry it may lower the camera’s near depth; it then truncates the array to the retained count.\n- It repositions the camera, sets its far clip from the resulting depth range plus `0.2`, and sets `lightRenderData.projectionCompensation` to `halfSize / size`.\nInvariants:\nNone\nException:\nNone",
+    "specification_status": "ok"
+  }
+]

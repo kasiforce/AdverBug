@@ -1,0 +1,195 @@
+[
+  {
+    "name": "parse",
+    "method_key": "parse(final File pPath)",
+    "src_file": "common/common-io/src/main/java/com/twelvemonkeys/io/Win32Lnk.java",
+    "code": "static File parse(final File pPath) throws IOException {\n        if (!pPath.getName().endsWith(\".lnk\")) {\n            return pPath;\n        }\n\n        File result = pPath;\n\n        LittleEndianDataInputStream in = new LittleEndianDataInputStream(new BufferedInputStream(new FileInputStream(pPath)));\n        try {\n            byte[] magic = new byte[4];\n            in.readFully(magic);\n\n            byte[] guid = new byte[16];\n            in.readFully(guid);\n\n            if (!(Arrays.equals(LNK_MAGIC, magic) && Arrays.equals(LNK_GUID, guid))) {\n                //System.out.println(\"Not a symlink\");\n                // Not a symlink\n                return pPath;\n            }\n\n            // Get the flags\n            int flags = in.readInt();\n            //System.out.println(\"flags: \" + Integer.toBinaryString(flags & 0xff));\n\n            // Get to the file settings\n            /*int attributes = */in.readInt();\n\n            // File attributes\n            // 0 Target is read only.\n            // 1 Target is hidden.\n            // 2 Target is a system file.\n            // 3 Target is a volume label. (Not possible)\n            // 4 Target is a directory.\n            // 5 Target has been modified since last backup. (archive)\n            // 6 Target is encrypted (NTFS EFS)\n            // 7 Target is Normal??\n            // 8 Target is temporary.\n            // 9 Target is a sparse file.\n            // 10 Target has reparse point data.\n            // 11 Target is compressed.\n            // 12 Target is offline.\n            //System.out.println(\"attributes: \" + Integer.toBinaryString(attributes));\n            // NOTE: Cygwin .lnks are not directory links, can't rely on this.. :-/\n\n            in.skipBytes(48); // TODO: Make sense of this data...\n\n            // Skipped data:\n            // long time 1 (creation)\n            // long time 2 (modification)\n            // long time 3 (last access)\n            // int file length\n            // int icon number\n            // int ShowVnd value\n            // int hotkey\n            // int, int - unknown: 0,0\n\n            // If the shell settings are present, skip them\n            if ((flags & FLAG_ITEM_ID_LIST) != 0) {\n                // Shell Item Id List present\n                //System.out.println(\"Shell Item Id List present\");\n                int shellLen = in.readShort(); // Short\n                //System.out.println(\"shellLen: \" + shellLen);\n\n                // TODO: Probably need to parse this data, to determine\n                // Cygwin folders...\n\n                /*\n                int read = 2;\n                int itemLen = in.readShort();\n                while (itemLen > 0) {\n                    System.out.println(\"--> ITEM: \" + itemLen);\n\n                    BufferedReader reader = new BufferedReader(new InputStreamReader(new SubStream(in, itemLen - 2)));\n                    //byte[] itemBytes = new byte[itemLen - 2]; // NOTE: Lenght included\n                    //in.readFully(itemBytes);\n\n                    String item = reader.readLine();\n                    System.out.println(\"item: \\\"\" + item + \"\\\"\");\n\n                    itemLen = in.readShort();\n                    read += itemLen;\n                }\n\n                System.out.println(\"read: \" + read);\n                */\n\n                in.skipBytes(shellLen);\n            }\n\n            if ((flags & FLAG_FILE_LOC_INFO) != 0) {\n                // File Location Info Table present\n                //System.out.println(\"File Location Info Table present\");\n\n                // 0h 1 dword This is the total length of this structure and all following data\n                // 4h 1 dword This is a pointer to first offset after this structure. 1Ch\n                // 8h 1 dword Flags\n                // Ch 1 dword Offset of local volume info\n                // 10h 1 dword Offset of base pathname on local system\n                // 14h 1 dword Offset of network volume info\n                // 18h 1 dword Offset of remaining pathname\n\n                // Flags:\n                // Bit Meaning\n                // 0 Available on a local volume\n                // 1 Available on a network share\n                // TODO: Make sure the path is on a local disk, etc..\n\n                int tableLen = in.readInt(); // Int\n                //System.out.println(\"tableLen: \" + tableLen);\n\n                in.readInt(); // Skip\n\n                int locFlags = in.readInt();\n                //System.out.println(\"locFlags: \" + Integer.toBinaryString(locFlags));\n                if ((locFlags & 0x01) != 0) {\n                    //System.out.println(\"Available local\");\n                }\n                if ((locFlags & 0x02) != 0) {\n                    //System.err.println(\"Available on network path\");\n                }\n\n                // Get the local volume and local system values\n                in.skipBytes(4); // TODO: see above for structure\n\n                int localSysOff = in.readInt();\n                //System.out.println(\"localSysOff: \" + localSysOff);\n                in.skipBytes(localSysOff - 20);  // Relative to start of chunk\n\n                byte[] pathBytes = new byte[tableLen - localSysOff - 1];\n                in.readFully(pathBytes, 0, pathBytes.length);\n                String path = new String(pathBytes, 0, pathBytes.length - 1);\n                /*\n                ByteArrayOutputStream bytes = new ByteArrayOutputStream();\n                byte read;\n                // Read bytes until the null (0) character\n                while (true) {\n                    read = in.readByte();\n                    if (read == 0) {\n                        break;\n                    }\n                    bytes.write(read & 0xff);\n                }\n\n                String path = new String(bytes.toByteArray(), 0, bytes.size());\n                //*/\n\n                // Recurse to end of link chain\n                // TODO: This may cause endless loop if cyclic chain...\n                //System.out.println(\"path: \\\"\" + path + \"\\\"\");\n                try {\n                    result = parse(new File(path));\n                }\n                catch (StackOverflowError e) {\n                    throw new IOException(\"Cannot resolve cyclic link: \" + e.getMessage());\n                }\n            }\n\n            if ((flags & FLAG_DESC_STRING) != 0) {\n                // Description String present, skip it.\n                //System.out.println(\"Description String present\");\n\n                // The string length is the first word which must also be skipped.\n                int descLen = in.readShort();\n                //System.out.println(\"descLen: \" + descLen);\n\n                byte[] descBytes = new byte[descLen];\n                in.readFully(descBytes, 0, descLen);\n\n                //String desc = new String(descBytes, 0, descLen);\n                //System.out.println(\"desc: \" + desc);\n            }\n\n            if ((flags & FLAG_REL_PATH_STRING) != 0) {\n                // Relative Path String present\n                //System.out.println(\"Relative Path String present\");\n\n                // The string length is the first word which must also be skipped.\n                int pathLen = in.readShort();\n                //System.out.println(\"pathLen: \" + pathLen);\n\n                byte[] pathBytes = new byte[pathLen];\n                in.readFully(pathBytes, 0, pathLen);\n\n                String path = new String(pathBytes, 0, pathLen);\n\n                // TODO: This may cause endless loop if cyclic chain...\n                //System.out.println(\"path: \\\"\" + path + \"\\\"\");\n                if (result == pPath) {\n                    try {\n                        result = parse(new File(pPath.getParentFile(), path));\n                    }\n                    catch (StackOverflowError e) {\n                        throw new IOException(\"Cannot resolve cyclic link: \" + e.getMessage());\n                    }\n                }\n            }\n\n            if ((flags & FLAG_WORKING_DIRECTORY) != 0) {\n                //System.out.println(\"Working Directory present\");\n            }\n            if ((flags & FLAG_COMMAND_LINE_ARGS) != 0) {\n                //System.out.println(\"Command Line Arguments present\");\n                // NOTE: This means this .lnk is not a folder, don't follow\n                result = pPath;\n            }\n            if ((flags & FLAG_ICON_FILENAME) != 0) {\n                //System.out.println(\"Icon Filename present\");\n            }\n            if ((flags & FLAG_ADDITIONAL_INFO) != 0) {\n                //System.out.println(\"Additional Info present\");\n            }\n        }\n        finally {\n            in.close();\n        }\n\n        return result;\n    }",
+    "is_static": true,
+    "is_abstract": false,
+    "is_simple_accessor": false,
+    "is_private": false,
+    "is_protected": false,
+    "is_public": false,
+    "lloc": 52,
+    "lloc_metric_version": "1.2-ts",
+    "complexity": 17,
+    "param_count": 1,
+    "complexity_metrics_source": "tree_sitter_inclusive",
+    "cc_metric_version": "inclusive-1.1-ts-annotation-free",
+    "structural_metric_version": "inclusive-1.1-ts-annotation-free",
+    "mnd": 4,
+    "max_bpc": 2,
+    "outgoing_degree": 17,
+    "unique_callee_count": 17,
+    "is_async": false,
+    "type": "method",
+    "class_name": "Win32Lnk",
+    "full_class_name": "com.twelvemonkeys.io.Win32Lnk",
+    "modifiers": [
+      "static"
+    ],
+    "imports": [
+      "import java.io.*;",
+      "import java.util.Arrays;"
+    ],
+    "start_line": 89,
+    "end_line": 307,
+    "class_constructor": [
+      "Win32Lnk(final File pPath) throws IOException {\n        this(pPath.getPath());\n    }"
+    ],
+    "class_fields": [],
+    "resolved_project_callee_count": 6,
+    "loose_project_outgoing_degree": 6,
+    "broad_project_outgoing_degree": 10,
+    "unresolved_project_candidate_call_sites": 5,
+    "unresolved_supported_target_count": 0,
+    "unresolved_name_only_target_count": 4,
+    "legacy_like_project_outgoing_degree": 11,
+    "fanout_metric_version": "2.3-inclusive",
+    "project_outgoing_degree": 6,
+    "call_metrics_status": "ok",
+    "cc_percentile": 0.19642857142857142,
+    "fanout_percentile": 0.4642857142857143,
+    "mnd_percentile": 0.5178571428571429,
+    "max_bpc_percentile": 0.5357142857142857,
+    "complexity_score": 0.4285714285714286,
+    "complexity_tier": "medium",
+    "project_root": "/data/home/cjy/Adver_bug/projects/TwelveMonkeys",
+    "test_file": "common/common-io/src/test/java/com/twelvemonkeys/io/Win32LnkParseTests.java",
+    "context": {
+      "target_function": {
+        "file": "common/common-io/src/main/java/com/twelvemonkeys/io/Win32Lnk.java",
+        "code": "/**\n     * Parses a {@code .lnk} file to find the real file.\n     *\n     * @param pPath the path to the {@code .lnk} file\n     * @return a new file object that\n     * @throws java.io.IOException if the {@code .lnk} cannot be parsed\n     */\nstatic File parse(final File pPath) throws IOException {\n        if (!pPath.getName().endsWith(\".lnk\")) {\n            return pPath;\n        }\n\n        File result = pPath;\n\n        LittleEndianDataInputStream in = new LittleEndianDataInputStream(new BufferedInputStream(new FileInputStream(pPath)));\n        try {\n            byte[] magic = new byte[4];\n            in.readFully(magic);\n\n            byte[] guid = new byte[16];\n            in.readFully(guid);\n\n            if (!(Arrays.equals(LNK_MAGIC, magic) && Arrays.equals(LNK_GUID, guid))) {\n                //System.out.println(\"Not a symlink\");\n                // Not a symlink\n                return pPath;\n            }\n\n            // Get the flags\n            int flags = in.readInt();\n            //System.out.println(\"flags: \" + Integer.toBinaryString(flags & 0xff));\n\n            // Get to the file settings\n            /*int attributes = */in.readInt();\n\n            // File attributes\n            // 0 Target is read only.\n            // 1 Target is hidden.\n            // 2 Target is a system file.\n            // 3 Target is a volume label. (Not possible)\n            // 4 Target is a directory.\n            // 5 Target has been modified since last backup. (archive)\n            // 6 Target is encrypted (NTFS EFS)\n            // 7 Target is Normal??\n            // 8 Target is temporary.\n            // 9 Target is a sparse file.\n            // 10 Target has reparse point data.\n            // 11 Target is compressed.\n            // 12 Target is offline.\n            //System.out.println(\"attributes: \" + Integer.toBinaryString(attributes));\n            // NOTE: Cygwin .lnks are not directory links, can't rely on this.. :-/\n\n            in.skipBytes(48); // TODO: Make sense of this data...\n\n            // Skipped data:\n            // long time 1 (creation)\n            // long time 2 (modification)\n            // long time 3 (last access)\n            // int file length\n            // int icon number\n            // int ShowVnd value\n            // int hotkey\n            // int, int - unknown: 0,0\n\n            // If the shell settings are present, skip them\n            if ((flags & FLAG_ITEM_ID_LIST) != 0) {\n                // Shell Item Id List present\n                //System.out.println(\"Shell Item Id List present\");\n                int shellLen = in.readShort(); // Short\n                //System.out.println(\"shellLen: \" + shellLen);\n\n                // TODO: Probably need to parse this data, to determine\n                // Cygwin folders...\n\n                /*\n                int read = 2;\n                int itemLen = in.readShort();\n                while (itemLen > 0) {\n                    System.out.println(\"--> ITEM: \" + itemLen);\n\n                    BufferedReader reader = new BufferedReader(new InputStreamReader(new SubStream(in, itemLen - 2)));\n                    //byte[] itemBytes = new byte[itemLen - 2]; // NOTE: Lenght included\n                    //in.readFully(itemBytes);\n\n                    String item = reader.readLine();\n                    System.out.println(\"item: \\\"\" + item + \"\\\"\");\n\n                    itemLen = in.readShort();\n                    read += itemLen;\n                }\n\n                System.out.println(\"read: \" + read);\n                */\n\n                in.skipBytes(shellLen);\n            }\n\n            if ((flags & FLAG_FILE_LOC_INFO) != 0) {\n                // File Location Info Table present\n                //System.out.println(\"File Location Info Table present\");\n\n                // 0h 1 dword This is the total length of this structure and all following data\n                // 4h 1 dword This is a pointer to first offset after this structure. 1Ch\n                // 8h 1 dword Flags\n                // Ch 1 dword Offset of local volume info\n                // 10h 1 dword Offset of base pathname on local system\n                // 14h 1 dword Offset of network volume info\n                // 18h 1 dword Offset of remaining pathname\n\n                // Flags:\n                // Bit Meaning\n                // 0 Available on a local volume\n                // 1 Available on a network share\n                // TODO: Make sure the path is on a local disk, etc..\n\n                int tableLen = in.readInt(); // Int\n                //System.out.println(\"tableLen: \" + tableLen);\n\n                in.readInt(); // Skip\n\n                int locFlags = in.readInt();\n                //System.out.println(\"locFlags: \" + Integer.toBinaryString(locFlags));\n                if ((locFlags & 0x01) != 0) {\n                    //System.out.println(\"Available local\");\n                }\n                if ((locFlags & 0x02) != 0) {\n                    //System.err.println(\"Available on network path\");\n                }\n\n                // Get the local volume and local system values\n                in.skipBytes(4); // TODO: see above for structure\n\n                int localSysOff = in.readInt();\n                //System.out.println(\"localSysOff: \" + localSysOff);\n                in.skipBytes(localSysOff - 20);  // Relative to start of chunk\n\n                byte[] pathBytes = new byte[tableLen - localSysOff - 1];\n                in.readFully(pathBytes, 0, pathBytes.length);\n                String path = new String(pathBytes, 0, pathBytes.length - 1);\n                /*\n                ByteArrayOutputStream bytes = new ByteArrayOutputStream();\n                byte read;\n                // Read bytes until the null (0) character\n                while (true) {\n                    read = in.readByte();\n                    if (read == 0) {\n                        break;\n                    }\n                    bytes.write(read & 0xff);\n                }\n\n                String path = new String(bytes.toByteArray(), 0, bytes.size());\n                //*/\n\n                // Recurse to end of link chain\n                // TODO: This may cause endless loop if cyclic chain...\n                //System.out.println(\"path: \\\"\" + path + \"\\\"\");\n                try {\n                    result = parse(new File(path));\n                }\n                catch (StackOverflowError e) {\n                    throw new IOException(\"Cannot resolve cyclic link: \" + e.getMessage());\n                }\n            }\n\n            if ((flags & FLAG_DESC_STRING) != 0) {\n                // Description String present, skip it.\n                //System.out.println(\"Description String present\");\n\n                // The string length is the first word which must also be skipped.\n                int descLen = in.readShort();\n                //System.out.println(\"descLen: \" + descLen);\n\n                byte[] descBytes = new byte[descLen];\n                in.readFully(descBytes, 0, descLen);\n\n                //String desc = new String(descBytes, 0, descLen);\n                //System.out.println(\"desc: \" + desc);\n            }\n\n            if ((flags & FLAG_REL_PATH_STRING) != 0) {\n                // Relative Path String present\n                //System.out.println(\"Relative Path String present\");\n\n                // The string length is the first word which must also be skipped.\n                int pathLen = in.readShort();\n                //System.out.println(\"pathLen: \" + pathLen);\n\n                byte[] pathBytes = new byte[pathLen];\n                in.readFully(pathBytes, 0, pathLen);\n\n                String path = new String(pathBytes, 0, pathLen);\n\n                // TODO: This may cause endless loop if cyclic chain...\n                //System.out.println(\"path: \\\"\" + path + \"\\\"\");\n                if (result == pPath) {\n                    try {\n                        result = parse(new File(pPath.getParentFile(), path));\n                    }\n                    catch (StackOverflowError e) {\n                        throw new IOException(\"Cannot resolve cyclic link: \" + e.getMessage());\n                    }\n                }\n            }\n\n            if ((flags & FLAG_WORKING_DIRECTORY) != 0) {\n                //System.out.println(\"Working Directory present\");\n            }\n            if ((flags & FLAG_COMMAND_LINE_ARGS) != 0) {\n                //System.out.println(\"Command Line Arguments present\");\n                // NOTE: This means this .lnk is not a folder, don't follow\n                result = pPath;\n            }\n            if ((flags & FLAG_ICON_FILENAME) != 0) {\n                //System.out.println(\"Icon Filename present\");\n            }\n            if ((flags & FLAG_ADDITIONAL_INFO) != 0) {\n                //System.out.println(\"Additional Info present\");\n            }\n        }\n        finally {\n            in.close();\n        }\n\n        return result;\n    }",
+        "imports": [
+          "import java.io.*;",
+          "import java.util.Arrays;"
+        ]
+      },
+      "related_tests": [],
+      "direct_callers": [
+        {
+          "file": "common/common-io/src/main/java/com/twelvemonkeys/io/Win32Lnk.java",
+          "code": "private Win32Lnk(final String pPath) throws IOException {\n        super(pPath);\n        File target = parse(this);\n        if (target == this) {\n            // NOTE: This is a workaround\n            // target = this causes infinite loops in some methods\n            target = new File(pPath);\n        }\n        this.target = target;\n    }"
+        }
+      ],
+      "dependencies": [
+        {
+          "file": "common/common-io/src/main/java/com/twelvemonkeys/io/LittleEndianDataInputStream.java",
+          "code": "// TODO: Optimize by reading into a fixed size (8 bytes) buffer instead of individual read operations?\n    /**\n     * Creates a new little endian input stream and chains it to the\n     * input stream specified by the {@code pStream} argument.\n     *\n     * @param pStream the underlying input stream.\n     * @see java.io.FilterInputStream#in\n     */\npublic LittleEndianDataInputStream(final InputStream pStream) {\n        super(Validate.notNull(pStream, \"stream\"));\n    }"
+        },
+        {
+          "file": "common/common-io/src/main/java/com/twelvemonkeys/io/LittleEndianDataInputStream.java",
+          "code": "/**\n     * Reads a two byte signed {@code short} from the underlying\n     * input stream in little endian order, low byte first.\n     *\n     * @return the {@code short} read.\n     * @throws EOFException if the end of the underlying input stream\n     *                      has been reached\n     * @throws IOException  if the underlying stream throws an IOException.\n     */\npublic short readShort() throws IOException {\n        int byte1 = in.read();\n        int byte2 = in.read();\n\n        // only need to test last byte read\n        // if byte1 is -1 so is byte2\n        if (byte2 < 0) {\n            throw new EOFException();\n        }\n\n        return (short) (((byte2 << 24) >>> 16) | (byte1 << 24) >>> 24);\n    }"
+        },
+        {
+          "file": "common/common-io/src/main/java/com/twelvemonkeys/io/LittleEndianDataInputStream.java",
+          "code": "/**\n     * Reads a four byte signed {@code int} from the underlying\n     * input stream in little endian order, low byte first.\n     *\n     * @return the {@code int} read.\n     * @throws EOFException if the end of the underlying input stream\n     *                      has been reached\n     * @throws IOException  if the underlying stream throws an IOException.\n     */\npublic int readInt() throws IOException {\n        int byte1 = in.read();\n        int byte2 = in.read();\n        int byte3 = in.read();\n        int byte4 = in.read();\n\n        if (byte4 < 0) {\n            throw new EOFException();\n        }\n\n        return (byte4 << 24) | ((byte3 << 24) >>> 8)\n                | ((byte2 << 24) >>> 16) | ((byte1 << 24) >>> 24);\n    }"
+        },
+        {
+          "file": "common/common-io/src/main/java/com/twelvemonkeys/io/LittleEndianDataInputStream.java",
+          "code": "/**\n     * See the general contract of the {@code skipBytes}\n     * method of {@code DataInput}.\n     * <p>\n     * Bytes for this operation are read from the contained input stream.\n     *\n     * @param pLength the number of bytes to be skipped.\n     * @return the actual number of bytes skipped.\n     * @exception IOException if an I/O error occurs.\n     */\npublic final int skipBytes(int pLength) throws IOException {\n        // NOTE: There was probably a bug in ERH's original code here, as skip\n        // never returns -1, but returns 0 if no more bytes can be skipped...\n        int total = 0;\n        int skipped;\n\n        while ((total < pLength) && ((skipped = (int) in.skip(pLength - total)) > 0)) {\n            total += skipped;\n        }\n\n        return total;\n    }"
+        },
+        {
+          "file": "common/common-io/src/main/java/com/twelvemonkeys/io/LittleEndianDataInputStream.java",
+          "code": "/**\n     * See the general contract of the {@code readFully} method of {@code DataInput}.\n     * <p>\n     * Bytes for this operation are read from the contained input stream.\n     * </p>\n     *\n     * @param pBytes the buffer into which the data is read.\n     * @throws EOFException if this input stream reaches the end before\n     *                      reading all the bytes.\n     * @throws IOException  if an I/O error occurs.\n     * @see java.io.FilterInputStream#in\n     */\npublic final void readFully(byte pBytes[]) throws IOException {\n        readFully(pBytes, 0, pBytes.length);\n    }"
+        },
+        {
+          "file": "common/common-io/src/main/java/com/twelvemonkeys/io/LittleEndianDataInputStream.java",
+          "code": "/**\n     * See the general contract of the {@code readFully} method of {@code DataInput}.\n     * <p>\n     * Bytes for this operation are read from the contained input stream.\n     * </p>\n     *\n     * @param pBytes   the buffer into which the data is read.\n     * @param pOffset the start offset of the data.\n     * @param pLength the number of bytes to read.\n     * @throws EOFException if this input stream reaches the end before\n     *                      reading all the bytes.\n     * @throws IOException  if an I/O error occurs.\n     * @see java.io.FilterInputStream#in\n     */\npublic final void readFully(byte pBytes[], int pOffset, int pLength) throws IOException {\n        if (pLength < 0) {\n            throw new IndexOutOfBoundsException();\n        }\n\n        int count = 0;\n\n        while (count < pLength) {\n            int read = in.read(pBytes, pOffset + count, pLength - count);\n\n            if (read < 0) {\n                throw new EOFException();\n            }\n\n            count += read;\n        }\n    }"
+        }
+      ],
+      "class_context": [
+        {
+          "file": "common/common-io/src/main/java/com/twelvemonkeys/io/Win32Lnk.java",
+          "code": "private Win32Lnk(final String pPath) throws IOException {\n        super(pPath);\n        File target = parse(this);\n        if (target == this) {\n            // NOTE: This is a workaround\n            // target = this causes infinite loops in some methods\n            target = new File(pPath);\n        }\n        this.target = target;\n    }"
+        },
+        {
+          "file": "common/common-io/src/main/java/com/twelvemonkeys/io/Win32Lnk.java",
+          "code": "Win32Lnk(final File pPath) throws IOException {\n        this(pPath.getPath());\n    }"
+        },
+        {
+          "file": "common/common-io/src/main/java/com/twelvemonkeys/io/Win32Lnk.java",
+          "code": "private final static byte[] LNK_MAGIC = {\n            'L', 0x00, 0x00, 0x00, // Magic\n    };"
+        },
+        {
+          "file": "common/common-io/src/main/java/com/twelvemonkeys/io/Win32Lnk.java",
+          "code": "private final static byte[] LNK_GUID = {\n            0x01, 0x14, 0x02, 0x00, 0x00, 0x00, 0x00, 0x00, // Shell Link GUID\n            (byte) 0xC0, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 'F'\n    };"
+        },
+        {
+          "file": "common/common-io/src/main/java/com/twelvemonkeys/io/Win32Lnk.java",
+          "code": "private final File target;"
+        },
+        {
+          "file": "common/common-io/src/main/java/com/twelvemonkeys/io/Win32Lnk.java",
+          "code": "private static final int FLAG_ITEM_ID_LIST = 0x01;"
+        },
+        {
+          "file": "common/common-io/src/main/java/com/twelvemonkeys/io/Win32Lnk.java",
+          "code": "private static final int FLAG_FILE_LOC_INFO = 0x02;"
+        },
+        {
+          "file": "common/common-io/src/main/java/com/twelvemonkeys/io/Win32Lnk.java",
+          "code": "private static final int FLAG_DESC_STRING = 0x04;"
+        },
+        {
+          "file": "common/common-io/src/main/java/com/twelvemonkeys/io/Win32Lnk.java",
+          "code": "private static final int FLAG_REL_PATH_STRING = 0x08;"
+        },
+        {
+          "file": "common/common-io/src/main/java/com/twelvemonkeys/io/Win32Lnk.java",
+          "code": "private static final int FLAG_WORKING_DIRECTORY = 0x10;"
+        },
+        {
+          "file": "common/common-io/src/main/java/com/twelvemonkeys/io/Win32Lnk.java",
+          "code": "private static final int FLAG_COMMAND_LINE_ARGS = 0x20;"
+        },
+        {
+          "file": "common/common-io/src/main/java/com/twelvemonkeys/io/Win32Lnk.java",
+          "code": "private static final int FLAG_ICON_FILENAME = 0x40;"
+        },
+        {
+          "file": "common/common-io/src/main/java/com/twelvemonkeys/io/Win32Lnk.java",
+          "code": "private static final int FLAG_ADDITIONAL_INFO = 0x80;"
+        }
+      ],
+      "related_types": []
+    },
+    "direct_callers": [
+      {
+        "file": "common/common-io/src/main/java/com/twelvemonkeys/io/Win32Lnk.java",
+        "code": "private Win32Lnk(final String pPath) throws IOException {\n        super(pPath);\n        File target = parse(this);\n        if (target == this) {\n            // NOTE: This is a workaround\n            // target = this causes infinite loops in some methods\n            target = new File(pPath);\n        }\n        this.target = target;\n    }"
+      }
+    ],
+    "dependencies": [
+      {
+        "file": "common/common-io/src/main/java/com/twelvemonkeys/io/LittleEndianDataInputStream.java",
+        "code": "// TODO: Optimize by reading into a fixed size (8 bytes) buffer instead of individual read operations?\n    /**\n     * Creates a new little endian input stream and chains it to the\n     * input stream specified by the {@code pStream} argument.\n     *\n     * @param pStream the underlying input stream.\n     * @see java.io.FilterInputStream#in\n     */\npublic LittleEndianDataInputStream(final InputStream pStream) {\n        super(Validate.notNull(pStream, \"stream\"));\n    }"
+      },
+      {
+        "file": "common/common-io/src/main/java/com/twelvemonkeys/io/LittleEndianDataInputStream.java",
+        "code": "/**\n     * Reads a two byte signed {@code short} from the underlying\n     * input stream in little endian order, low byte first.\n     *\n     * @return the {@code short} read.\n     * @throws EOFException if the end of the underlying input stream\n     *                      has been reached\n     * @throws IOException  if the underlying stream throws an IOException.\n     */\npublic short readShort() throws IOException {\n        int byte1 = in.read();\n        int byte2 = in.read();\n\n        // only need to test last byte read\n        // if byte1 is -1 so is byte2\n        if (byte2 < 0) {\n            throw new EOFException();\n        }\n\n        return (short) (((byte2 << 24) >>> 16) | (byte1 << 24) >>> 24);\n    }"
+      },
+      {
+        "file": "common/common-io/src/main/java/com/twelvemonkeys/io/LittleEndianDataInputStream.java",
+        "code": "/**\n     * Reads a four byte signed {@code int} from the underlying\n     * input stream in little endian order, low byte first.\n     *\n     * @return the {@code int} read.\n     * @throws EOFException if the end of the underlying input stream\n     *                      has been reached\n     * @throws IOException  if the underlying stream throws an IOException.\n     */\npublic int readInt() throws IOException {\n        int byte1 = in.read();\n        int byte2 = in.read();\n        int byte3 = in.read();\n        int byte4 = in.read();\n\n        if (byte4 < 0) {\n            throw new EOFException();\n        }\n\n        return (byte4 << 24) | ((byte3 << 24) >>> 8)\n                | ((byte2 << 24) >>> 16) | ((byte1 << 24) >>> 24);\n    }"
+      },
+      {
+        "file": "common/common-io/src/main/java/com/twelvemonkeys/io/LittleEndianDataInputStream.java",
+        "code": "/**\n     * See the general contract of the {@code skipBytes}\n     * method of {@code DataInput}.\n     * <p>\n     * Bytes for this operation are read from the contained input stream.\n     *\n     * @param pLength the number of bytes to be skipped.\n     * @return the actual number of bytes skipped.\n     * @exception IOException if an I/O error occurs.\n     */\npublic final int skipBytes(int pLength) throws IOException {\n        // NOTE: There was probably a bug in ERH's original code here, as skip\n        // never returns -1, but returns 0 if no more bytes can be skipped...\n        int total = 0;\n        int skipped;\n\n        while ((total < pLength) && ((skipped = (int) in.skip(pLength - total)) > 0)) {\n            total += skipped;\n        }\n\n        return total;\n    }"
+      },
+      {
+        "file": "common/common-io/src/main/java/com/twelvemonkeys/io/LittleEndianDataInputStream.java",
+        "code": "/**\n     * See the general contract of the {@code readFully} method of {@code DataInput}.\n     * <p>\n     * Bytes for this operation are read from the contained input stream.\n     * </p>\n     *\n     * @param pBytes the buffer into which the data is read.\n     * @throws EOFException if this input stream reaches the end before\n     *                      reading all the bytes.\n     * @throws IOException  if an I/O error occurs.\n     * @see java.io.FilterInputStream#in\n     */\npublic final void readFully(byte pBytes[]) throws IOException {\n        readFully(pBytes, 0, pBytes.length);\n    }"
+      },
+      {
+        "file": "common/common-io/src/main/java/com/twelvemonkeys/io/LittleEndianDataInputStream.java",
+        "code": "/**\n     * See the general contract of the {@code readFully} method of {@code DataInput}.\n     * <p>\n     * Bytes for this operation are read from the contained input stream.\n     * </p>\n     *\n     * @param pBytes   the buffer into which the data is read.\n     * @param pOffset the start offset of the data.\n     * @param pLength the number of bytes to read.\n     * @throws EOFException if this input stream reaches the end before\n     *                      reading all the bytes.\n     * @throws IOException  if an I/O error occurs.\n     * @see java.io.FilterInputStream#in\n     */\npublic final void readFully(byte pBytes[], int pOffset, int pLength) throws IOException {\n        if (pLength < 0) {\n            throw new IndexOutOfBoundsException();\n        }\n\n        int count = 0;\n\n        while (count < pLength) {\n            int read = in.read(pBytes, pOffset + count, pLength - count);\n\n            if (read < 0) {\n                throw new EOFException();\n            }\n\n            count += read;\n        }\n    }"
+      }
+    ],
+    "related_tests": [],
+    "related_types": [],
+    "context_status": "ok",
+    "specification": "Functional Description:\n`parse` returns the supplied `File` unchanged if its name does not end with `.lnk`; otherwise it opens the file and checks its magic bytes and GUID. For a matching link, it reads flags and selected path data, may recursively parse a local or relative target, and closes the input stream in a `finally` block.\nArgs:\n- `pPath` (`File`): The file whose name and, when it ends with `.lnk`, contents are examined. The name check is case-sensitive; other constraints are UNSPECIFIED.\nReturns:\n- `File`: Returns `pPath` if its name does not end with `.lnk`, or if the link signature does not match. For a matching signature, returns the recursively parsed local target when the file-location flag is present; otherwise, it may return the recursively parsed relative target if the relative-path flag is present and the current result is still identical to `pPath`. If the command-line-arguments flag is present, the result is reset to `pPath`.\nPreconditions:\nNone\nPostconditions:\n- If the name does not end with `.lnk`, the method returns before opening an input stream.\n- If an input stream is constructed, the method invokes `close()` on it in a `finally` block, including on early return.\n- When the command-line-arguments flag is present in a matching link, the returned result is `pPath`, regardless of any earlier target resolution.\nInvariants:\nNone\nException:\n- `IOException` propagates if the name ends with `.lnk` and opening the file, reading or skipping its contents, or closing the stream fails. It also propagates from recursive `parse` calls; the local-target call is reached when the matching link has the file-location flag, and the relative-target call is reached when it has the relative-path flag and `result == pPath` at that point. A close failure can occur even on a branch that would otherwise return normally.\n- `IOException` is thrown with the message prefix `\"Cannot resolve cyclic link: \"` if a `StackOverflowError` occurs during either recursive `parse` call described above; that error is caught and wrapped.\n- `NegativeArraySizeException` can escape for a matching link when the file-location flag is present and `tableLen - localSysOff - 1` is negative, or when the description-string or relative-path flag is present and its respective signed-short length is negative.\n- `StringIndexOutOfBoundsException` can escape for a matching link with the file-location flag when `tableLen - localSysOff - 1` is zero, causing the subsequent string construction to use a length of `-1`.",
+    "specification_status": "ok"
+  }
+]

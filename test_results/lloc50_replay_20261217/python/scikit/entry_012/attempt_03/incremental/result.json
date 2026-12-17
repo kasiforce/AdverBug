@@ -1,0 +1,139 @@
+{
+  "status": "confirmed",
+  "key": "python/scikit/entry_012/attempt_03",
+  "actions": [],
+  "suites": {
+    "model_a": "import pytest\nimport matplotlib.pyplot as plt\n\nfrom sklearn.inspection._plot.partial_dependence import PartialDependenceDisplay\n\n\ndef _make_display_stub(features, kind, is_categorical=None, pd_results=None, target_idx=0):\n    \"\"\"\n    Create a minimal PartialDependenceDisplay-like instance without invoking __init__.\n    \"\"\"\n    obj = PartialDependenceDisplay.__new__(PartialDependenceDisplay)\n    obj.features = features\n    obj.kind = kind\n    obj.is_categorical = is_categorical\n    obj.pd_results = pd_results if pd_results is not None else []\n    obj.target_idx = target_idx\n    return obj\n\n\ndef test_plot_all_average_with_no_pd_results_returns_self():\n    \"\"\"\n    Normal path: all plots are 'average' and there are no precomputed pd_results.\n    The method should create axes grid and return self without raising.\n    \"\"\"\n    features = [((\"f1\",),), ((\"f2\",),)]\n    # Ensure two features for a grid with n_cols=3 => 1 row, 3 columns grid\n    display = _make_display_stub(features=features, kind=[\"average\", \"average\"], is_categorical=None, pd_results=[])\n    # Should not raise and should return self\n    result = PartialDependenceDisplay.plot(display, ax=None, n_cols=3)\n    assert result is display\n\n    # Validate that internal plotting structures were created\n    assert isinstance(display.bounding_ax_, plt.Axes)\n    assert display.axes_.shape == (1, 2)\n    assert display.lines_.shape == (1, 2)\n\n\ndef test_plot_invalid_kind_length_raises():\n    \"\"\"\n    Boundary/Invalid input: When kind length does not match the number of features,\n    plot should raise a ValueError with an informative message.\n    \"\"\"\n    features = [(\"f1\",), (\"f2\",)]\n    display = _make_display_stub(features=features, kind=[\"average\"])  # wrong length\n    with pytest.raises(ValueError) as excinfo:\n        PartialDependenceDisplay.plot(display, ax=None)\n    assert \"contain as many elements\" in str(excinfo.value)\n\n\ndef test_plot_invalid_kind_values_raises():\n    \"\"\"\n    Invalid kind values: Ensure a ValueError is raised if any kind is not in the allowed set.\n    \"\"\"\n    features = [(\"f1\",), (\"f2\",)]\n    display = _make_display_stub(features=features, kind=[\"average\", \"invalid_value\"])\n    with pytest.raises(ValueError) as excinfo:\n        PartialDependenceDisplay.plot(display, ax=None)\n    assert \"one of\" in str(excinfo.value)\n\n\ndef test_plot_with_disabled_axes_raises():\n    \"\"\"\n    Dependency/state: If ax is a Matplotlib Axes and is disabled (axison=False),\n    plot should raise a ValueError as it cannot reuse the bounding axis.\n    \"\"\"\n    features = [(\"f1\",)]\n    display = _make_display_stub(features=features, kind=[\"average\"])\n    fig, ax = plt.subplots()\n    ax.axison = False  # simulate a disabled axes\n    with pytest.raises(ValueError) as excinfo:\n        PartialDependenceDisplay.plot(display, ax=ax)\n    assert \"The ax was already used\" in str(excinfo.value) or \"ax was already used\" in str(excinfo.value)",
+    "model_b": "import matplotlib.pyplot as plt\nimport numpy as np\nimport pytest\nfrom sklearn.datasets import make_regression\nfrom sklearn.inspection import PartialDependenceDisplay, partial_dependence\nfrom sklearn.linear_model import LinearRegression\nfrom sklearn.utils import Bunch\n\n\n@pytest.fixture\ndef fitted_regressor():\n    X, y = make_regression(\n        n_samples=60,\n        n_features=3,\n        n_informative=3,\n        noise=0.1,\n        random_state=0,\n    )\n    estimator = LinearRegression().fit(X, y)\n    return estimator, X\n\n\ndef make_display(estimator, X, features, kind=\"average\", is_categorical=None):\n    pd_results = [\n        partial_dependence(\n            estimator,\n            X,\n            features=[feature],\n            kind=kind,\n            method=\"brute\",\n            grid_resolution=8,\n        )\n        for feature in features\n    ]\n    deciles = {\n        feature: np.percentile(X[:, feature], [10, 50, 90])\n        for feature in sorted({index for feature in features for index in feature})\n    }\n    return PartialDependenceDisplay(\n        pd_results,\n        features=features,\n        feature_names=[f\"x{i}\" for i in range(X.shape[1])],\n        target_idx=0,\n        deciles=deciles,\n        kind=kind,\n        is_categorical=is_categorical,\n    )\n\n\ndef test_plot_returns_display_and_creates_one_way_artists(fitted_regressor):\n    estimator, X = fitted_regressor\n    display = make_display(estimator, X, [(0,)])\n\n    result = display.plot()\n\n    assert result is display\n    assert display.figure_ is not None\n    assert display.bounding_ax_ is not None\n    assert display.axes_.shape == (1, 1)\n    assert display.axes_[0, 0] is not None\n    assert display.lines_[0, 0] is not None\n    assert display.lines_[0, 0].get_xdata().size == 8\n    assert display.deciles_vlines_[0, 0] is not None\n\n\ndef test_plot_respects_n_cols_for_a_grid(fitted_regressor):\n    estimator, X = fitted_regressor\n    features = [(0,), (1,), (2,)]\n    display = make_display(estimator, X, features)\n\n    display.plot(n_cols=2)\n\n    assert display.axes_.shape == (2, 2)\n    assert all(axis is not None for axis in display.axes_.ravel()[:3])\n\n\ndef test_plot_accepts_an_array_of_axes_and_preserves_it(fitted_regressor):\n    estimator, X = fitted_regressor\n    display = make_display(estimator, X, [(0,), (1,)])\n    figure, axes = plt.subplots(1, 2)\n\n    result = display.plot(ax=axes)\n\n    assert result is display\n    assert display.bounding_ax_ is None\n    assert display.figure_ is figure\n    assert display.axes_ is axes\n    assert display.lines_.shape == (2,)\n    assert all(line is not None for line in display.lines_)\n\n\ndef test_plot_rejects_an_axis_array_with_the_wrong_size(fitted_regressor):\n    estimator, X = fitted_regressor\n    display = make_display(estimator, X, [(0,), (1,)])\n    _, axes = plt.subplots(1, 3)\n\n    with pytest.raises(ValueError, match=\"Expected ax to have 2 axes\"):\n        display.plot(ax=axes)\n\n\ndef test_plot_rejects_a_disabled_bounding_axis(fitted_regressor):\n    estimator, X = fitted_regressor\n    display = make_display(estimator, X, [(0,)])\n    figure, axis = plt.subplots()\n    axis.set_axis_off()\n\n    with pytest.raises(ValueError, match=\"ax was already used\"):\n        display.plot(ax=axis)\n\n    plt.close(figure)\n\n\ndef test_plot_rejects_kind_list_with_wrong_length(fitted_regressor):\n    estimator, X = fitted_regressor\n    display = make_display(estimator, X, [(0,), (1,)])\n    display.kind = [\"average\"]\n\n    with pytest.raises(ValueError, match=\"as many elements as `features`\"):\n        display.plot()\n\n\ndef test_plot_rejects_an_unknown_kind(fitted_regressor):\n    estimator, X = fitted_regressor\n    display = make_display(estimator, X, [(0,)])\n    display.kind = [\"invalid\"]\n\n    with pytest.raises(ValueError, match=\"Values provided to `kind`\"):\n        display.plot()\n\n\ndef test_plot_supports_both_kind_and_separate_line_styles(fitted_regressor):\n    estimator, X = fitted_regressor\n    display = make_display(estimator, X, [(0,)], kind=\"both\")\n\n    display.plot(\n        line_kw={\"color\": \"black\"},\n        ice_lines_kw={\"color\": \"red\", \"alpha\": 0.25},\n        pd_line_kw={\"color\": \"blue\", \"linewidth\": 2},\n    )\n\n    artists = display.lines_[0, 0]\n    assert artists.shape == (61,)\n    assert any(line.get_color() == \"red\" for line in artists if line is not None)\n    assert any(\n        line.get_color() == \"blue\" and line.get_linewidth() == 2\n        for line in artists\n        if line is not None\n    )\n\n\ndef test_plot_applies_explicit_partial_dependence_limits(fitted_regressor):\n    estimator, X = fitted_regressor\n    display = make_display(estimator, X, [(0,), (1,)])\n\n    display.plot(pdp_lim={1: (-10.0, 10.0)})\n\n    for axis in display.axes_.ravel():\n        assert axis.get_ylim() == (-10.0, 10.0)\n\n\ndef test_plot_centered_average_lines_start_at_zero(fitted_regressor):\n    estimator, X = fitted_regressor\n    display = make_display(estimator, X, [(0,)])\n    original_average = display.pd_results[0].average.copy()\n\n    display.plot(centered=True)\n\n    plotted_values = display.lines_[0, 0].get_ydata()\n    expected_values = original_average[0] - original_average[0, 0]\n    np.testing.assert_allclose(plotted_values, expected_values)\n    assert plotted_values[0] == pytest.approx(0.0)\n\n\ndef test_plot_preserves_features_and_partial_dependence_results(fitted_regressor):\n    estimator, X = fitted_regressor\n    display = make_display(estimator, X, [(0,), (1,)])\n    original_features = list(display.features)\n    original_results = list(display.pd_results)\n    original_arrays = [\n        result.average.copy() for result in display.pd_results\n    ]\n\n    display.plot(centered=True)\n\n    assert display.features == original_features\n    assert display.pd_results == original_results\n    for result, original in zip(display.pd_results, original_arrays):\n        np.testing.assert_array_equal(result.average, original)\n\n\ndef test_plot_renders_a_two_way_partial_dependence_plot(fitted_regressor):\n    estimator, X = fitted_regressor\n    display = make_display(estimator, X, [(0, 1)])\n\n    display.plot(pdp_lim={2: (-100.0, 100.0)})\n\n    assert display.axes_.shape == (1, 1)\n    assert display.contours_[0, 0] is not None\n    assert display.lines_[0, 0] is None\n    assert display.deciles_hlines_[0, 0] is not None\n\n\ndef test_plot_accepts_custom_contour_and_heatmap_keywords(fitted_regressor):\n    estimator, X = fitted_regressor\n    display = make_display(estimator, X, [(0, 1)])\n\n    display.plot(\n        pdp_lim={2: (-100.0, 100.0)},\n        contour_kw={\"alpha\": 0.5},\n        heatmap_kw={\"alpha\": 0.8},\n    )\n\n    assert display.contours_[0, 0] is not None\n    assert display.contours_[0, 0].get_alpha() == pytest.approx(0.5) or (\n        hasattr(display.contours_[0, 0], \"collections\")\n        and all(\n            collection.get_alpha() == pytest.approx(0.5)\n            for collection in display.contours_[0, 0].collections\n        )\n    )"
+  },
+  "results": {
+    "model_a": {
+      "buggy": {
+        "passed": true,
+        "total_cases": 4,
+        "target_execution": {
+          "source": "/testbed/sklearn/inspection/_plot/partial_dependence.py",
+          "loaded": true,
+          "calls": 4,
+          "observed_paths": [
+            "/testbed/sklearn/inspection/_plot/partial_dependence.py"
+          ]
+        },
+        "returncode": 0,
+        "output": "",
+        "tests": {
+          "report_present": true,
+          "collection_ok": true,
+          "executed": 4,
+          "passed": 4,
+          "failed": 0,
+          "errors": 0,
+          "skipped": 0,
+          "assertion_failures": [],
+          "runtime_errors": [],
+          "collection_errors": [],
+          "no_tests": false,
+          "clean": true
+        }
+      },
+      "original": {
+        "passed": true,
+        "total_cases": 4,
+        "target_execution": {
+          "source": "/testbed/sklearn/inspection/_plot/partial_dependence.py",
+          "loaded": true,
+          "calls": 4,
+          "observed_paths": [
+            "/testbed/sklearn/inspection/_plot/partial_dependence.py"
+          ]
+        },
+        "returncode": 0,
+        "output": "",
+        "tests": {
+          "report_present": true,
+          "collection_ok": true,
+          "executed": 4,
+          "passed": 4,
+          "failed": 0,
+          "errors": 0,
+          "skipped": 0,
+          "assertion_failures": [],
+          "runtime_errors": [],
+          "collection_errors": [],
+          "no_tests": false,
+          "clean": true
+        }
+      },
+      "status": "survived",
+      "covered": true
+    },
+    "model_b": {
+      "buggy": {
+        "passed": true,
+        "total_cases": 13,
+        "target_execution": {
+          "source": "/testbed/sklearn/inspection/_plot/partial_dependence.py",
+          "loaded": true,
+          "calls": 13,
+          "observed_paths": [
+            "/opt/miniconda3/envs/testbed/lib/python3.12/site-packages/matplotlib/axes/_axes.py",
+            "/testbed/sklearn/inspection/_plot/partial_dependence.py"
+          ]
+        },
+        "returncode": 0,
+        "output": "",
+        "tests": {
+          "report_present": true,
+          "collection_ok": true,
+          "executed": 13,
+          "passed": 13,
+          "failed": 0,
+          "errors": 0,
+          "skipped": 0,
+          "assertion_failures": [],
+          "runtime_errors": [],
+          "collection_errors": [],
+          "no_tests": false,
+          "clean": true
+        }
+      },
+      "original": {
+        "passed": true,
+        "total_cases": 13,
+        "target_execution": {
+          "source": "/testbed/sklearn/inspection/_plot/partial_dependence.py",
+          "loaded": true,
+          "calls": 13,
+          "observed_paths": [
+            "/opt/miniconda3/envs/testbed/lib/python3.12/site-packages/matplotlib/axes/_axes.py",
+            "/testbed/sklearn/inspection/_plot/partial_dependence.py"
+          ]
+        },
+        "returncode": 0,
+        "output": "",
+        "tests": {
+          "report_present": true,
+          "collection_ok": true,
+          "executed": 13,
+          "passed": 13,
+          "failed": 0,
+          "errors": 0,
+          "skipped": 0,
+          "assertion_failures": [],
+          "runtime_errors": [],
+          "collection_errors": [],
+          "no_tests": false,
+          "clean": true
+        }
+      },
+      "status": "survived",
+      "covered": true
+    }
+  },
+  "covered": true,
+  "validation": {
+    "is_valid_bug": true,
+    "reason": "The mutation changes observable plotting behavior: for kind='both', automatic pdp_lim is computed from average predictions instead of ICE predictions, potentially changing y-axis limits. It also removes the original default ICE/PD line styles (including alpha, linewidth, and distinct colors), so rendered artists differ even without custom styling."
+  },
+  "digest": "7b56b75734339e02af61cd8dffebee7f1639551b1ad8e9f0ad4d77af6fcf4c04"
+}

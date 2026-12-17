@@ -1,0 +1,109 @@
+[
+  {
+    "name": "parsePrivateDict",
+    "export_kind": null,
+    "exported_name": null,
+    "src_file": "src/core/cff_parser.js",
+    "test_file": "test/core/cff_parser/parsePrivateDict.test.js",
+    "code": "parsePrivateDict(parentDict) {\n    // no private dict, do nothing\n    if (!parentDict.hasName(\"Private\")) {\n      this.emptyPrivateDictionary(parentDict);\n      return;\n    }\n    const privateOffset = parentDict.getByName(\"Private\");\n    // make sure the params are formatted correctly\n    if (!Array.isArray(privateOffset) || privateOffset.length !== 2) {\n      parentDict.removeByName(\"Private\");\n      return;\n    }\n    const size = privateOffset[0];\n    const offset = privateOffset[1];\n    // remove empty dicts or ones that refer to invalid location\n    if (size === 0 || offset >= this.bytes.length) {\n      this.emptyPrivateDictionary(parentDict);\n      return;\n    }\n    // The Private DICT extends past the end of the font data, which means\n    // the embedded font is truncated; abort so the caller can substitute a\n    // system font instead of rendering blank glyphs (issue 7625).\n    if (offset + size > this.bytes.length) {\n      throw new FormatError(\"CFF Private DICT extends past end of font\");\n    }\n\n    const privateDictEnd = offset + size;\n    const dictData = this.bytes.subarray(offset, privateDictEnd);\n    const dict = this.parseDict(dictData);\n    const privateDict = this.createDict(\n      CFFPrivateDict,\n      dict,\n      parentDict.strings\n    );\n    parentDict.privateDict = privateDict;\n\n    const blueScale = privateDict.getByName(\"BlueScale\");\n    const blueShift = privateDict.getByName(\"BlueShift\");\n    const blueFuzz = privateDict.getByName(\"BlueFuzz\");\n    const expansionFactor = privateDict.getByName(\"ExpansionFactor\");\n    if (\n      blueScale === 0 &&\n      blueShift === 0 &&\n      blueFuzz === 0 &&\n      expansionFactor === 0\n    ) {\n      // Ghostscript can fail to initialize Private DICT defaults before\n      // writing them, which leaves omitted blue zone values as explicit\n      // zeroes. This has been seen in FDArray entries.\n      privateDict.setByName(\"BlueScale\", DEFAULT_BLUE_SCALE);\n      privateDict.setByName(\"BlueShift\", DEFAULT_BLUE_SHIFT);\n      privateDict.setByName(\"BlueFuzz\", DEFAULT_BLUE_FUZZ);\n    }\n\n    if (expansionFactor === 0) {\n      // Firefox doesn't render correctly such a font on Windows (see issue\n      // 15289), hence we just reset it to its default value.\n      privateDict.setByName(\"ExpansionFactor\", DEFAULT_EXPANSION_FACTOR);\n    }\n    if (blueScale > 0) {\n      // Adobe's font validator (AFDKO, see `absfont.cpp`) flags BlueScale as\n      // out-of-range when `BlueScale * maxZoneHeight` is below 0.5 or above 1.\n      // The Type 2 hinting engine in coretype/FreeType disables the lower\n      // clamp at render time because library fonts with small zones and a\n      // default BlueScale (0.039625) trip the threshold even though they\n      // render correctly. To avoid changing those fonts here, only apply\n      // the lower clamp when BlueScale is also smaller than the default,\n      // i.e. when the font genuinely deviates from the standard value.\n      // The upper clamp matches what FreeType already enforces (psblues.c)\n      // and is safe to apply unconditionally.\n      let maxZoneHeight = 0;\n      for (const zones of [\n        privateDict.getByName(\"BlueValues\"),\n        privateDict.getByName(\"OtherBlues\"),\n      ]) {\n        if (!zones) {\n          continue;\n        }\n        // BlueValues/OtherBlues are stored as deltas where the odd-indexed\n        // entries are the heights of each zone.\n        for (let i = 1; i < zones.length; i += 2) {\n          if (zones[i] > maxZoneHeight) {\n            maxZoneHeight = zones[i];\n          }\n        }\n      }\n      if (maxZoneHeight > 0) {\n        // The lower bound of AFDKO's valid window is `0.5 / maxZoneHeight`.\n        // When that bound is itself above the default BlueScale the font simply\n        // has small zones (e.g. Eurostile LT Std, or the SofiaPro fonts shipped\n        // with a near-default 0.037): even the default 0.039625 would be\n        // flagged as out-of-range, so this is the rendered intent and forcing\n        // BlueScale up only misaligns/collapses overshooting glyphs (notably\n        // with macOS's Core Text rasterizer). Only apply the lower clamp when\n        // its target does not exceed the default.\n        // Round the bound in order to avoid too long operand (issue 21466).\n        const PRECISION = 1e5;\n        const lowerBound = 0.5 / maxZoneHeight;\n        const minBlueScale =\n          lowerBound <= DEFAULT_BLUE_SCALE\n            ? Math.ceil(lowerBound * PRECISION) / PRECISION\n            : -Infinity;\n        const maxBlueScale = Math.floor(PRECISION / maxZoneHeight) / PRECISION;\n        const clamped = MathClamp(blueScale, minBlueScale, maxBlueScale);\n        if (clamped !== blueScale) {\n          privateDict.setByName(\"BlueScale\", clamped);\n        }\n      }\n    }\n\n    // Parse the Subrs index also since it's relative to the private dict.\n    if (!privateDict.getByName(\"Subrs\")) {\n      return;\n    }\n    const subrsOffset = privateDict.getByName(\"Subrs\");\n    const relativeOffset = offset + subrsOffset;\n    // Validate the offset.\n    if (subrsOffset === 0 || relativeOffset >= this.bytes.length) {\n      this.emptyPrivateDictionary(parentDict);\n      return;\n    }\n    const subrsIndex = this.parseIndex(relativeOffset);\n    privateDict.subrsIndex = subrsIndex.obj;\n  }",
+    "is_async": false,
+    "is_exported": true,
+    "type": "method",
+    "complexity": 23,
+    "lloc": 54,
+    "lloc_metric_version": "1.2-ts",
+    "cc_metric_version": "inclusive-1.1-ts",
+    "structural_metric_version": "inclusive-1.1-ts",
+    "complexity_metrics_source": "tree_sitter",
+    "mnd": 4,
+    "max_bpc": 4,
+    "param_count": 1,
+    "unique_callee_count": 15,
+    "callable_start_line": 822,
+    "callable_start_byte": 28335,
+    "callable_end_byte": 33633,
+    "outgoing_degree": 15,
+    "start_line": 822,
+    "end_line": 945,
+    "imports": [
+      "import {\n  bytesToString,\n  FormatError,\n  info,\n  isArrayEqual,\n  shadow,\n  stringToBytes,\n  Util,\n  warn,\n} from \"../shared/util.js\";",
+      "import {\n  ExpertCharset,\n  ExpertSubsetCharset,\n  ISOAdobeCharset,\n} from \"./charsets.js\";",
+      "import { ExpertEncoding, StandardEncoding } from \"./encodings.js\";",
+      "import { DataBuilder } from \"./data_builder.js\";",
+      "import { MathClamp } from \"../shared/math_clamp.js\";"
+    ],
+    "has_variadic_params": false,
+    "class_hierarchy": [
+      "CFFParser"
+    ],
+    "class_name": "CFFParser",
+    "full_class_name": "CFFParser",
+    "class_constructor": [
+      "constructor(file, properties, seacAnalysisEnabled) {\n    this.bytes = file.getBytes();\n    this.properties = properties;\n    this.seacAnalysisEnabled = !!seacAnalysisEnabled;\n  }"
+    ],
+    "class_fields": [],
+    "class_is_anonymous": false,
+    "class_export_kind": "esm_named",
+    "class_exported_name": "CFFParser",
+    "resolved_project_callee_count": 6,
+    "loose_project_outgoing_degree": 6,
+    "broad_project_outgoing_degree": 11,
+    "unresolved_project_candidate_call_sites": 16,
+    "unresolved_supported_target_count": 0,
+    "unresolved_name_only_target_count": 5,
+    "legacy_like_project_outgoing_degree": 22,
+    "fanout_metric_version": "2.3-inclusive",
+    "project_outgoing_degree": 6,
+    "call_metrics_status": "ok",
+    "project_root": "/data/home/cjy/Adver_bug/projects/pdf.js",
+    "cc_percentile": 0.3870967741935484,
+    "fanout_percentile": 0.5268817204301075,
+    "mnd_percentile": 0.6236559139784946,
+    "max_bpc_percentile": 0.7688172043010753,
+    "complexity_score": 0.5766129032258065,
+    "complexity_tier": "medium",
+    "direct_callers": [
+      {
+        "file": "src/core/cff_parser.js",
+        "code": "parse() {\n    const properties = this.properties;\n    const cff = new CFF(this.bytes.length);\n    this.cff = cff;\n\n    // The first five sections must be in order, all the others are reached\n    // via offsets contained in one of the below.\n    const header = this.parseHeader();\n    const nameIndex = this.parseIndex(header.endPos);\n    const topDictIndex = this.parseIndex(nameIndex.endPos);\n    const stringIndex = this.parseIndex(topDictIndex.endPos);\n    const globalSubrIndex = this.parseIndex(stringIndex.endPos);\n\n    const topDictParsed = this.parseDict(topDictIndex.obj.get(0));\n    const topDict = this.createDict(CFFTopDict, topDictParsed, cff.strings);\n\n    cff.header = header.obj;\n    cff.names = this.parseNameIndex(nameIndex.obj);\n    cff.strings = this.parseStringIndex(stringIndex.obj);\n    cff.topDict = topDict;\n    cff.globalSubrIndex = globalSubrIndex.obj;\n\n    this.parsePrivateDict(cff.topDict);\n\n    cff.isCIDFont = topDict.hasName(\"ROS\");\n\n    const charStringOffset = topDict.getByName(\"CharStrings\");\n    const charStringIndex = this.parseIndex(charStringOffset).obj;\n\n    cff.charStringCount = charStringIndex.count;\n\n    const fontMatrix = topDict.getByName(\"FontMatrix\");\n    if (fontMatrix) {\n      properties.fontMatrix = fontMatrix;\n    }\n\n    let fontBBox = topDict.getByName(\"FontBBox\");\n    const descriptorBBox = properties.bbox?.some(coord => coord !== 0)\n      ? recoverSigned16BitBBox(properties.bbox)\n      : null;\n    const cffBBoxHasUnsignedLowerLeft = fontBBox\n      ?.slice(0, 2)\n      .some(looksLikeUnsigned16BitNegative);\n    const cffBBoxHasUnsignedCoords = fontBBox?.some(\n      looksLikeUnsigned16BitNegative\n    );\n    if (fontBBox?.every(coord => coord === 0) && descriptorBBox) {\n      // The CFF FontBBox is empty, hence fall back to the FontDescriptor bbox.\n      fontBBox = descriptorBBox;\n      topDict.setByName(\"FontBBox\", fontBBox);\n    } else if (cffBBoxHasUnsignedCoords) {\n      const recoveredFontBBox = recoverSigned16BitBBox(fontBBox);\n      const descriptorCorroborates =\n        descriptorBBox &&\n        properties.bbox.some(coord => coord < 0) &&\n        !properties.bbox.some(looksLikeUnsigned16BitNegative) &&\n        isArrayEqual(recoveredFontBBox, descriptorBBox);\n\n      if (descriptorCorroborates || cffBBoxHasUnsignedLowerLeft) {\n        // Some Ghostscript-generated CFF fonts encode negative lower-left\n        // coordinates as unsigned 16-bit values. Preserve large upper-right\n        // coordinates unless the descriptor independently confirms the repair.\n        fontBBox = descriptorCorroborates\n          ? recoveredFontBBox\n          : recoverSigned16BitBBox(fontBBox, /* onlyLowerLeft = */ true);\n        topDict.setByName(\"FontBBox\", fontBBox);\n      }\n    }\n    if (fontBBox?.some(coord => coord !== 0)) {\n      // adjusting ascent/descent\n      properties.ascent = Math.max(fontBBox[3], fontBBox[1]);\n      properties.descent = Math.min(fontBBox[1], fontBBox[3]);\n      properties.ascentScaled = true;\n    }\n\n    let charset, encoding;\n    if (cff.isCIDFont) {\n      const fdArrayIndex = this.parseIndex(topDict.getByName(\"FDArray\")).obj;\n      let fdArrayCount = fdArrayIndex.count;\n      if (fdArrayCount > MAX_FD_ARRAY_COUNT) {\n        warn(`CFFParser.parse: too many FDArray entries (${fdArrayCount}).`);\n        fdArrayCount = MAX_FD_ARRAY_COUNT;\n      }\n      for (let i = 0; i < fdArrayCount; ++i) {\n        const dictRaw = fdArrayIndex.get(i);\n        const fontDict = this.createDict(\n          CFFTopDict,\n          this.parseDict(dictRaw),\n          cff.strings\n        );\n        this.parsePrivateDict(fontDict);\n        cff.fdArray.push(fontDict);\n      }\n      // cid fonts don't have an encoding\n      encoding = null;\n      charset = this.parseCharsets(\n        topDict.getByName(\"charset\"),\n        charStringIndex.count,\n        cff.strings,\n        true\n      );\n      cff.fdSelect = this.parseFDSelect(\n        topDict.getByName(\"FDSelect\"),\n        charStringIndex.count\n      );\n    } else {\n      charset = this.parseCharsets(\n        topDict.getByName(\"charset\"),\n        charStringIndex.count,\n        cff.strings,\n        false\n      );\n      encoding = this.parseEncoding(\n        topDict.getByName(\"Encoding\"),\n        properties,\n        cff.strings,\n        charset.charset\n      );\n    }\n\n    cff.charset = charset;\n    cff.encoding = encoding;\n\n    const charStringsAndSeacs = this.parseCharStrings({\n      charStrings: charStringIndex,\n      localSubrIndex: topDict.privateDict.subrsIndex,\n      globalSubrIndex: globalSubrIndex.obj,\n      fdSelect: cff.fdSelect,\n      fdArray: cff.fdArray,\n      privateDict: topDict.privateDict,\n    });\n    cff.charStrings = charStringsAndSeacs.charStrings;\n    cff.seacs = charStringsAndSeacs.seacs;\n    cff.widths = charStringsAndSeacs.widths;\n\n    return cff;\n  }"
+      }
+    ],
+    "dependencies": [
+      {
+        "file": "src/core/cff_parser.js",
+        "code": "parseDict(dict) {\n    const view = new DataView(dict.buffer, dict.byteOffset, dict.bytesLength);\n    let pos = 0;\n\n    function parseOperand() {\n      let value = dict[pos++];\n      if (value === 30) {\n        return parseFloatOperand();\n      } else if (value === 28) {\n        value = view.getInt16(pos);\n        pos += 2;\n        return value;\n      } else if (value === 29) {\n        value = view.getInt32(pos);\n        pos += 4;\n        return value;\n      } else if (value >= 32 && value <= 246) {\n        return value - 139;\n      } else if (value >= 247 && value <= 250) {\n        return (value - 247) * 256 + dict[pos++] + 108;\n      } else if (value >= 251 && value <= 254) {\n        return -((value - 251) * 256) - dict[pos++] - 108;\n      }\n      warn(`CFFParser.parseDict: \"${value}\" is a reserved command.`);\n      return NaN;\n    }\n\n    function parseFloatOperand() {\n      let str = \"\";\n      const eof = 15;\n      // prettier-ignore\n      const lookup = [\"0\", \"1\", \"2\", \"3\", \"4\", \"5\", \"6\", \"7\", \"8\",\n                      \"9\", \".\", \"E\", \"E-\", null, \"-\"];\n      const length = dict.length;\n      while (pos < length) {\n        const b = dict[pos++];\n        const b1 = b >> 4;\n        const b2 = b & 15;\n\n        if (b1 === eof) {\n          break;\n        }\n        str += lookup[b1];\n\n        if (b2 === eof) {\n          break;\n        }\n        str += lookup[b2];\n      }\n      return parseFloat(str);\n    }\n\n    let operands = [];\n    const entries = [];\n\n    pos = 0;\n    const end = dict.length;\n    while (pos < end) {\n      let b = dict[pos];\n      if (b <= 21) {\n        if (b === 12) {\n          b = (b << 8) | dict[++pos];\n        }\n        entries.push([b, operands]);\n        operands = [];\n        ++pos;\n      } else {\n        operands.push(parseOperand());\n      }\n    }\n    return entries;\n  }"
+      },
+      {
+        "file": "src/core/cff_parser.js",
+        "code": "parseIndex(pos) {\n    const cffIndex = new CFFIndex();\n    const bytes = this.bytes;\n    const count = (bytes[pos++] << 8) | bytes[pos++];\n    const offsets = [];\n    let end = pos;\n    let i, ii;\n\n    if (count !== 0) {\n      const offsetSize = bytes[pos++];\n      if (offsetSize < 1 || offsetSize > 4) {\n        throw new FormatError(`Invalid CFF INDEX offset size: ${offsetSize}`);\n      }\n      // Offsets are relative to the byte before the object data.\n      const startPos = pos + (count + 1) * offsetSize - 1;\n      const bytesLength = bytes.length;\n      // Clamp offsets to prevent out-of-bounds or overlapping entries.\n      let prevOffset = startPos;\n\n      for (i = 0, ii = count + 1; i < ii; ++i) {\n        let offset = 0;\n        for (let j = 0; j < offsetSize; ++j) {\n          offset = (offset << 8) | bytes[pos++];\n        }\n        prevOffset = MathClamp(startPos + offset, prevOffset, bytesLength);\n        offsets.push(prevOffset);\n      }\n      end = offsets[count];\n    }\n    for (i = 0, ii = offsets.length - 1; i < ii; ++i) {\n      const offsetStart = offsets[i];\n      const offsetEnd = offsets[i + 1];\n      cffIndex.add(bytes.subarray(offsetStart, offsetEnd));\n    }\n    return { obj: cffIndex, endPos: end };\n  }"
+      },
+      {
+        "file": "src/core/cff_parser.js",
+        "code": "createDict(Type, dict, strings) {\n    const cffDict = new Type(strings);\n    for (const [key, value] of dict) {\n      cffDict.setByKey(key, value);\n    }\n    return cffDict;\n  }"
+      },
+      {
+        "file": "src/core/cff_parser.js",
+        "code": "emptyPrivateDictionary(parentDict) {\n    const privateDict = this.createDict(CFFPrivateDict, [], parentDict.strings);\n    parentDict.setByKey(18, [0, 0]);\n    parentDict.privateDict = privateDict;\n  }"
+      },
+      {
+        "file": "src/shared/math_clamp.js",
+        "code": "// TODO: Replace all occurrences of this function, and remove the file, once\n//       https://github.com/tc39/proposal-math-clamp/ is generally available.\nfunction MathClamp(v, min, max) {\n  // eslint-disable-next-line prefer-math-clamp/prefer-math-clamp\n  return Math.min(Math.max(v, min), max);\n}"
+      },
+      {
+        "file": "src/shared/util.js",
+        "code": "constructor(msg) {\n    super(msg, \"FormatError\");\n  }"
+      }
+    ],
+    "related_tests": [],
+    "related_types": [],
+    "class_context": [
+      {
+        "file": "src/core/cff_parser.js",
+        "code": "constructor(file, properties, seacAnalysisEnabled) {\n    this.bytes = file.getBytes();\n    this.properties = properties;\n    this.seacAnalysisEnabled = !!seacAnalysisEnabled;\n  }"
+      }
+    ],
+    "context_status": "ok",
+    "specification": "Functional Description:\n`parsePrivateDict` reads the parent dictionary’s `\"Private\"` entry and either installs an empty private dictionary or parses the referenced byte range into a private dictionary. For a parsed dictionary, it adjusts certain blue zone and expansion values, then parses and stores a local Subrs index when one is present and passes the offset checks.\nArgs:\n- `parentDict` — Type: UNSPECIFIED. Role: dictionary supplying the `\"Private\"` entry and `strings`; its `\"Private\"` entry and `privateDict` property may be changed. Constraints: UNSPECIFIED.\nReturns:\n- `undefined` — The method has no explicit return value. It exits early when `\"Private\"` is absent, its value is not an array of length two, the size is zero, the offset is at or beyond the byte length, or no usable `\"Subrs\"` entry is present or its offset checks fail. Otherwise it completes parsing and stores the resulting Subrs index.\nPreconditions:\nNone\nPostconditions:\n- If `parentDict` lacks `\"Private\"`, `emptyPrivateDictionary` creates a private dictionary, sets key `18` to `[0, 0]`, assigns it to `parentDict.privateDict`, and the method returns.\n- If the `\"Private\"` value is not an array of length two, the method removes `\"Private\"` from `parentDict` and returns.\n- If the value is a two-element array and its size is zero or its offset is at least `this.bytes.length`, `emptyPrivateDictionary` creates and assigns an empty private dictionary, sets key `18` to `[0, 0]`, and the method returns.\n- Otherwise, the method parses the byte subarray from `offset` through `offset + size`, creates a `CFFPrivateDict` from the parsed entries and `parentDict.strings`, and assigns it to `parentDict.privateDict`.\n- If `BlueScale`, `BlueShift`, `BlueFuzz`, and `ExpansionFactor` are all zero, it sets the first three to their respective default constants.\n- If `ExpansionFactor` is zero, it sets it to `DEFAULT_EXPANSION_FACTOR`.\n- If `BlueScale` is positive and the maximum positive odd-indexed value in the available `BlueValues` and `OtherBlues` arrays is greater than zero, it computes lower and upper bounds using that maximum and precision `1e5`, clamps `BlueScale` with `MathClamp`, and sets `\"BlueScale\"` if the result differs from its original value. The lower bound is `ceil((0.5 / maxZoneHeight) * 1e5) / 1e5` when `0.5 / maxZoneHeight <= DEFAULT_BLUE_SCALE`; otherwise it is `-Infinity`. The upper bound is `floor(1e5 / maxZoneHeight) / 1e5`.\n- After those adjustments, if `\"Subrs\"` is falsy, the method returns. If `\"Subrs\"` is truthy but zero, or its absolute offset (`offset + subrsOffset`) is at least `this.bytes.length`, it replaces the parent’s private dictionary with an empty one as described above and returns. Otherwise, it parses an index at the absolute offset and assigns its `.obj` to `privateDict.subrsIndex`.\nInvariants:\nNone\nException:\n- `FormatError` with message `\"CFF Private DICT extends past end of font\"` is thrown when the `\"Private\"` entry is an array of length two, its size is nonzero, its offset is less than `this.bytes.length`, and `offset + size > this.bytes.length`. Earlier branches for a missing entry, malformed entry, zero size, or offset at or beyond the byte length return before this check.",
+    "specification_status": "ok"
+  }
+]

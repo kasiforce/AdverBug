@@ -1,0 +1,323 @@
+[
+  {
+    "name": "updateMode",
+    "export_kind": null,
+    "exported_name": null,
+    "src_file": "src/display/editor/tools.js",
+    "test_file": "test/display/editor/tools/updateMode.test.js",
+    "code": "async updateMode(\n    mode,\n    editId = null,\n    isFromUser = false,\n    isFromKeyboard = false,\n    mustEnterInEditMode = false,\n    editComment = false\n  ) {\n    if (this.#mode === mode) {\n      return;\n    }\n\n    if (this.#updateModeCapability) {\n      await this.#updateModeCapability.promise;\n      if (!this.#updateModeCapability) {\n        // This ui manager has been destroyed.\n        return;\n      }\n    }\n\n    this.#updateModeCapability = Promise.withResolvers();\n    this.#currentDrawingSession?.commitOrRemove();\n\n    if (this.#mode === AnnotationEditorType.POPUP) {\n      this.#commentManager?.hideSidebar();\n    }\n    this.#commentManager?.destroyPopup();\n\n    this.#mode = mode;\n    if (mode === AnnotationEditorType.NONE) {\n      this.setEditingState(false);\n      this.#disableAll();\n      for (const editor of this.#allEditors.values()) {\n        editor.hideStandaloneCommentButton();\n      }\n\n      this._editorUndoBar?.hide();\n      this.toggleComment(/* editor = */ null);\n\n      this.#updateModeCapability.resolve();\n      return;\n    }\n\n    for (const editor of this.#allEditors.values()) {\n      editor.addStandaloneCommentButton();\n    }\n\n    if (mode === AnnotationEditorType.SIGNATURE) {\n      await this.#signatureManager?.loadSignatures();\n    }\n\n    if (isFromUser) {\n      // reinitialize the pointer type when the mode is changed by the user\n      CurrentPointers.clearPointerType();\n    }\n\n    this.setEditingState(true);\n    await this.#enableAll();\n    this.unselectAll();\n    for (const layer of this.#allLayers.values()) {\n      layer.updateMode(mode);\n    }\n\n    if (mode === AnnotationEditorType.POPUP) {\n      this.#allEditableAnnotations ||=\n        await this.#pdfDocument.getAnnotationsByType(\n          new Set(this.#editorTypes.map(editorClass => editorClass._editorType))\n        );\n      const elementIds = new Set();\n      const allComments = [];\n      for (const editor of this.#allEditors.values()) {\n        const { annotationElementId, hasComment, deleted } = editor;\n        if (annotationElementId) {\n          elementIds.add(annotationElementId);\n        }\n        if (hasComment && !deleted) {\n          allComments.push(editor.getData());\n        }\n      }\n      for (const annotation of this.#allEditableAnnotations) {\n        const { id, popupRef, contentsObj } = annotation;\n        if (\n          popupRef &&\n          contentsObj?.str &&\n          !elementIds.has(id) &&\n          !this.#deletedAnnotationsElementIds.has(id)\n        ) {\n          // The annotation exists in the PDF and has a comment but there\n          // is no editor for it (anymore).\n          allComments.push(annotation);\n        }\n      }\n      this.#commentManager?.showSidebar(allComments);\n    }\n\n    if (!editId) {\n      if (isFromKeyboard) {\n        this.addNewEditorFromKeyboard();\n      }\n\n      this.#updateModeCapability.resolve();\n      return;\n    }\n\n    for (const editor of this.#allEditors.values()) {\n      if (editor.uid === editId) {\n        this.setSelected(editor);\n        if (editComment) {\n          editor.editComment();\n        } else if (mustEnterInEditMode) {\n          editor.enterInEditMode();\n        } else {\n          editor.focus();\n        }\n      } else {\n        editor.unselect();\n      }\n    }\n\n    this.#updateModeCapability.resolve();\n  }",
+    "is_async": true,
+    "is_exported": true,
+    "type": "method",
+    "complexity": 28,
+    "lloc": 63,
+    "lloc_metric_version": "1.2-ts",
+    "cc_metric_version": "inclusive-1.1-ts",
+    "structural_metric_version": "inclusive-1.1-ts",
+    "complexity_metrics_source": "tree_sitter",
+    "mnd": 3,
+    "max_bpc": 4,
+    "param_count": 6,
+    "unique_callee_count": 33,
+    "callable_start_line": 2111,
+    "callable_start_byte": 56452,
+    "callable_end_byte": 59768,
+    "outgoing_degree": 33,
+    "start_line": 2111,
+    "end_line": 2231,
+    "imports": [
+      "import {\n  AnnotationEditorParamsType,\n  AnnotationEditorPrefix,\n  AnnotationEditorType,\n  FeatureTest,\n  getUuid,\n  makeArr,\n  shadow,\n  SVG_NS,\n  Util,\n  warn,\n} from \"../../shared/util.js\";",
+      "import { fetchData, getColorValues, stopEvent } from \"../dom_utils.js\";",
+      "import { getRGB, PixelsPerInch } from \"../display_utils.js\";",
+      "import { FloatingToolbar } from \"./toolbar.js\";",
+      "import { internalOpt } from \"../../shared/internal_evt.js\";"
+    ],
+    "has_variadic_params": false,
+    "class_hierarchy": [
+      "AnnotationEditorUIManager"
+    ],
+    "class_name": "AnnotationEditorUIManager",
+    "full_class_name": "AnnotationEditorUIManager",
+    "class_constructor": [
+      "constructor(\n    container,\n    viewer,\n    viewerAlert,\n    altTextManager,\n    commentManager,\n    signatureManager,\n    eventBus,\n    pdfDocument,\n    pageColors,\n    highlightColors,\n    enableHighlightFloatingButton,\n    enableUpdatedAddImage,\n    enableNewAltTextWhenAddingImage,\n    mlManager,\n    editorUndoBar,\n    supportsPinchToZoom\n  ) {\n    const signal = (this._signal = this.#abortController.signal);\n    this.#container = container;\n    this.#viewer = viewer;\n    this.#viewerAlert = viewerAlert;\n    this.#altTextManager = altTextManager;\n    this.#commentManager = commentManager;\n    this.#signatureManager = signatureManager;\n    this.#pdfDocument = pdfDocument;\n    this._eventBus = eventBus;\n\n    const evtOpts = { signal, ...internalOpt };\n    eventBus.on(\"editingaction\", this.onEditingAction.bind(this), evtOpts);\n    eventBus.on(\"pagechanging\", this.onPageChanging.bind(this), evtOpts);\n    eventBus.on(\"scalechanging\", this.onScaleChanging.bind(this), evtOpts);\n    eventBus.on(\n      \"rotationchanging\",\n      this.onRotationChanging.bind(this),\n      evtOpts\n    );\n    eventBus.on(\"setpreference\", this.onSetPreference.bind(this), evtOpts);\n    eventBus.on(\n      \"switchannotationeditorparams\",\n      evt => this.updateParams(evt.type, evt.value),\n      evtOpts\n    );\n    window.addEventListener(\n      \"pointerdown\",\n      () => {\n        this.#isPointerDown = true;\n      },\n      { capture: true, signal }\n    );\n    window.addEventListener(\n      \"pointerup\",\n      () => {\n        this.#isPointerDown = false;\n      },\n      { capture: true, signal }\n    );\n    window.addEventListener(\"beforeunload\", this.endCurrentEditing.bind(this), {\n      capture: true,\n      signal,\n    });\n    this.#addSelectionListener();\n    this.#addDragAndDropListeners();\n    this.#addKeyboardManager();\n    this.#annotationStorage = pdfDocument.annotationStorage;\n    this.#filterFactory = pdfDocument.filterFactory;\n    this.#pageColors = pageColors;\n    this.#highlightColors = highlightColors || null;\n    this.#enableHighlightFloatingButton = enableHighlightFloatingButton;\n    this.#enableUpdatedAddImage = enableUpdatedAddImage;\n    this.#enableNewAltTextWhenAddingImage = enableNewAltTextWhenAddingImage;\n    this.#mlManager = mlManager || null;\n    this.viewParameters = {\n      realScale: PixelsPerInch.PDF_TO_CSS_UNITS,\n      rotation: 0,\n    };\n    this.isShiftKeyDown = false;\n    this._editorUndoBar = editorUndoBar || null;\n    this._supportsPinchToZoom = supportsPinchToZoom !== false;\n    commentManager?.setSidebarUiManager(this);\n\n    if (typeof PDFJSDev !== \"undefined\" && PDFJSDev.test(\"TESTING\")) {\n      Object.defineProperty(this, \"getNextEditorId\", {\n        value: () => this.#idManager.getNextId(),\n      });\n    }\n  }"
+    ],
+    "class_fields": [
+      "static TRANSLATE_SMALL = 1",
+      "static TRANSLATE_BIG = 10"
+    ],
+    "class_is_anonymous": false,
+    "class_export_kind": "esm_named",
+    "class_exported_name": "AnnotationEditorUIManager",
+    "resolved_project_callee_count": 6,
+    "loose_project_outgoing_degree": 6,
+    "broad_project_outgoing_degree": 29,
+    "unresolved_project_candidate_call_sites": 29,
+    "unresolved_supported_target_count": 0,
+    "unresolved_name_only_target_count": 23,
+    "legacy_like_project_outgoing_degree": 35,
+    "fanout_metric_version": "2.3-inclusive",
+    "project_outgoing_degree": 6,
+    "call_metrics_status": "ok",
+    "project_root": "/data/home/cjy/Adver_bug/projects/pdf.js",
+    "cc_percentile": 0.5053763440860215,
+    "fanout_percentile": 0.5268817204301075,
+    "mnd_percentile": 0.3118279569892473,
+    "max_bpc_percentile": 0.7688172043010753,
+    "complexity_score": 0.5282258064516129,
+    "complexity_tier": "medium",
+    "direct_callers": [],
+    "dependencies": [
+      {
+        "file": "src/display/editor/tools.js",
+        "code": "static clearPointerType() {\n    CurrentPointers.#pointerType = null;\n  }"
+      },
+      {
+        "file": "src/display/editor/tools.js",
+        "code": "toggleComment(editor, isSelected, visibility = undefined) {\n    this.#commentManager?.toggleCommentPopup(editor, isSelected, visibility);\n  }"
+      },
+      {
+        "file": "src/display/editor/tools.js",
+        "code": "/**\n   * Set the editing state.\n   * It can be useful to temporarily disable it when the user is editing a\n   * FreeText annotation.\n   * @param {boolean} isEditing\n   */\nsetEditingState(isEditing) {\n    if (isEditing) {\n      this.#addFocusManager();\n      this.#addCopyPasteListeners();\n      this.#dispatchUpdateStates({\n        isEditing: this.#mode !== AnnotationEditorType.NONE,\n        isEmpty: this.#isEmpty(),\n        hasSomethingToUndo: this.#commandManager.hasSomethingToUndo(),\n        hasSomethingToRedo: this.#commandManager.hasSomethingToRedo(),\n        hasSelectedEditor: false,\n      });\n    } else {\n      this.#removeFocusManager();\n      this.#removeCopyPasteListeners();\n      this.#dispatchUpdateStates({\n        isEditing: false,\n      });\n      this.disableUserSelect(false);\n    }\n  }"
+      },
+      {
+        "file": "src/display/editor/tools.js",
+        "code": "addNewEditorFromKeyboard() {\n    if (this.currentLayer.canCreateNewEmptyEditor()) {\n      this.currentLayer.addNewEditor();\n    }\n  }"
+      },
+      {
+        "file": "src/display/editor/tools.js",
+        "code": "/**\n   * Set the last selected editor.\n   * @param {AnnotationEditor} editor\n   */\nsetSelected(editor) {\n    this.updateToolbar({\n      mode: editor.mode,\n      editId: editor.uid,\n    });\n\n    this.#currentDrawingSession?.commitOrRemove();\n    for (const ed of this.#selectedEditors) {\n      if (ed !== editor) {\n        ed.unselect();\n      }\n    }\n    this.#commentManager?.destroyPopup();\n    this.#selectedEditors.clear();\n\n    this.#selectedEditors.add(editor);\n    editor.select();\n    this.#dispatchUpdateUI(editor.propertiesToUpdate);\n    this.#dispatchUpdateStates({\n      hasSelectedEditor: true,\n    });\n  }"
+      },
+      {
+        "file": "src/display/editor/tools.js",
+        "code": "/**\n   * Unselect all the selected editors.\n   */\nunselectAll() {\n    if (this.#activeEditor) {\n      // An editor is being edited so just commit it.\n      this.#activeEditor.commitOrRemove();\n      if (this.#mode !== AnnotationEditorType.NONE) {\n        // If the mode is NONE, we want to really unselect the editor, hence we\n        // mustn't return here.\n        return;\n      }\n    }\n\n    if (this.#currentDrawingSession?.commitOrRemove()) {\n      return;\n    }\n\n    this.#commentManager?.destroyPopup();\n\n    if (!this.hasSelection) {\n      return;\n    }\n    for (const editor of this.#selectedEditors) {\n      editor.unselect();\n    }\n    this.#selectedEditors.clear();\n    this.#dispatchUpdateStates({\n      hasSelectedEditor: false,\n    });\n  }"
+      }
+    ],
+    "related_tests": [],
+    "related_types": [],
+    "class_context": [
+      {
+        "file": "src/display/editor/tools.js",
+        "code": "constructor(\n    container,\n    viewer,\n    viewerAlert,\n    altTextManager,\n    commentManager,\n    signatureManager,\n    eventBus,\n    pdfDocument,\n    pageColors,\n    highlightColors,\n    enableHighlightFloatingButton,\n    enableUpdatedAddImage,\n    enableNewAltTextWhenAddingImage,\n    mlManager,\n    editorUndoBar,\n    supportsPinchToZoom\n  ) {\n    const signal = (this._signal = this.#abortController.signal);\n    this.#container = container;\n    this.#viewer = viewer;\n    this.#viewerAlert = viewerAlert;\n    this.#altTextManager = altTextManager;\n    this.#commentManager = commentManager;\n    this.#signatureManager = signatureManager;\n    this.#pdfDocument = pdfDocument;\n    this._eventBus = eventBus;\n\n    const evtOpts = { signal, ...internalOpt };\n    eventBus.on(\"editingaction\", this.onEditingAction.bind(this), evtOpts);\n    eventBus.on(\"pagechanging\", this.onPageChanging.bind(this), evtOpts);\n    eventBus.on(\"scalechanging\", this.onScaleChanging.bind(this), evtOpts);\n    eventBus.on(\n      \"rotationchanging\",\n      this.onRotationChanging.bind(this),\n      evtOpts\n    );\n    eventBus.on(\"setpreference\", this.onSetPreference.bind(this), evtOpts);\n    eventBus.on(\n      \"switchannotationeditorparams\",\n      evt => this.updateParams(evt.type, evt.value),\n      evtOpts\n    );\n    window.addEventListener(\n      \"pointerdown\",\n      () => {\n        this.#isPointerDown = true;\n      },\n      { capture: true, signal }\n    );\n    window.addEventListener(\n      \"pointerup\",\n      () => {\n        this.#isPointerDown = false;\n      },\n      { capture: true, signal }\n    );\n    window.addEventListener(\"beforeunload\", this.endCurrentEditing.bind(this), {\n      capture: true,\n      signal,\n    });\n    this.#addSelectionListener();\n    this.#addDragAndDropListeners();\n    this.#addKeyboardManager();\n    this.#annotationStorage = pdfDocument.annotationStorage;\n    this.#filterFactory = pdfDocument.filterFactory;\n    this.#pageColors = pageColors;\n    this.#highlightColors = highlightColors || null;\n    this.#enableHighlightFloatingButton = enableHighlightFloatingButton;\n    this.#enableUpdatedAddImage = enableUpdatedAddImage;\n    this.#enableNewAltTextWhenAddingImage = enableNewAltTextWhenAddingImage;\n    this.#mlManager = mlManager || null;\n    this.viewParameters = {\n      realScale: PixelsPerInch.PDF_TO_CSS_UNITS,\n      rotation: 0,\n    };\n    this.isShiftKeyDown = false;\n    this._editorUndoBar = editorUndoBar || null;\n    this._supportsPinchToZoom = supportsPinchToZoom !== false;\n    commentManager?.setSidebarUiManager(this);\n\n    if (typeof PDFJSDev !== \"undefined\" && PDFJSDev.test(\"TESTING\")) {\n      Object.defineProperty(this, \"getNextEditorId\", {\n        value: () => this.#idManager.getNextId(),\n      });\n    }\n  }"
+      },
+      {
+        "file": "src/display/editor/tools.js",
+        "code": "#abortController = new AbortController()"
+      },
+      {
+        "file": "src/display/editor/tools.js",
+        "code": "#activeEditor = null"
+      },
+      {
+        "file": "src/display/editor/tools.js",
+        "code": "#allEditableAnnotations = null"
+      },
+      {
+        "file": "src/display/editor/tools.js",
+        "code": "#allEditors = new Map()"
+      },
+      {
+        "file": "src/display/editor/tools.js",
+        "code": "#allLayers = new Map()"
+      },
+      {
+        "file": "src/display/editor/tools.js",
+        "code": "#savedAllLayers = null"
+      },
+      {
+        "file": "src/display/editor/tools.js",
+        "code": "#savedEditorsByPage = null"
+      },
+      {
+        "file": "src/display/editor/tools.js",
+        "code": "#altTextManager = null"
+      },
+      {
+        "file": "src/display/editor/tools.js",
+        "code": "#annotationStorage = null"
+      },
+      {
+        "file": "src/display/editor/tools.js",
+        "code": "#changedExistingAnnotations = null"
+      },
+      {
+        "file": "src/display/editor/tools.js",
+        "code": "#commandManager = new CommandManager()"
+      },
+      {
+        "file": "src/display/editor/tools.js",
+        "code": "#commentManager = null"
+      },
+      {
+        "file": "src/display/editor/tools.js",
+        "code": "#copyPasteAC = null"
+      },
+      {
+        "file": "src/display/editor/tools.js",
+        "code": "#currentDrawingSession = null"
+      },
+      {
+        "file": "src/display/editor/tools.js",
+        "code": "#currentPageIndex = 0"
+      },
+      {
+        "file": "src/display/editor/tools.js",
+        "code": "#deletedAnnotationsElementIds = new Set()"
+      },
+      {
+        "file": "src/display/editor/tools.js",
+        "code": "#draggingEditors = null"
+      },
+      {
+        "file": "src/display/editor/tools.js",
+        "code": "#editorTypes = null"
+      },
+      {
+        "file": "src/display/editor/tools.js",
+        "code": "#editorsToRescale = new Set()"
+      },
+      {
+        "file": "src/display/editor/tools.js",
+        "code": "_editorUndoBar = null"
+      },
+      {
+        "file": "src/display/editor/tools.js",
+        "code": "#enableHighlightFloatingButton = false"
+      },
+      {
+        "file": "src/display/editor/tools.js",
+        "code": "#enableUpdatedAddImage = false"
+      },
+      {
+        "file": "src/display/editor/tools.js",
+        "code": "#enableNewAltTextWhenAddingImage = false"
+      },
+      {
+        "file": "src/display/editor/tools.js",
+        "code": "#filterFactory = null"
+      },
+      {
+        "file": "src/display/editor/tools.js",
+        "code": "#focusMainContainerTimeoutId = null"
+      },
+      {
+        "file": "src/display/editor/tools.js",
+        "code": "#focusManagerAC = null"
+      },
+      {
+        "file": "src/display/editor/tools.js",
+        "code": "#highlightColors = null"
+      },
+      {
+        "file": "src/display/editor/tools.js",
+        "code": "#highlightWhenShiftUp = false"
+      },
+      {
+        "file": "src/display/editor/tools.js",
+        "code": "#floatingToolbar = null"
+      },
+      {
+        "file": "src/display/editor/tools.js",
+        "code": "#idManager = new IdManager()"
+      },
+      {
+        "file": "src/display/editor/tools.js",
+        "code": "#isEnabled = false"
+      },
+      {
+        "file": "src/display/editor/tools.js",
+        "code": "#isPointerDown = false"
+      },
+      {
+        "file": "src/display/editor/tools.js",
+        "code": "#isWaiting = false"
+      },
+      {
+        "file": "src/display/editor/tools.js",
+        "code": "#keyboardManagerAC = null"
+      },
+      {
+        "file": "src/display/editor/tools.js",
+        "code": "#lastActiveElement = null"
+      },
+      {
+        "file": "src/display/editor/tools.js",
+        "code": "#mainHighlightColorPicker = null"
+      },
+      {
+        "file": "src/display/editor/tools.js",
+        "code": "#missingCanvases = null"
+      },
+      {
+        "file": "src/display/editor/tools.js",
+        "code": "#mlManager = null"
+      },
+      {
+        "file": "src/display/editor/tools.js",
+        "code": "#mode = AnnotationEditorType.NONE"
+      },
+      {
+        "file": "src/display/editor/tools.js",
+        "code": "#selectedEditors = new Set()"
+      },
+      {
+        "file": "src/display/editor/tools.js",
+        "code": "#selectedTextNode = null"
+      },
+      {
+        "file": "src/display/editor/tools.js",
+        "code": "#signatureManager = null"
+      },
+      {
+        "file": "src/display/editor/tools.js",
+        "code": "#pageColors = null"
+      },
+      {
+        "file": "src/display/editor/tools.js",
+        "code": "#showAllStates = null"
+      },
+      {
+        "file": "src/display/editor/tools.js",
+        "code": "#pdfDocument = null"
+      },
+      {
+        "file": "src/display/editor/tools.js",
+        "code": "#previousStates = {\n    isEditing: false,\n    isEmpty: true,\n    hasSomethingToUndo: false,\n    hasSomethingToRedo: false,\n    hasSelectedEditor: false,\n    hasSelectedText: false,\n  }"
+      },
+      {
+        "file": "src/display/editor/tools.js",
+        "code": "#translation = [0, 0]"
+      },
+      {
+        "file": "src/display/editor/tools.js",
+        "code": "#translationTimeoutId = null"
+      },
+      {
+        "file": "src/display/editor/tools.js",
+        "code": "#container = null"
+      },
+      {
+        "file": "src/display/editor/tools.js",
+        "code": "#viewer = null"
+      },
+      {
+        "file": "src/display/editor/tools.js",
+        "code": "#viewerAlert = null"
+      },
+      {
+        "file": "src/display/editor/tools.js",
+        "code": "#updateModeCapability = null"
+      },
+      {
+        "file": "src/display/editor/tools.js",
+        "code": "static TRANSLATE_SMALL = 1"
+      },
+      {
+        "file": "src/display/editor/tools.js",
+        "code": "static TRANSLATE_BIG = 10"
+      }
+    ],
+    "context_status": "ok",
+    "specification": "Functional Description:\n`updateMode` changes the manager’s mode after coordinating with any in-progress mode update. It commits or removes the current drawing session, updates editor and comment UI state, enables or disables editing, updates layers, and may load signatures, show comments, or select and focus a specified editor.\nArgs:\n- `mode` — type: UNSPECIFIED. The mode assigned to the manager and passed to each layer’s `updateMode`; when equal to the current mode, the method returns immediately.\n- `editId` — type: UNSPECIFIED; defaults to `null`. If falsy, the method may add a new editor for keyboard input and then returns. If truthy, it is compared with editor `uid` values to select and act on a matching editor.\n- `isFromUser` — type: boolean; defaults to `false`. When truthy and execution reaches that check, clears the current pointer type.\n- `isFromKeyboard` — type: boolean; defaults to `false`. When truthy and `editId` is falsy, calls `addNewEditorFromKeyboard`.\n- `mustEnterInEditMode` — type: boolean; defaults to `false`. For a matching editor, when `editComment` is falsy and this is truthy, calls `enterInEditMode`.\n- `editComment` — type: boolean; defaults to `false`. For a matching editor, when truthy, calls `editComment` instead of the other editor actions.\nReturns:\n- `Promise<void>` — resolves after the method’s reached operations complete. It returns early when `mode` equals the current mode, when an awaited prior update finishes and `#updateModeCapability` is falsy, when `mode` is `AnnotationEditorType.NONE`, or when `editId` is falsy. Otherwise it resolves after processing the editors, including when no editor matches `editId`.\nPreconditions:\nNone\nPostconditions:\n- If `mode` equals the current `#mode` at entry, the method returns before changing state or performing other operations.\n- If `#updateModeCapability` is truthy at the wait check, the method awaits its `promise`. If it is then falsy, the method returns without performing the subsequent update operations.\n- After passing those early returns, the method replaces `#updateModeCapability` with a new resolver object and calls `commitOrRemove` on the current drawing session if present.\n- Before assigning `#mode`, it hides the sidebar if the previous mode is `POPUP`, and calls `destroyPopup` if a comment manager is present.\n- When `mode` is `NONE`, it sets editing state to false, disables all editors, hides each editor’s standalone comment button, hides the undo bar if present, calls `toggleComment(null)`, resolves the update capability, and returns.\n- For other modes, it adds a standalone comment button to each editor. If `mode` is `SIGNATURE`, it awaits `loadSignatures` when a signature manager is present.\n- If `isFromUser` is truthy, it clears the pointer type. The method then sets editing state to true, awaits `#enableAll()`, unselects all, and calls `updateMode(mode)` on each layer.\n- If `mode` is `POPUP`, it initializes `#allEditableAnnotations` from the document’s annotations when that field is falsy, gathers editor data for editors with comments that are not deleted, and appends eligible annotations with a popup reference and nonempty comment text whose IDs are absent from the editor IDs and deleted annotation IDs. It then calls `showSidebar(allComments)` if a comment manager is present.\n- If `editId` is falsy, it calls `addNewEditorFromKeyboard()` only when `isFromKeyboard` is truthy, resolves the update capability, and returns.\n- If `editId` is truthy, it selects each editor whose `uid` equals `editId`, then calls `editComment`, `enterInEditMode`, or `focus` according to the argument conditions and precedence. It unselects every other editor and resolves the update capability.\nInvariants:\nNone\nException:\nNone",
+    "specification_status": "ok"
+  }
+]

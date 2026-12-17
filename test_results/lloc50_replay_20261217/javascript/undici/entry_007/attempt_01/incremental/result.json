@@ -1,0 +1,107 @@
+{
+  "status": "protected_test_change",
+  "key": "javascript/undici/entry_007/attempt_01",
+  "actions": [
+    [
+      "model_b",
+      "generate",
+      "gpt-5.6-luna"
+    ],
+    [
+      "model_b",
+      "repair",
+      "gpt-5.6-luna"
+    ]
+  ],
+  "suites": {
+    "model_a": "'use strict';\n\nconst { H1Parser } = require('../../../../lib/dispatcher/parser-h1.js');\n\ndescribe('H1Parser drainEvents', () => {\n  const makeMilo = () => ({\n    EVENT_END: 0,\n    EVENT_ERROR: 1,\n    EVENT_MESSAGE_COMPLETE: 3,\n    EVENT_REASON: 4,\n    EVENT_HEADER_NAME: 5,\n    EVENT_HEADER_VALUE: 6,\n    EVENT_HEADERS: 7,\n    EVENT_DATA: 8,\n    EVENT_TRAILER_NAME: 9,\n    EVENT_TRAILER_VALUE: 10,\n    ERROR_CALLBACK_ERROR: 'ERROR_CB',\n  });\n\n  test('exits cleanly when first event is EVENT_END', () => {\n    const milo = makeMilo();\n\n    const fake = {\n      milo,\n      parserEvents: [milo.EVENT_END],\n      responseStarted: false,\n      socket: { destroyed: false },\n      client: { kQueue: [], kRunningIdx: 0, kRunning: 0, kPipelining: null },\n      fail: jest.fn(),\n      // ensure any other used props exist but are harmless for this path\n      kPausedByHandler: false\n    };\n\n    expect(() => H1Parser.prototype.drainEvents.call(fake)).not.toThrow();\n    // Normal path should not alter responseStarted for END\n    expect(fake.responseStarted).toBe(false);\n    // fail should not have been called\n    expect(fake.fail).not.toHaveBeenCalled();\n  });\n\n  test('marks errored when first event is EVENT_ERROR', () => {\n    const milo = makeMilo();\n\n    const fake = {\n      milo,\n      parserEvents: [milo.EVENT_ERROR],\n      responseStarted: false,\n      socket: { destroyed: false },\n      client: { kQueue: [], kRunningIdx: 0, kRunning: 0, kPipelining: null },\n      fail: jest.fn(),\n      errored: false\n    };\n\n    H1Parser.prototype.drainEvents.call(fake);\n\n    expect(fake.errored).toBe(true);\n  });\n\n  test('calls fail with ERROR_CALLBACK_ERROR when first event is not END/ERROR and socket is destroyed', () => {\n    const milo = makeMilo();\n\n    const fake = {\n      milo,\n      parserEvents: [milo.EVENT_HEADER_NAME],\n      responseStarted: false,\n      socket: { destroyed: true },\n      client: { kQueue: [], kRunningIdx: 0, kRunning: 0, kPipelining: null },\n      fail: jest.fn(),\n      kPausedByHandler: false\n    };\n\n    H1Parser.prototype.drainEvents.call(fake);\n\n    expect(fake.fail).toHaveBeenCalledWith(fake.milo.ERROR_CALLBACK_ERROR, 'Other side closed');\n  });\n});",
+    "model_b": "'use strict'\n\nconst { H1Parser } = require('../../../../lib/dispatcher/parser-h1.js')\nconst {\n  kQueue,\n  kRunningIdx,\n  kRunning,\n  kPipelining,\n  kWriting,\n  kReset,\n  kResume\n} = require('../../../../lib/core/symbols.js')\n\nconst EVENT_MESSAGE_COMPLETE = 2\nconst EVENT_END = 8\nconst EVENT_ERROR = 9\nconst EVENT_UNKNOWN = 255\n\nfunction createMilo () {\n  return {\n    EVENT_END,\n    EVENT_ERROR,\n    EVENT_MESSAGE_COMPLETE,\n    ERROR_CALLBACK_ERROR: 'callback-error'\n  }\n}\n\nfunction createParser (parserEvents, overrides = {}) {\n  const parser = Object.create(H1Parser.prototype)\n  const request = {\n    method: 'GET',\n    onResponseStarted: jest.fn(),\n    onResponseEnd: jest.fn()\n  }\n  const client = {\n    [kQueue]: [request],\n    [kRunningIdx]: 0,\n    [kRunning]: 1,\n    [kPipelining]: 1,\n    [kResume]: jest.fn()\n  }\n  const socket = {\n    destroyed: false,\n    [kWriting]: false,\n    [kReset]: false\n  }\n\n  Object.assign(parser, {\n    parserEvents: Buffer.from(parserEvents),\n    milo: createMilo(),\n    socket,\n    client,\n    responseStarted: false,\n    errored: false,\n    statusCode: 0,\n    shouldKeepAlive: false,\n    upgrade: false,\n    trailers: [],\n    contentLength: -1,\n    bytesRead: 0,\n    directBodyRemaining: 0,\n    directBodyCompletePending: false,\n    headersSuspended: false,\n    skipBody: false,\n    keepAlive: '',\n    connection: '',\n    headers: [],\n    headersSize: 0,\n    fail: jest.fn(),\n    pauseParser: jest.fn()\n  }, overrides)\n\n  return { parser, request, client, socket }\n}\n\ndescribe('H1Parser.prototype.drainEvents', () => {\n  afterEach(() => {\n    jest.useRealTimers()\n  })\n\n  test('returns at EVENT_END without starting a response or processing later events', () => {\n    const { parser, request } = createParser([\n      EVENT_END,\n      EVENT_ERROR\n    ])\n\n    const result = parser.drainEvents()\n\n    expect(result).toBeUndefined()\n    expect(parser.responseStarted).toBe(false)\n    expect(parser.errored).toBe(false)\n    expect(request.onResponseStarted).not.toHaveBeenCalled()\n  })\n\n  test('marks the parser errored at EVENT_ERROR and stops processing', () => {\n    const { parser, request } = createParser([\n      EVENT_ERROR,\n      EVENT_END\n    ])\n\n    const result = parser.drainEvents()\n\n    expect(result).toBeUndefined()\n    expect(parser.errored).toBe(true)\n    expect(request.onResponseStarted).not.toHaveBeenCalled()\n  })\n\n  test('starts a response before returning for an unrecognized event', () => {\n    const { parser, request } = createParser([EVENT_UNKNOWN])\n\n    const result = parser.drainEvents()\n\n    expect(result).toBeUndefined()\n    expect(parser.responseStarted).toBe(true)\n    expect(request.onResponseStarted).toHaveBeenCalledTimes(1)\n  })\n\n  test('fails when the socket is already destroyed before response processing', () => {\n    const { parser, request } = createParser([EVENT_UNKNOWN], {\n      socket: {\n        destroyed: true,\n        [kWriting]: false,\n        [kReset]: false\n      }\n    })\n\n    const result = parser.drainEvents()\n\n    expect(result).toBeUndefined()\n    expect(parser.fail).toHaveBeenCalledWith(\n      'callback-error',\n      'Other side closed'\n    )\n    expect(request.onResponseStarted).not.toHaveBeenCalled()\n  })\n\n  test('fails when no current queued request exists', () => {\n    const { parser, client } = createParser([EVENT_UNKNOWN])\n    client[kQueue][0] = null\n\n    const result = parser.drainEvents()\n\n    expect(result).toBeUndefined()\n    expect(parser.fail).toHaveBeenCalledWith(\n      'callback-error',\n      'Missing request'\n    )\n  })\n\n  test('completes a keep-alive response and resumes the client', () => {\n    jest.useFakeTimers()\n\n    const { parser, request, client } = createParser([\n      EVENT_MESSAGE_COMPLETE\n    ], {\n      responseStarted: true,\n      statusCode: 200,\n      shouldKeepAlive: true,\n      trailers: [Buffer.from('x-trailer'), Buffer.from('value')],\n      contentLength: -1,\n      bytesRead: 0\n    })\n\n    parser.drainEvents()\n\n    expect(parser.responseStarted).toBe(false)\n    expect(request.onResponseEnd).toHaveBeenCalledWith(parser.trailers)\n    expect(client[kQueue][0]).toBeNull()\n    expect(client[kRunningIdx]).toBe(1)\n    expect(parser.statusCode).toBe(0)\n    expect(parser.contentLength).toBe(-1)\n\n    jest.runAllTimers()\n\n    expect(client[kResume]).toHaveBeenCalledTimes(1)\n    expect(parser.fail).not.toHaveBeenCalled()\n    expect(parser.pauseParser).not.toHaveBeenCalled()\n  })\n})"
+  },
+  "results": {
+    "model_a": {
+      "buggy": {
+        "returncode": 0,
+        "passed": true,
+        "total_cases": 3,
+        "target_execution": {
+          "source": "/testbed/lib/dispatcher/parser-h1.js",
+          "reported": true,
+          "calls": 3
+        },
+        "tests": {
+          "0:H1Parser drainEvents exits cleanly when first event is EVENT_END": "passed",
+          "1:H1Parser drainEvents marks errored when first event is EVENT_ERROR": "passed",
+          "2:H1Parser drainEvents calls fail with ERROR_CALLBACK_ERROR when first event is not END/ERROR and socket is destroyed": "passed"
+        },
+        "load_error": false,
+        "output": "PASS test/lib/dispatcher/parser-h1/drainEvents.test.js\n  H1Parser drainEvents\n    ✓ exits cleanly when first event is EVENT_END (5 ms)\n    ✓ marks errored when first event is EVENT_ERROR\n    ✓ calls fail with ERROR_CALLBACK_ERROR when first event is not END/ERROR and socket is destroyed (1 ms)\n\nTest Suites: 1 passed, 1 total\nTests:       3 passed, 3 total\nSnapshots:   0 total\nTime:        0.305 s\nRan all test suites within paths \"test/lib/dispatcher/parser-h1/drainEvents.test.js\".\nTest results written to: ../tmp/tmptv88tj32/report.json"
+      },
+      "original": {
+        "returncode": 0,
+        "passed": true,
+        "total_cases": 3,
+        "target_execution": {
+          "source": "/testbed/lib/dispatcher/parser-h1.js",
+          "reported": true,
+          "calls": 3
+        },
+        "tests": {
+          "0:H1Parser drainEvents exits cleanly when first event is EVENT_END": "passed",
+          "1:H1Parser drainEvents marks errored when first event is EVENT_ERROR": "passed",
+          "2:H1Parser drainEvents calls fail with ERROR_CALLBACK_ERROR when first event is not END/ERROR and socket is destroyed": "passed"
+        },
+        "load_error": false,
+        "output": "PASS test/lib/dispatcher/parser-h1/drainEvents.test.js\n  H1Parser drainEvents\n    ✓ exits cleanly when first event is EVENT_END (6 ms)\n    ✓ marks errored when first event is EVENT_ERROR (1 ms)\n    ✓ calls fail with ERROR_CALLBACK_ERROR when first event is not END/ERROR and socket is destroyed (2 ms)\n\nTest Suites: 1 passed, 1 total\nTests:       3 passed, 3 total\nSnapshots:   0 total\nTime:        0.468 s\nRan all test suites within paths \"test/lib/dispatcher/parser-h1/drainEvents.test.js\".\nTest results written to: ../tmp/tmpzoixsces/report.json"
+      },
+      "status": "survived",
+      "covered": true
+    },
+    "model_b": {
+      "buggy": {
+        "returncode": 1,
+        "passed": false,
+        "total_cases": 6,
+        "target_execution": {
+          "source": "/testbed/lib/dispatcher/parser-h1.js",
+          "reported": true,
+          "calls": 6
+        },
+        "tests": {
+          "0:H1Parser.prototype.drainEvents returns at EVENT_END without starting a response or processing later events": "passed",
+          "1:H1Parser.prototype.drainEvents marks the parser errored at EVENT_ERROR and stops processing": "passed",
+          "2:H1Parser.prototype.drainEvents starts a response before returning for an unrecognized event": "passed",
+          "3:H1Parser.prototype.drainEvents fails when the socket is already destroyed before response processing": "passed",
+          "4:H1Parser.prototype.drainEvents fails when no current queued request exists": "passed",
+          "5:H1Parser.prototype.drainEvents completes a keep-alive response and resumes the client": "failed"
+        },
+        "load_error": false,
+        "output": "FAIL test/lib/dispatcher/parser-h1/drainEvents.test.js\n  H1Parser.prototype.drainEvents\n    ✓ returns at EVENT_END without starting a response or processing later events (6 ms)\n    ✓ marks the parser errored at EVENT_ERROR and stops processing (1 ms)\n    ✓ starts a response before returning for an unrecognized event (1 ms)\n    ✓ fails when the socket is already destroyed before response processing (2 ms)\n    ✓ fails when no current queued request exists (1 ms)\n    ✕ completes a keep-alive response and resumes the client (3 ms)\n\n  ● H1Parser.prototype.drainEvents › completes a keep-alive response and resumes the client\n\n    RangeError: Attempt to access memory outside buffer bounds\n\n    \u001b[0m \u001b[90m 693 |\u001b[39m         }\n     \u001b[90m 694 |\u001b[39m         \u001b[36mcase\u001b[39m milo\u001b[33m.\u001b[39m\u001b[33mEVENT_REASON\u001b[39m\u001b[33m:\u001b[39m {\n    \u001b[31m\u001b[1m>\u001b[22m\u001b[39m\u001b[90m 695 |\u001b[39m           \u001b[36mconst\u001b[39m at \u001b[33m=\u001b[39m \u001b[36mthis\u001b[39m\u001b[33m.\u001b[39mparserEvents\u001b[33m.\u001b[39mreadUInt32LE(cursor \u001b[33m+\u001b[39m \u001b[35m1\u001b[39m)\n     \u001b[90m     |\u001b[39m                                        \u001b[31m\u001b[1m^\u001b[22m\u001b[39m\n     \u001b[90m 696 |\u001b[39m           \u001b[36mconst\u001b[39m len \u001b[33m=\u001b[39m \u001b[36mthis\u001b[39m\u001b[33m.\u001b[39mparserEvents\u001b[33m.\u001b[39mreadUInt32LE(cursor \u001b[33m+\u001b[39m \u001b[35m5\u001b[39m)\n     \u001b[90m 697 |\u001b[39m           \u001b[36mthis\u001b[39m\u001b[33m.\u001b[39mstatusText \u001b[33m=\u001b[39m \u001b[36mnew\u001b[39m \u001b[33mFastBuffer\u001b[39m(\n     \u001b[90m 698 |\u001b[39m             currentBufferRef\u001b[33m.\u001b[39mbuffer\u001b[33m,\u001b[39m\u001b[0m\n\n      at H1Parser.drainEvents (lib/dispatcher/parser-h1.js:695:40)\n      at Object.<anonymous> (test/lib/dispatcher/parser-h1/drainEvents.test.js:164:12)\n\nTest Suites: 1 failed, 1 total\nTests:       1 failed, 5 passed, 6 total\nSnapshots:   0 total\nTime:        0.409 s\nRan all test suites within paths \"test/lib/dispatcher/parser-h1/drainEvents.test.js\".\nTest results written to: ../tmp/tmp1oi14kog/report.json"
+      },
+      "original": {
+        "returncode": 1,
+        "passed": false,
+        "total_cases": 6,
+        "target_execution": {
+          "source": "/testbed/lib/dispatcher/parser-h1.js",
+          "reported": true,
+          "calls": 6
+        },
+        "tests": {
+          "0:H1Parser.prototype.drainEvents returns at EVENT_END without starting a response or processing later events": "passed",
+          "1:H1Parser.prototype.drainEvents marks the parser errored at EVENT_ERROR and stops processing": "passed",
+          "2:H1Parser.prototype.drainEvents starts a response before returning for an unrecognized event": "passed",
+          "3:H1Parser.prototype.drainEvents fails when the socket is already destroyed before response processing": "passed",
+          "4:H1Parser.prototype.drainEvents fails when no current queued request exists": "passed",
+          "5:H1Parser.prototype.drainEvents completes a keep-alive response and resumes the client": "failed"
+        },
+        "load_error": false,
+        "output": "FAIL test/lib/dispatcher/parser-h1/drainEvents.test.js\n  H1Parser.prototype.drainEvents\n    ✓ returns at EVENT_END without starting a response or processing later events (6 ms)\n    ✓ marks the parser errored at EVENT_ERROR and stops processing (1 ms)\n    ✓ starts a response before returning for an unrecognized event (1 ms)\n    ✓ fails when the socket is already destroyed before response processing (3 ms)\n    ✓ fails when no current queued request exists (2 ms)\n    ✕ completes a keep-alive response and resumes the client (4 ms)\n\n  ● H1Parser.prototype.drainEvents › completes a keep-alive response and resumes the client\n\n    RangeError: Attempt to access memory outside buffer bounds\n\n    \u001b[0m \u001b[90m 693 |\u001b[39m         }\n     \u001b[90m 694 |\u001b[39m         \u001b[36mcase\u001b[39m milo\u001b[33m.\u001b[39m\u001b[33mEVENT_REASON\u001b[39m\u001b[33m:\u001b[39m {\n    \u001b[31m\u001b[1m>\u001b[22m\u001b[39m\u001b[90m 695 |\u001b[39m           \u001b[36mconst\u001b[39m at \u001b[33m=\u001b[39m \u001b[36mthis\u001b[39m\u001b[33m.\u001b[39mparserEvents\u001b[33m.\u001b[39mreadUInt32LE(cursor \u001b[33m+\u001b[39m \u001b[35m1\u001b[39m)\n     \u001b[90m     |\u001b[39m                                        \u001b[31m\u001b[1m^\u001b[22m\u001b[39m\n     \u001b[90m 696 |\u001b[39m           \u001b[36mconst\u001b[39m len \u001b[33m=\u001b[39m \u001b[36mthis\u001b[39m\u001b[33m.\u001b[39mparserEvents\u001b[33m.\u001b[39mreadUInt32LE(cursor \u001b[33m+\u001b[39m \u001b[35m5\u001b[39m)\n     \u001b[90m 697 |\u001b[39m           \u001b[36mthis\u001b[39m\u001b[33m.\u001b[39mstatusText \u001b[33m=\u001b[39m \u001b[36mnew\u001b[39m \u001b[33mFastBuffer\u001b[39m(\n     \u001b[90m 698 |\u001b[39m             currentBufferRef\u001b[33m.\u001b[39mbuffer\u001b[33m,\u001b[39m\u001b[0m\n\n      at H1Parser.drainEvents (lib/dispatcher/parser-h1.js:695:40)\n      at Object.<anonymous> (test/lib/dispatcher/parser-h1/drainEvents.test.js:164:12)\n\nTest Suites: 1 failed, 1 total\nTests:       1 failed, 5 passed, 6 total\nSnapshots:   0 total\nTime:        0.401 s\nRan all test suites within paths \"test/lib/dispatcher/parser-h1/drainEvents.test.js\".\nTest results written to: ../tmp/tmpa8_lra8u/report.json"
+      },
+      "status": "invalid_baseline",
+      "covered": true
+    }
+  },
+  "covered": true,
+  "validation": null,
+  "digest": "378887dae7ae044b28c8f4dff43ba3f1154002640344c819e4375d1a457083fc"
+}

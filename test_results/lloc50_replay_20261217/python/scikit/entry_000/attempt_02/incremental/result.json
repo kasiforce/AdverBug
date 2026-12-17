@@ -1,0 +1,137 @@
+{
+  "status": "confirmed",
+  "key": "python/scikit/entry_000/attempt_02",
+  "actions": [],
+  "suites": {
+    "model_a": "import numpy as np\nimport pytest\n\nfrom sklearn.covariance._robust_covariance import fast_mcd\n\n\ndef test_fast_mcd_univariate_two_samples_results():\n    X = np.array([[1.0], [3.0]])\n    location, covariance, support, dist = fast_mcd(X)\n    assert location.shape == (1,)\n    assert covariance.shape == (1, 1)\n    assert support.shape == (2,)\n    assert dist.shape == (2,)\n    assert np.allclose(location, np.array([2.0]))\n    assert np.allclose(covariance, np.array([[1.0]]))\n    assert np.all(support)\n    assert np.allclose(dist, np.array([1.0, 1.0]))\n\n\ndef test_fast_mcd_random_state_reproducibility():\n    X = np.random.RandomState(0).randn(5, 2)\n    loc1, cov1, supp1, dist1 = fast_mcd(X, random_state=0)\n    loc2, cov2, supp2, dist2 = fast_mcd(X, random_state=0)\n    assert np.allclose(loc1, loc2)\n    assert np.allclose(cov1, cov2)\n    assert np.array_equal(supp1, supp2)\n    assert np.allclose(dist1, dist2)\n\n\ndef test_fast_mcd_invalid_input_raises():\n    with pytest.raises(ValueError):\n        fast_mcd(np.array([1.0, 2.0, 3.0]))\n    with pytest.raises(ValueError):\n        fast_mcd(np.array([[1.0]]))  # 1 sample in a 2D array\n\n\ndef test_fast_mcd_multidim_properties():\n    X = np.array(\n        [\n            [0.0, 0.0],\n            [1.0, 2.0],\n            [3.0, 4.0],\n            [-1.0, -2.0],\n            [2.0, 0.5],\n        ]\n    )\n    location, covariance, support, dist = fast_mcd(X, random_state=42)\n    assert location.shape == (2,)\n    assert covariance.shape == (2, 2)\n    assert support.shape == (5,)\n    assert dist.shape == (5,)\n    assert np.allclose(covariance, covariance.T, atol=1e-12)\n    eigenvalues = np.linalg.eigvalsh(covariance)\n    assert np.all(eigenvalues >= -1e-8)\n    assert np.all(dist >= 0)\n\n\ndef test_fast_mcd_support_fraction_variant():\n    X = np.array([[0.0], [1.0], [2.0], [3.0], [4.0], [5.0]])\n    loc1, cov1, supp1, dist1 = fast_mcd(X, random_state=0)\n    loc2, cov2, supp2, dist2 = fast_mcd(X, support_fraction=0.5, random_state=0)\n    assert loc1.shape == (1,)\n    assert loc2.shape == (1,)\n    assert cov1.shape == cov2.shape == (1, 1)\n    assert supp1.shape == supp2.shape == (6,)\n    assert dist1.shape == dist2.shape == (6,)\n    assert isinstance(loc1, np.ndarray)\n    assert isinstance(dist1, np.ndarray)",
+    "model_b": "import numpy as np\nimport pytest\n\nfrom sklearn.covariance._robust_covariance import fast_mcd\n\n\ndef test_fast_mcd_univariate_support_fraction_one_uses_all_samples():\n    X = np.array([[1.0], [2.0], [3.0], [4.0]])\n\n    location, covariance, support, dist = fast_mcd(X, support_fraction=1)\n\n    expected_location = np.array([2.5])\n    expected_variance = np.var(X)\n    expected_dist = ((X.ravel() - expected_location[0]) ** 2) / expected_variance\n\n    np.testing.assert_allclose(location, expected_location)\n    np.testing.assert_allclose(covariance, [[expected_variance]])\n    np.testing.assert_array_equal(support, np.ones(X.shape[0], dtype=bool))\n    np.testing.assert_allclose(dist, expected_dist)\n\n\ndef test_fast_mcd_univariate_default_support_has_expected_shapes_and_count():\n    X = np.array([[-2.0], [-1.0], [0.0], [1.0], [2.0], [50.0]])\n\n    location, covariance, support, dist = fast_mcd(X, random_state=0)\n\n    expected_n_support = min(int(np.ceil(0.5 * (X.shape[0] + X.shape[1] + 1))), X.shape[0])\n\n    assert location.shape == (1,)\n    assert covariance.shape == (1, 1)\n    assert support.shape == (X.shape[0],)\n    assert support.dtype == np.bool_\n    assert dist.shape == (X.shape[0],)\n    assert support.sum() == expected_n_support\n    assert np.all(np.isfinite(location))\n    assert np.all(np.isfinite(covariance))\n    assert np.all(np.isfinite(dist))\n\n\ndef test_fast_mcd_univariate_supplied_fraction_controls_support_count():\n    X = np.array([[-5.0], [-4.0], [-3.0], [0.0], [1.0], [2.0], [20.0], [21.0]])\n\n    _, covariance, support, dist = fast_mcd(\n        X, support_fraction=0.5, random_state=123\n    )\n\n    assert support.sum() == int(0.5 * X.shape[0])\n    assert covariance.shape == (1, 1)\n    assert dist.shape == (X.shape[0],)\n\n\ndef test_fast_mcd_multivariate_support_fraction_one_returns_full_sample_estimates():\n    X = np.array(\n        [\n            [0.0, 1.0],\n            [1.0, 3.0],\n            [2.0, 2.0],\n            [4.0, 5.0],\n            [6.0, 4.0],\n            [7.0, 8.0],\n        ]\n    )\n\n    location, covariance, support, dist = fast_mcd(\n        X, support_fraction=1, random_state=0\n    )\n\n    expected_location = X.mean(axis=0)\n    expected_covariance = np.cov(X, rowvar=False, bias=True)\n    expected_dist = ((X - expected_location) @ np.linalg.pinv(expected_covariance))\n    expected_dist = (expected_dist * (X - expected_location)).sum(axis=1)\n\n    np.testing.assert_allclose(location, expected_location)\n    np.testing.assert_allclose(covariance, expected_covariance)\n    np.testing.assert_array_equal(support, np.ones(X.shape[0], dtype=bool))\n    np.testing.assert_allclose(dist, expected_dist)\n\n\ndef test_fast_mcd_multivariate_default_support_has_expected_shapes_and_count():\n    X = np.array(\n        [\n            [-2.0, -1.0],\n            [-1.0, 0.0],\n            [0.0, 1.0],\n            [1.0, 0.0],\n            [2.0, 1.0],\n            [3.0, 2.0],\n            [20.0, 20.0],\n            [21.0, 19.0],\n        ]\n    )\n\n    location, covariance, support, dist = fast_mcd(X, random_state=42)\n\n    expected_n_support = min(int(np.ceil(0.5 * (X.shape[0] + X.shape[1] + 1))), X.shape[0])\n\n    assert location.shape == (X.shape[1],)\n    assert covariance.shape == (X.shape[1], X.shape[1])\n    assert support.shape == (X.shape[0],)\n    assert support.dtype == np.bool_\n    assert dist.shape == (X.shape[0],)\n    assert support.sum() == expected_n_support\n    assert np.all(np.isfinite(location))\n    assert np.all(np.isfinite(covariance))\n    assert np.all(np.isfinite(dist))\n\n\ndef test_fast_mcd_uses_custom_covariance_computation_method():\n    X = np.array(\n        [\n            [0.0, 1.0],\n            [1.0, 0.0],\n            [2.0, 3.0],\n            [3.0, 2.0],\n            [4.0, 5.0],\n            [5.0, 4.0],\n        ]\n    )\n    calls = []\n\n    def covariance_method(X_subset):\n        calls.append(np.asarray(X_subset).copy())\n        return np.eye(X_subset.shape[1])\n\n    location, covariance, support, dist = fast_mcd(\n        X,\n        support_fraction=1,\n        cov_computation_method=covariance_method,\n        random_state=0,\n    )\n\n    assert calls\n    assert all(subset.ndim == 2 for subset in calls)\n    assert all(subset.shape[1] == X.shape[1] for subset in calls)\n    np.testing.assert_allclose(covariance, np.eye(X.shape[1]))\n    assert location.shape == (X.shape[1],)\n    assert support.sum() == X.shape[0]\n    assert dist.shape == (X.shape[0],)\n\n\ndef test_fast_mcd_same_integer_random_state_is_reproducible():\n    rng = np.random.RandomState(7)\n    X = rng.normal(size=(30, 3))\n\n    result_one = fast_mcd(X, support_fraction=0.7, random_state=123)\n    result_two = fast_mcd(X, support_fraction=0.7, random_state=123)\n\n    for first, second in zip(result_one, result_two):\n        np.testing.assert_allclose(first, second)\n\n\ndef test_fast_mcd_accepts_random_state_instance():\n    rng = np.random.RandomState(11)\n    X = rng.normal(size=(12, 2))\n\n    result = fast_mcd(X, support_fraction=1, random_state=np.random.RandomState(5))\n\n    assert result[0].shape == (2,)\n    assert result[1].shape == (2, 2)\n    assert result[2].shape == (12,)\n    assert result[3].shape == (12,)\n\n\n@pytest.mark.parametrize(\n    \"X\",\n    [\n        np.array([1.0, 2.0, 3.0]),\n        np.array(1.0),\n        np.ones((2, 2, 1)),\n    ],\n)\ndef test_fast_mcd_rejects_non_two_dimensional_input(X):\n    with pytest.raises(ValueError):\n        fast_mcd(X)\n\n\ndef test_fast_mcd_requires_at_least_two_samples():\n    with pytest.raises(ValueError):\n        fast_mcd(np.array([[1.0, 2.0]]))\n\n\ndef test_fast_mcd_rejects_nan_values():\n    X = np.array([[0.0, 1.0], [np.nan, 2.0], [2.0, 3.0]])\n\n    with pytest.raises(ValueError):\n        fast_mcd(X)"
+  },
+  "results": {
+    "model_a": {
+      "buggy": {
+        "passed": true,
+        "total_cases": 5,
+        "target_execution": {
+          "source": "/testbed/sklearn/covariance/_robust_covariance.py",
+          "loaded": true,
+          "calls": 8,
+          "observed_paths": [
+            "/testbed/sklearn/covariance/_robust_covariance.py"
+          ]
+        },
+        "returncode": 0,
+        "output": "",
+        "tests": {
+          "report_present": true,
+          "collection_ok": true,
+          "executed": 5,
+          "passed": 5,
+          "failed": 0,
+          "errors": 0,
+          "skipped": 0,
+          "assertion_failures": [],
+          "runtime_errors": [],
+          "collection_errors": [],
+          "no_tests": false,
+          "clean": true
+        }
+      },
+      "original": {
+        "passed": true,
+        "total_cases": 5,
+        "target_execution": {
+          "source": "/testbed/sklearn/covariance/_robust_covariance.py",
+          "loaded": true,
+          "calls": 8,
+          "observed_paths": [
+            "/testbed/sklearn/covariance/_robust_covariance.py"
+          ]
+        },
+        "returncode": 0,
+        "output": "",
+        "tests": {
+          "report_present": true,
+          "collection_ok": true,
+          "executed": 5,
+          "passed": 5,
+          "failed": 0,
+          "errors": 0,
+          "skipped": 0,
+          "assertion_failures": [],
+          "runtime_errors": [],
+          "collection_errors": [],
+          "no_tests": false,
+          "clean": true
+        }
+      },
+      "status": "survived",
+      "covered": true
+    },
+    "model_b": {
+      "buggy": {
+        "passed": true,
+        "total_cases": 13,
+        "target_execution": {
+          "source": "/testbed/sklearn/covariance/_robust_covariance.py",
+          "loaded": true,
+          "calls": 14,
+          "observed_paths": [
+            "/testbed/sklearn/covariance/_robust_covariance.py"
+          ]
+        },
+        "returncode": 0,
+        "output": "",
+        "tests": {
+          "report_present": true,
+          "collection_ok": true,
+          "executed": 13,
+          "passed": 13,
+          "failed": 0,
+          "errors": 0,
+          "skipped": 0,
+          "assertion_failures": [],
+          "runtime_errors": [],
+          "collection_errors": [],
+          "no_tests": false,
+          "clean": true
+        }
+      },
+      "original": {
+        "passed": true,
+        "total_cases": 13,
+        "target_execution": {
+          "source": "/testbed/sklearn/covariance/_robust_covariance.py",
+          "loaded": true,
+          "calls": 14,
+          "observed_paths": [
+            "/testbed/sklearn/covariance/_robust_covariance.py"
+          ]
+        },
+        "returncode": 0,
+        "output": "",
+        "tests": {
+          "report_present": true,
+          "collection_ok": true,
+          "executed": 13,
+          "passed": 13,
+          "failed": 0,
+          "errors": 0,
+          "skipped": 0,
+          "assertion_failures": [],
+          "runtime_errors": [],
+          "collection_errors": [],
+          "no_tests": false,
+          "clean": true
+        }
+      },
+      "status": "survived",
+      "covered": true
+    }
+  },
+  "covered": true,
+  "validation": {
+    "is_valid_bug": true,
+    "reason": "At exactly 1500 samples with multiple features, the mutation changes the branch from the full-data refinement path (`n_samples < 1500` is false) to the merged-data result path (`n_samples <= 1500` is true). This skips the final `select_candidates` refinement on the full dataset and can change the returned location, covariance, support, and distances."
+  },
+  "digest": "09feb52b4dd1bce1fc12080a0bc535b9c299212b6160e9f2b89097fa9a1d175a"
+}

@@ -1,0 +1,114 @@
+{
+  "status": "unresolved_suite",
+  "key": "javascript/pdf.js/entry_000/attempt_01",
+  "actions": [
+    [
+      "model_b",
+      "repair",
+      "gpt-5.6-luna"
+    ]
+  ],
+  "suites": {
+    "model_a": "import { PredictorStream } from \"../../../src/core/predictor_stream.js\";\nimport { FormatError } from \"../../../src/shared/util.js\";\n\ndescribe(\"readBlockPng\", () => {\n  // helper to build a fake instance with controlled behavior\n  function makeInstance({ predictor, rowBytes = 4, pixBytes = 2, colors = 1, bytes = [] }) {\n    const FakeStream = class {\n      constructor(p, arr) {\n        this.p = p;\n        this.arr = arr.slice();\n        this.pos = 0;\n      }\n      getByte() {\n        return this.p;\n      }\n      getBytes(n) {\n        const slice = this.arr.slice(this.pos, this.pos + n);\n        this.pos += slice.length;\n        return slice;\n      }\n    };\n\n    const inst = Object.create(PredictorStream.prototype);\n    inst.stream = new FakeStream(predictor, bytes);\n    inst.rowBytes = rowBytes;\n    inst.pixBytes = pixBytes;\n    inst.colors = colors;\n    inst.bufferLength = 0;\n    inst.buffer = undefined;\n    inst.eof = false;\n\n    inst.ensureBuffer = function (length) {\n      if (!this.buffer || this.buffer.length < length) {\n        const newBuf = new Uint8Array(length);\n        if (this.buffer) newBuf.set(this.buffer.subarray(0, this.bufferLength));\n        this.buffer = newBuf;\n      }\n      return this.buffer;\n    };\n\n    return inst;\n  }\n\n  test(\"eof is set and returns when no raw bytes are read\", () => {\n    const inst = makeInstance({ predictor: 0, rowBytes: 4, pixBytes: 2, bytes: [] });\n    PredictorStream.prototype.readBlockPng.call(inst);\n    expect(inst.eof).toBe(true);\n    expect(inst.bufferLength).toBe(0);\n    // buffer should remain undefined since nothing was written\n    expect(inst.buffer).toBeUndefined();\n  });\n\n  test(\"predictor 0 copies rawBytes into buffer\", () => {\n    const inst = makeInstance({ predictor: 0, rowBytes: 4, pixBytes: 2, bytes: [1, 2, 3, 4] });\n    PredictorStream.prototype.readBlockPng.call(inst);\n    expect(inst.eof).toBe(false);\n    expect(inst.bufferLength).toBe(4);\n    expect(inst.buffer).toBeInstanceOf(Uint8Array);\n    expect(Array.from(inst.buffer.subarray(0, 4))).toEqual([1, 2, 3, 4]);\n  });\n\n  test(\"predictor 1 uses first pixBytes rawBytes and then adds with pixBytes back\", () => {\n    const inst = makeInstance({ predictor: 1, rowBytes: 4, pixBytes: 2, bytes: [10, 20, 30, 40] });\n    PredictorStream.prototype.readBlockPng.call(inst);\n    expect(inst.eof).toBe(false);\n    expect(inst.bufferLength).toBe(4);\n    expect(Array.from(inst.buffer.subarray(0, 4))).toEqual([10, 20, 40, 60]);\n  });\n\n  test(\"predictor 2 adds previous row values (prevRow) to rawBytes\", () => {\n    const inst = makeInstance({ predictor: 2, rowBytes: 4, pixBytes: 2, bytes: [5, 6, 7, 8] });\n    PredictorStream.prototype.readBlockPng.call(inst);\n    expect(inst.eof).toBe(false);\n    expect(inst.bufferLength).toBe(4);\n    expect(Array.from(inst.buffer.subarray(0, 4))).toEqual([5, 6, 7, 8]);\n  });\n\n  test(\"predictor 3 computes average with up, up-left and left adjustments\", () => {\n    const inst = makeInstance({ predictor: 3, rowBytes: 4, pixBytes: 2, bytes: [10, 20, 30, 40] });\n    PredictorStream.prototype.readBlockPng.call(inst);\n    expect(inst.eof).toBe(false);\n    expect(inst.bufferLength).toBe(4);\n    // with zeros prevRow, first two values equal rawBytes[0..1]\n    // next: ((prevRow[i] + buffer[i - pixBytes]) >> 1) + rawBytes[i] -> (0 + value) >> 1 + rawBytes[i]\n    // for i=2: (10 >> 1) + 30 = 5 + 30 = 35\n    // for i=3: (20 >> 1) + 40 = 10 + 40 = 50\n    expect(Array.from(inst.buffer.subarray(0, 4))).toEqual([10, 20, 35, 50]);\n  });\n\n  test(\"predictor 4 uses up and left/up-left to decide addition\", () => {\n    // colors=1, pixBytes=1, so first value uses up + rawBytes[i]\n    const inst = makeInstance({ predictor: 4, rowBytes: 4, pixBytes: 1, colors: 1, bytes: [2, 3, 5, 7] });\n    PredictorStream.prototype.readBlockPng.call(inst);\n    expect(inst.eof).toBe(false);\n    expect(inst.bufferLength).toBe(4);\n    // with zeros prevRow, first value = 0 + 2 = 2\n    // subsequent values will accumulate since left is previous written values\n    // expected: [2, 2+3, (2+3)+5, ((2+3)+5)+7] -> [2,5,10,17]\n    expect(Array.from(inst.buffer.subarray(0, 4))).toEqual([2, 5, 10, 17]);\n  });\n\n  test(\"unsupported predictor throws FormatError when rawBytes are present\", () => {\n    const inst = makeInstance({ predictor: 5, rowBytes: 4, pixBytes: 2, bytes: [1, 2, 3, 4] });\n    expect(() => {\n      PredictorStream.prototype.readBlockPng.call(inst);\n    }).toThrow(FormatError);\n  });\n});",
+    "model_b": "import { PredictorStream } from \"../../../src/core/predictor_stream.js\";\nimport { Dict } from \"../../../src/core/primitives.js\";\n\nfunction createSource(records) {\n  let index = 0;\n\n  return {\n    getByte() {\n      return records[index]?.predictor ?? -1;\n    },\n\n    getBytes() {\n      const record = records[index++];\n      return record ? new Uint8Array(record.bytes) : new Uint8Array(0);\n    },\n\n    dict: null,\n  };\n}\n\nfunction createPredictorStream({\n  colors = 1,\n  bits = 8,\n  columns,\n  records,\n}) {\n  const params = new Dict();\n  params.set(\"Predictor\", 10);\n  params.set(\"Colors\", colors);\n  params.set(\"BPC\", bits);\n  params.set(\"Columns\", columns);\n\n  return new PredictorStream(createSource(records), undefined, params);\n}\n\ndescribe(\"PredictorStream.readBlockPng\", () => {\n  test(\"copies a row unchanged for predictor 0\", () => {\n    const stream = createPredictorStream({\n      columns: 3,\n      records: [{ predictor: 0, bytes: [7, 128, 255] }],\n    });\n\n    expect(stream.readBlockPng()).toBeUndefined();\n    expect(stream.eof).toBe(false);\n    expect(stream.bufferLength).toBe(3);\n    expect(Array.from(stream.buffer.subarray(0, 3))).toEqual([7, 128, 255]);\n  });\n\n  test(\"decodes predictor 1 using the pixel bytes to the left\", () => {\n    const stream = createPredictorStream({\n      columns: 4,\n      records: [{ predictor: 1, bytes: [10, 20, 30, 40] }],\n    });\n\n    stream.readBlockPng();\n\n    expect(Array.from(stream.buffer.subarray(0, 4))).toEqual([\n      10, 30, 60, 100,\n    ]);\n    expect(stream.bufferLength).toBe(4);\n  });\n\n  test(\"decodes predictor 2 using the preceding row and wraps at 8 bits\", () => {\n    const stream = createPredictorStream({\n      columns: 3,\n      records: [\n        { predictor: 0, bytes: [100, 150, 200] },\n        { predictor: 2, bytes: [10, 120, 100] },\n      ],\n    });\n\n    stream.readBlockPng();\n    stream.readBlockPng();\n\n    expect(Array.from(stream.buffer.subarray(0, 6))).toEqual([\n      100, 150, 200, 110, 14, 44,\n    ]);\n    expect(stream.bufferLength).toBe(6);\n  });\n\n  test(\"decodes predictor 3 with the preceding row and left value\", () => {\n    const stream = createPredictorStream({\n      columns: 4,\n      records: [\n        { predictor: 0, bytes: [10, 20, 30, 40] },\n        { predictor: 3, bytes: [2, 4, 6, 8] },\n      ],\n    });\n\n    stream.readBlockPng();\n    stream.readBlockPng();\n\n    expect(Array.from(stream.buffer.subarray(4, 8))).toEqual([7, 17, 29, 42]);\n    expect(stream.bufferLength).toBe(8);\n  });\n\n  test(\"decodes predictor 4 using the Paeth-selected neighboring values\", () => {\n    const stream = createPredictorStream({\n      columns: 4,\n      records: [\n        { predictor: 0, bytes: [10, 20, 30, 40] },\n        { predictor: 4, bytes: [2, 3, 4, 5] },\n      ],\n    });\n\n    stream.readBlockPng();\n    stream.readBlockPng();\n\n    expect(Array.from(stream.buffer.subarray(4, 8))).toEqual([12, 23, 34, 45]);\n    expect(stream.bufferLength).toBe(8);\n  });\n\n  test(\"uses all color components as the first pixel for predictor 4\", () => {\n    const stream = createPredictorStream({\n      colors: 3,\n      columns: 2,\n      records: [\n        { predictor: 0, bytes: [10, 20, 30, 40, 50, 60] },\n        { predictor: 4, bytes: [1, 2, 3, 4, 5, 6] },\n      ],\n    });\n\n    stream.readBlockPng();\n    stream.readBlockPng();\n\n    expect(Array.from(stream.buffer.subarray(6, 12))).toEqual([\n      11, 22, 33, 45, 55, 66,\n    ]);\n    expect(stream.bufferLength).toBe(12);\n  });\n\n  test(\"marks eof and leaves the buffer unchanged when no raw bytes are read\", () => {\n    const stream = createPredictorStream({\n      columns: 3,\n      records: [{ predictor: 0, bytes: [] }],\n    });\n\n    expect(stream.readBlockPng()).toBeUndefined();\n    expect(stream.eof).toBe(true);\n    expect(stream.bufferLength).toBe(0);\n    expect(stream.buffer.byteLength).toBe(0);\n  });\n\n  test(\"throws for an unsupported predictor when raw bytes are present\", () => {\n    const stream = createPredictorStream({\n      columns: 2,\n      records: [{ predictor: 9, bytes: [1, 2] }],\n    });\n\n    expect(() => stream.readBlockPng()).toThrow(\n      \"Unsupported predictor: 9\"\n    );\n    expect(stream.bufferLength).toBe(0);\n    expect(stream.eof).toBe(false);\n  });\n});"
+  },
+  "results": {
+    "model_a": {
+      "buggy": {
+        "returncode": 0,
+        "passed": true,
+        "total_cases": 7,
+        "target_execution": {
+          "source": "/testbed/src/core/predictor_stream.js",
+          "reported": true,
+          "calls": 7
+        },
+        "tests": {
+          "0:readBlockPng eof is set and returns when no raw bytes are read": "passed",
+          "1:readBlockPng predictor 0 copies rawBytes into buffer": "passed",
+          "2:readBlockPng predictor 1 uses first pixBytes rawBytes and then adds with pixBytes back": "passed",
+          "3:readBlockPng predictor 2 adds previous row values (prevRow) to rawBytes": "passed",
+          "4:readBlockPng predictor 3 computes average with up, up-left and left adjustments": "passed",
+          "5:readBlockPng predictor 4 uses up and left/up-left to decide addition": "passed",
+          "6:readBlockPng unsupported predictor throws FormatError when rawBytes are present": "passed"
+        },
+        "load_error": false,
+        "output": "(node:8) ExperimentalWarning: VM Modules is an experimental feature and might change at any time\n(Use `node --trace-warnings ...` to show where the warning was created)\nPASS test/core/predictor_stream/readBlockPng.test.js\n  readBlockPng\n    ✓ eof is set and returns when no raw bytes are read (3 ms)\n    ✓ predictor 0 copies rawBytes into buffer (2 ms)\n    ✓ predictor 1 uses first pixBytes rawBytes and then adds with pixBytes back\n    ✓ predictor 2 adds previous row values (prevRow) to rawBytes (5 ms)\n    ✓ predictor 3 computes average with up, up-left and left adjustments (1 ms)\n    ✓ predictor 4 uses up and left/up-left to decide addition (1 ms)\n    ✓ unsupported predictor throws FormatError when rawBytes are present (2 ms)\n\nTest Suites: 1 passed, 1 total\nTests:       7 passed, 7 total\nSnapshots:   0 total\nTime:        0.381 s\nRan all test suites within paths \"test/core/predictor_stream/readBlockPng.test.js\".\nTest results written to: ../tmp/tmpaxetu6lb/report.json"
+      },
+      "original": {
+        "returncode": 0,
+        "passed": true,
+        "total_cases": 7,
+        "target_execution": {
+          "source": "/testbed/src/core/predictor_stream.js",
+          "reported": true,
+          "calls": 7
+        },
+        "tests": {
+          "0:readBlockPng eof is set and returns when no raw bytes are read": "passed",
+          "1:readBlockPng predictor 0 copies rawBytes into buffer": "passed",
+          "2:readBlockPng predictor 1 uses first pixBytes rawBytes and then adds with pixBytes back": "passed",
+          "3:readBlockPng predictor 2 adds previous row values (prevRow) to rawBytes": "passed",
+          "4:readBlockPng predictor 3 computes average with up, up-left and left adjustments": "passed",
+          "5:readBlockPng predictor 4 uses up and left/up-left to decide addition": "passed",
+          "6:readBlockPng unsupported predictor throws FormatError when rawBytes are present": "passed"
+        },
+        "load_error": false,
+        "output": "(node:21) ExperimentalWarning: VM Modules is an experimental feature and might change at any time\n(Use `node --trace-warnings ...` to show where the warning was created)\nPASS test/core/predictor_stream/readBlockPng.test.js\n  readBlockPng\n    ✓ eof is set and returns when no raw bytes are read (3 ms)\n    ✓ predictor 0 copies rawBytes into buffer (2 ms)\n    ✓ predictor 1 uses first pixBytes rawBytes and then adds with pixBytes back (1 ms)\n    ✓ predictor 2 adds previous row values (prevRow) to rawBytes\n    ✓ predictor 3 computes average with up, up-left and left adjustments (5 ms)\n    ✓ predictor 4 uses up and left/up-left to decide addition (1 ms)\n    ✓ unsupported predictor throws FormatError when rawBytes are present (2 ms)\n\nTest Suites: 1 passed, 1 total\nTests:       7 passed, 7 total\nSnapshots:   0 total\nTime:        0.356 s\nRan all test suites within paths \"test/core/predictor_stream/readBlockPng.test.js\".\nTest results written to: ../tmp/tmp97ulal4f/report.json"
+      },
+      "status": "survived",
+      "covered": true
+    },
+    "model_b": {
+      "buggy": {
+        "returncode": 1,
+        "passed": false,
+        "total_cases": 8,
+        "target_execution": {
+          "source": "/testbed/src/core/predictor_stream.js",
+          "reported": true,
+          "calls": 12
+        },
+        "tests": {
+          "0:PredictorStream.readBlockPng copies a row unchanged for predictor 0": "passed",
+          "1:PredictorStream.readBlockPng decodes predictor 1 using the pixel bytes to the left": "passed",
+          "2:PredictorStream.readBlockPng decodes predictor 2 using the preceding row and wraps at 8 bits": "passed",
+          "3:PredictorStream.readBlockPng decodes predictor 3 with the preceding row and left value": "passed",
+          "4:PredictorStream.readBlockPng decodes predictor 4 using the Paeth-selected neighboring values": "passed",
+          "5:PredictorStream.readBlockPng uses all color components as the first pixel for predictor 4": "failed",
+          "6:PredictorStream.readBlockPng marks eof and leaves the buffer unchanged when no raw bytes are read": "passed",
+          "7:PredictorStream.readBlockPng throws for an unsupported predictor when raw bytes are present": "passed"
+        },
+        "load_error": false,
+        "output": "(node:34) ExperimentalWarning: VM Modules is an experimental feature and might change at any time\n(Use `node --trace-warnings ...` to show where the warning was created)\nFAIL test/core/predictor_stream/readBlockPng.test.js\n  PredictorStream.readBlockPng\n    ✓ copies a row unchanged for predictor 0 (4 ms)\n    ✓ decodes predictor 1 using the pixel bytes to the left (1 ms)\n    ✓ decodes predictor 2 using the preceding row and wraps at 8 bits (1 ms)\n    ✓ decodes predictor 3 with the preceding row and left value (1 ms)\n    ✓ decodes predictor 4 using the Paeth-selected neighboring values (5 ms)\n    ✕ uses all color components as the first pixel for predictor 4 (4 ms)\n    ✓ marks eof and leaves the buffer unchanged when no raw bytes are read\n    ✓ throws for an unsupported predictor when raw bytes are present (1 ms)\n\n  ● PredictorStream.readBlockPng › uses all color components as the first pixel for predictor 4\n\n    expect(received).toEqual(expected) // deep equality\n\n    - Expected  - 1\n    + Received  + 1\n\n      Array [\n        11,\n        22,\n        33,\n    -   45,\n    +   44,\n        55,\n        66,\n      ]\n\n    \u001b[0m \u001b[90m 124 |\u001b[39m     stream\u001b[33m.\u001b[39mreadBlockPng()\u001b[33m;\u001b[39m\n     \u001b[90m 125 |\u001b[39m\n    \u001b[31m\u001b[1m>\u001b[22m\u001b[39m\u001b[90m 126 |\u001b[39m     expect(\u001b[33mArray\u001b[39m\u001b[33m.\u001b[39m\u001b[36mfrom\u001b[39m(stream\u001b[33m.\u001b[39mbuffer\u001b[33m.\u001b[39msubarray(\u001b[35m6\u001b[39m\u001b[33m,\u001b[39m \u001b[35m12\u001b[39m)))\u001b[33m.\u001b[39mtoEqual([\n     \u001b[90m     |\u001b[39m                                                       \u001b[31m\u001b[1m^\u001b[22m\u001b[39m\n     \u001b[90m 127 |\u001b[39m       \u001b[35m11\u001b[39m\u001b[33m,\u001b[39m \u001b[35m22\u001b[39m\u001b[33m,\u001b[39m \u001b[35m33\u001b[39m\u001b[33m,\u001b[39m \u001b[35m45\u001b[39m\u001b[33m,\u001b[39m \u001b[35m55\u001b[39m\u001b[33m,\u001b[39m \u001b[35m66\u001b[39m\u001b[33m,\u001b[39m\n     \u001b[90m 128 |\u001b[39m     ])\u001b[33m;\u001b[39m\n     \u001b[90m 129 |\u001b[39m     expect(stream\u001b[33m.\u001b[39mbufferLength)\u001b[33m.\u001b[39mtoBe(\u001b[35m12\u001b[39m)\u001b[33m;\u001b[39m\u001b[0m\n\n      at Object.<anonymous> (test/core/predictor_stream/readBlockPng.test.js:126:55)\n\nTest Suites: 1 failed, 1 total\nTests:       1 failed, 7 passed, 8 total\nSnapshots:   0 total\nTime:        0.383 s\nRan all test suites within paths \"test/core/predictor_stream/readBlockPng.test.js\".\nTest results written to: ../tmp/tmpp4ndkep3/report.json"
+      },
+      "original": {
+        "returncode": 1,
+        "passed": false,
+        "total_cases": 8,
+        "target_execution": {
+          "source": "/testbed/src/core/predictor_stream.js",
+          "reported": true,
+          "calls": 12
+        },
+        "tests": {
+          "0:PredictorStream.readBlockPng copies a row unchanged for predictor 0": "passed",
+          "1:PredictorStream.readBlockPng decodes predictor 1 using the pixel bytes to the left": "passed",
+          "2:PredictorStream.readBlockPng decodes predictor 2 using the preceding row and wraps at 8 bits": "passed",
+          "3:PredictorStream.readBlockPng decodes predictor 3 with the preceding row and left value": "passed",
+          "4:PredictorStream.readBlockPng decodes predictor 4 using the Paeth-selected neighboring values": "passed",
+          "5:PredictorStream.readBlockPng uses all color components as the first pixel for predictor 4": "failed",
+          "6:PredictorStream.readBlockPng marks eof and leaves the buffer unchanged when no raw bytes are read": "passed",
+          "7:PredictorStream.readBlockPng throws for an unsupported predictor when raw bytes are present": "passed"
+        },
+        "load_error": false,
+        "output": "(node:47) ExperimentalWarning: VM Modules is an experimental feature and might change at any time\n(Use `node --trace-warnings ...` to show where the warning was created)\nFAIL test/core/predictor_stream/readBlockPng.test.js\n  PredictorStream.readBlockPng\n    ✓ copies a row unchanged for predictor 0 (5 ms)\n    ✓ decodes predictor 1 using the pixel bytes to the left (1 ms)\n    ✓ decodes predictor 2 using the preceding row and wraps at 8 bits (5 ms)\n    ✓ decodes predictor 3 with the preceding row and left value (1 ms)\n    ✓ decodes predictor 4 using the Paeth-selected neighboring values\n    ✕ uses all color components as the first pixel for predictor 4 (6 ms)\n    ✓ marks eof and leaves the buffer unchanged when no raw bytes are read\n    ✓ throws for an unsupported predictor when raw bytes are present (1 ms)\n\n  ● PredictorStream.readBlockPng › uses all color components as the first pixel for predictor 4\n\n    expect(received).toEqual(expected) // deep equality\n\n    - Expected  - 1\n    + Received  + 1\n\n      Array [\n        11,\n        22,\n        33,\n    -   45,\n    +   44,\n        55,\n        66,\n      ]\n\n    \u001b[0m \u001b[90m 124 |\u001b[39m     stream\u001b[33m.\u001b[39mreadBlockPng()\u001b[33m;\u001b[39m\n     \u001b[90m 125 |\u001b[39m\n    \u001b[31m\u001b[1m>\u001b[22m\u001b[39m\u001b[90m 126 |\u001b[39m     expect(\u001b[33mArray\u001b[39m\u001b[33m.\u001b[39m\u001b[36mfrom\u001b[39m(stream\u001b[33m.\u001b[39mbuffer\u001b[33m.\u001b[39msubarray(\u001b[35m6\u001b[39m\u001b[33m,\u001b[39m \u001b[35m12\u001b[39m)))\u001b[33m.\u001b[39mtoEqual([\n     \u001b[90m     |\u001b[39m                                                       \u001b[31m\u001b[1m^\u001b[22m\u001b[39m\n     \u001b[90m 127 |\u001b[39m       \u001b[35m11\u001b[39m\u001b[33m,\u001b[39m \u001b[35m22\u001b[39m\u001b[33m,\u001b[39m \u001b[35m33\u001b[39m\u001b[33m,\u001b[39m \u001b[35m45\u001b[39m\u001b[33m,\u001b[39m \u001b[35m55\u001b[39m\u001b[33m,\u001b[39m \u001b[35m66\u001b[39m\u001b[33m,\u001b[39m\n     \u001b[90m 128 |\u001b[39m     ])\u001b[33m;\u001b[39m\n     \u001b[90m 129 |\u001b[39m     expect(stream\u001b[33m.\u001b[39mbufferLength)\u001b[33m.\u001b[39mtoBe(\u001b[35m12\u001b[39m)\u001b[33m;\u001b[39m\u001b[0m\n\n      at Object.<anonymous> (test/core/predictor_stream/readBlockPng.test.js:126:55)\n\nTest Suites: 1 failed, 1 total\nTests:       1 failed, 7 passed, 8 total\nSnapshots:   0 total\nTime:        0.433 s\nRan all test suites within paths \"test/core/predictor_stream/readBlockPng.test.js\".\nTest results written to: ../tmp/tmp160gabqh/report.json"
+      },
+      "status": "invalid_baseline",
+      "covered": true
+    }
+  },
+  "covered": true,
+  "validation": null,
+  "digest": "1e34e1b0535f2afd1b6c508733ead09ca62c5809e1a1a63c85e326c86e80fcb4"
+}

@@ -1,0 +1,145 @@
+{
+  "status": "confirmed",
+  "key": "python/jc/entry_007/attempt_01",
+  "actions": [],
+  "suites": {
+    "model_a": "import pytest\n\nfrom jc.parsers.http_headers import parse\n\n\ndef test_parse_raw_basic_single_request_with_headers():\n    data = (\n        \"GET /index.html HTTP/1.1\\n\"\n        \"Host: example.com\\n\"\n        \"User-Agent: test-agent\"\n    )\n    result = parse(data, raw=True)\n    assert isinstance(result, list)\n    assert len(result) == 1\n    obj = result[0]\n    assert obj.get('_type') == 'request'\n    assert obj.get('_request_method') == 'GET'\n    assert obj.get('_request_uri') == '/index.html'\n    assert obj.get('_request_version') == 'HTTP/1.1'\n    assert obj.get('host') == 'example.com'\n    assert obj.get('user-agent') == 'test-agent'\n\n\ndef test_parse_raw_split_and_multi_and_multi_headers():\n    data = (\n        \"GET /search HTTP/1.1\\n\"\n        \"Accept: text/html, application/xhtml+xml\\n\"\n        \"Connection: keep-alive, close\\n\"\n        \"Host: example.com\"\n    )\n    result = parse(data, raw=True)\n    assert isinstance(result, list)\n    assert len(result) == 1\n    obj = result[0]\n    assert obj.get('_type') == 'request'\n    assert obj.get('_request_method') == 'GET'\n    assert obj.get('_request_uri') == '/search'\n    assert obj.get('_request_version') == 'HTTP/1.1'\n    assert obj.get('host') == 'example.com'\n    assert obj.get('accept') == ['text/html', 'application/xhtml+xml']\n    assert obj.get('connection') == ['keep-alive', 'close']\n\n\ndef test_parse_multiple_objects():\n    data = (\n        \"GET /one HTTP/1.1\\n\"\n        \"Host: a.com\\n\"\n        \"POST /two HTTP/1.1\\n\"\n        \"Host: b.com\"\n    )\n    result = parse(data, raw=True)\n    assert isinstance(result, list)\n    assert len(result) == 2\n\n    first, second = result[0], result[1]\n\n    assert first.get('_type') == 'request'\n    assert first.get('_request_method') == 'GET'\n    assert first.get('_request_uri') == '/one'\n    assert first.get('_request_version') == 'HTTP/1.1'\n    assert first.get('host') == 'a.com'\n\n    assert second.get('_type') == 'request'\n    assert second.get('_request_method') == 'POST'\n    assert second.get('_request_uri') == '/two'\n    assert second.get('_request_version') == 'HTTP/1.1'\n    assert second.get('host') == 'b.com'\n\n\ndef test_parse_blank_only_returns_empty_raw():\n    data = \"   \\n\\t\\n\"\n    result = parse(data, raw=True)\n    assert result == []\n\n\ndef test_invalid_request_missing_fields_raises_valueerror():\n    data = \"GET /index.html\"\n    with pytest.raises(ValueError):\n        parse(data, raw=True)\n\n\ndef test_invalid_response_missing_fields_raises_valueerror():\n    data = \"HTTP/1.1\"\n    with pytest.raises(ValueError):\n        parse(data, raw=True)\n\n\ndef test_invalid_header_no_delimiter_raises_valueerror():\n    data = (\n        \"GET / HTTP/1.1\\n\"\n        \"Host example.com\"\n    )\n    with pytest.raises(ValueError):\n        parse(data, raw=True)\n\n\ndef test_non_string_input_typeerror():\n    with pytest.raises(TypeError):\n        parse(123, raw=True)\n\n\ndef test_parse_ignores_blank_lines_between_headers():\n    data = (\n        \"GET /a HTTP/1.1\\n\"\n        \"\\n\"\n        \"Host: example.org\\n\"\n        \"\\n\"\n    )\n    result = parse(data, raw=True)\n    assert isinstance(result, list)\n    assert len(result) == 1\n    obj = result[0]\n    assert obj.get('_type') == 'request'\n    assert obj.get('_request_uri') == '/a'\n    assert obj.get('host') == 'example.org'",
+    "model_b": "import pytest\n\nimport jc.parsers.http_headers as http_headers\n\n\ndef test_parse_empty_and_whitespace_input_returns_empty_list():\n    assert http_headers.parse(\"\") == []\n    assert http_headers.parse(\"\\n \\t\\r\\n\") == []\n\n\ndef test_parse_raw_request_and_headers_excludes_blank_lines():\n    data = (\n        \"\\n\"\n        \"GET /index.html HTTP/1.1\\n\"\n        \"\\n\"\n        \"Host: example.com\\n\"\n        \"User-Agent: test-client\\n\"\n        \"Accept: text/html, application/json\\n\"\n        \"\\n\"\n    )\n\n    assert http_headers.parse(data, raw=True) == [\n        {\n            \"_type\": \"request\",\n            \"_request_method\": \"GET\",\n            \"_request_uri\": \"/index.html\",\n            \"_request_version\": \"HTTP/1.1\",\n            \"host\": \"example.com\",\n            \"user-agent\": \"test-client\",\n            \"accept\": [\"text/html\", \"application/json\"],\n        }\n    ]\n\n\ndef test_parse_raw_response_with_reason_and_lowercase_headers():\n    data = (\n        \"HTTP/1.1 200 OK\\n\"\n        \"Content-Type: text/plain; charset=utf-8\\n\"\n        \"Server: example\\n\"\n    )\n\n    assert http_headers.parse(data, raw=True) == [\n        {\n            \"_type\": \"response\",\n            \"_response_version\": \"HTTP/1.1\",\n            \"_response_status\": 200,\n            \"_response_reason\": [\"OK\"],\n            \"content-type\": \"text/plain; charset=utf-8\",\n            \"server\": [\"example\"],\n        }\n    ]\n\n\ndef test_parse_response_without_reason_uses_none():\n    assert http_headers.parse(\"HTTP/2 204\\n\", raw=True) == [\n        {\n            \"_type\": \"response\",\n            \"_response_version\": \"HTTP/2\",\n            \"_response_status\": 204,\n            \"_response_reason\": None,\n        }\n    ]\n\n\ndef test_parse_multiple_requests_and_responses_append_prior_objects():\n    data = (\n        \"GET /one HTTP/1.1\\n\"\n        \"Host: first.example\\n\"\n        \"\\n\"\n        \"HTTP/1.1 301 Moved Permanently\\n\"\n        \"Location: /two\\n\"\n        \"\\n\"\n        \"POST /two HTTP/1.1\\n\"\n        \"Content-Length: 3\\n\"\n    )\n\n    assert http_headers.parse(data, raw=True) == [\n        {\n            \"_type\": \"request\",\n            \"_request_method\": \"GET\",\n            \"_request_uri\": \"/one\",\n            \"_request_version\": \"HTTP/1.1\",\n            \"host\": \"first.example\",\n        },\n        {\n            \"_type\": \"response\",\n            \"_response_version\": \"HTTP/1.1\",\n            \"_response_status\": 301,\n            \"_response_reason\": [\"Moved Permanently\"],\n            \"location\": \"/two\",\n        },\n        {\n            \"_type\": \"request\",\n            \"_request_method\": \"POST\",\n            \"_request_uri\": \"/two\",\n            \"_request_version\": \"HTTP/1.1\",\n            \"content-length\": \"3\",\n        },\n    ]\n\n\ndef test_parse_split_and_multi_headers_accumulate_and_strip_values():\n    data = (\n        \"GET / HTTP/1.1\\n\"\n        \"Cache-Control: no-cache,  max-age=0\\n\"\n        \"cache-control: private\\n\"\n        \"X-Cache-Hits: 1, 2\\n\"\n        \"x-cache-hits: 3\\n\"\n    )\n\n    assert http_headers.parse(data, raw=True) == [\n        {\n            \"_type\": \"request\",\n            \"_request_method\": \"GET\",\n            \"_request_uri\": \"/\",\n            \"_request_version\": \"HTTP/1.1\",\n            \"cache-control\": [\"no-cache\", \"max-age=0\", \"private\"],\n            \"x-cache-hits\": [\"1\", \"2\", \"3\"],\n        }\n    ]\n\n\ndef test_parse_multi_headers_accumulate_without_comma_splitting():\n    data = (\n        \"HTTP/1.1 200 OK\\n\"\n        \"Set-Cookie: a=1; Path=/\\n\"\n        \"set-cookie: b=2; Path=/\\n\"\n        \"Content-Security-Policy: default-src 'self'; img-src *\\n\"\n        \"content-security-policy: script-src 'none'\\n\"\n    )\n\n    assert http_headers.parse(data, raw=True) == [\n        {\n            \"_type\": \"response\",\n            \"_response_version\": \"HTTP/1.1\",\n            \"_response_status\": 200,\n            \"_response_reason\": [\"OK\"],\n            \"set-cookie\": [\"a=1; Path=/\", \"b=2; Path=/\"],\n            \"content-security-policy\": [\n                \"default-src 'self'; img-src *\",\n                \"script-src 'none'\",\n            ],\n        }\n    ]\n\n\ndef test_parse_processed_output_converts_configured_values():\n    data = (\n        \"HTTP/1.1 200 OK\\n\"\n        \"Content-Length: 42\\n\"\n        \"X-Content-Duration: 1.5\\n\"\n        \"X-Cache-Hits: 7, 11\\n\"\n        \"Retry-After: 120\\n\"\n    )\n\n    result = http_headers.parse(data)\n\n    assert result == [\n        {\n            \"_type\": \"response\",\n            \"_response_version\": \"HTTP/1.1\",\n            \"_response_status\": 200,\n            \"_response_reason\": [\"OK\"],\n            \"content-length\": 42,\n            \"x-content-duration\": 1.5,\n            \"x-cache-hits\": [7, 11],\n            \"retry-after\": 120,\n        }\n    ]\n\n\ndef test_parse_processed_output_adds_epoch_for_configured_date_header():\n    data = \"HTTP/1.1 200 OK\\nDate: Sun, 04 Feb 2024 02:25:07 GMT\\n\"\n\n    result = http_headers.parse(data)\n\n    assert result[0][\"date\"] == \"Sun, 04 Feb 2024 02:25:07 GMT\"\n    assert result[0][\"date_epoch_utc\"] == 1707013507\n\n\ndef test_parse_raw_does_not_call_process(monkeypatch):\n    def fail_process(_):\n        raise AssertionError(\"_process must not be called for raw output\")\n\n    monkeypatch.setattr(http_headers, \"_process\", fail_process)\n\n    assert http_headers.parse(\"GET / HTTP/1.1\\n\", raw=True) == [\n        {\n            \"_type\": \"request\",\n            \"_request_method\": \"GET\",\n            \"_request_uri\": \"/\",\n            \"_request_version\": \"HTTP/1.1\",\n        }\n    ]\n\n\ndef test_parse_calls_compatibility_with_quiet_argument(monkeypatch):\n    calls = []\n\n    def compatibility(*args):\n        calls.append(args)\n\n    monkeypatch.setattr(http_headers.jc.utils, \"compatibility\", compatibility)\n\n    assert http_headers.parse(\"GET / HTTP/1.1\\n\", raw=True, quiet=True)\n    assert len(calls) == 1\n    assert calls[0][0] == http_headers.__name__\n    assert calls[0][1] == http_headers.info.compatible\n    assert calls[0][2] is True\n\n\ndef test_parse_rejects_non_string_input():\n    with pytest.raises(TypeError):\n        http_headers.parse(None)\n\n    with pytest.raises(TypeError):\n        http_headers.parse(123)\n\n\ndef test_parse_rejects_incomplete_request_line():\n    with pytest.raises(ValueError):\n        http_headers.parse(\"GET /\\n\", raw=True)\n\n\ndef test_parse_rejects_incomplete_response_line():\n    with pytest.raises(ValueError):\n        http_headers.parse(\"HTTP/1.1\\n\", raw=True)\n\n\ndef test_parse_rejects_non_integer_response_status():\n    with pytest.raises(ValueError):\n        http_headers.parse(\"HTTP/1.1 definitely-not-a-status\\n\", raw=True)\n\n\n@pytest.mark.parametrize(\n    \"line\",\n    [\n        \"Host:example.com\",\n        \"Cache-Control:no-cache\",\n        \"Set-Cookie:a=1\",\n    ],\n)\ndef test_parse_requires_exact_colon_space_header_delimiter(line):\n    with pytest.raises(ValueError):\n        http_headers.parse(\"GET / HTTP/1.1\\n\" + line, raw=True)\n\n\ndef test_parse_supports_all_request_methods_case_insensitively():\n    result = http_headers.parse(\"pAtCh /resource HTTP/1.1\\n\", raw=True)\n\n    assert result[0][\"_type\"] == \"request\"\n    assert result[0][\"_request_method\"] == \"pAtCh\"\n    assert result[0][\"_request_uri\"] == \"/resource\"\n    assert result[0][\"_request_version\"] == \"HTTP/1.1\""
+  },
+  "results": {
+    "model_a": {
+      "buggy": {
+        "passed": true,
+        "total_cases": 9,
+        "target_execution": {
+          "source": "/testbed/jc/parsers/http_headers.py",
+          "loaded": true,
+          "calls": 9,
+          "observed_paths": [
+            "/testbed/jc/parsers/http_headers.py",
+            "/usr/local/lib/python3.11/ast.py",
+            "/usr/local/lib/python3.11/re/_parser.py"
+          ]
+        },
+        "returncode": 0,
+        "output": "",
+        "tests": {
+          "report_present": true,
+          "collection_ok": true,
+          "executed": 9,
+          "passed": 9,
+          "failed": 0,
+          "errors": 0,
+          "skipped": 0,
+          "assertion_failures": [],
+          "runtime_errors": [],
+          "collection_errors": [],
+          "no_tests": false,
+          "clean": true
+        }
+      },
+      "original": {
+        "passed": true,
+        "total_cases": 9,
+        "target_execution": {
+          "source": "/testbed/jc/parsers/http_headers.py",
+          "loaded": true,
+          "calls": 9,
+          "observed_paths": [
+            "/testbed/jc/parsers/http_headers.py",
+            "/usr/local/lib/python3.11/ast.py",
+            "/usr/local/lib/python3.11/re/_parser.py"
+          ]
+        },
+        "returncode": 0,
+        "output": "",
+        "tests": {
+          "report_present": true,
+          "collection_ok": true,
+          "executed": 9,
+          "passed": 9,
+          "failed": 0,
+          "errors": 0,
+          "skipped": 0,
+          "assertion_failures": [],
+          "runtime_errors": [],
+          "collection_errors": [],
+          "no_tests": false,
+          "clean": true
+        }
+      },
+      "status": "survived",
+      "covered": true
+    },
+    "model_b": {
+      "buggy": {
+        "passed": true,
+        "total_cases": 19,
+        "target_execution": {
+          "source": "/testbed/jc/parsers/http_headers.py",
+          "loaded": true,
+          "calls": 21,
+          "observed_paths": [
+            "/testbed/jc/parsers/http_headers.py",
+            "/usr/local/lib/python3.11/ast.py",
+            "/usr/local/lib/python3.11/re/_parser.py"
+          ]
+        },
+        "returncode": 0,
+        "output": "",
+        "tests": {
+          "report_present": true,
+          "collection_ok": true,
+          "executed": 19,
+          "passed": 19,
+          "failed": 0,
+          "errors": 0,
+          "skipped": 0,
+          "assertion_failures": [],
+          "runtime_errors": [],
+          "collection_errors": [],
+          "no_tests": false,
+          "clean": true
+        }
+      },
+      "original": {
+        "passed": true,
+        "total_cases": 19,
+        "target_execution": {
+          "source": "/testbed/jc/parsers/http_headers.py",
+          "loaded": true,
+          "calls": 21,
+          "observed_paths": [
+            "/testbed/jc/parsers/http_headers.py",
+            "/usr/local/lib/python3.11/ast.py",
+            "/usr/local/lib/python3.11/re/_parser.py"
+          ]
+        },
+        "returncode": 0,
+        "output": "",
+        "tests": {
+          "report_present": true,
+          "collection_ok": true,
+          "executed": 19,
+          "passed": 19,
+          "failed": 0,
+          "errors": 0,
+          "skipped": 0,
+          "assertion_failures": [],
+          "runtime_errors": [],
+          "collection_errors": [],
+          "no_tests": false,
+          "clean": true
+        }
+      },
+      "status": "survived",
+      "covered": true
+    }
+  },
+  "covered": true,
+  "validation": {
+    "is_valid_bug": true,
+    "reason": "The mutation changes comma splitting from split(',') to split(', '). Headers such as 'Accept: text/html,application/json' are split into two values by the original but remain one value in the mutant, producing different parsed output."
+  },
+  "digest": "9e28bb8dee1aad1218bd1e4a75def71d5ecf87352d33d59553918e91e7ccaa64"
+}

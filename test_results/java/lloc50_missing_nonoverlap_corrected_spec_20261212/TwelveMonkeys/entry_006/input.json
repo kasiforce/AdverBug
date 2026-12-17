@@ -1,0 +1,159 @@
+[
+  {
+    "name": "filter",
+    "method_key": "filter(final Raster pSource, WritableRaster pDest, IndexColorModel pColorModel)",
+    "src_file": "common/common-image/src/main/java/com/twelvemonkeys/image/DiffusionDither.java",
+    "code": "public final WritableRaster filter(final Raster pSource, WritableRaster pDest, IndexColorModel pColorModel) {\n        int width = pSource.getWidth();\n        int height = pSource.getHeight();\n\n        // Create destination raster if needed\n        if (pDest == null) {\n            pDest = createCompatibleDestRaster(pSource, pColorModel);\n        }\n\n        // Initialize Floyd-Steinberg error vectors.\n        // +2 to handle the previous pixel and next pixel case minimally\n        // When reference for column, add 1 to reference as this buffer is\n        // offset from actual column position by one to allow FS to not check\n        // left/right edge conditions\n        int[][] currErr = new int[width + 2][3];\n        int[][] nextErr = new int[width + 2][3];\n\n        // Random errors in [-1 .. 1] - for first row\n        for (int i = 0; i < width + 2; i++) {\n            // Note: This is broken for the strange cases where nextInt returns Integer.MIN_VALUE\n            currErr[i][0] = RANDOM.nextInt(FS_SCALE * 2) - FS_SCALE;\n            currErr[i][1] = RANDOM.nextInt(FS_SCALE * 2) - FS_SCALE;\n            currErr[i][2] = RANDOM.nextInt(FS_SCALE * 2) - FS_SCALE;\n        }\n\n        // Temp buffers\n        final int[] diff = new int[3]; // No alpha\n        final int[] inRGB = new int[4];\n        final int[] outRGB = new int[4];\n        Object pixel = null;\n        boolean forward = true;\n\n        // Loop through image data\n        for (int y = 0; y < height; y++) {\n            // Clear out next error rows for colour errors\n            for (int i = nextErr.length; --i >= 0;) {\n                nextErr[i][0] = 0;\n                nextErr[i][1] = 0;\n                nextErr[i][2] = 0;\n            }\n\n            // Set up start column and limit\n            int x;\n            int limit;\n            if (forward) {\n                x = 0;\n                limit = width;\n            }\n            else {\n                x = width - 1;\n                limit = -1;\n            }\n\n            // TODO: Use getPixels instead of getPixel for better performance?            \n\n            // Loop over row\n            while (true) {\n                // Get RGB from original raster\n                // DON'T KNOW IF THIS WILL WORK FOR ALL TYPES.\n                pSource.getPixel(x, y, inRGB);\n\n                // Get error for this pixel & add error to rgb\n                for (int i = 0; i < 3; i++) {\n                    // Make a 28.4 FP number, add Error (with fraction),\n                    // rounding and truncate to int\n                    inRGB[i] = ((inRGB[i] << 4) + currErr[x + 1][i] + 0x08) >> 4;\n\n                    // Clamp\n                    if (inRGB[i] > 255) {\n                        inRGB[i] = 255;\n                    }\n                    else if (inRGB[i] < 0) {\n                        inRGB[i] = 0;\n                    }\n                }\n\n                // Get pixel value...\n                // It is VERY important that we are using a IndexColorModel that\n                // support reverse color lookup for speed.\n                pixel = pColorModel.getDataElements(toIntARGB(inRGB), pixel);\n\n                // ...set it...\n                pDest.setDataElements(x, y, pixel);\n\n                // ..and get back the closet match\n                pDest.getPixel(x, y, outRGB);\n\n                // Convert the value to default sRGB\n                // Should work for all transfertypes supported by IndexColorModel\n                toRGBArray(pColorModel.getRGB(outRGB[0]), outRGB);\n\n                // Find diff\n                diff[0] = inRGB[0] - outRGB[0];\n                diff[1] = inRGB[1] - outRGB[1];\n                diff[2] = inRGB[2] - outRGB[2];\n\n                // Apply F-S error diffusion\n                // Serpentine scan: left-right\n                if (forward) {\n                    // Row 1 (y)\n                    // Update error in this pixel (x + 1)\n                    currErr[x + 2][0] += diff[0] * 7;\n                    currErr[x + 2][1] += diff[1] * 7;\n                    currErr[x + 2][2] += diff[2] * 7;\n\n                    // Row 2 (y + 1)\n                    // Update error in this pixel (x - 1)\n                    nextErr[x][0] += diff[0] * 3;\n                    nextErr[x][1] += diff[1] * 3;\n                    nextErr[x][2] += diff[2] * 3;\n                    // Update error in this pixel (x)\n                    nextErr[x + 1][0] += diff[0] * 5;\n                    nextErr[x + 1][1] += diff[1] * 5;\n                    nextErr[x + 1][2] += diff[2] * 5;\n                    // Update error in this pixel (x + 1)\n                    // TODO: Consider calculating this using\n                    // error term = error - sum(error terms 1, 2 and 3)\n                    // See Computer Graphics (Foley et al.), p. 573\n                    nextErr[x + 2][0] += diff[0]; // * 1;\n                    nextErr[x + 2][1] += diff[1]; // * 1;\n                    nextErr[x + 2][2] += diff[2]; // * 1;\n\n                    // Next\n                    x++;\n\n                    // Done?\n                    if (x >= limit) {\n                        break;\n                    }\n\n                }\n                else {\n                    // Row 1 (y)\n                    // Update error in this pixel (x - 1)\n                    currErr[x][0] += diff[0] * 7;\n                    currErr[x][1] += diff[1] * 7;\n                    currErr[x][2] += diff[2] * 7;\n\n                    // Row 2 (y + 1)\n                    // Update error in this pixel (x + 1)\n                    nextErr[x + 2][0] += diff[0] * 3;\n                    nextErr[x + 2][1] += diff[1] * 3;\n                    nextErr[x + 2][2] += diff[2] * 3;\n                    // Update error in this pixel (x)\n                    nextErr[x + 1][0] += diff[0] * 5;\n                    nextErr[x + 1][1] += diff[1] * 5;\n                    nextErr[x + 1][2] += diff[2] * 5;\n                    // Update error in this pixel (x - 1)\n                    // TODO: Consider calculating this using\n                    // error term = error - sum(error terms 1, 2 and 3)\n                    // See Computer Graphics (Foley et al.), p. 573\n                    nextErr[x][0] += diff[0]; // * 1;\n                    nextErr[x][1] += diff[1]; // * 1;\n                    nextErr[x][2] += diff[2]; // * 1;\n\n                    // Previous\n                    x--;\n\n                    // Done?\n                    if (x <= limit) {\n                        break;\n                    }\n                }\n            }\n\n            // Make next error info current for next iteration\n            int[][] temperr;\n            temperr = currErr;\n            currErr = nextErr;\n            nextErr = temperr;\n\n            // Toggle direction\n            if (alternateScans) {\n                forward = !forward;\n            }\n        }\n\n        return pDest;\n    }",
+    "is_static": false,
+    "is_abstract": false,
+    "is_simple_accessor": false,
+    "is_private": false,
+    "is_protected": false,
+    "is_public": true,
+    "lloc": 80,
+    "lloc_metric_version": "1.2-ts",
+    "complexity": 14,
+    "param_count": 3,
+    "complexity_metrics_source": "tree_sitter_inclusive",
+    "cc_metric_version": "inclusive-1.1-ts-annotation-free",
+    "structural_metric_version": "inclusive-1.1-ts-annotation-free",
+    "mnd": 4,
+    "max_bpc": 1,
+    "outgoing_degree": 11,
+    "unique_callee_count": 11,
+    "is_async": false,
+    "type": "method",
+    "class_name": "DiffusionDither",
+    "full_class_name": "com.twelvemonkeys.image.DiffusionDither",
+    "modifiers": [
+      "public",
+      "final"
+    ],
+    "imports": [
+      "import java.awt.*;",
+      "import java.awt.geom.Point2D;",
+      "import java.awt.geom.Rectangle2D;",
+      "import java.awt.image.*;",
+      "import java.util.Random;"
+    ],
+    "start_line": 306,
+    "end_line": 484,
+    "class_constructor": [
+      "public DiffusionDither(final IndexColorModel pICM) {\n        // Store color model\n        indexColorModel = pICM;\n    }",
+      "public DiffusionDither() {\n        this(null);\n    }"
+    ],
+    "class_fields": [
+      "protected final IndexColorModel indexColorModel;"
+    ],
+    "resolved_project_callee_count": 3,
+    "loose_project_outgoing_degree": 3,
+    "broad_project_outgoing_degree": 7,
+    "unresolved_project_candidate_call_sites": 4,
+    "unresolved_supported_target_count": 0,
+    "unresolved_name_only_target_count": 4,
+    "legacy_like_project_outgoing_degree": 7,
+    "fanout_metric_version": "2.3-inclusive",
+    "project_outgoing_degree": 3,
+    "call_metrics_status": "ok",
+    "cc_percentile": 0.10714285714285714,
+    "fanout_percentile": 0.25,
+    "mnd_percentile": 0.5178571428571429,
+    "max_bpc_percentile": 0.17857142857142858,
+    "complexity_score": 0.26339285714285715,
+    "complexity_tier": "low",
+    "project_root": "/data/home/cjy/Adver_bug/projects/TwelveMonkeys",
+    "test_file": "common/common-image/src/test/java/com/twelvemonkeys/image/DiffusionDitherFilterTests.java",
+    "context": {
+      "target_function": {
+        "file": "common/common-image/src/main/java/com/twelvemonkeys/image/DiffusionDither.java",
+        "code": "/**\n     * Performs a single-input/single-output dither operation, applying basic\n     * Floyd-Steinberg error-diffusion to the image.\n     *\n     * @param pSource the source raster, assumed to be in sRGB\n     * @param pDest the destination raster, may be {@code null}\n     * @param pColorModel the indexed color model to use\n     *\n     * @return the destination raster, or a new raster, if {@code pDest} was\n     * {@code null}.\n     */\npublic final WritableRaster filter(final Raster pSource, WritableRaster pDest, IndexColorModel pColorModel) {\n        int width = pSource.getWidth();\n        int height = pSource.getHeight();\n\n        // Create destination raster if needed\n        if (pDest == null) {\n            pDest = createCompatibleDestRaster(pSource, pColorModel);\n        }\n\n        // Initialize Floyd-Steinberg error vectors.\n        // +2 to handle the previous pixel and next pixel case minimally\n        // When reference for column, add 1 to reference as this buffer is\n        // offset from actual column position by one to allow FS to not check\n        // left/right edge conditions\n        int[][] currErr = new int[width + 2][3];\n        int[][] nextErr = new int[width + 2][3];\n\n        // Random errors in [-1 .. 1] - for first row\n        for (int i = 0; i < width + 2; i++) {\n            // Note: This is broken for the strange cases where nextInt returns Integer.MIN_VALUE\n            currErr[i][0] = RANDOM.nextInt(FS_SCALE * 2) - FS_SCALE;\n            currErr[i][1] = RANDOM.nextInt(FS_SCALE * 2) - FS_SCALE;\n            currErr[i][2] = RANDOM.nextInt(FS_SCALE * 2) - FS_SCALE;\n        }\n\n        // Temp buffers\n        final int[] diff = new int[3]; // No alpha\n        final int[] inRGB = new int[4];\n        final int[] outRGB = new int[4];\n        Object pixel = null;\n        boolean forward = true;\n\n        // Loop through image data\n        for (int y = 0; y < height; y++) {\n            // Clear out next error rows for colour errors\n            for (int i = nextErr.length; --i >= 0;) {\n                nextErr[i][0] = 0;\n                nextErr[i][1] = 0;\n                nextErr[i][2] = 0;\n            }\n\n            // Set up start column and limit\n            int x;\n            int limit;\n            if (forward) {\n                x = 0;\n                limit = width;\n            }\n            else {\n                x = width - 1;\n                limit = -1;\n            }\n\n            // TODO: Use getPixels instead of getPixel for better performance?            \n\n            // Loop over row\n            while (true) {\n                // Get RGB from original raster\n                // DON'T KNOW IF THIS WILL WORK FOR ALL TYPES.\n                pSource.getPixel(x, y, inRGB);\n\n                // Get error for this pixel & add error to rgb\n                for (int i = 0; i < 3; i++) {\n                    // Make a 28.4 FP number, add Error (with fraction),\n                    // rounding and truncate to int\n                    inRGB[i] = ((inRGB[i] << 4) + currErr[x + 1][i] + 0x08) >> 4;\n\n                    // Clamp\n                    if (inRGB[i] > 255) {\n                        inRGB[i] = 255;\n                    }\n                    else if (inRGB[i] < 0) {\n                        inRGB[i] = 0;\n                    }\n                }\n\n                // Get pixel value...\n                // It is VERY important that we are using a IndexColorModel that\n                // support reverse color lookup for speed.\n                pixel = pColorModel.getDataElements(toIntARGB(inRGB), pixel);\n\n                // ...set it...\n                pDest.setDataElements(x, y, pixel);\n\n                // ..and get back the closet match\n                pDest.getPixel(x, y, outRGB);\n\n                // Convert the value to default sRGB\n                // Should work for all transfertypes supported by IndexColorModel\n                toRGBArray(pColorModel.getRGB(outRGB[0]), outRGB);\n\n                // Find diff\n                diff[0] = inRGB[0] - outRGB[0];\n                diff[1] = inRGB[1] - outRGB[1];\n                diff[2] = inRGB[2] - outRGB[2];\n\n                // Apply F-S error diffusion\n                // Serpentine scan: left-right\n                if (forward) {\n                    // Row 1 (y)\n                    // Update error in this pixel (x + 1)\n                    currErr[x + 2][0] += diff[0] * 7;\n                    currErr[x + 2][1] += diff[1] * 7;\n                    currErr[x + 2][2] += diff[2] * 7;\n\n                    // Row 2 (y + 1)\n                    // Update error in this pixel (x - 1)\n                    nextErr[x][0] += diff[0] * 3;\n                    nextErr[x][1] += diff[1] * 3;\n                    nextErr[x][2] += diff[2] * 3;\n                    // Update error in this pixel (x)\n                    nextErr[x + 1][0] += diff[0] * 5;\n                    nextErr[x + 1][1] += diff[1] * 5;\n                    nextErr[x + 1][2] += diff[2] * 5;\n                    // Update error in this pixel (x + 1)\n                    // TODO: Consider calculating this using\n                    // error term = error - sum(error terms 1, 2 and 3)\n                    // See Computer Graphics (Foley et al.), p. 573\n                    nextErr[x + 2][0] += diff[0]; // * 1;\n                    nextErr[x + 2][1] += diff[1]; // * 1;\n                    nextErr[x + 2][2] += diff[2]; // * 1;\n\n                    // Next\n                    x++;\n\n                    // Done?\n                    if (x >= limit) {\n                        break;\n                    }\n\n                }\n                else {\n                    // Row 1 (y)\n                    // Update error in this pixel (x - 1)\n                    currErr[x][0] += diff[0] * 7;\n                    currErr[x][1] += diff[1] * 7;\n                    currErr[x][2] += diff[2] * 7;\n\n                    // Row 2 (y + 1)\n                    // Update error in this pixel (x + 1)\n                    nextErr[x + 2][0] += diff[0] * 3;\n                    nextErr[x + 2][1] += diff[1] * 3;\n                    nextErr[x + 2][2] += diff[2] * 3;\n                    // Update error in this pixel (x)\n                    nextErr[x + 1][0] += diff[0] * 5;\n                    nextErr[x + 1][1] += diff[1] * 5;\n                    nextErr[x + 1][2] += diff[2] * 5;\n                    // Update error in this pixel (x - 1)\n                    // TODO: Consider calculating this using\n                    // error term = error - sum(error terms 1, 2 and 3)\n                    // See Computer Graphics (Foley et al.), p. 573\n                    nextErr[x][0] += diff[0]; // * 1;\n                    nextErr[x][1] += diff[1]; // * 1;\n                    nextErr[x][2] += diff[2]; // * 1;\n\n                    // Previous\n                    x--;\n\n                    // Done?\n                    if (x <= limit) {\n                        break;\n                    }\n                }\n            }\n\n            // Make next error info current for next iteration\n            int[][] temperr;\n            temperr = currErr;\n            currErr = nextErr;\n            nextErr = temperr;\n\n            // Toggle direction\n            if (alternateScans) {\n                forward = !forward;\n            }\n        }\n\n        return pDest;\n    }",
+        "imports": [
+          "import java.awt.*;",
+          "import java.awt.image.*;",
+          "import java.util.Random;"
+        ]
+      },
+      "related_tests": [],
+      "direct_callers": [
+        {
+          "file": "common/common-image/src/main/java/com/twelvemonkeys/image/DiffusionDither.java",
+          "code": "/**\n     * Performs a single-input/single-output dither operation, applying basic\n     * Floyd-Steinberg error-diffusion to the image.\n     *\n     * @param pSource the source image\n     * @param pDest the destination image\n     *\n     * @return the destination image, or a new image, if {@code pDest} was\n     * {@code null}.\n     */\npublic final BufferedImage filter(BufferedImage pSource, BufferedImage pDest) {\n        // Create destination image, if none provided\n        if (pDest == null) {\n            pDest = createCompatibleDestImage(pSource, getICM(pSource));\n        }\n        else if (!(pDest.getColorModel() instanceof IndexColorModel)) {\n            throw new ImageFilterException(\"Only IndexColorModel allowed.\");\n        }\n\n        // Filter rasters\n        filter(pSource.getRaster(), pDest.getRaster(), (IndexColorModel) pDest.getColorModel());\n\n        return pDest;\n    }"
+        },
+        {
+          "file": "common/common-image/src/main/java/com/twelvemonkeys/image/DiffusionDither.java",
+          "code": "/**\n     * Performs a single-input/single-output dither operation, applying basic\n     * Floyd-Steinberg error-diffusion to the image.\n     *\n     * @param pSource the source raster, assumed to be in sRGB\n     * @param pDest the destination raster, may be {@code null}\n     *\n     * @return the destination raster, or a new raster, if {@code pDest} was\n     * {@code null}.\n     */\npublic final WritableRaster filter(final Raster pSource, WritableRaster pDest) {\n        return filter(pSource, pDest, getICM(pSource));\n    }"
+        }
+      ],
+      "dependencies": [
+        {
+          "file": "common/common-image/src/main/java/com/twelvemonkeys/image/DiffusionDither.java",
+          "code": "/**\n     * Creates a compatible {@code Raster} to dither into.\n     *\n     * @param pSrc the source raster.\n     * @param pIndexColorModel the index color model used to create a {@code Raster}.\n     *\n     * @return a {@code WritableRaster}\n     */\npublic final WritableRaster createCompatibleDestRaster(Raster pSrc, IndexColorModel pIndexColorModel) {\n        return pIndexColorModel.createCompatibleWritableRaster(pSrc.getWidth(), pSrc.getHeight());\n    }"
+        },
+        {
+          "file": "common/common-image/src/main/java/com/twelvemonkeys/image/DiffusionDither.java",
+          "code": "/**\n     * Converts an int ARGB to int triplet.\n     */\nprivate static int[] toRGBArray(int pARGB, int[] pBuffer) {\n        pBuffer[0] = ((pARGB & 0x00ff0000) >> 16);\n        pBuffer[1] = ((pARGB & 0x0000ff00) >> 8);\n        pBuffer[2] = ((pARGB & 0x000000ff));\n        //pBuffer[3] = ((pARGB & 0xff000000) >> 24); // alpha\n\n        return pBuffer;\n    }"
+        },
+        {
+          "file": "common/common-image/src/main/java/com/twelvemonkeys/image/DiffusionDither.java",
+          "code": "/**\n     * Converts a int triplet to int ARGB.\n     */\nprivate static int toIntARGB(int[] pRGB) {\n        return 0xff000000 // All opaque\n                | (pRGB[0] << 16)\n                | (pRGB[1] << 8)\n                | (pRGB[2]);\n        /*\n          | ((int) (pRGB[0] << 16) & 0x00ff0000)\n          | ((int) (pRGB[1] <<  8) & 0x0000ff00)\n          | ((int) (pRGB[2]      ) & 0x000000ff);\n        */\n    }"
+        }
+      ],
+      "class_context": [
+        {
+          "file": "common/common-image/src/main/java/com/twelvemonkeys/image/DiffusionDither.java",
+          "code": "public DiffusionDither(final IndexColorModel pICM) {\n        // Store color model\n        indexColorModel = pICM;\n    }"
+        },
+        {
+          "file": "common/common-image/src/main/java/com/twelvemonkeys/image/DiffusionDither.java",
+          "code": "public DiffusionDither() {\n        this(null);\n    }"
+        },
+        {
+          "file": "common/common-image/src/main/java/com/twelvemonkeys/image/DiffusionDither.java",
+          "code": "private static final int FS_SCALE = 1 << 8;"
+        },
+        {
+          "file": "common/common-image/src/main/java/com/twelvemonkeys/image/DiffusionDither.java",
+          "code": "private static final Random RANDOM = new Random();"
+        },
+        {
+          "file": "common/common-image/src/main/java/com/twelvemonkeys/image/DiffusionDither.java",
+          "code": "protected final IndexColorModel indexColorModel;"
+        },
+        {
+          "file": "common/common-image/src/main/java/com/twelvemonkeys/image/DiffusionDither.java",
+          "code": "private boolean alternateScans = true;"
+        }
+      ],
+      "related_types": []
+    },
+    "direct_callers": [
+      {
+        "file": "common/common-image/src/main/java/com/twelvemonkeys/image/DiffusionDither.java",
+        "code": "/**\n     * Performs a single-input/single-output dither operation, applying basic\n     * Floyd-Steinberg error-diffusion to the image.\n     *\n     * @param pSource the source image\n     * @param pDest the destination image\n     *\n     * @return the destination image, or a new image, if {@code pDest} was\n     * {@code null}.\n     */\npublic final BufferedImage filter(BufferedImage pSource, BufferedImage pDest) {\n        // Create destination image, if none provided\n        if (pDest == null) {\n            pDest = createCompatibleDestImage(pSource, getICM(pSource));\n        }\n        else if (!(pDest.getColorModel() instanceof IndexColorModel)) {\n            throw new ImageFilterException(\"Only IndexColorModel allowed.\");\n        }\n\n        // Filter rasters\n        filter(pSource.getRaster(), pDest.getRaster(), (IndexColorModel) pDest.getColorModel());\n\n        return pDest;\n    }"
+      },
+      {
+        "file": "common/common-image/src/main/java/com/twelvemonkeys/image/DiffusionDither.java",
+        "code": "/**\n     * Performs a single-input/single-output dither operation, applying basic\n     * Floyd-Steinberg error-diffusion to the image.\n     *\n     * @param pSource the source raster, assumed to be in sRGB\n     * @param pDest the destination raster, may be {@code null}\n     *\n     * @return the destination raster, or a new raster, if {@code pDest} was\n     * {@code null}.\n     */\npublic final WritableRaster filter(final Raster pSource, WritableRaster pDest) {\n        return filter(pSource, pDest, getICM(pSource));\n    }"
+      }
+    ],
+    "dependencies": [
+      {
+        "file": "common/common-image/src/main/java/com/twelvemonkeys/image/DiffusionDither.java",
+        "code": "/**\n     * Creates a compatible {@code Raster} to dither into.\n     *\n     * @param pSrc the source raster.\n     * @param pIndexColorModel the index color model used to create a {@code Raster}.\n     *\n     * @return a {@code WritableRaster}\n     */\npublic final WritableRaster createCompatibleDestRaster(Raster pSrc, IndexColorModel pIndexColorModel) {\n        return pIndexColorModel.createCompatibleWritableRaster(pSrc.getWidth(), pSrc.getHeight());\n    }"
+      },
+      {
+        "file": "common/common-image/src/main/java/com/twelvemonkeys/image/DiffusionDither.java",
+        "code": "/**\n     * Converts an int ARGB to int triplet.\n     */\nprivate static int[] toRGBArray(int pARGB, int[] pBuffer) {\n        pBuffer[0] = ((pARGB & 0x00ff0000) >> 16);\n        pBuffer[1] = ((pARGB & 0x0000ff00) >> 8);\n        pBuffer[2] = ((pARGB & 0x000000ff));\n        //pBuffer[3] = ((pARGB & 0xff000000) >> 24); // alpha\n\n        return pBuffer;\n    }"
+      },
+      {
+        "file": "common/common-image/src/main/java/com/twelvemonkeys/image/DiffusionDither.java",
+        "code": "/**\n     * Converts a int triplet to int ARGB.\n     */\nprivate static int toIntARGB(int[] pRGB) {\n        return 0xff000000 // All opaque\n                | (pRGB[0] << 16)\n                | (pRGB[1] << 8)\n                | (pRGB[2]);\n        /*\n          | ((int) (pRGB[0] << 16) & 0x00ff0000)\n          | ((int) (pRGB[1] <<  8) & 0x0000ff00)\n          | ((int) (pRGB[2]      ) & 0x000000ff);\n        */\n    }"
+      }
+    ],
+    "related_tests": [],
+    "related_types": [],
+    "context_status": "ok",
+    "specification": "Functional Description:\nThe method obtains the source dimensions and uses the supplied destination, creating one through `createCompatibleDestRaster` if the destination is `null`. It traverses the raster row by row, adjusts source RGB values with error buffers, converts each adjusted color through the supplied `IndexColorModel`, writes and reads back destination pixels, and propagates quantization error; scan direction alternates by row only when `alternateScans` is true.\nArgs:\n- `pSource` (`Raster`): Supplies the dimensions and pixel values read during traversal. Constraints: UNSPECIFIED; the method performs no explicit validation.\n- `pDest` (`WritableRaster`): Receives the processed pixels; if `null`, the method creates a compatible destination using `pSource` and `pColorModel`. Constraints: `null` is handled; no other constraint is explicitly validated.\n- `pColorModel` (`IndexColorModel`): Used to convert adjusted RGB values to destination data elements and to convert written pixels back to RGB for error calculation; also used when creating a destination if `pDest` is `null`. Constraints: UNSPECIFIED; the method performs no explicit validation.\nReturns:\n`WritableRaster` — returns the destination raster referenced by `pDest` after processing. If `pDest` was `null`, this is the raster returned by `createCompatibleDestRaster`; otherwise it is the supplied raster.\nPreconditions:\nNone\nPostconditions:\n- On normal completion, the method has called `setDataElements` for each coordinate reached by its row traversal, using data elements obtained from `pColorModel` for the adjusted RGB values encoded as opaque ARGB.\n- For each processed pixel, the adjusted RGB channels are clamped to the range 0–255 before conversion through the color model.\n- The method initializes three error components for each of `width + 2` buffer slots using `RANDOM.nextInt(FS_SCALE * 2) - FS_SCALE`, then uses the read-back destination color to calculate and distribute error with weights 7, 3, 5, and 1.\n- When `alternateScans` is true, the traversal direction toggles after each row; otherwise it remains forward.\nInvariants:\nNone\nException:\nNone",
+    "specification_status": "ok"
+  }
+]

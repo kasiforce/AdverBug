@@ -1,0 +1,330 @@
+[
+  {
+    "name": "flushComplete",
+    "method_key": "flushComplete()",
+    "src_file": "core/src/main/java/io/undertow/server/protocol/framed/AbstractFramedStreamSinkChannel.java",
+    "code": "final void flushComplete() throws IOException {\n        synchronized (lock) {\n            try {\n                boolean resetReadyForFlush = true;\n                bufferFull = false;\n                int remaining = header.getRemainingInBuffer();\n                boolean finalFrame = finalFrameQueued;\n                boolean channelClosed = finalFrame && remaining == 0 && !header.isAnotherFrameRequired();\n                if (remaining > 0) {\n                    // We still have a body, but since we just flushed, we transfer it to the write buffer.\n                    // This works as long as you call write() again or if finalFrame is true\n                    //TODO: this code may not work if the channel has frame level compression and flow control\n                    //we don't have an implementation that needs this yet so it is ok for now\n                    body.getBuffer().limit(body.getBuffer().limit() + remaining);\n                    body.getBuffer().compact();\n                    writeBuffer = body;\n                    body = null;\n                    state &= ~STATE_PRE_WRITE_CALLED;\n                    if (finalFrame) {\n                        // we clear the final frame flag, as it could not actually be written out\n                        this.finalFrameQueued = false;\n                        // setting readyForFlush will prevent the final frame to be requeued by write listener, so mark\n                        // it as false; and do not reset it to false later on\n                        // (queueFinalFrame() will set readyForFlush to true and will do so iff readyForFlush is false)\n                        resetReadyForFlush = readyForFlush = false;\n                        flushExpirationTime = -1;\n                        queueFinalFrame();\n                    }\n                } else if (header.isAnotherFrameRequired()) {\n                    this.finalFrameQueued = false;\n                    if (body != null) {\n                        body.close();\n                        body = null;\n                        state &= ~STATE_PRE_WRITE_CALLED;\n                    }\n                } else if (body != null) {\n                    body.close();\n                    body = null;\n                    state &= ~STATE_PRE_WRITE_CALLED;\n                }\n                if (channelClosed) {\n                    fullyFlushed = true;\n                    removeHandle();\n                    if (body != null) {\n                        body.close();\n                        body = null;\n                        state &= ~STATE_PRE_WRITE_CALLED;\n                    }\n                }\n\n                if (header.getByteBuffer() != null) {\n                    header.getByteBuffer().close();\n                }\n                header = null;\n\n                if (resetReadyForFlush) {\n                    readyForFlush = false;\n                    flushExpirationTime = -1;\n                }\n\n                if (isWriteResumed() && !channelClosed) {\n                    wakeupWrites();\n                } else if (isWriteResumed()) {\n                    //we need to execute the write listener one last time\n                    //we need to dispatch it back to the IO thread, so we don't invoke it recursivly\n                    ChannelListeners.invokeChannelListener(getIoThread(), (S) this, getWriteListener());\n                }\n\n                final ChannelListener<? super S> closeListener = this.closeSetter.get();\n                if (channelClosed && closeListener != null) {\n                    ChannelListeners.invokeChannelListener(getIoThread(), (S) AbstractFramedStreamSinkChannel.this, closeListener);\n                }\n                handleFlushComplete(channelClosed);\n            } finally {\n                wakeupWaiters();\n            }\n        }\n    }",
+    "is_static": false,
+    "is_abstract": false,
+    "is_simple_accessor": false,
+    "is_private": false,
+    "is_protected": false,
+    "is_public": false,
+    "lloc": 50,
+    "lloc_metric_version": "1.2-ts",
+    "complexity": 17,
+    "param_count": 0,
+    "complexity_metrics_source": "tree_sitter_inclusive",
+    "cc_metric_version": "inclusive-1.1-ts-annotation-free",
+    "structural_metric_version": "inclusive-1.1-ts-annotation-free",
+    "mnd": 4,
+    "max_bpc": 2,
+    "outgoing_degree": 18,
+    "unique_callee_count": 18,
+    "is_async": false,
+    "type": "method",
+    "class_name": "AbstractFramedStreamSinkChannel",
+    "full_class_name": "io.undertow.server.protocol.framed.AbstractFramedStreamSinkChannel",
+    "modifiers": [
+      "final"
+    ],
+    "imports": [
+      "import java.io.IOException;",
+      "import java.io.InterruptedIOException;",
+      "import java.nio.ByteBuffer;",
+      "import java.nio.channels.FileChannel;",
+      "import java.security.AccessController;",
+      "import java.security.PrivilegedAction;",
+      "import java.util.concurrent.TimeUnit;",
+      "import java.util.concurrent.atomic.AtomicIntegerFieldUpdater;",
+      "import io.undertow.UndertowLogger;",
+      "import io.undertow.UndertowMessages;",
+      "import io.undertow.connector.PooledByteBuffer;",
+      "import io.undertow.util.ImmediatePooledByteBuffer;",
+      "import org.xnio.Buffers;",
+      "import org.xnio.ChannelListener;",
+      "import org.xnio.ChannelListeners;",
+      "import org.xnio.IoUtils;",
+      "import org.xnio.Option;",
+      "import org.xnio.Options;",
+      "import org.xnio.XnioExecutor;",
+      "import org.xnio.XnioIoThread;",
+      "import org.xnio.XnioWorker;",
+      "import org.xnio.channels.Channels;",
+      "import org.xnio.channels.StreamSinkChannel;",
+      "import org.xnio.channels.StreamSourceChannel;",
+      "import static org.xnio.Bits.allAreClear;",
+      "import static org.xnio.Bits.anyAreSet;"
+    ],
+    "start_line": 670,
+    "end_line": 747,
+    "class_constructor": [
+      "protected AbstractFramedStreamSinkChannel(C channel) {\n        this.channel = channel;\n        this.timeoutRunnable = new TimeoutRunnable(this);\n    }"
+    ],
+    "class_fields": [],
+    "resolved_project_callee_count": 13,
+    "loose_project_outgoing_degree": 13,
+    "broad_project_outgoing_degree": 15,
+    "unresolved_project_candidate_call_sites": 2,
+    "unresolved_supported_target_count": 0,
+    "unresolved_name_only_target_count": 2,
+    "legacy_like_project_outgoing_degree": 15,
+    "fanout_metric_version": "2.3-inclusive",
+    "project_outgoing_degree": 13,
+    "call_metrics_status": "ok",
+    "cc_percentile": 0.11403508771929824,
+    "fanout_percentile": 0.6842105263157895,
+    "mnd_percentile": 0.32456140350877194,
+    "max_bpc_percentile": 0.45614035087719296,
+    "complexity_score": 0.39473684210526316,
+    "complexity_tier": "low",
+    "project_root": "/data/home/cjy/Adver_bug/projects/undertow",
+    "test_file": "core/src/test/java/io/undertow/server/protocol/framed/AbstractFramedStreamSinkChannelFlushCompleteTests.java",
+    "context": {
+      "target_function": {
+        "file": "core/src/main/java/io/undertow/server/protocol/framed/AbstractFramedStreamSinkChannel.java",
+        "code": "/**\n     * Method that is invoked when a frame has been fully flushed. This method is only invoked by the IO thread\n     */\nfinal void flushComplete() throws IOException {\n        synchronized (lock) {\n            try {\n                boolean resetReadyForFlush = true;\n                bufferFull = false;\n                int remaining = header.getRemainingInBuffer();\n                boolean finalFrame = finalFrameQueued;\n                boolean channelClosed = finalFrame && remaining == 0 && !header.isAnotherFrameRequired();\n                if (remaining > 0) {\n                    // We still have a body, but since we just flushed, we transfer it to the write buffer.\n                    // This works as long as you call write() again or if finalFrame is true\n                    //TODO: this code may not work if the channel has frame level compression and flow control\n                    //we don't have an implementation that needs this yet so it is ok for now\n                    body.getBuffer().limit(body.getBuffer().limit() + remaining);\n                    body.getBuffer().compact();\n                    writeBuffer = body;\n                    body = null;\n                    state &= ~STATE_PRE_WRITE_CALLED;\n                    if (finalFrame) {\n                        // we clear the final frame flag, as it could not actually be written out\n                        this.finalFrameQueued = false;\n                        // setting readyForFlush will prevent the final frame to be requeued by write listener, so mark\n                        // it as false; and do not reset it to false later on\n                        // (queueFinalFrame() will set readyForFlush to true and will do so iff readyForFlush is false)\n                        resetReadyForFlush = readyForFlush = false;\n                        flushExpirationTime = -1;\n                        queueFinalFrame();\n                    }\n                } else if (header.isAnotherFrameRequired()) {\n                    this.finalFrameQueued = false;\n                    if (body != null) {\n                        body.close();\n                        body = null;\n                        state &= ~STATE_PRE_WRITE_CALLED;\n                    }\n                } else if (body != null) {\n                    body.close();\n                    body = null;\n                    state &= ~STATE_PRE_WRITE_CALLED;\n                }\n                if (channelClosed) {\n                    fullyFlushed = true;\n                    removeHandle();\n                    if (body != null) {\n                        body.close();\n                        body = null;\n                        state &= ~STATE_PRE_WRITE_CALLED;\n                    }\n                }\n\n                if (header.getByteBuffer() != null) {\n                    header.getByteBuffer().close();\n                }\n                header = null;\n\n                if (resetReadyForFlush) {\n                    readyForFlush = false;\n                    flushExpirationTime = -1;\n                }\n\n                if (isWriteResumed() && !channelClosed) {\n                    wakeupWrites();\n                } else if (isWriteResumed()) {\n                    //we need to execute the write listener one last time\n                    //we need to dispatch it back to the IO thread, so we don't invoke it recursivly\n                    ChannelListeners.invokeChannelListener(getIoThread(), (S) this, getWriteListener());\n                }\n\n                final ChannelListener<? super S> closeListener = this.closeSetter.get();\n                if (channelClosed && closeListener != null) {\n                    ChannelListeners.invokeChannelListener(getIoThread(), (S) AbstractFramedStreamSinkChannel.this, closeListener);\n                }\n                handleFlushComplete(channelClosed);\n            } finally {\n                wakeupWaiters();\n            }\n        }\n    }",
+        "imports": [
+          "import java.io.IOException;",
+          "import org.xnio.ChannelListener;",
+          "import org.xnio.ChannelListeners;"
+        ]
+      },
+      "related_tests": [],
+      "direct_callers": [],
+      "dependencies": [
+        {
+          "file": "core/src/main/java/io/undertow/connector/PooledByteBuffer.java",
+          "code": "ByteBuffer getBuffer();"
+        },
+        {
+          "file": "core/src/main/java/io/undertow/connector/PooledByteBuffer.java",
+          "code": "void close();"
+        },
+        {
+          "file": "core/src/main/java/io/undertow/server/protocol/framed/AbstractFramedStreamSinkChannel.java",
+          "code": "@Override\n    public boolean isWriteResumed() {\n        return writesResumed;\n    }"
+        },
+        {
+          "file": "core/src/main/java/io/undertow/server/protocol/framed/AbstractFramedStreamSinkChannel.java",
+          "code": "@Override\n    public void wakeupWrites() {\n        resumeWritesInternal(true);\n    }"
+        },
+        {
+          "file": "core/src/main/java/io/undertow/server/protocol/framed/AbstractFramedStreamSinkChannel.java",
+          "code": "private void queueFinalFrame() throws IOException {\n        synchronized (lock) {\n            if (!readyForFlush && !fullyFlushed && allAreClear(state, STATE_CLOSED) && !broken && !finalFrameQueued) {\n                if (null == body && null != writeBuffer) {\n                    sendWriteBuffer();\n                } else if (null == body) {\n                    body = EMPTY_BYTE_BUFFER;\n                }\n                readyForFlush = true;\n                state |= STATE_FIRST_DATA_WRITTEN;\n                state |= STATE_WRITES_SHUTDOWN; // Mark writes as shutdown as well, since we want that set prior to queueing\n                finalFrameQueued = true;\n            } else return;\n        }\n        channel.queueFrame((S) this);\n    }"
+        },
+        {
+          "file": "core/src/main/java/io/undertow/server/protocol/framed/AbstractFramedStreamSinkChannel.java",
+          "code": "@Override\n    public XnioIoThread getIoThread() {\n        return channel.getIoThread();\n    }"
+        },
+        {
+          "file": "core/src/main/java/io/undertow/server/protocol/framed/AbstractFramedStreamSinkChannel.java",
+          "code": "protected void handleFlushComplete(boolean finalFrame) {\n\n    }"
+        },
+        {
+          "file": "core/src/main/java/io/undertow/server/protocol/framed/AbstractFramedStreamSinkChannel.java",
+          "code": "ChannelListener<? super S> getWriteListener() {\n        return writeSetter.get();\n    }"
+        },
+        {
+          "file": "core/src/main/java/io/undertow/server/protocol/framed/AbstractFramedStreamSinkChannel.java",
+          "code": "private void wakeupWaiters() {\n        if(waiterCount > 0) {\n            synchronized (lock) {\n                // It is possible that waiter count would be updated before gaining the lock, lets check one more\n                // time whether the condition wasn't changed in the meantime.\n                if (waiterCount > 0) {\n                    lock.notifyAll();\n                }\n            }\n        }\n    }"
+        },
+        {
+          "file": "core/src/main/java/io/undertow/server/protocol/framed/AbstractFramedStreamSinkChannel.java",
+          "code": "private void removeHandle() {\n        if (handle != null) {\n            synchronized (lock) {\n                if (handle != null) {\n                    handle.remove();\n                    handle = null;\n                }\n            }\n        }\n    }"
+        },
+        {
+          "file": "core/src/main/java/io/undertow/server/protocol/framed/SendFrameHeader.java",
+          "code": "/**\n     *\n     * @return The header byte buffer\n     */\npublic PooledByteBuffer getByteBuffer() {\n        return byteBuffer;\n    }"
+        },
+        {
+          "file": "core/src/main/java/io/undertow/server/protocol/framed/SendFrameHeader.java",
+          "code": "/**\n     *\n     * @return\n     */\npublic int getRemainingInBuffer() {\n        return reminingInBuffer;\n    }"
+        },
+        {
+          "file": "core/src/main/java/io/undertow/server/protocol/framed/SendFrameHeader.java",
+          "code": "/**\n     * Returns true if another frame is required after this one. Note that returning false\n     * does not mean that this is the last frame. This is used for protocols that require a trailing packet\n     * after all data has been written.\n     */\npublic boolean isAnotherFrameRequired() {\n        return anotherFrameRequired;\n    }"
+        }
+      ],
+      "class_context": [
+        {
+          "file": "core/src/main/java/io/undertow/server/protocol/framed/AbstractFramedStreamSinkChannel.java",
+          "code": "protected AbstractFramedStreamSinkChannel(C channel) {\n        this.channel = channel;\n        this.timeoutRunnable = new TimeoutRunnable(this);\n    }"
+        },
+        {
+          "file": "core/src/main/java/io/undertow/server/protocol/framed/AbstractFramedStreamSinkChannel.java",
+          "code": "private static final long AWAIT_WRITABLE_TIMEOUT;"
+        },
+        {
+          "file": "core/src/main/java/io/undertow/server/protocol/framed/AbstractFramedStreamSinkChannel.java",
+          "code": "private static final int FUZZ_FACTOR = 50;"
+        },
+        {
+          "file": "core/src/main/java/io/undertow/server/protocol/framed/AbstractFramedStreamSinkChannel.java",
+          "code": "private static final PooledByteBuffer EMPTY_BYTE_BUFFER = new ImmediatePooledByteBuffer(ByteBuffer.allocateDirect(0));"
+        },
+        {
+          "file": "core/src/main/java/io/undertow/server/protocol/framed/AbstractFramedStreamSinkChannel.java",
+          "code": "private final C channel;"
+        },
+        {
+          "file": "core/src/main/java/io/undertow/server/protocol/framed/AbstractFramedStreamSinkChannel.java",
+          "code": "private final ChannelListener.SimpleSetter<S> writeSetter = new ChannelListener.SimpleSetter<>();"
+        },
+        {
+          "file": "core/src/main/java/io/undertow/server/protocol/framed/AbstractFramedStreamSinkChannel.java",
+          "code": "private final ChannelListener.SimpleSetter<S> closeSetter = new ChannelListener.SimpleSetter<>();"
+        },
+        {
+          "file": "core/src/main/java/io/undertow/server/protocol/framed/AbstractFramedStreamSinkChannel.java",
+          "code": "private final Object lock = new Object();"
+        },
+        {
+          "file": "core/src/main/java/io/undertow/server/protocol/framed/AbstractFramedStreamSinkChannel.java",
+          "code": "private volatile XnioExecutor.Key handle = null;"
+        },
+        {
+          "file": "core/src/main/java/io/undertow/server/protocol/framed/AbstractFramedStreamSinkChannel.java",
+          "code": "private volatile long flushExpirationTime = -1;"
+        },
+        {
+          "file": "core/src/main/java/io/undertow/server/protocol/framed/AbstractFramedStreamSinkChannel.java",
+          "code": "private final TimeoutRunnable timeoutRunnable;"
+        },
+        {
+          "file": "core/src/main/java/io/undertow/server/protocol/framed/AbstractFramedStreamSinkChannel.java",
+          "code": "private volatile int state = 0;"
+        },
+        {
+          "file": "core/src/main/java/io/undertow/server/protocol/framed/AbstractFramedStreamSinkChannel.java",
+          "code": "private volatile boolean readyForFlush;"
+        },
+        {
+          "file": "core/src/main/java/io/undertow/server/protocol/framed/AbstractFramedStreamSinkChannel.java",
+          "code": "private volatile boolean fullyFlushed;"
+        },
+        {
+          "file": "core/src/main/java/io/undertow/server/protocol/framed/AbstractFramedStreamSinkChannel.java",
+          "code": "private volatile boolean finalFrameQueued;"
+        },
+        {
+          "file": "core/src/main/java/io/undertow/server/protocol/framed/AbstractFramedStreamSinkChannel.java",
+          "code": "private volatile boolean broken;"
+        },
+        {
+          "file": "core/src/main/java/io/undertow/server/protocol/framed/AbstractFramedStreamSinkChannel.java",
+          "code": "private volatile int waiterCount = 0;"
+        },
+        {
+          "file": "core/src/main/java/io/undertow/server/protocol/framed/AbstractFramedStreamSinkChannel.java",
+          "code": "private volatile SendFrameHeader header;"
+        },
+        {
+          "file": "core/src/main/java/io/undertow/server/protocol/framed/AbstractFramedStreamSinkChannel.java",
+          "code": "private volatile PooledByteBuffer writeBuffer;"
+        },
+        {
+          "file": "core/src/main/java/io/undertow/server/protocol/framed/AbstractFramedStreamSinkChannel.java",
+          "code": "private volatile PooledByteBuffer body;"
+        },
+        {
+          "file": "core/src/main/java/io/undertow/server/protocol/framed/AbstractFramedStreamSinkChannel.java",
+          "code": "private static final int STATE_CLOSED = 1;"
+        },
+        {
+          "file": "core/src/main/java/io/undertow/server/protocol/framed/AbstractFramedStreamSinkChannel.java",
+          "code": "private static final int STATE_WRITES_SHUTDOWN = 1 << 1;"
+        },
+        {
+          "file": "core/src/main/java/io/undertow/server/protocol/framed/AbstractFramedStreamSinkChannel.java",
+          "code": "private static final int STATE_FIRST_DATA_WRITTEN = 1 << 2;"
+        },
+        {
+          "file": "core/src/main/java/io/undertow/server/protocol/framed/AbstractFramedStreamSinkChannel.java",
+          "code": "private static final int STATE_PRE_WRITE_CALLED = 1 << 3;"
+        },
+        {
+          "file": "core/src/main/java/io/undertow/server/protocol/framed/AbstractFramedStreamSinkChannel.java",
+          "code": "private volatile boolean bufferFull;"
+        },
+        {
+          "file": "core/src/main/java/io/undertow/server/protocol/framed/AbstractFramedStreamSinkChannel.java",
+          "code": "private volatile boolean writesResumed;"
+        },
+        {
+          "file": "core/src/main/java/io/undertow/server/protocol/framed/AbstractFramedStreamSinkChannel.java",
+          "code": "@SuppressWarnings(\"unused\")\n    private volatile int inListenerLoop;"
+        },
+        {
+          "file": "core/src/main/java/io/undertow/server/protocol/framed/AbstractFramedStreamSinkChannel.java",
+          "code": "private volatile boolean writeSucceeded;"
+        },
+        {
+          "file": "core/src/main/java/io/undertow/server/protocol/framed/AbstractFramedStreamSinkChannel.java",
+          "code": "private static final AtomicIntegerFieldUpdater<AbstractFramedStreamSinkChannel> inListenerLoopUpdater = AtomicIntegerFieldUpdater.newUpdater(AbstractFramedStreamSinkChannel.class, \"inListenerLoop\");"
+        }
+      ],
+      "related_types": []
+    },
+    "direct_callers": [],
+    "dependencies": [
+      {
+        "file": "core/src/main/java/io/undertow/connector/PooledByteBuffer.java",
+        "code": "ByteBuffer getBuffer();"
+      },
+      {
+        "file": "core/src/main/java/io/undertow/connector/PooledByteBuffer.java",
+        "code": "void close();"
+      },
+      {
+        "file": "core/src/main/java/io/undertow/server/protocol/framed/AbstractFramedStreamSinkChannel.java",
+        "code": "@Override\n    public boolean isWriteResumed() {\n        return writesResumed;\n    }"
+      },
+      {
+        "file": "core/src/main/java/io/undertow/server/protocol/framed/AbstractFramedStreamSinkChannel.java",
+        "code": "@Override\n    public void wakeupWrites() {\n        resumeWritesInternal(true);\n    }"
+      },
+      {
+        "file": "core/src/main/java/io/undertow/server/protocol/framed/AbstractFramedStreamSinkChannel.java",
+        "code": "private void queueFinalFrame() throws IOException {\n        synchronized (lock) {\n            if (!readyForFlush && !fullyFlushed && allAreClear(state, STATE_CLOSED) && !broken && !finalFrameQueued) {\n                if (null == body && null != writeBuffer) {\n                    sendWriteBuffer();\n                } else if (null == body) {\n                    body = EMPTY_BYTE_BUFFER;\n                }\n                readyForFlush = true;\n                state |= STATE_FIRST_DATA_WRITTEN;\n                state |= STATE_WRITES_SHUTDOWN; // Mark writes as shutdown as well, since we want that set prior to queueing\n                finalFrameQueued = true;\n            } else return;\n        }\n        channel.queueFrame((S) this);\n    }"
+      },
+      {
+        "file": "core/src/main/java/io/undertow/server/protocol/framed/AbstractFramedStreamSinkChannel.java",
+        "code": "@Override\n    public XnioIoThread getIoThread() {\n        return channel.getIoThread();\n    }"
+      },
+      {
+        "file": "core/src/main/java/io/undertow/server/protocol/framed/AbstractFramedStreamSinkChannel.java",
+        "code": "protected void handleFlushComplete(boolean finalFrame) {\n\n    }"
+      },
+      {
+        "file": "core/src/main/java/io/undertow/server/protocol/framed/AbstractFramedStreamSinkChannel.java",
+        "code": "ChannelListener<? super S> getWriteListener() {\n        return writeSetter.get();\n    }"
+      },
+      {
+        "file": "core/src/main/java/io/undertow/server/protocol/framed/AbstractFramedStreamSinkChannel.java",
+        "code": "private void wakeupWaiters() {\n        if(waiterCount > 0) {\n            synchronized (lock) {\n                // It is possible that waiter count would be updated before gaining the lock, lets check one more\n                // time whether the condition wasn't changed in the meantime.\n                if (waiterCount > 0) {\n                    lock.notifyAll();\n                }\n            }\n        }\n    }"
+      },
+      {
+        "file": "core/src/main/java/io/undertow/server/protocol/framed/AbstractFramedStreamSinkChannel.java",
+        "code": "private void removeHandle() {\n        if (handle != null) {\n            synchronized (lock) {\n                if (handle != null) {\n                    handle.remove();\n                    handle = null;\n                }\n            }\n        }\n    }"
+      },
+      {
+        "file": "core/src/main/java/io/undertow/server/protocol/framed/SendFrameHeader.java",
+        "code": "/**\n     *\n     * @return The header byte buffer\n     */\npublic PooledByteBuffer getByteBuffer() {\n        return byteBuffer;\n    }"
+      },
+      {
+        "file": "core/src/main/java/io/undertow/server/protocol/framed/SendFrameHeader.java",
+        "code": "/**\n     *\n     * @return\n     */\npublic int getRemainingInBuffer() {\n        return reminingInBuffer;\n    }"
+      },
+      {
+        "file": "core/src/main/java/io/undertow/server/protocol/framed/SendFrameHeader.java",
+        "code": "/**\n     * Returns true if another frame is required after this one. Note that returning false\n     * does not mean that this is the last frame. This is used for protocols that require a trailing packet\n     * after all data has been written.\n     */\npublic boolean isAnotherFrameRequired() {\n        return anotherFrameRequired;\n    }"
+      }
+    ],
+    "related_tests": [],
+    "related_types": [],
+    "context_status": "ok",
+    "specification": "Functional Description:\nThe method processes completion of a framed-channel flush while holding `lock`: it updates buffer and frame state based on the header’s remaining bytes and whether another frame is required, then closes or transfers buffers as applicable. It handles flush and close listeners, calls `handleFlushComplete`, and calls `wakeupWaiters` in a `finally` block.\nArgs:\nNone\nReturns:\nNone - The function does not return a value.\nPreconditions:\nNone\nPostconditions:\n- `bufferFull` is set to `false`.\n- If the header reports remaining bytes, the body buffer’s limit is increased by that amount, the buffer is compacted, `writeBuffer` is assigned the body, `body` is set to `null`, and `STATE_PRE_WRITE_CALLED` is cleared.\n- If remaining bytes are reported and `finalFrameQueued` was true, `finalFrameQueued` is set to `false`, `readyForFlush` is set to `false`, `flushExpirationTime` is set to `-1`, and `queueFinalFrame()` is called.\n- If no bytes remain and another frame is required, `finalFrameQueued` is set to `false`; if `body` is non-null, it is closed, set to `null`, and `STATE_PRE_WRITE_CALLED` is cleared.\n- If no bytes remain and another frame is not required, a non-null `body` is closed, set to `null`, and `STATE_PRE_WRITE_CALLED` is cleared.\n- If `finalFrameQueued` was true, no bytes remain, and another frame is not required, `fullyFlushed` is set to `true`, `removeHandle()` is called, and any body still non-null is closed, set to `null`, and has `STATE_PRE_WRITE_CALLED` cleared.\n- If the header’s byte buffer is non-null, it is closed; `header` is then set to `null`.\n- Unless remaining bytes were reported and `finalFrameQueued` was true, `readyForFlush` is set to `false` and `flushExpirationTime` to `-1`.\n- If writes are resumed and the channel is not considered closed, `wakeupWrites()` is called. If writes are resumed and the channel is considered closed, the write listener is invoked on the I/O thread.\n- If the channel is considered closed and a close listener is non-null, that listener is invoked on the I/O thread.\n- `handleFlushComplete(channelClosed)` is called, and `wakeupWaiters()` is called from the `finally` block.\nInvariants:\nNone\nException:\nNone",
+    "specification_status": "ok"
+  }
+]

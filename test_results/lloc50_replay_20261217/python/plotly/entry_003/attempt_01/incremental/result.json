@@ -1,0 +1,137 @@
+{
+  "status": "confirmed",
+  "key": "python/plotly/entry_003/attempt_01",
+  "actions": [],
+  "suites": {
+    "model_a": "import math\nimport warnings\nimport pytest\n\nfrom plotly.matplotlylib.mpltools import prep_ticks\n\n# Lightweight fake axis/transform/formatter objects to simulate Matplotlib behavior\nclass NullFormatter:\n    pass\n\nclass FakeAxis:\n    def __init__(self, base=10, formatter_cls=NullFormatter):\n        # simple object to mimic a transform with a 'base' attribute\n        class Transform:\n            def __init__(self, base_value):\n                self.base = base_value\n        self._transform = Transform(base)\n        self._formatter = formatter_cls()\n    def get_major_formatter(self):\n        return self._formatter\n    def get_transform(self):\n        return self._transform\n\nclass FakeAx:\n    def __init__(self, axis):\n        self._axis = axis\n    def get_xaxis(self):\n        return self._axis\n    def get_yaxis(self):\n        return self._axis\n\ndef test_prep_ticks_linear_even_spacing_x_axis():\n    # Linear scale with evenly spaced ticks\n    axis = FakeAxis(base=10, formatter_cls=NullFormatter)\n    ax = FakeAx(axis)\n\n    props = {\n        \"axes\": [\n            {\n                \"scale\": \"linear\",\n                \"tickvalues\": [0, 1, 2, 3],  # even spacing\n                \"nticks\": 5,\n                \"tickformat\": None\n            }\n        ],\n        \"xlim\": [0, 10],  # not used in this path, but harmless\n        \"ylim\": [0, 10]\n    }\n\n    result = prep_ticks(ax, 0, \"x\", props)\n\n    assert result == {\"tick0\": 0, \"dtick\": 1, \"tickmode\": None}\n\n\ndef test_prep_ticks_linear_non_even_spacing_x_axis_fallback_and_tickvals():\n    # Linear scale with non-even spacing triggers fallback with nticks and tickvals\n    axis = FakeAxis(base=10, formatter_cls=NullFormatter)\n    ax = FakeAx(axis)\n\n    tickvalues = [0, 1, 3]\n    props = {\n        \"axes\": [\n            {\n                \"scale\": \"linear\",\n                \"tickvalues\": tickvalues,\n                \"nticks\": 7,\n                \"tickformat\": None\n            }\n        ],\n        \"xlim\": [0, 5],\n        \"ylim\": [0, 5]\n    }\n\n    with warnings.catch_warnings(record=True) as w:\n        warnings.simplefilter(\"always\")\n        result = prep_ticks(ax, 0, \"x\", props)\n\n        # The code path emits a warning for uneven spacing\n        assert any(isinstance(warn.message, Warning) for warn in w)\n    assert result.get(\"nticks\") == 7\n    assert result.get(\"tickvals\") == tickvalues\n    # Ensure we did not accidentally set dtick in fallback path\n    assert \"dtick\" not in result\n\n\ndef test_prep_ticks_log_base10_x_axis():\n    # Log scale with base-10 and explicit tickvalues present\n    axis = FakeAxis(base=10, formatter_cls=NullFormatter)\n    ax = FakeAx(axis)\n\n    tickvalues = [1, 10]\n    props = {\n        \"axes\": [\n            {\n                \"scale\": \"log\",\n                \"tickvalues\": tickvalues,\n                \"nticks\": 4,\n                \"tickformat\": None\n            }\n        ],\n        \"xlim\": [1, 1000],\n        \"ylim\": [1, 1000]\n    }\n\n    result = prep_ticks(ax, 0, \"x\", props)\n\n    # It should derive tick0, dtick from the provided tickvalues and compute range from xlim\n    assert result[\"tick0\"] == 1\n    assert result[\"dtick\"] == 9  # 10 - 1\n    assert result.get(\"tickmode\") is None\n    assert \"range\" in result\n    assert result[\"range\"] == [math.log10(1), math.log10(1000)]\n\n\ndef test_prep_ticks_log_base_not_10_overrides_to_linear():\n    # Log scale with a non-base-10 transform should be converted to linear and warned\n    axis = FakeAxis(base=2, formatter_cls=NullFormatter)\n    ax = FakeAx(axis)\n\n    tickvalues = [1, 2]\n    props = {\n        \"axes\": [\n            {\n                \"scale\": \"log\",\n                \"tickvalues\": tickvalues,\n                \"nticks\": 4,\n                \"tickformat\": None\n            }\n        ],\n        \"xlim\": [1, 8],\n        \"ylim\": [1, 8]\n    }\n\n    with warnings.catch_warnings(record=True) as w:\n        warnings.simplefilter(\"always\")\n        result = prep_ticks(ax, 0, \"x\", props)\n\n        # Expect a warning about converting non-base10 log axis\n        assert any(isinstance(warn.message, Warning) for warn in w)\n\n    # The returned dict should be linear with no explicit range\n    assert result.get(\"range\") is None\n    assert result.get(\"type\") == \"linear\"\n\n\ndef test_prep_ticks_invalid_axis_type():\n    # Any axis type other than 'x' or 'y' should yield an empty dict\n    axis = FakeAxis(base=10, formatter_cls=NullFormatter)\n    ax = FakeAx(axis)\n\n    props = {\n        \"axes\": [\n            {\n                \"scale\": \"linear\",\n                \"tickvalues\": [0, 1],\n                \"nticks\": 3,\n                \"tickformat\": None\n            }\n        ],\n        \"xlim\": [0, 1],\n        \"ylim\": [0, 1]\n    }\n\n    result = prep_ticks(ax, 0, \"z\", props)\n    assert result == {}\n\n\ndef test_prep_ticks_linear_tickvalues_none_fallback_only_nticks():\n    # Linear scale with tickvalues=None should only set nticks\n    axis = FakeAxis(base=10, formatter_cls=NullFormatter)\n    ax = FakeAx(axis)\n\n    props = {\n        \"axes\": [\n            {\n                \"scale\": \"linear\",\n                \"tickvalues\": None,\n                \"nticks\": 12,\n                \"tickformat\": None\n            }\n        ],\n        \"xlim\": [0, 10],\n        \"ylim\": [0, 10]\n    }\n\n    result = prep_ticks(ax, 0, \"x\", props)\n    assert result.get(\"nticks\") == 12\n    assert \"tickvals\" not in result\n    # When tickvalues are None, dtick should not appear\n    assert \"dtick\" not in result\n    assert result.get(\"tickmode\") is None",
+    "model_b": "import math\nfrom unittest.mock import Mock, patch\n\nimport pytest\n\nfrom plotly.matplotlylib import mpltools\n\n\nclass LinearFormatter:\n    pass\n\n\nclass LogFormatterMathtext:\n    pass\n\n\nclass FuncFormatter:\n    pass\n\n\nclass FixedFormatter:\n    pass\n\n\nclass DateFormatter:\n    pass\n\n\nclass FakeTransform:\n    def __init__(self, base):\n        self.base = base\n\n\nclass FakeAxis:\n    def __init__(self, formatter=None, base=10):\n        self.formatter = formatter or LinearFormatter()\n        self.transform = FakeTransform(base)\n        self.get_major_formatter = Mock(return_value=self.formatter)\n        self.get_transform = Mock(return_value=self.transform)\n\n    def get_major_formatter(self):\n        return self.formatter\n\n    def get_transform(self):\n        return self.transform\n\n\ndef make_axes(formatter=None, base=10):\n    axis = FakeAxis(formatter=formatter, base=base)\n    ax = Mock()\n    ax.get_xaxis.return_value = axis\n    ax.get_yaxis.return_value = axis\n    return ax, axis\n\n\ndef make_props(scale=\"linear\", tickvalues=(0, 2, 4), nticks=7,\n               tickformat=None, xlim=(1, 100), ylim=(2, 200)):\n    return {\n        \"axes\": [\n            {\n                \"scale\": scale,\n                \"tickvalues\": tickvalues,\n                \"nticks\": nticks,\n                \"tickformat\": tickformat,\n            },\n            {\n                \"scale\": scale,\n                \"tickvalues\": tickvalues,\n                \"nticks\": nticks,\n                \"tickformat\": tickformat,\n            },\n        ],\n        \"xlim\": xlim,\n        \"ylim\": ylim,\n    }\n\n\ndef test_linear_even_spacing_uses_tick0_dtick_and_tickmode():\n    ax, axis = make_axes()\n    props = make_props(tickvalues=[1, 3, 5, 7])\n\n    result = mpltools.prep_ticks(ax, 0, \"x\", props)\n\n    assert result == {\n        \"tick0\": 1,\n        \"dtick\": 2,\n        \"tickmode\": None,\n    }\n    ax.get_xaxis.assert_called_once_with()\n    ax.get_yaxis.assert_not_called()\n    assert axis.get_major_formatter.call_count == 1\n\n\ndef test_linear_spacing_is_rounded_to_twelve_decimal_places():\n    ax, _ = make_axes()\n    props = make_props(tickvalues=[0.0, 0.1, 0.2])\n\n    result = mpltools.prep_ticks(ax, 0, \"x\", props)\n\n    assert result[\"tick0\"] == 0.0\n    assert result[\"dtick\"] == 0.1\n    assert result[\"tickmode\"] is None\n\n\ndef test_linear_y_axis_is_selected_and_uses_fallback_for_missing_ticks():\n    ax, _ = make_axes()\n    props = make_props(tickvalues=None, nticks=4)\n\n    result = mpltools.prep_ticks(ax, 1, \"y\", props)\n\n    assert result == {\"nticks\": 4}\n    ax.get_yaxis.assert_called_once_with()\n    ax.get_xaxis.assert_not_called()\n\n\n@pytest.mark.parametrize(\"tickvalues\", [[], [5]])\ndef test_linear_empty_or_single_tick_values_use_fallback(tickvalues):\n    ax, _ = make_axes()\n    props = make_props(tickvalues=tickvalues, nticks=6)\n\n    result = mpltools.prep_ticks(ax, 0, \"x\", props)\n\n    assert result == {\"nticks\": 6, \"tickvals\": tickvalues}\n\n\ndef test_linear_nonuniform_spacing_warns_and_exports_explicit_ticks():\n    ax, _ = make_axes()\n    tickvalues = [0, 1, 3]\n    props = make_props(tickvalues=tickvalues, nticks=8)\n\n    with pytest.warns(UserWarning, match=\"tick spacing not even\"):\n        result = mpltools.prep_ticks(ax, 0, \"x\", props)\n\n    assert result == {\"nticks\": 8, \"tickvals\": tickvalues}\n\n\ndef test_linear_formatter_with_custom_format_replaces_arithmetic_ticks():\n    ax, _ = make_axes(formatter=FuncFormatter())\n    props = make_props(tickvalues=[2, 4, 6], tickformat=\"%0.1f\")\n\n    result = mpltools.prep_ticks(ax, 0, \"x\", props)\n\n    assert result == {\n        \"tick0\": 2,\n        \"ticktext\": \"%0.1f\",\n        \"tickvals\": [2, 4, 6],\n    }\n\n\ndef test_fixed_formatter_with_no_tick_format_preserves_linear_ticks():\n    ax, _ = make_axes(formatter=FixedFormatter())\n    props = make_props(tickvalues=[2, 4, 6], tickformat=None)\n\n    result = mpltools.prep_ticks(ax, 0, \"x\", props)\n\n    assert result == {\"tick0\": 2, \"dtick\": 2, \"tickmode\": None}\n\n\ndef test_log_base_ten_uses_tick_delta_and_x_range():\n    ax, _ = make_axes(base=10)\n    props = make_props(scale=\"log\", tickvalues=[1, 10], xlim=(1, 1000))\n\n    result = mpltools.prep_ticks(ax, 0, \"x\", props)\n\n    assert result == {\n        \"tick0\": 1,\n        \"dtick\": 9,\n        \"tickmode\": None,\n        \"range\": [0.0, 3.0],\n    }\n\n\ndef test_log_base_ten_y_range_uses_ylim():\n    ax, _ = make_axes(base=10)\n    props = make_props(scale=\"log\", tickvalues=[2, 4], ylim=(1, 100))\n\n    result = mpltools.prep_ticks(ax, 1, \"y\", props)\n\n    assert result[\"range\"] == [0.0, 2.0]\n    assert result[\"tick0\"] == 2\n    assert result[\"dtick\"] == 2\n    assert result[\"tickmode\"] is None\n\n\n@pytest.mark.parametrize(\"tickvalues\", [None, [], [3]])\ndef test_log_missing_or_insufficient_ticks_uses_nticks(tickvalues):\n    ax, _ = make_axes(base=10)\n    props = make_props(\n        scale=\"log\",\n        tickvalues=tickvalues,\n        nticks=5,\n        xlim=(1, 100),\n    )\n\n    result = mpltools.prep_ticks(ax, 0, \"x\", props)\n\n    assert result == {\"nticks\": 5, \"range\": [0.0, 2.0]}\n\n\ndef test_log_non_base_ten_warns_and_replaces_result():\n    ax, _ = make_axes(base=2)\n    props = make_props(scale=\"log\", tickvalues=[1, 2])\n\n    with pytest.warns(UserWarning, match=\"non-base10 x-axis\"):\n        result = mpltools.prep_ticks(ax, 0, \"x\", props)\n\n    assert result == {\"range\": None, \"type\": \"linear\"}\n\n\ndef test_log_base_ten_nonpositive_limit_raises_value_error():\n    ax, _ = make_axes(base=10)\n    props = make_props(scale=\"log\", tickvalues=[1, 10], xlim=(0, 100))\n\n    with pytest.raises(ValueError):\n        mpltools.prep_ticks(ax, 0, \"x\", props)\n\n\ndef test_log_mathtext_formatter_sets_exponent_format():\n    ax, _ = make_axes(formatter=LogFormatterMathtext(), base=10)\n    props = make_props(scale=\"log\", tickvalues=[1, 10])\n\n    result = mpltools.prep_ticks(ax, 0, \"x\", props)\n\n    assert result[\"exponentformat\"] == \"e\"\n\n\ndef test_date_formatter_converts_custom_tick_values_and_range():\n    ax, _ = make_axes(formatter=DateFormatter())\n    props = make_props(\n        tickvalues=[1.0, 2.0, 3.0],\n        xlim=(0.5, 4.5),\n    )\n\n    with patch.object(\n        mpltools,\n        \"mpl_dates_to_datestrings\",\n        side_effect=[\n            [\"tick-one\", \"tick-two\", \"tick-three\"],\n            [\"start\", \"end\"],\n        ],\n    ) as converter:\n        result = mpltools.prep_ticks(ax, 0, \"x\", props)\n\n    assert result == {\n        \"type\": \"date\",\n        \"tickvals\": [\"tick-one\", \"tick-two\", \"tick-three\"],\n        \"range\": [\"start\", \"end\"],\n    }\n    assert converter.call_args_list[0].args == (\n        [1.0, 2.0, 3.0],\n        \"DateFormatter\",\n    )\n    assert converter.call_args_list[1].args == (\n        (0.5, 4.5),\n        \"DateFormatter\",\n    )\n\n\ndef test_date_formatter_without_custom_ticks_keeps_arithmetic_ticks():\n    ax, _ = make_axes(formatter=DateFormatter())\n    props = make_props(tickvalues=None, xlim=(1, 3))\n\n    with patch.object(\n        mpltools,\n        \"mpl_dates_to_datestrings\",\n        return_value=[\"date-start\", \"date-end\"],\n    ) as converter:\n        result = mpltools.prep_ticks(ax, 0, \"x\", props)\n\n    assert result == {\n        \"nticks\": 7,\n        \"type\": \"date\",\n        \"range\": [\"date-start\", \"date-end\"],\n    }\n    converter.assert_called_once_with((1, 3), \"DateFormatter\")\n\n\ndef test_date_formatter_on_y_axis_does_not_apply_date_conversion():\n    ax, _ = make_axes(formatter=DateFormatter())\n    props = make_props(tickvalues=[1, 3, 5])\n\n    result = mpltools.prep_ticks(ax, 1, \"y\", props)\n\n    assert result == {\n        \"tick0\": 1,\n        \"dtick\": 2,\n        \"tickmode\": None,\n    }\n\n\ndef test_unsupported_axis_type_returns_empty_without_accessing_axis():\n    ax = Mock()\n    props = make_props()\n\n    result = mpltools.prep_ticks(ax, 0, \"z\", props)\n\n    assert result == {}\n    ax.get_xaxis.assert_not_called()\n    ax.get_yaxis.assert_not_called()\n\n\ndef test_unsupported_scale_returns_empty_after_selecting_axis():\n    ax, _ = make_axes()\n    props = make_props(scale=\"symlog\")\n\n    result = mpltools.prep_ticks(ax, 0, \"x\", props)\n\n    assert result == {}\n    ax.get_xaxis.assert_called_once_with()"
+  },
+  "results": {
+    "model_a": {
+      "buggy": {
+        "passed": true,
+        "total_cases": 6,
+        "target_execution": {
+          "source": "/testbed/plotly/matplotlylib/mpltools.py",
+          "loaded": true,
+          "calls": 6,
+          "observed_paths": [
+            "/testbed/plotly/matplotlylib/mpltools.py"
+          ]
+        },
+        "returncode": 0,
+        "output": "",
+        "tests": {
+          "report_present": true,
+          "collection_ok": true,
+          "executed": 6,
+          "passed": 6,
+          "failed": 0,
+          "errors": 0,
+          "skipped": 0,
+          "assertion_failures": [],
+          "runtime_errors": [],
+          "collection_errors": [],
+          "no_tests": false,
+          "clean": true
+        }
+      },
+      "original": {
+        "passed": true,
+        "total_cases": 6,
+        "target_execution": {
+          "source": "/testbed/plotly/matplotlylib/mpltools.py",
+          "loaded": true,
+          "calls": 6,
+          "observed_paths": [
+            "/testbed/plotly/matplotlylib/mpltools.py"
+          ]
+        },
+        "returncode": 0,
+        "output": "",
+        "tests": {
+          "report_present": true,
+          "collection_ok": true,
+          "executed": 6,
+          "passed": 6,
+          "failed": 0,
+          "errors": 0,
+          "skipped": 0,
+          "assertion_failures": [],
+          "runtime_errors": [],
+          "collection_errors": [],
+          "no_tests": false,
+          "clean": true
+        }
+      },
+      "status": "survived",
+      "covered": true
+    },
+    "model_b": {
+      "buggy": {
+        "passed": true,
+        "total_cases": 21,
+        "target_execution": {
+          "source": "/testbed/plotly/matplotlylib/mpltools.py",
+          "loaded": true,
+          "calls": 21,
+          "observed_paths": [
+            "/testbed/plotly/matplotlylib/mpltools.py"
+          ]
+        },
+        "returncode": 0,
+        "output": "",
+        "tests": {
+          "report_present": true,
+          "collection_ok": true,
+          "executed": 21,
+          "passed": 21,
+          "failed": 0,
+          "errors": 0,
+          "skipped": 0,
+          "assertion_failures": [],
+          "runtime_errors": [],
+          "collection_errors": [],
+          "no_tests": false,
+          "clean": true
+        }
+      },
+      "original": {
+        "passed": true,
+        "total_cases": 21,
+        "target_execution": {
+          "source": "/testbed/plotly/matplotlylib/mpltools.py",
+          "loaded": true,
+          "calls": 21,
+          "observed_paths": [
+            "/testbed/plotly/matplotlylib/mpltools.py"
+          ]
+        },
+        "returncode": 0,
+        "output": "",
+        "tests": {
+          "report_present": true,
+          "collection_ok": true,
+          "executed": 21,
+          "passed": 21,
+          "failed": 0,
+          "errors": 0,
+          "skipped": 0,
+          "assertion_failures": [],
+          "runtime_errors": [],
+          "collection_errors": [],
+          "no_tests": false,
+          "clean": true
+        }
+      },
+      "status": "survived",
+      "covered": true
+    }
+  },
+  "covered": true,
+  "validation": {
+    "is_valid_bug": true,
+    "reason": "The mutation changes the linear-axis dtick from the original raw first tick difference to its value rounded to 12 decimal places. For tick values with sub-12-decimal floating-point differences, this produces a different returned dictionary."
+  },
+  "digest": "bd299ed8393044e1c1af7d8334f433b37cead796607d07490c6b87d9f3fcee61"
+}

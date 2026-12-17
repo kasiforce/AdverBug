@@ -1,0 +1,141 @@
+{
+  "status": "confirmed",
+  "key": "python/scikit/entry_016/attempt_01",
+  "actions": [],
+  "suites": {
+    "model_a": "import numpy as np\nimport pytest\nfrom sklearn.model_selection import GridSearchCV, KFold\nfrom sklearn.base import BaseEstimator\n\nclass SimpleEstimator(BaseEstimator):\n    def __init__(self, a=0.0, b=0.0):\n        self.a = a\n        self.b = b\n\n    def fit(self, X, y=None, **fit_params):\n        X = np.asarray(X).reshape(-1, 1)\n        y = np.asarray(y)\n        # Solve for y ≈ a*x + b using least squares\n        Xb = np.hstack([X, np.ones((X.shape[0], 1))])\n        theta = np.linalg.pinv(Xb).dot(y)\n        self.a = float(theta[0])\n        self.b = float(theta[1])\n        return self\n\n    def predict(self, X):\n        X = np.asarray(X)\n        preds = self.a * X + self.b\n        # Return a 1-D array to avoid shape-mismatch in tests\n        return preds.reshape(-1)\n\ndef neg_mse(estimator, X, y):\n    y_pred = estimator.predict(X)\n    # Ensure proper 1D shapes to avoid broadcasting issues\n    y = np.asarray(y).reshape(-1)\n    y_pred = np.asarray(y_pred).reshape(-1)\n    return -float(np.mean((y - y_pred) ** 2))\n\ndef test_gridsearch_basic_fit_selects_best_params():\n    X = np.array([[0.], [1.], [2.], [3.]])\n    y = np.array([3., 5., 7., 9.])\n    estimator = SimpleEstimator()\n    # Arrange the grid so that the first combination is the true model\n    param_grid = {'a': [2.0, 0.0], 'b': [3.0, 0.0]}\n    grid = GridSearchCV(estimator, param_grid, scoring=neg_mse, cv=KFold(n_splits=2), n_jobs=1)\n\n    result = grid.fit(X, y)\n\n    # fit should return self\n    assert result is grid\n\n    # best params should correspond to the true underlying model: y = 2*x + 3\n    assert grid.best_params_ == {'a': 2.0, 'b': 3.0}\n\n    # best estimator should predict exactly the training targets\n    preds = grid.best_estimator_.predict(X)\n    assert np.allclose(preds, y)\n\n    # number of splits should be recorded\n    assert grid.n_splits_ == 2\n\n    # best estimator type check\n    assert isinstance(grid.best_estimator_, SimpleEstimator)\n\ndef test_gridsearch_invalid_cv_raises_value_error():\n    X = np.array([[0.], [1.], [2.], [3.]])\n    y = np.array([3., 5., 7., 9.])\n    estimator = SimpleEstimator()\n    param_grid = {'a': [0.0, 2.0], 'b': [0.0, 3.0]}\n\n    with pytest.raises(ValueError):\n        GridSearchCV(estimator, param_grid, scoring=neg_mse, cv='string').fit(X, y)",
+    "model_b": "import numpy as np\nimport pytest\n\nfrom sklearn.base import BaseEstimator, RegressorMixin\nfrom sklearn.datasets import make_regression\nfrom sklearn.model_selection import GridSearchCV\n\n\nclass ConstantRegressor(BaseEstimator, RegressorMixin):\n    def __init__(self, alpha=0.0):\n        self.alpha = alpha\n\n    def fit(self, X, y, sample_weight=None):\n        self.n_fit_samples_ = len(X)\n        self.sample_weight_ = None if sample_weight is None else np.asarray(sample_weight)\n        self.feature_names_in_ = np.asarray([\"feature\"])\n        return self\n\n    def predict(self, X):\n        return np.full(len(X), self.alpha, dtype=float)\n\n\nclass FailingRegressor(BaseEstimator, RegressorMixin):\n    def __init__(self, alpha=0.0):\n        self.alpha = alpha\n\n    def fit(self, X, y):\n        raise RuntimeError(\"intentional fit failure\")\n\n\nclass UnsupervisedEstimator(BaseEstimator):\n    def __init__(self, value=0.0):\n        self.value = value\n\n    def fit(self, X, y=None):\n        self.n_fit_samples_ = len(X)\n        self.received_y_ = y\n        return self\n\n    def score(self, X, y=None):\n        return float(self.value)\n\n\nclass InconsistentCV:\n    def get_n_splits(self, X=None, y=None, groups=None):\n        return 2\n\n    def split(self, X, y=None, groups=None):\n        yield np.array([0, 1]), np.array([2, 3])\n\n\nclass EmptySearch(GridSearchCV):\n    def _run_search(self, evaluate_candidates):\n        evaluate_candidates([])\n\n\ndef test_fit_returns_self_and_stores_single_metric_results():\n    X = np.arange(12).reshape(6, 2)\n    y = np.array([0.0, 0.0, 1.0, 1.0, 2.0, 2.0])\n    search = GridSearchCV(\n        ConstantRegressor(),\n        {\"alpha\": [0.0, 1.0, 2.0]},\n        scoring=\"neg_mean_squared_error\",\n        cv=3,\n        refit=True,\n    )\n\n    result = search.fit(X, y)\n\n    assert result is search\n    assert search.n_splits_ == 3\n    assert search.multimetric_ is False\n    assert search.scorer_ is not None\n    assert len(search.cv_results_[\"params\"]) == 3\n    assert search.best_params_[\"alpha\"] in {0.0, 1.0, 2.0}\n    assert search.best_index_ in range(3)\n    assert search.best_score_ == search.cv_results_[\"mean_test_score\"][search.best_index_]\n    assert search.best_estimator_.n_fit_samples_ == len(X)\n    assert search.refit_time_ >= 0\n    np.testing.assert_array_equal(\n        search.feature_names_in_, search.best_estimator_.feature_names_in_\n    )\n\n\ndef test_fit_passes_sample_weight_to_candidate_and_refit_fits_all_samples():\n    X = np.arange(16).reshape(8, 2)\n    y = np.arange(8, dtype=float)\n    sample_weight = np.arange(1, 9, dtype=float)\n    search = GridSearchCV(\n        ConstantRegressor(),\n        {\"alpha\": [0.0, 1.0]},\n        scoring=\"neg_mean_squared_error\",\n        cv=4,\n        refit=True,\n    )\n\n    search.fit(X, y, sample_weight=sample_weight)\n\n    assert search.best_estimator_.n_fit_samples_ == len(X)\n    np.testing.assert_array_equal(\n        search.best_estimator_.sample_weight_, sample_weight\n    )\n\n\ndef test_fit_without_y_passes_none_to_unsupervised_refit():\n    X = np.arange(12).reshape(6, 2)\n    search = GridSearchCV(\n        UnsupervisedEstimator(),\n        {\"value\": [0.0, 1.0]},\n        cv=3,\n        refit=True,\n    )\n\n    returned = search.fit(X)\n\n    assert returned is search\n    assert search.best_estimator_.n_fit_samples_ == len(X)\n    assert search.best_estimator_.received_y_ is None\n\n\ndef test_fit_verbose_reports_fold_candidate_and_total_counts(capsys):\n    X = np.arange(12).reshape(6, 2)\n    y = np.arange(6, dtype=float)\n    search = GridSearchCV(\n        ConstantRegressor(),\n        {\"alpha\": [0.0, 1.0]},\n        scoring=\"neg_mean_squared_error\",\n        cv=3,\n        refit=False,\n        verbose=1,\n    )\n\n    search.fit(X, y)\n\n    output = capsys.readouterr().out\n    assert \"Fitting 3 folds for each of 2 candidates, totalling 6 fits\" in output\n\n\ndef test_fit_rejects_string_cv():\n    X = np.arange(8).reshape(4, 2)\n    y = np.arange(4, dtype=float)\n    search = GridSearchCV(\n        ConstantRegressor(),\n        {\"alpha\": [0.0]},\n        cv=\"invalid\",\n        refit=False,\n    )\n\n    with pytest.raises(ValueError):\n        search.fit(X, y)\n\n\ndef test_fit_rejects_inconsistent_cv_split_count():\n    X = np.arange(8).reshape(4, 2)\n    y = np.arange(4, dtype=float)\n    search = GridSearchCV(\n        ConstantRegressor(),\n        {\"alpha\": [0.0]},\n        cv=InconsistentCV(),\n        refit=False,\n    )\n\n    with pytest.raises(ValueError, match=\"inconsistent\"):\n        search.fit(X, y)\n\n\ndef test_fit_rejects_empty_candidate_evaluation():\n    X = np.arange(8).reshape(4, 2)\n    y = np.arange(4, dtype=float)\n    search = EmptySearch(\n        ConstantRegressor(),\n        {\"alpha\": [0.0]},\n        cv=2,\n        refit=False,\n    )\n\n    with pytest.raises(ValueError, match=\"No fits were performed\"):\n        search.fit(X, y)\n\n\ndef test_fit_raises_when_all_candidate_fits_fail():\n    X = np.arange(8).reshape(4, 2)\n    y = np.arange(4, dtype=float)\n    search = GridSearchCV(\n        FailingRegressor(),\n        {\"alpha\": [0.0, 1.0]},\n        cv=2,\n        error_score=np.nan,\n        refit=False,\n    )\n\n    with pytest.raises(ValueError, match=\"fits failed\"):\n        search.fit(X, y)\n\n\ndef test_fit_rejects_invalid_refit_key_for_noncallable_multimetric_scoring():\n    X = np.arange(8).reshape(4, 2)\n    y = np.arange(4, dtype=float)\n    search = GridSearchCV(\n        ConstantRegressor(),\n        {\"alpha\": [0.0]},\n        scoring={\"mse\": \"neg_mean_squared_error\"},\n        refit=\"missing\",\n        cv=2,\n    )\n\n    with pytest.raises(ValueError):\n        search.fit(X, y)\n\n\ndef test_fit_rejects_invalid_refit_key_for_callable_multimetric_scoring():\n    X = np.arange(8).reshape(4, 2)\n    y = np.arange(4, dtype=float)\n\n    def scoring(estimator, X_test, y_test):\n        return {\"good\": 1.0, \"other\": 0.0}\n\n    search = GridSearchCV(\n        ConstantRegressor(),\n        {\"alpha\": [0.0]},\n        scoring=scoring,\n        refit=\"missing\",\n        cv=2,\n    )\n\n    with pytest.raises(ValueError):\n        search.fit(X, y)\n\n\ndef test_fit_with_callable_refit_stores_best_params_but_not_best_score():\n    X = np.arange(8).reshape(4, 2)\n    y = np.arange(4, dtype=float)\n\n    def choose_first(cv_results):\n        return 0\n\n    search = GridSearchCV(\n        ConstantRegressor(),\n        {\"alpha\": [0.0, 1.0]},\n        scoring=\"neg_mean_squared_error\",\n        refit=choose_first,\n        cv=2,\n    )\n\n    search.fit(X, y)\n\n    assert search.best_index_ == 0\n    assert search.best_params_ == {\"alpha\": 0.0}\n    assert not hasattr(search, \"best_score_\")\n    assert search.best_estimator_.alpha == 0.0\n\n\n@pytest.mark.parametrize(\"selected_index\", [-1, 1])\ndef test_fit_rejects_out_of_range_callable_refit_index(selected_index):\n    X = np.arange(8).reshape(4, 2)\n    y = np.arange(4, dtype=float)\n\n    search = GridSearchCV(\n        ConstantRegressor(),\n        {\"alpha\": [0.0]},\n        scoring=\"neg_mean_squared_error\",\n        refit=lambda cv_results: selected_index,\n        cv=2,\n    )\n\n    with pytest.raises(IndexError):\n        search.fit(X, y)\n\n\ndef test_fit_rejects_noninteger_callable_refit_index():\n    X = np.arange(8).reshape(4, 2)\n    y = np.arange(4, dtype=float)\n    search = GridSearchCV(\n        ConstantRegressor(),\n        {\"alpha\": [0.0]},\n        scoring=\"neg_mean_squared_error\",\n        refit=lambda cv_results: 0.5,\n        cv=2,\n    )\n\n    with pytest.raises(TypeError):\n        search.fit(X, y)"
+  },
+  "results": {
+    "model_a": {
+      "buggy": {
+        "passed": true,
+        "total_cases": 2,
+        "target_execution": {
+          "source": "/testbed/sklearn/model_selection/_search.py",
+          "loaded": true,
+          "calls": 1,
+          "observed_paths": [
+            "/testbed/.adverbug_generated/model_a/test_fit_0.py",
+            "/testbed/sklearn/model_selection/_search.py"
+          ]
+        },
+        "returncode": 0,
+        "output": "",
+        "tests": {
+          "report_present": true,
+          "collection_ok": true,
+          "executed": 2,
+          "passed": 2,
+          "failed": 0,
+          "errors": 0,
+          "skipped": 0,
+          "assertion_failures": [],
+          "runtime_errors": [],
+          "collection_errors": [],
+          "no_tests": false,
+          "clean": true
+        }
+      },
+      "original": {
+        "passed": true,
+        "total_cases": 2,
+        "target_execution": {
+          "source": "/testbed/sklearn/model_selection/_search.py",
+          "loaded": true,
+          "calls": 1,
+          "observed_paths": [
+            "/testbed/.adverbug_generated/model_a/test_fit_0.py",
+            "/testbed/sklearn/model_selection/_search.py"
+          ]
+        },
+        "returncode": 0,
+        "output": "",
+        "tests": {
+          "report_present": true,
+          "collection_ok": true,
+          "executed": 2,
+          "passed": 2,
+          "failed": 0,
+          "errors": 0,
+          "skipped": 0,
+          "assertion_failures": [],
+          "runtime_errors": [],
+          "collection_errors": [],
+          "no_tests": false,
+          "clean": true
+        }
+      },
+      "status": "survived",
+      "covered": true
+    },
+    "model_b": {
+      "buggy": {
+        "passed": true,
+        "total_cases": 14,
+        "target_execution": {
+          "source": "/testbed/sklearn/model_selection/_search.py",
+          "loaded": true,
+          "calls": 13,
+          "observed_paths": [
+            "/testbed/.adverbug_generated/model_b/test_fit_0.py",
+            "/testbed/sklearn/model_selection/_search.py"
+          ]
+        },
+        "returncode": 0,
+        "output": "",
+        "tests": {
+          "report_present": true,
+          "collection_ok": true,
+          "executed": 14,
+          "passed": 14,
+          "failed": 0,
+          "errors": 0,
+          "skipped": 0,
+          "assertion_failures": [],
+          "runtime_errors": [],
+          "collection_errors": [],
+          "no_tests": false,
+          "clean": true
+        }
+      },
+      "original": {
+        "passed": true,
+        "total_cases": 14,
+        "target_execution": {
+          "source": "/testbed/sklearn/model_selection/_search.py",
+          "loaded": true,
+          "calls": 13,
+          "observed_paths": [
+            "/testbed/.adverbug_generated/model_b/test_fit_0.py",
+            "/testbed/sklearn/model_selection/_search.py"
+          ]
+        },
+        "returncode": 0,
+        "output": "",
+        "tests": {
+          "report_present": true,
+          "collection_ok": true,
+          "executed": 14,
+          "passed": 14,
+          "failed": 0,
+          "errors": 0,
+          "skipped": 0,
+          "assertion_failures": [],
+          "runtime_errors": [],
+          "collection_errors": [],
+          "no_tests": false,
+          "clean": true
+        }
+      },
+      "status": "survived",
+      "covered": true
+    }
+  },
+  "covered": true,
+  "validation": {
+    "is_valid_bug": true,
+    "reason": "The mutation changes refitting from truthiness-based (`if self.refit`) to an identity check (`if self.refit is not False`). Thus falsey values other than the literal `False`, such as an accepted empty-string refit value or a falsey callable, will trigger best-estimator refitting and related attributes/callbacks when the original would not."
+  },
+  "digest": "3b012414ffc92cfcdc4cca7eb4a8491b7184029385e01308fdd3532936a4d77b"
+}

@@ -1,0 +1,196 @@
+[
+  {
+    "name": "main",
+    "method_key": "main(final String[] args)",
+    "src_file": "imageio/imageio-jpeg/src/main/java/com/twelvemonkeys/imageio/plugins/jpeg/JPEGImageReader.java",
+    "code": "public static void main(final String[] args) throws IOException {\n        ImageIO.setUseCache(false);\n\n        int subX = 1;\n        int subY = 1;\n        int xOff = 0;\n        int yOff = 0;\n        Rectangle roi = null;\n        boolean metadata = false;\n        boolean thumbnails = false;\n\n        for (int argIdx = 0; argIdx < args.length; argIdx++) {\n            final String arg = args[argIdx];\n\n            if (arg.charAt(0) == '-') {\n                if (arg.equals(\"-s\") || arg.equals(\"--subsample\") && args.length > argIdx + 1) {\n                    String[] sub = args[++argIdx].split(\",\");\n\n                    try {\n                        if (sub.length >= 4) {\n                            subX = Integer.parseInt(sub[0]);\n                            subY = Integer.parseInt(sub[1]);\n                            xOff = Integer.parseInt(sub[2]);\n                            yOff = Integer.parseInt(sub[3]);\n                        }\n                        else {\n                            subX = Integer.parseInt(sub[0]);\n                            subY = sub.length > 1 ? Integer.parseInt(sub[1]) : subX;\n                        }\n                    }\n                    catch (NumberFormatException e) {\n                        System.err.println(\"Bad sub sampling (x,y): '\" + args[argIdx] + \"'\");\n                    }\n                }\n                else if (arg.equals(\"-r\") || arg.equals(\"--roi\") && args.length > argIdx + 1) {\n                    String[] region = args[++argIdx].split(\",\");\n\n                    try {\n                        if (region.length >= 4) {\n                            roi = new Rectangle(Integer.parseInt(region[0]), Integer.parseInt(region[1]), Integer.parseInt(region[2]), Integer.parseInt(region[3]));\n                        }\n                        else {\n                            roi = new Rectangle(Integer.parseInt(region[0]), Integer.parseInt(region[1]));\n                        }\n                    }\n                    catch (IndexOutOfBoundsException | NumberFormatException e) {\n                        System.err.println(\"Bad source region ([x,y,]w, h): '\" + args[argIdx] + \"'\");\n                    }\n                }\n                else if (arg.equals(\"-m\") || arg.equals(\"--metadata\")) {\n                    metadata = true;\n                }\n                else if (arg.equals(\"-t\") || arg.equals(\"--thumbnails\")) {\n                    thumbnails = true;\n                }\n                else {\n                    System.err.println(\"Unknown argument: '\" + arg + \"'\");\n                    System.exit(-1);\n                }\n\n                continue;\n            }\n\n            File file = new File(arg);\n\n            ImageInputStream input = ImageIO.createImageInputStream(file);\n            if (input == null) {\n                System.err.println(\"Could not read file: \" + file);\n                continue;\n            }\n\n            Iterator<ImageReader> readers = ImageIO.getImageReaders(input);\n\n            if (!readers.hasNext()) {\n                System.err.println(\"No reader for: \" + file);\n                continue;\n            }\n\n            final ImageReader reader = readers.next();\n            System.err.println(\"Reading using: \" + reader);\n\n            reader.addIIOReadWarningListener(new IIOReadWarningListener() {\n                public void warningOccurred(ImageReader source, String warning) {\n                    System.err.println(\"Warning: \" + arg + \": \" + warning);\n                }\n            });\n            final ProgressListenerBase listener = new ProgressListenerBase() {\n                private static final int MAX_W = 78;\n                int lastProgress = 0;\n\n                @Override\n                public void imageStarted(ImageReader source, int imageIndex) {\n                    System.out.print(\"[\");\n                }\n\n                @Override\n                public void imageProgress(ImageReader source, float percentageDone) {\n                    int steps = ((int) (percentageDone * MAX_W) / 100);\n\n                    for (int i = lastProgress; i < steps; i++) {\n                        System.out.print(\".\");\n                    }\n\n                    System.out.flush();\n                    lastProgress = steps;\n                }\n\n                @Override\n                public void imageComplete(ImageReader source) {\n                    for (int i = lastProgress; i < MAX_W; i++) {\n                        System.out.print(\".\");\n                    }\n\n                    System.out.println(\"]\");\n                }\n            };\n            reader.addIIOReadProgressListener(listener);\n\n            reader.setInput(input);\n\n            try {\n                // For a tables-only image, we can't read image, but we should get metadata.\n                if (reader.getNumImages(true) == 0) {\n                    IIOMetadata streamMetadata = reader.getStreamMetadata();\n                    IIOMetadataNode streamNativeTree = (IIOMetadataNode) streamMetadata.getAsTree(streamMetadata.getNativeMetadataFormatName());\n                    new XMLSerializer(System.out, System.getProperty(\"file.encoding\")).serialize(streamNativeTree, false);\n                    continue;\n                }\n\n                BufferedImage image;\n                ImageReadParam param = reader.getDefaultReadParam();\n                if (subX > 1 || subY > 1 || roi != null) {\n                    param.setSourceSubsampling(subX, subY, xOff, yOff);\n                    param.setSourceRegion(roi);\n\n//                    image = reader.getImageTypes(0).next().createBufferedImage((reader.getWidth(0) + subX - 1)/ subX, (reader.getHeight(0) + subY - 1) / subY);\n                    image = null;\n                }\n                else {\n//                    image = reader.getImageTypes(0).next().createBufferedImage(reader.getWidth(0), reader.getHeight(0));\n                    image = null;\n                }\n                param.setDestination(image);\n\n                long start = DEBUG ? System.currentTimeMillis() : 0;\n\n                try {\n                    image = reader.read(0, param);\n                }\n                catch (IOException e) {\n                    e.printStackTrace();\n\n                    if (image == null) {\n                        continue;\n                    }\n                }\n\n                if (DEBUG) {\n                    System.err.println(\"Read time: \" + (System.currentTimeMillis() - start) + \" ms\");\n                    System.err.println(\"image: \" + image);\n                }\n\n                /*\n                int maxW = 1280;\n                int maxH = 800;\n                if (image.getWidth() > maxW || image.getHeight() > maxH) {\n//                    start = System.currentTimeMillis();\n                    float aspect = reader.getAspectRatio(0);\n                    if (aspect >= 1f) {\n                        image = ImageUtil.createResampled(image, maxW, Math.round(maxW / aspect), Image.SCALE_SMOOTH);\n                    }\n                    else {\n                        image = ImageUtil.createResampled(image, Math.round(maxH * aspect), maxH, Image.SCALE_SMOOTH);\n                    }\n//                    System.err.println(\"Scale time: \" + (System.currentTimeMillis() - start) + \" ms\");\n                }\n                */\n\n                showIt(image, String.format(\"Image: %s [%d x %d]\", file.getName(), reader.getWidth(0), reader.getHeight(0)));\n\n                if (metadata) {\n                    try {\n                        IIOMetadata imageMetadata = reader.getImageMetadata(0);\n                        System.out.println(\"Metadata for File: \" + file.getName());\n\n                        if (imageMetadata.getNativeMetadataFormatName() != null) {\n                            System.out.println(\"Native:\");\n                            new XMLSerializer(System.out, System.getProperty(\"file.encoding\")).serialize(imageMetadata.getAsTree(imageMetadata.getNativeMetadataFormatName()), false);\n                        }\n                        if (imageMetadata.isStandardMetadataFormatSupported()) {\n                            System.out.println(\"Standard:\");\n                            new XMLSerializer(System.out, System.getProperty(\"file.encoding\")).serialize(imageMetadata.getAsTree(IIOMetadataFormatImpl.standardMetadataFormatName), false);\n                        }\n\n                        System.out.println();\n                    }\n                    catch (IIOException e) {\n                        System.err.println(\"Could not read thumbnails: \" + arg + \": \" + e.getMessage());\n                        e.printStackTrace();\n                    }\n                }\n\n                if (thumbnails) {\n                    try {\n                        int numThumbnails = reader.getNumThumbnails(0);\n                        for (int i = 0; i < numThumbnails; i++) {\n                            BufferedImage thumbnail = reader.readThumbnail(0, i);\n                            //                        System.err.println(\"thumbnail: \" + thumbnail);\n                            showIt(thumbnail, String.format(\"Thumbnail: %s [%d x %d]\", file.getName(), thumbnail.getWidth(), thumbnail.getHeight()));\n                        }\n                    }\n                    catch (IIOException e) {\n                        System.err.println(\"Could not read thumbnails: \" + arg + \": \" + e.getMessage());\n                        e.printStackTrace();\n                    }\n                }\n            }\n            catch (Throwable t) {\n                System.err.println(file);\n                t.printStackTrace();\n            }\n            finally {\n                input.close();\n            }\n        }\n    }",
+    "is_static": true,
+    "is_abstract": false,
+    "is_simple_accessor": false,
+    "is_private": false,
+    "is_protected": false,
+    "is_public": true,
+    "lloc": 109,
+    "lloc_metric_version": "1.2-ts",
+    "complexity": 38,
+    "param_count": 1,
+    "complexity_metrics_source": "tree_sitter_inclusive",
+    "cc_metric_version": "inclusive-1.1-ts-annotation-free",
+    "structural_metric_version": "inclusive-1.1-ts-annotation-free",
+    "mnd": 6,
+    "max_bpc": 3,
+    "outgoing_degree": 51,
+    "unique_callee_count": 51,
+    "is_async": false,
+    "type": "method",
+    "class_name": "JPEGImageReader",
+    "full_class_name": "com.twelvemonkeys.imageio.plugins.jpeg.JPEGImageReader",
+    "modifiers": [
+      "public",
+      "static"
+    ],
+    "imports": [
+      "import com.twelvemonkeys.imageio.ImageReaderBase;",
+      "import com.twelvemonkeys.imageio.color.ColorProfiles;",
+      "import com.twelvemonkeys.imageio.color.ColorSpaces;",
+      "import com.twelvemonkeys.imageio.color.YCbCrConverter;",
+      "import com.twelvemonkeys.imageio.metadata.CompoundDirectory;",
+      "import com.twelvemonkeys.imageio.metadata.jpeg.JPEG;",
+      "import com.twelvemonkeys.imageio.metadata.jpeg.JPEGSegment;",
+      "import com.twelvemonkeys.imageio.metadata.jpeg.JPEGSegmentUtil;",
+      "import com.twelvemonkeys.imageio.metadata.tiff.TIFFReader;",
+      "import com.twelvemonkeys.imageio.stream.SubImageInputStream;",
+      "import com.twelvemonkeys.imageio.util.ImageTypeSpecifiers;",
+      "import com.twelvemonkeys.imageio.util.ProgressListenerBase;",
+      "import com.twelvemonkeys.lang.Validate;",
+      "import com.twelvemonkeys.xml.XMLSerializer;",
+      "import javax.imageio.*;",
+      "import javax.imageio.event.IIOReadUpdateListener;",
+      "import javax.imageio.event.IIOReadWarningListener;",
+      "import javax.imageio.metadata.IIOMetadata;",
+      "import javax.imageio.metadata.IIOMetadataFormatImpl;",
+      "import javax.imageio.metadata.IIOMetadataNode;",
+      "import javax.imageio.spi.ImageReaderSpi;",
+      "import javax.imageio.stream.ImageInputStream;",
+      "import java.awt.*;",
+      "import java.awt.color.ColorSpace;",
+      "import java.awt.color.ICC_ColorSpace;",
+      "import java.awt.color.ICC_Profile;",
+      "import java.awt.image.*;",
+      "import java.io.*;",
+      "import java.util.List;",
+      "import java.util.*;"
+    ],
+    "start_line": 1310,
+    "end_line": 1535,
+    "class_constructor": [
+      "JPEGImageReader(final ImageReaderSpi provider, final ImageReader delegate) {\n        super(provider);\n\n        this.delegate = Validate.notNull(delegate);\n        progressDelegator = new ProgressDelegator();\n    }"
+    ],
+    "class_fields": [
+      "final static boolean DEBUG = \"true\".equalsIgnoreCase(System.getProperty(\"com.twelvemonkeys.imageio.plugins.jpeg.debug\"));",
+      "final static boolean FORCE_RASTER_CONVERSION = \"force\".equalsIgnoreCase(System.getProperty(\"com.twelvemonkeys.imageio.plugins.jpeg.raster\"));",
+      "static final int ALL_APP_MARKERS = -1;"
+    ],
+    "resolved_project_callee_count": 3,
+    "loose_project_outgoing_degree": 3,
+    "broad_project_outgoing_degree": 28,
+    "unresolved_project_candidate_call_sites": 39,
+    "unresolved_supported_target_count": 0,
+    "unresolved_name_only_target_count": 25,
+    "legacy_like_project_outgoing_degree": 42,
+    "fanout_metric_version": "2.3-inclusive",
+    "project_outgoing_degree": 3,
+    "call_metrics_status": "ok",
+    "cc_percentile": 0.8392857142857143,
+    "fanout_percentile": 0.25,
+    "mnd_percentile": 0.9464285714285714,
+    "max_bpc_percentile": 0.8214285714285714,
+    "complexity_score": 0.7142857142857143,
+    "complexity_tier": "high",
+    "project_root": "/data/home/cjy/Adver_bug/projects/TwelveMonkeys",
+    "test_file": "imageio/imageio-jpeg/src/test/java/com/twelvemonkeys/imageio/plugins/jpeg/JPEGImageReaderMainTests.java",
+    "context": {
+      "target_function": {
+        "file": "imageio/imageio-jpeg/src/main/java/com/twelvemonkeys/imageio/plugins/jpeg/JPEGImageReader.java",
+        "code": "public static void main(final String[] args) throws IOException {\n        ImageIO.setUseCache(false);\n\n        int subX = 1;\n        int subY = 1;\n        int xOff = 0;\n        int yOff = 0;\n        Rectangle roi = null;\n        boolean metadata = false;\n        boolean thumbnails = false;\n\n        for (int argIdx = 0; argIdx < args.length; argIdx++) {\n            final String arg = args[argIdx];\n\n            if (arg.charAt(0) == '-') {\n                if (arg.equals(\"-s\") || arg.equals(\"--subsample\") && args.length > argIdx + 1) {\n                    String[] sub = args[++argIdx].split(\",\");\n\n                    try {\n                        if (sub.length >= 4) {\n                            subX = Integer.parseInt(sub[0]);\n                            subY = Integer.parseInt(sub[1]);\n                            xOff = Integer.parseInt(sub[2]);\n                            yOff = Integer.parseInt(sub[3]);\n                        }\n                        else {\n                            subX = Integer.parseInt(sub[0]);\n                            subY = sub.length > 1 ? Integer.parseInt(sub[1]) : subX;\n                        }\n                    }\n                    catch (NumberFormatException e) {\n                        System.err.println(\"Bad sub sampling (x,y): '\" + args[argIdx] + \"'\");\n                    }\n                }\n                else if (arg.equals(\"-r\") || arg.equals(\"--roi\") && args.length > argIdx + 1) {\n                    String[] region = args[++argIdx].split(\",\");\n\n                    try {\n                        if (region.length >= 4) {\n                            roi = new Rectangle(Integer.parseInt(region[0]), Integer.parseInt(region[1]), Integer.parseInt(region[2]), Integer.parseInt(region[3]));\n                        }\n                        else {\n                            roi = new Rectangle(Integer.parseInt(region[0]), Integer.parseInt(region[1]));\n                        }\n                    }\n                    catch (IndexOutOfBoundsException | NumberFormatException e) {\n                        System.err.println(\"Bad source region ([x,y,]w, h): '\" + args[argIdx] + \"'\");\n                    }\n                }\n                else if (arg.equals(\"-m\") || arg.equals(\"--metadata\")) {\n                    metadata = true;\n                }\n                else if (arg.equals(\"-t\") || arg.equals(\"--thumbnails\")) {\n                    thumbnails = true;\n                }\n                else {\n                    System.err.println(\"Unknown argument: '\" + arg + \"'\");\n                    System.exit(-1);\n                }\n\n                continue;\n            }\n\n            File file = new File(arg);\n\n            ImageInputStream input = ImageIO.createImageInputStream(file);\n            if (input == null) {\n                System.err.println(\"Could not read file: \" + file);\n                continue;\n            }\n\n            Iterator<ImageReader> readers = ImageIO.getImageReaders(input);\n\n            if (!readers.hasNext()) {\n                System.err.println(\"No reader for: \" + file);\n                continue;\n            }\n\n            final ImageReader reader = readers.next();\n            System.err.println(\"Reading using: \" + reader);\n\n            reader.addIIOReadWarningListener(new IIOReadWarningListener() {\n                public void warningOccurred(ImageReader source, String warning) {\n                    System.err.println(\"Warning: \" + arg + \": \" + warning);\n                }\n            });\n            final ProgressListenerBase listener = new ProgressListenerBase() {\n                private static final int MAX_W = 78;\n                int lastProgress = 0;\n\n                @Override\n                public void imageStarted(ImageReader source, int imageIndex) {\n                    System.out.print(\"[\");\n                }\n\n                @Override\n                public void imageProgress(ImageReader source, float percentageDone) {\n                    int steps = ((int) (percentageDone * MAX_W) / 100);\n\n                    for (int i = lastProgress; i < steps; i++) {\n                        System.out.print(\".\");\n                    }\n\n                    System.out.flush();\n                    lastProgress = steps;\n                }\n\n                @Override\n                public void imageComplete(ImageReader source) {\n                    for (int i = lastProgress; i < MAX_W; i++) {\n                        System.out.print(\".\");\n                    }\n\n                    System.out.println(\"]\");\n                }\n            };\n            reader.addIIOReadProgressListener(listener);\n\n            reader.setInput(input);\n\n            try {\n                // For a tables-only image, we can't read image, but we should get metadata.\n                if (reader.getNumImages(true) == 0) {\n                    IIOMetadata streamMetadata = reader.getStreamMetadata();\n                    IIOMetadataNode streamNativeTree = (IIOMetadataNode) streamMetadata.getAsTree(streamMetadata.getNativeMetadataFormatName());\n                    new XMLSerializer(System.out, System.getProperty(\"file.encoding\")).serialize(streamNativeTree, false);\n                    continue;\n                }\n\n                BufferedImage image;\n                ImageReadParam param = reader.getDefaultReadParam();\n                if (subX > 1 || subY > 1 || roi != null) {\n                    param.setSourceSubsampling(subX, subY, xOff, yOff);\n                    param.setSourceRegion(roi);\n\n//                    image = reader.getImageTypes(0).next().createBufferedImage((reader.getWidth(0) + subX - 1)/ subX, (reader.getHeight(0) + subY - 1) / subY);\n                    image = null;\n                }\n                else {\n//                    image = reader.getImageTypes(0).next().createBufferedImage(reader.getWidth(0), reader.getHeight(0));\n                    image = null;\n                }\n                param.setDestination(image);\n\n                long start = DEBUG ? System.currentTimeMillis() : 0;\n\n                try {\n                    image = reader.read(0, param);\n                }\n                catch (IOException e) {\n                    e.printStackTrace();\n\n                    if (image == null) {\n                        continue;\n                    }\n                }\n\n                if (DEBUG) {\n                    System.err.println(\"Read time: \" + (System.currentTimeMillis() - start) + \" ms\");\n                    System.err.println(\"image: \" + image);\n                }\n\n                /*\n                int maxW = 1280;\n                int maxH = 800;\n                if (image.getWidth() > maxW || image.getHeight() > maxH) {\n//                    start = System.currentTimeMillis();\n                    float aspect = reader.getAspectRatio(0);\n                    if (aspect >= 1f) {\n                        image = ImageUtil.createResampled(image, maxW, Math.round(maxW / aspect), Image.SCALE_SMOOTH);\n                    }\n                    else {\n                        image = ImageUtil.createResampled(image, Math.round(maxH * aspect), maxH, Image.SCALE_SMOOTH);\n                    }\n//                    System.err.println(\"Scale time: \" + (System.currentTimeMillis() - start) + \" ms\");\n                }\n                */\n\n                showIt(image, String.format(\"Image: %s [%d x %d]\", file.getName(), reader.getWidth(0), reader.getHeight(0)));\n\n                if (metadata) {\n                    try {\n                        IIOMetadata imageMetadata = reader.getImageMetadata(0);\n                        System.out.println(\"Metadata for File: \" + file.getName());\n\n                        if (imageMetadata.getNativeMetadataFormatName() != null) {\n                            System.out.println(\"Native:\");\n                            new XMLSerializer(System.out, System.getProperty(\"file.encoding\")).serialize(imageMetadata.getAsTree(imageMetadata.getNativeMetadataFormatName()), false);\n                        }\n                        if (imageMetadata.isStandardMetadataFormatSupported()) {\n                            System.out.println(\"Standard:\");\n                            new XMLSerializer(System.out, System.getProperty(\"file.encoding\")).serialize(imageMetadata.getAsTree(IIOMetadataFormatImpl.standardMetadataFormatName), false);\n                        }\n\n                        System.out.println();\n                    }\n                    catch (IIOException e) {\n                        System.err.println(\"Could not read thumbnails: \" + arg + \": \" + e.getMessage());\n                        e.printStackTrace();\n                    }\n                }\n\n                if (thumbnails) {\n                    try {\n                        int numThumbnails = reader.getNumThumbnails(0);\n                        for (int i = 0; i < numThumbnails; i++) {\n                            BufferedImage thumbnail = reader.readThumbnail(0, i);\n                            //                        System.err.println(\"thumbnail: \" + thumbnail);\n                            showIt(thumbnail, String.format(\"Thumbnail: %s [%d x %d]\", file.getName(), thumbnail.getWidth(), thumbnail.getHeight()));\n                        }\n                    }\n                    catch (IIOException e) {\n                        System.err.println(\"Could not read thumbnails: \" + arg + \": \" + e.getMessage());\n                        e.printStackTrace();\n                    }\n                }\n            }\n            catch (Throwable t) {\n                System.err.println(file);\n                t.printStackTrace();\n            }\n            finally {\n                input.close();\n            }\n        }\n    }",
+        "imports": [
+          "import com.twelvemonkeys.imageio.util.ProgressListenerBase;",
+          "import com.twelvemonkeys.xml.XMLSerializer;",
+          "import javax.imageio.*;",
+          "import javax.imageio.event.IIOReadWarningListener;",
+          "import javax.imageio.metadata.IIOMetadata;",
+          "import javax.imageio.metadata.IIOMetadataFormatImpl;",
+          "import javax.imageio.metadata.IIOMetadataNode;",
+          "import javax.imageio.stream.ImageInputStream;",
+          "import java.awt.*;",
+          "import java.awt.image.*;",
+          "import java.io.*;",
+          "import java.util.*;"
+        ]
+      },
+      "related_tests": [],
+      "direct_callers": [],
+      "dependencies": [
+        {
+          "file": "common/common-io/src/main/java/com/twelvemonkeys/xml/XMLSerializer.java",
+          "code": "public XMLSerializer(final OutputStream pOutput, final String pEncoding) {\n        output = pOutput;\n        encoding = Charset.forName(pEncoding);\n        context = new SerializationContext();\n    }"
+        },
+        {
+          "file": "imageio/imageio-core/src/main/java/com/twelvemonkeys/imageio/util/ProgressListenerBase.java",
+          "code": "protected ProgressListenerBase() {\n    }"
+        },
+        {
+          "file": "imageio/imageio-jpeg/src/main/java/com/twelvemonkeys/imageio/plugins/jpeg/JPEGImageReader.java",
+          "code": "protected static void showIt(final BufferedImage pImage, final String pTitle) {\n        ImageReaderBase.showIt(pImage, pTitle);\n    }"
+        }
+      ],
+      "class_context": [
+        {
+          "file": "imageio/imageio-jpeg/src/main/java/com/twelvemonkeys/imageio/plugins/jpeg/JPEGImageReader.java",
+          "code": "JPEGImageReader(final ImageReaderSpi provider, final ImageReader delegate) {\n        super(provider);\n\n        this.delegate = Validate.notNull(delegate);\n        progressDelegator = new ProgressDelegator();\n    }"
+        },
+        {
+          "file": "imageio/imageio-jpeg/src/main/java/com/twelvemonkeys/imageio/plugins/jpeg/JPEGImageReader.java",
+          "code": "final static boolean DEBUG = \"true\".equalsIgnoreCase(System.getProperty(\"com.twelvemonkeys.imageio.plugins.jpeg.debug\"));"
+        },
+        {
+          "file": "imageio/imageio-jpeg/src/main/java/com/twelvemonkeys/imageio/plugins/jpeg/JPEGImageReader.java",
+          "code": "final static boolean FORCE_RASTER_CONVERSION = \"force\".equalsIgnoreCase(System.getProperty(\"com.twelvemonkeys.imageio.plugins.jpeg.raster\"));"
+        },
+        {
+          "file": "imageio/imageio-jpeg/src/main/java/com/twelvemonkeys/imageio/plugins/jpeg/JPEGImageReader.java",
+          "code": "static final int ALL_APP_MARKERS = -1;"
+        },
+        {
+          "file": "imageio/imageio-jpeg/src/main/java/com/twelvemonkeys/imageio/plugins/jpeg/JPEGImageReader.java",
+          "code": "private final ImageReader delegate;"
+        },
+        {
+          "file": "imageio/imageio-jpeg/src/main/java/com/twelvemonkeys/imageio/plugins/jpeg/JPEGImageReader.java",
+          "code": "private final ProgressDelegator progressDelegator;"
+        },
+        {
+          "file": "imageio/imageio-jpeg/src/main/java/com/twelvemonkeys/imageio/plugins/jpeg/JPEGImageReader.java",
+          "code": "private ImageReader thumbnailReader;"
+        },
+        {
+          "file": "imageio/imageio-jpeg/src/main/java/com/twelvemonkeys/imageio/plugins/jpeg/JPEGImageReader.java",
+          "code": "private List<ThumbnailReader> thumbnails;"
+        },
+        {
+          "file": "imageio/imageio-jpeg/src/main/java/com/twelvemonkeys/imageio/plugins/jpeg/JPEGImageReader.java",
+          "code": "private List<Segment> segments;"
+        },
+        {
+          "file": "imageio/imageio-jpeg/src/main/java/com/twelvemonkeys/imageio/plugins/jpeg/JPEGImageReader.java",
+          "code": "private int currentStreamIndex = 0;"
+        },
+        {
+          "file": "imageio/imageio-jpeg/src/main/java/com/twelvemonkeys/imageio/plugins/jpeg/JPEGImageReader.java",
+          "code": "private final List<Long> streamOffsets = new ArrayList<>();"
+        }
+      ],
+      "related_types": []
+    },
+    "direct_callers": [],
+    "dependencies": [
+      {
+        "file": "common/common-io/src/main/java/com/twelvemonkeys/xml/XMLSerializer.java",
+        "code": "public XMLSerializer(final OutputStream pOutput, final String pEncoding) {\n        output = pOutput;\n        encoding = Charset.forName(pEncoding);\n        context = new SerializationContext();\n    }"
+      },
+      {
+        "file": "imageio/imageio-core/src/main/java/com/twelvemonkeys/imageio/util/ProgressListenerBase.java",
+        "code": "protected ProgressListenerBase() {\n    }"
+      },
+      {
+        "file": "imageio/imageio-jpeg/src/main/java/com/twelvemonkeys/imageio/plugins/jpeg/JPEGImageReader.java",
+        "code": "protected static void showIt(final BufferedImage pImage, final String pTitle) {\n        ImageReaderBase.showIt(pImage, pTitle);\n    }"
+      }
+    ],
+    "related_tests": [],
+    "related_types": [],
+    "context_status": "ok",
+    "specification": "Functional Description:\n`main` disables ImageIO caching, parses command-line options for source subsampling, a region of interest, metadata, and thumbnails, then processes each non-option argument as a file. For files with an available reader, it installs warning and progress listeners, reads image 0 (or serializes stream metadata when the reader reports zero images), and optionally displays image metadata and thumbnails; errors in the main reading block are printed rather than propagated.\nArgs:\n- `args` (`String[]`): Command-line arguments. Entries beginning with `-` are interpreted as options; other entries are treated as file paths. `-s`/`--subsample` consume a following entry as comma-separated subsampling values, and `-r`/`--roi` consume one as comma-separated region values. `-m`/`--metadata` and `-t`/`--thumbnails` enable their respective flags. The option flags and parsed settings persist for subsequent files. Unknown options print an error and call `System.exit(-1)`.\nReturns:\nNone - The function does not return a value.\nPreconditions:\nNone\nPostconditions:\n- Calls `ImageIO.setUseCache(false)` before processing arguments.\n- For each non-option argument, calls `ImageIO.createImageInputStream`; if it returns `null`, prints an error and proceeds to the next argument. If no reader is available, prints an error and proceeds to the next argument.\n- When a reader is available, logs the reader, registers warning and progress listeners, and sets its input.\n- If `reader.getNumImages(true)` returns `0`, serializes the stream metadata’s native tree to standard output and skips the remaining processing for that file.\n- Otherwise, calls `reader.read(0, param)` with a default read parameter whose destination is set to `null`. If `subX > 1`, `subY > 1`, or `roi != null`, it also sets source subsampling and the source region on that parameter.\n- After a successful image read, calls `showIt` with the image and a title containing the filename and reader-reported dimensions. When enabled, it also serializes available image metadata and reads and displays each reported thumbnail.\n- Parsing failures caught as `NumberFormatException` print an error and leave any settings not successfully assigned at their prior values. ROI parsing also catches `IndexOutOfBoundsException` and prints an error.\n- A caught `IOException` from `reader.read` is printed; because the local `image` is `null` before the call, execution then continues to the next argument.\n- A `Throwable` raised in the image-processing `try` block is printed with the file path and stack trace. The `finally` block closes the input stream whenever that `try` block is reached.\nInvariants:\nNone\nException:\n- `StringIndexOutOfBoundsException` escapes if the argument loop reaches an empty argument, because `arg.charAt(0)` is called before any per-argument catch.\n- `ArrayIndexOutOfBoundsException` escapes if `-s` or `-r` is the final argument: each option is recognized without requiring a following argument, then accesses `args[++argIdx]` before its parsing `try` block.\n- `IOException` from `ImageIO.createImageInputStream(file)` escapes if that call throws for a non-option argument; it occurs before the reading `try` block.\n- `IOException` from `input.close()` escapes if processing reaches the `try`/`finally` for a file with an available reader and the close call throws. The `finally` exception is not handled by the `catch (Throwable)` in the preceding `try`.",
+    "specification_status": "ok"
+  }
+]

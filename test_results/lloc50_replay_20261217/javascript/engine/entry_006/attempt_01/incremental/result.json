@@ -1,0 +1,62 @@
+{
+  "status": "protected_test_change",
+  "key": "javascript/engine/entry_006/attempt_01",
+  "actions": [
+    [
+      "model_a",
+      "discard_invalid_saved_suite"
+    ],
+    [
+      "model_a",
+      "generate",
+      "gpt-5-nano"
+    ],
+    [
+      "model_a",
+      "repair",
+      "gpt-5-nano"
+    ]
+  ],
+  "suites": {
+    "model_a": "import { ShadowRendererDirectional } from '../../../../src/scene/renderer/shadow-renderer-directional.js';\nimport { Vec3 } from '../../../../src/core/math/vec3.js';\n\ndescribe('ShadowRendererDirectional.cullBounds', () => {\n  test('retains only castors with cascade mask and calls cullShadowCasters, and updates camera/viewport state', () => {\n    // Setup shared casters\n    const mesh1 = {\n      shadowCascadeMask: 1,\n      aabb: {\n        center: new Vec3(0, 0, 0),\n        halfExtents: new Vec3(0.5, 0.5, 0.5)\n      }\n    };\n\n    const mesh2 = {\n      shadowCascadeMask: 0, // should be ignored due to mask\n      aabb: {\n        center: new Vec3(0, 0, 2),\n        halfExtents: new Vec3(0.5, 0.5, 0.5)\n      }\n    };\n\n    const sharedVisibleCasters = [mesh1, mesh2];\n\n    // Data container that will be mutated by cullBounds\n    const renderViewportCalls = [];\n    const renderScissorCalls = [];\n    let shadowCamPositionLog = null;\n    let frustumUpdated = false;\n    let isPositionSet = false;\n    let projectionCompensationValue = null;\n\n    // Build a light-like object\n    const light = {\n      _shadowMap: {}, // truthy to satisfy Debug.assert\n      _shadowBounds: {\n        center: new Vec3(0, 0, 0),\n        halfExtents: new Vec3(0.5, 0.5, 0.5)\n      },\n      _shadowResolution: 256,\n      _isVsm: false,\n      _vsmBlurSize: 0,\n      _node: {\n        getRotation: () => ({}),\n      },\n      // Return render data with a shared renderData object to inspect post-conditions\n      _renderDataContainer: null,\n      getRenderData: function () {\n        // Shadow camera node and its axes\n        const shadowCamNode = {\n          setRotation: function () {},\n          rotateLocal: function () {},\n          setPosition: (v) => { shadowCamPositionLog = v; isPositionSet = true; },\n          translateLocal: function () {},\n          right: new Vec3(1, 0, 0),\n          up: new Vec3(0, 1, 0),\n          forward: new Vec3(0, 0, 1)\n        };\n\n        const shadowCamera = {\n          _node: shadowCamNode,\n          nearClip: 0.01,\n          farClip: 2000000,\n          orthoHeight: 0.5,\n          aspectRatio: 1,\n          updateFrustum: () => { frustumUpdated = true; }\n        };\n\n        const viewportObj = { set: (a, b, c, d) => renderViewportCalls.push([a, b, c, d]) };\n        const scissorObj = { set: (a, b, c, d) => renderScissorCalls.push([a, b, c, d]) };\n\n        const data = {\n          shadowCamera: shadowCamera,\n          visibleCasters: sharedVisibleCasters,\n          shadowViewport: viewportObj,\n          shadowScissor: scissorObj,\n          projectionCompensation: 0\n        };\n        // Store for later inspection\n        light._renderDataContainer = data;\n        return data;\n      }\n    };\n\n    // Prepare the instance that will call cullBounds\n    const instance = {\n      shadowRenderer: {\n        cullShadowCasters: jest.fn((compArg, lightArg, visibleCastersArg, shadowCamArg) => {\n          // Do nothing, just record that it's been called\n        })\n      }\n    };\n\n    // Bind the cullBounds function from the prototype to test instance\n    const cullBoundsFn = ShadowRendererDirectional.prototype.cullBounds;\n\n    // Ensure we have an empty comp object\n    const comp = {};\n\n    // Execute\n    // We need to ensure light.getRenderData returns the same data object for the duration\n    light.getRenderData = function () {\n      // Mirror the actual return of caller\n      if (!light._renderDataContainer) {\n        // If not created yet, create once\n        const data = {\n          shadowCamera: {\n            _node: {\n              setRotation: function () {},\n              rotateLocal: function () {},\n              setPosition: (v) => { shadowCamPositionLog = v; isPositionSet = true; },\n              translateLocal: function () {},\n              right: new Vec3(1, 0, 0),\n              up: new Vec3(0, 1, 0),\n              forward: new Vec3(0, 0, 1)\n            },\n            nearClip: 0.01,\n            farClip: 2000000,\n            orthoHeight: 0.5,\n            aspectRatio: 1,\n            updateFrustum: () => { frustumUpdated = true; }\n          },\n          visibleCasters: sharedVisibleCasters,\n          shadowViewport: { set: (a, b, c, d) => renderViewportCalls.push([a, b, c, d]) },\n          shadowScissor: { set: (a, b, c, d) => renderScissorCalls.push([a, b, c, d]) },\n          projectionCompensation: 0\n        };\n        light._renderDataContainer = data;\n      }\n      // Return the shared container\n      return light._renderDataContainer;\n    };\n\n    // Ensure initial render data exists\n    light.getRenderData();\n\n    // Call the function under test\n    cullBoundsFn.call(instance, light, comp);\n\n    // Assertions\n    // The visibleCasters array should be trimmed to 1 (mesh1 kept, mesh2 dropped)\n    const finalRenderData = light._renderDataContainer;\n    expect(finalRenderData.visibleCasters.length).toBe(1);\n    expect(finalRenderData.visibleCasters[0]).toBe(mesh1);\n\n    // cullShadowCasters should have been called once\n    expect(instance.shadowRenderer.cullShadowCasters).toHaveBeenCalledTimes(1);\n    const calledArgs = instance.shadowRenderer.cullShadowCasters.mock.calls[0];\n    expect(calledArgs.length).toBe(4);\n    expect(calledArgs[0]).toBe(comp); // comp argument preserved\n    expect(calledArgs[1]).toBe(light); // light reference is passed through\n    expect(Array.isArray(calledArgs[2])).toBe(true); // visibleCasters array passed\n    expect(calledArgs[3]).toBeDefined(); // shadowCam argument passed\n\n    // Shadow viewport and scissor should have been set (border and size)\n    expect(renderViewportCalls.length).toBeGreaterThan(0);\n    expect(renderScissorCalls.length).toBeGreaterThan(0);\n\n    // Shadow camera position was updated (setPosition called)\n    expect(isPositionSet).toBe(true);\n    expect(shadowCamPositionLog).toBeTruthy();\n\n    // Frustum was updated\n    expect(frustumUpdated).toBe(true);\n\n    // The projection compensation should be a finite number\n    // Read from the render data container\n    const compValue = finalRenderData.projectionCompensation;\n    expect(Number.isFinite(compValue)).toBe(true);\n  });\n});"
+  },
+  "results": {
+    "model_a": {
+      "buggy": {
+        "returncode": 1,
+        "passed": false,
+        "total_cases": 1,
+        "target_execution": {
+          "source": "/testbed/src/scene/renderer/shadow-renderer-directional.js",
+          "reported": true,
+          "calls": 0
+        },
+        "tests": {
+          "0:ShadowRendererDirectional.cullBounds retains only castors with cascade mask and calls cullShadowCasters, and updates camera/viewport state": "failed"
+        },
+        "load_error": false,
+        "output": "(node:7) ExperimentalWarning: VM Modules is an experimental feature and might change at any time\n(Use `node --trace-warnings ...` to show where the warning was created)\nFAIL test/scene/renderer/shadow-renderer-directional/cullBounds.test.js\n  ShadowRendererDirectional.cullBounds\n    ✕ retains only castors with cascade mask and calls cullShadowCasters, and updates camera/viewport state (2 ms)\n\n  ● ShadowRendererDirectional.cullBounds › retains only castors with cascade mask and calls cullShadowCasters, and updates camera/viewport state\n\n    ReferenceError: jest is not defined\n\n    \u001b[0m \u001b[90m 86 |\u001b[39m     \u001b[36mconst\u001b[39m instance \u001b[33m=\u001b[39m {\n     \u001b[90m 87 |\u001b[39m       shadowRenderer\u001b[33m:\u001b[39m {\n    \u001b[31m\u001b[1m>\u001b[22m\u001b[39m\u001b[90m 88 |\u001b[39m         cullShadowCasters\u001b[33m:\u001b[39m jest\u001b[33m.\u001b[39mfn((compArg\u001b[33m,\u001b[39m lightArg\u001b[33m,\u001b[39m visibleCastersArg\u001b[33m,\u001b[39m shadowCamArg) \u001b[33m=>\u001b[39m {\n     \u001b[90m    |\u001b[39m                            \u001b[31m\u001b[1m^\u001b[22m\u001b[39m\n     \u001b[90m 89 |\u001b[39m           \u001b[90m// Do nothing, just record that it's been called\u001b[39m\n     \u001b[90m 90 |\u001b[39m         })\n     \u001b[90m 91 |\u001b[39m       }\u001b[0m\n\n      at Object.<anonymous> (test/scene/renderer/shadow-renderer-directional/cullBounds.test.js:88:28)\n\nTest Suites: 1 failed, 1 total\nTests:       1 failed, 1 total\nSnapshots:   0 total\nTime:        0.544 s\nRan all test suites within paths \"test/scene/renderer/shadow-renderer-directional/cullBounds.test.js\".\nTest results written to: ../tmp/tmp5lk97o6s/report.json"
+      },
+      "original": {
+        "returncode": 1,
+        "passed": false,
+        "total_cases": 1,
+        "target_execution": {
+          "source": "/testbed/src/scene/renderer/shadow-renderer-directional.js",
+          "reported": true,
+          "calls": 0
+        },
+        "tests": {
+          "0:ShadowRendererDirectional.cullBounds retains only castors with cascade mask and calls cullShadowCasters, and updates camera/viewport state": "failed"
+        },
+        "load_error": false,
+        "output": "(node:20) ExperimentalWarning: VM Modules is an experimental feature and might change at any time\n(Use `node --trace-warnings ...` to show where the warning was created)\nFAIL test/scene/renderer/shadow-renderer-directional/cullBounds.test.js\n  ShadowRendererDirectional.cullBounds\n    ✕ retains only castors with cascade mask and calls cullShadowCasters, and updates camera/viewport state (2 ms)\n\n  ● ShadowRendererDirectional.cullBounds › retains only castors with cascade mask and calls cullShadowCasters, and updates camera/viewport state\n\n    ReferenceError: jest is not defined\n\n    \u001b[0m \u001b[90m 86 |\u001b[39m     \u001b[36mconst\u001b[39m instance \u001b[33m=\u001b[39m {\n     \u001b[90m 87 |\u001b[39m       shadowRenderer\u001b[33m:\u001b[39m {\n    \u001b[31m\u001b[1m>\u001b[22m\u001b[39m\u001b[90m 88 |\u001b[39m         cullShadowCasters\u001b[33m:\u001b[39m jest\u001b[33m.\u001b[39mfn((compArg\u001b[33m,\u001b[39m lightArg\u001b[33m,\u001b[39m visibleCastersArg\u001b[33m,\u001b[39m shadowCamArg) \u001b[33m=>\u001b[39m {\n     \u001b[90m    |\u001b[39m                            \u001b[31m\u001b[1m^\u001b[22m\u001b[39m\n     \u001b[90m 89 |\u001b[39m           \u001b[90m// Do nothing, just record that it's been called\u001b[39m\n     \u001b[90m 90 |\u001b[39m         })\n     \u001b[90m 91 |\u001b[39m       }\u001b[0m\n\n      at Object.<anonymous> (test/scene/renderer/shadow-renderer-directional/cullBounds.test.js:88:28)\n\nTest Suites: 1 failed, 1 total\nTests:       1 failed, 1 total\nSnapshots:   0 total\nTime:        0.518 s\nRan all test suites within paths \"test/scene/renderer/shadow-renderer-directional/cullBounds.test.js\".\nTest results written to: ../tmp/tmpqnpgt1ei/report.json"
+      },
+      "status": "invalid_baseline",
+      "covered": false
+    }
+  },
+  "covered": false,
+  "validation": null,
+  "digest": "0bfc977d82a629b778b8a9904cee9dd9259ae4d73e96ff0d25dc9ba9b6fb9fbc"
+}

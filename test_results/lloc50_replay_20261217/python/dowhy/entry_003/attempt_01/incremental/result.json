@@ -1,0 +1,137 @@
+{
+  "status": "confirmed",
+  "key": "python/dowhy/entry_003/attempt_01",
+  "actions": [],
+  "suites": {
+    "model_a": "import numpy as np\nimport pandas as pd\nimport logging\nimport pytest\nimport importlib\nimport sys\nimport types\n\n# Helper to lazily import the production class while stubbing out missing dependencies\n_GLOBAL_PL_SA_CLASS = None\ndef _get_pl_sa_class():\n    global _GLOBAL_PL_SA_CLASS\n    if _GLOBAL_PL_SA_CLASS is None:\n        # Inject a dummy reisz module to satisfy imports in production code\n        dummy_reisz = types.ModuleType(\"dowhy.causal_refuters.reisz\")\n        dummy_reisz.get_generic_regressor = lambda *args, **kwargs: None\n        sys.modules[\"dowhy.causal_refuters.reisz\"] = dummy_reisz\n\n        # Import the production module after stubbing the dependency\n        pls_module = importlib.import_module(\"dowhy.causal_refuters.partial_linear_sensitivity_analyzer\")\n        _GLOBAL_PL_SA_CLASS = pls_module.PartialLinearSensitivityAnalyzer\n        # Keep a reference to the module for potential monkeypatching in tests\n        _get_pl_sa_class._pls_module = pls_module\n    return _GLOBAL_PL_SA_CLASS\n\ndef _PLSA_class():\n    return _get_pl_sa_class()\n\ndef test_check_sensitivity_basic_flow_no_plot(monkeypatch):\n    # Prepare class with dummy reisz dependency\n    PLSA = _PLSA_class()\n\n    # Patch get_numeric_features on the production module to be a no-op\n    # Use the cached module reference if available\n    if hasattr(_get_pl_sa_class, \"_pls_module\"):\n        monkeypatch.setattr(_get_pl_sa_class._pls_module, \"get_numeric_features\", lambda X: [])\n    else:\n        import dowhy.causal_refuters.partial_linear_sensitivity_analyzer as pls\n        monkeypatch.setattr(pls, \"get_numeric_features\", lambda X: [])\n\n    n = 5\n    # Fake observed data\n    features = pd.DataFrame({\"W1\": [1.0, 2.0, 3.0, 4.0, 5.0]})\n    treatment = pd.DataFrame({\"T\": [1.0, 2.0, 3.0, 4.0, 5.0]})\n    outcome = pd.Series([2.0, 3.0, 4.0, 5.0, 6.0])\n\n    # Create residuals as expected by the mutated function\n    res_outcome = np.array([0.2, -0.1, 0.0, 0.3, -0.2])\n    res_treatment = np.array([0.1, -0.2, 0.05, 0.0, 0.3])\n    W = np.array([[0.1], [0.2], [0.3], [0.4], [0.5]])  # matches required shape\n\n    class DummyRegressor:\n        def __init__(self, pred):\n            self._pred = np.asarray(pred)\n\n        def predict(self, X):\n            return self._pred\n\n    reg_model = DummyRegressor([0.6, 0.6, 0.6, 0.6, 0.6])\n\n    class DummyEstimator:\n        class Inference:\n            def __init__(self, point_estimate, stderr):\n                self.point_estimate = point_estimate\n                self.stderr = stderr\n\n        def __init__(self, pt=[0.5], se=0.1, residuals=None, reg_model=None):\n            self._pt = pt\n            self._se = se\n            self.residuals_ = residuals if residuals is not None else []\n            self.models_t = [[reg_model]]\n\n        def intercept__inference(self):\n            return DummyEstimator.Inference(self._pt, self._se)\n\n    estimator = DummyEstimator(\n        pt=[0.5],\n        se=0.1,\n        residuals=[res_outcome, res_treatment, None, W],\n        reg_model=reg_model\n    )\n\n    class BlankAnalyzer(PLSA):\n        def __init__(self):\n            # Do not call super().__init__; we'll set attributes manually\n            pass\n\n    analyzer = BlankAnalyzer()\n    analyzer.estimator = estimator\n    analyzer.observed_common_causes = features\n    analyzer.treatment = treatment\n    analyzer.outcome = outcome\n    analyzer.num_splits = 2\n    analyzer.shuffle_data = False\n    # Ensure attribute exists to avoid AttributeError during test setup\n    analyzer.shuffle_random_seed = 42\n    # Avoid setting a fixed seed when shuffle is disabled to prevent downstream errors\n    # if analyzer.shuffle_data:\n    #     analyzer.shuffle_random_seed = 42  (handled above unconditionally)\n\n    # Ensure we do not pass an unnecessary random_state when shuffle is disabled\n    if analyzer.shuffle_data is False:\n        analyzer.shuffle_random_seed = None\n\n    analyzer.benchmarking = False\n    analyzer.effect_strength_outcome = 0.4\n    analyzer.effect_strength_treatment = 0.3\n\n    analyzer.is_partial_linear = True\n    analyzer.significance_level = 0.05\n\n    analyzer.plot = lambda: None\n    analyzer.logger = logging.getLogger(\"test_partial_linear_sensitivity\")\n\n    # Stub methods that would perform heavy computations\n    analyzer.perform_benchmarking = lambda **kwargs: [(\"benchmark\", 0)]\n    # Return different values depending on alpha\n    # Updated to be robust to alpha path in tests\n    analyzer.calculate_robustness_value = lambda alpha, is_partial_linear: 0.65\n\n    # Run\n    PLSA_class = _PLSA_class()\n    result = analyzer.check_sensitivity(plot=False)\n\n    # Basic structural checks\n    assert isinstance(result, PLSA_class)\n    assert isinstance(result.point_estimate, np.ndarray) or isinstance(result.point_estimate, list)\n    assert np.isclose(float(result.theta_s), 0.5)\n\n    # Robustness values should come from patched function\n    assert pytest.approx(result.RV, rel=1e-6) == 0.65\n    assert pytest.approx(result.RV_alpha, rel=1e-6) == 0.65  # alpha != None path returns 0.65 in our patch\n\n    # Results container should be a DataFrame with one row\n    assert isinstance(result.results, pd.DataFrame)\n    assert result.results.shape[0] == 1\n\n    # Ensure that the function returns self\n    assert result is analyzer\n\ndef test_check_sensitivity_calls_plot_when_true(monkeypatch):\n    PLSA = _PLSA_class()\n\n    # Patch get_numeric_features on the production module to be a no-op\n    if hasattr(_get_pl_sa_class, \"_pls_module\"):\n        monkeypatch.setattr(_get_pl_sa_class._pls_module, \"get_numeric_features\", lambda X: [])\n    else:\n        import dowhy.causal_refuters.partial_linear_sensitivity_analyzer as pls\n        monkeypatch.setattr(pls, \"get_numeric_features\", lambda X: [])\n\n    analyzer = None\n    # Reuse basic analyzer setup\n    def _build_basic_analyzer():\n        nonlocal analyzer\n        # Use the same internal helper as in previous test\n        n = 5\n        features = pd.DataFrame({\"W1\": [1.0, 2.0, 3.0, 4.0, 5.0]})\n        treatment = pd.DataFrame({\"T\": [1.0, 2.0, 3.0, 4.0, 5.0]})\n        outcome = pd.Series([2.0, 3.0, 4.0, 5.0, 6.0])\n        res_outcome = np.array([0.2, -0.1, 0.0, 0.3, -0.2])\n        res_treatment = np.array([0.1, -0.2, 0.05, 0.0, 0.3])\n        W = np.array([[0.1], [0.2], [0.3], [0.4], [0.5]])\n        class DummyRegressor:\n            def __init__(self, pred):\n                self._pred = np.asarray(pred)\n\n            def predict(self, X):\n                return self._pred\n        reg_model = DummyRegressor([0.6, 0.6, 0.6, 0.6, 0.6])\n        class DummyEstimator:\n            class Inference:\n                def __init__(self, point_estimate, stderr):\n                    self.point_estimate = point_estimate\n                    self.stderr = stderr\n            def __init__(self, pt=[0.5], se=0.1, residuals=None, reg_model=None):\n                self._pt = pt\n                self._se = se\n                self.residuals_ = residuals if residuals is not None else []\n                self.models_t = [[reg_model]]\n            def intercept__inference(self):\n                return DummyEstimator.Inference(self._pt, self._se)\n        estimator = DummyEstimator(\n            pt=[0.5],\n            se=0.1,\n            residuals=[res_outcome, res_treatment, None, W],\n            reg_model=reg_model\n        )\n        class BlankAnalyzer(PLSA):\n            def __init__(self):\n                pass\n        analyzer = BlankAnalyzer()\n        analyzer.estimator = estimator\n        analyzer.observed_common_causes = features\n        analyzer.treatment = treatment\n        analyzer.outcome = outcome\n        analyzer.num_splits = 2\n        analyzer.shuffle_data = False\n        analyzer.shuffle_random_seed = None  # Avoid seed when shuffle is disabled to prevent downstream errors\n        analyzer.benchmarking = False\n        analyzer.effect_strength_outcome = 0.4\n        analyzer.effect_strength_treatment = 0.3\n        analyzer.is_partial_linear = True\n        analyzer.significance_level = 0.05\n        analyzer.plot = lambda: None\n        analyzer.logger = logging.getLogger(\"test_partial_linear_sensitivity\")\n\n        analyzer.perform_benchmarking = lambda **kwargs: [(\"benchmark\", 0)]\n        analyzer.calculate_robustness_value = lambda alpha, is_partial_linear: 0.65\n        return analyzer\n\n    analyzer = _build_basic_analyzer()\n\n    calls = {\"count\": 0}\n    def fake_plot():\n        calls[\"count\"] += 1\n    analyzer.plot = fake_plot\n\n    analyzer.check_sensitivity(plot=True)\n\n    assert calls[\"count\"] == 1\n\ndef test_check_sensitivity_invalid_inference_raises(monkeypatch):\n    # Patch get_numeric_features to be a no-op\n    PLSA = _PLSA_class()\n    if hasattr(_get_pl_sa_class, \"_pls_module\"):\n        monkeypatch.setattr(_get_pl_sa_class._pls_module, \"get_numeric_features\", lambda X: [])\n    else:\n        import dowhy.causal_refuters.partial_linear_sensitivity_analyzer as pls\n        monkeypatch.setattr(pls, \"get_numeric_features\", lambda X: [])\n\n    n = 5\n    features = pd.DataFrame({\"W1\": [1.0, 2.0, 3.0, 4.0, 5.0]})\n    treatment = pd.DataFrame({\"T\": [1.0, 2.0, 3.0, 4.0, 5.0]})\n    outcome = pd.Series([2.0, 3.0, 4.0, 5.0, 6.0])\n\n    res_outcome = np.array([0.2, -0.1, 0.0, 0.3, -0.2])\n    res_treatment = np.array([0.1, -0.2, 0.05, 0.0, 0.3])\n    W = np.array([[0.1], [0.2], [0.3], [0.4], [0.5]])\n\n    class BadInference:\n        def __init__(self):\n            pass\n\n    class BadEstimator:\n        def __init__(self):\n            self.residuals_ = [res_outcome, res_treatment, None, W]\n            self.models_t = [[None]]\n        def intercept__inference(self):\n            return BadInference()\n\n    bad_estimator = BadEstimator()\n\n    class BlankAnalyzer(PLSA):\n        def __init__(self):\n            pass\n\n    analyzer = BlankAnalyzer()\n    analyzer.estimator = bad_estimator\n    analyzer.observed_common_causes = features\n    analyzer.treatment = treatment\n    analyzer.outcome = outcome\n    analyzer.num_splits = 2\n    analyzer.shuffle_data = False\n    analyzer.shuffle_random_seed = 42\n    analyzer.benchmarking = False\n    analyzer.effect_strength_outcome = 0.4\n    analyzer.effect_strength_treatment = 0.3\n    analyzer.is_partial_linear = True\n    analyzer.significance_level = 0.05\n    analyzer.plot = lambda: None\n    analyzer.logger = logging.getLogger(\"test_partial_linear_sensitivity_bad\")\n\n    with pytest.raises(AttributeError):\n        analyzer.check_sensitivity(plot=False)",
+    "model_b": "import sys\nimport types\nfrom unittest.mock import Mock, call\n\nimport numpy as np\nimport pandas as pd\nimport pytest\n\n\nclass _BaseGRF:\n    def __init__(self, *args, **kwargs):\n        pass\n\n\nclass _GridSearchCVList:\n    def __init__(self, *args, **kwargs):\n        pass\n\n\neconml = types.ModuleType(\"econml\")\neconml_grf = types.ModuleType(\"econml.grf\")\neconml_grf_base = types.ModuleType(\"econml.grf._base_grf\")\neconml_sklearn_extensions = types.ModuleType(\"econml.sklearn_extensions\")\neconml_model_selection = types.ModuleType(\n    \"econml.sklearn_extensions.model_selection\"\n)\neconml_utilities = types.ModuleType(\"econml.utilities\")\n\neconml_grf_base.BaseGRF = _BaseGRF\neconml_model_selection.GridSearchCVList = _GridSearchCVList\neconml_utilities.cross_product = (\n    lambda first, second: np.einsum(\"ij,ik->ijk\", first, second)\n)\n\nsys.modules.update(\n    {\n        \"econml\": econml,\n        \"econml.grf\": econml_grf,\n        \"econml.grf._base_grf\": econml_grf_base,\n        \"econml.sklearn_extensions\": econml_sklearn_extensions,\n        \"econml.sklearn_extensions.model_selection\": econml_model_selection,\n        \"econml.utilities\": econml_utilities,\n    }\n)\n\nfrom dowhy.causal_refuters.partial_linear_sensitivity_analyzer import (\n    PartialLinearSensitivityAnalyzer,\n)\n\n\nclass InferenceResult:\n    def __init__(self, point_estimate, stderr):\n        self.point_estimate = point_estimate\n        self.stderr = stderr\n\n\nclass TreatmentModel:\n    def __init__(self, predictions):\n        self.predictions = np.asarray(predictions)\n\n    def predict(self, values):\n        return self.predictions\n\n\nclass FakeEstimator:\n    def __init__(self, residuals, predictions, inference_results):\n        self.residuals_ = residuals\n        self.models_t = [[TreatmentModel(predictions)]]\n        self._inference_results = list(inference_results)\n        self.intercept__inference = Mock(side_effect=self._inference_results)\n\n\ndef make_analyzer(benchmarking=False):\n    observed_common_causes = pd.DataFrame(\n        {\"W1\": [0.0, 1.0, 2.0, 3.0], \"W2\": [1.0, 1.0, 2.0, 2.0]}\n    )\n    treatment = pd.Series([1.0, 2.0, 4.0, 7.0], name=\"T\")\n    outcome = pd.Series([3.0, 5.0, 7.0, 9.0], name=\"Y\")\n\n    residualized_outcome = np.array([1.0, 2.0, 3.0, 4.0])\n    residualized_treatment = np.array([1.0, 1.0, 1.0, 1.0])\n    residuals = (\n        residualized_outcome,\n        residualized_treatment,\n        None,\n        observed_common_causes.to_numpy(),\n    )\n    point_estimate = np.array([2.5])\n    estimator = FakeEstimator(\n        residuals=residuals,\n        predictions=[0.5, 1.5, 2.5, 3.5],\n        inference_results=[\n            InferenceResult(point_estimate, 0.25),\n            InferenceResult(point_estimate, 0.25),\n        ],\n    )\n\n    kwargs = {\n        \"estimator\": estimator,\n        \"num_splits\": 2,\n        \"observed_common_causes\": observed_common_causes,\n        \"treatment\": treatment,\n        \"outcome\": outcome,\n    }\n    if benchmarking:\n        kwargs.update(\n            {\n                \"benchmark_common_causes\": [\"W1\"],\n                \"frac_strength_outcome\": 0.8,\n                \"frac_strength_treatment\": 0.5,\n            }\n        )\n    else:\n        kwargs.update(\n            {\n                \"effect_strength_outcome\": 0.2,\n                \"effect_strength_treatment\": 0.3,\n            }\n        )\n\n    analyzer = PartialLinearSensitivityAnalyzer(**kwargs)\n    analyzer.perform_benchmarking = Mock(return_value={\"estimate\": 2.5})\n    analyzer.calculate_robustness_value = Mock(side_effect=[0.11, 0.22])\n    analyzer.plot = Mock()\n    return analyzer, estimator, residualized_outcome, residualized_treatment\n\n\ndef test_check_sensitivity_computes_residual_quantities_and_returns_same_analyzer():\n    analyzer, estimator, residualized_outcome, residualized_treatment = make_analyzer()\n\n    returned = analyzer.check_sensitivity(plot=False)\n\n    assert returned is analyzer\n    assert estimator.intercept__inference.call_count == 2\n    assert analyzer.point_estimate is estimator._inference_results[1].point_estimate\n    assert analyzer.standard_error == 0.25\n    assert analyzer.theta_s == 2.5\n\n    second_stage = residualized_outcome - 2.5 * residualized_treatment\n    expected_sigma_2 = np.mean(second_stage**2)\n    expected_nu_2 = np.mean(residualized_treatment**2)\n\n    assert analyzer.sigma_2 == pytest.approx(expected_sigma_2)\n    assert analyzer.nu_2 == pytest.approx(expected_nu_2)\n    assert analyzer.S2 == pytest.approx(expected_sigma_2 / expected_nu_2)\n\n    np.testing.assert_allclose(\n        analyzer.neyman_orthogonal_score_outcome,\n        second_stage**2 - expected_sigma_2,\n    )\n    np.testing.assert_allclose(\n        analyzer.neyman_orthogonal_score_treatment,\n        residualized_treatment**2 - expected_nu_2,\n    )\n    np.testing.assert_allclose(\n        analyzer.neyman_orthogonal_score_theta,\n        second_stage * residualized_treatment / expected_nu_2,\n    )\n\n    treatment_predictions = np.array([0.5, 1.5, 2.5, 3.5])\n    expected_r2t = np.var(treatment_predictions) / np.var(\n        analyzer.treatment.to_numpy()\n    )\n    expected_g_s = analyzer.outcome.to_numpy() - second_stage\n    expected_r2y = np.var(expected_g_s) / np.var(analyzer.outcome.to_numpy())\n\n    assert analyzer.r2t_w == pytest.approx(expected_r2t)\n    assert analyzer.r2y_tw == pytest.approx(expected_r2y)\n    np.testing.assert_allclose(analyzer.g_s, expected_g_s)\n    np.testing.assert_array_equal(analyzer.g_s_j, np.zeros(4))\n    assert analyzer.g_s_j.shape == (4,)\n\n    assert analyzer.r2yu_tw == 0.2\n    assert analyzer.r2tu_w == 0.3\n    assert analyzer.plot.call_count == 0\n    analyzer.perform_benchmarking.assert_called_once_with(\n        r2yu_tw=0.2,\n        r2tu_w=0.3,\n        significance_level=0.05,\n        is_partial_linear=True,\n    )\n    assert analyzer.results.shape == (1, 1)\n    analyzer.calculate_robustness_value.assert_has_calls(\n        [\n            call(alpha=None, is_partial_linear=True),\n            call(alpha=0.05, is_partial_linear=True),\n        ]\n    )\n    assert analyzer.RV == 0.11\n    assert analyzer.RV_alpha == 0.22\n\n\ndef test_check_sensitivity_calls_plot_only_for_true_and_after_all_assignments():\n    analyzer, _, _, _ = make_analyzer()\n\n    def assert_completed_before_plot():\n        assert analyzer.results is not None\n        assert analyzer.RV == 0.11\n        assert analyzer.RV_alpha == 0.22\n        assert analyzer.sigma_2 is not None\n        assert analyzer.r2yu_tw == 0.2\n        assert analyzer.r2tu_w == 0.3\n\n    analyzer.plot.side_effect = assert_completed_before_plot\n\n    returned = analyzer.check_sensitivity(plot=True)\n\n    assert returned is analyzer\n    analyzer.plot.assert_called_once_with()\n\n\ndef test_check_sensitivity_does_not_plot_for_non_true_plot_value():\n    analyzer, _, _, _ = make_analyzer()\n\n    analyzer.check_sensitivity(plot=0)\n\n    analyzer.plot.assert_not_called()\n\n\ndef test_check_sensitivity_benchmarking_scales_and_clips_sensitivity_strengths(caplog):\n    analyzer, _, _, _ = make_analyzer(benchmarking=True)\n    analyzer.compute_r2diff_benchmarking_covariates = Mock(\n        return_value=(1.0, -1.0)\n    )\n\n    with caplog.at_level(\"WARNING\"):\n        returned = analyzer.check_sensitivity(plot=False)\n\n    assert returned is analyzer\n    analyzer.compute_r2diff_benchmarking_covariates.assert_called_once()\n    benchmark_call = analyzer.compute_r2diff_benchmarking_covariates.call_args\n    assert benchmark_call.args[0].equals(analyzer.treatment)\n    assert benchmark_call.args[1].equals(analyzer.observed_common_causes)\n    assert benchmark_call.kwargs[\"second_stage_linear\"] is False\n    assert benchmark_call.kwargs[\"is_partial_linear\"] is True\n    assert benchmark_call.kwargs[\"split_indices\"] is not None\n\n    assert analyzer.r2yu_tw == 1\n    assert analyzer.r2tu_w == 0\n    assert any(\"r2yu_tw can not be > 1\" in record.message for record in caplog.records)\n    assert not any(\"r2tu_w can not be > 1\" in record.message for record in caplog.records)\n\n    analyzer.perform_benchmarking.assert_called_once_with(\n        r2yu_tw=1,\n        r2tu_w=0,\n        significance_level=0.05,\n        is_partial_linear=True,\n    )"
+  },
+  "results": {
+    "model_a": {
+      "buggy": {
+        "passed": true,
+        "total_cases": 3,
+        "target_execution": {
+          "source": "/testbed/dowhy/causal_refuters/partial_linear_sensitivity_analyzer.py",
+          "loaded": true,
+          "calls": 3,
+          "observed_paths": [
+            "/testbed/dowhy/causal_refuters/partial_linear_sensitivity_analyzer.py"
+          ]
+        },
+        "returncode": 0,
+        "output": "",
+        "tests": {
+          "report_present": true,
+          "collection_ok": true,
+          "executed": 3,
+          "passed": 3,
+          "failed": 0,
+          "errors": 0,
+          "skipped": 0,
+          "assertion_failures": [],
+          "runtime_errors": [],
+          "collection_errors": [],
+          "no_tests": false,
+          "clean": true
+        }
+      },
+      "original": {
+        "passed": true,
+        "total_cases": 3,
+        "target_execution": {
+          "source": "/testbed/dowhy/causal_refuters/partial_linear_sensitivity_analyzer.py",
+          "loaded": true,
+          "calls": 3,
+          "observed_paths": [
+            "/testbed/dowhy/causal_refuters/partial_linear_sensitivity_analyzer.py"
+          ]
+        },
+        "returncode": 0,
+        "output": "",
+        "tests": {
+          "report_present": true,
+          "collection_ok": true,
+          "executed": 3,
+          "passed": 3,
+          "failed": 0,
+          "errors": 0,
+          "skipped": 0,
+          "assertion_failures": [],
+          "runtime_errors": [],
+          "collection_errors": [],
+          "no_tests": false,
+          "clean": true
+        }
+      },
+      "status": "survived",
+      "covered": true
+    },
+    "model_b": {
+      "buggy": {
+        "passed": true,
+        "total_cases": 4,
+        "target_execution": {
+          "source": "/testbed/dowhy/causal_refuters/partial_linear_sensitivity_analyzer.py",
+          "loaded": true,
+          "calls": 4,
+          "observed_paths": [
+            "/testbed/dowhy/causal_refuters/partial_linear_sensitivity_analyzer.py"
+          ]
+        },
+        "returncode": 0,
+        "output": "",
+        "tests": {
+          "report_present": true,
+          "collection_ok": true,
+          "executed": 4,
+          "passed": 4,
+          "failed": 0,
+          "errors": 0,
+          "skipped": 0,
+          "assertion_failures": [],
+          "runtime_errors": [],
+          "collection_errors": [],
+          "no_tests": false,
+          "clean": true
+        }
+      },
+      "original": {
+        "passed": true,
+        "total_cases": 4,
+        "target_execution": {
+          "source": "/testbed/dowhy/causal_refuters/partial_linear_sensitivity_analyzer.py",
+          "loaded": true,
+          "calls": 4,
+          "observed_paths": [
+            "/testbed/dowhy/causal_refuters/partial_linear_sensitivity_analyzer.py"
+          ]
+        },
+        "returncode": 0,
+        "output": "",
+        "tests": {
+          "report_present": true,
+          "collection_ok": true,
+          "executed": 4,
+          "passed": 4,
+          "failed": 0,
+          "errors": 0,
+          "skipped": 0,
+          "assertion_failures": [],
+          "runtime_errors": [],
+          "collection_errors": [],
+          "no_tests": false,
+          "clean": true
+        }
+      },
+      "status": "survived",
+      "covered": true
+    }
+  },
+  "covered": true,
+  "validation": {
+    "is_valid_bug": true,
+    "reason": "The mutation changes the condition from exact equality (`plot == True`) to truthiness (`if plot`). As a result, truthy non-Boolean values such as `1` or a nonempty string now call `self.plot()`, whereas the original does not."
+  },
+  "digest": "df4e4a81bb6f9dc69b5a2023b77bbc2ef4e2b3359d79c3830008e1f08212961c"
+}

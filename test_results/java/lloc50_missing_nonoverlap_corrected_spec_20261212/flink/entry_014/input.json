@@ -1,0 +1,476 @@
+[
+  {
+    "name": "processElement2",
+    "method_key": "processElement2(StreamRecord<IN2> element)",
+    "src_file": "flink-datastream/src/main/java/org/apache/flink/datastream/impl/extension/window/operators/TwoInputNonBroadcastWindowProcessOperator.java",
+    "code": "@Override\n    public void processElement2(StreamRecord<IN2> element) throws Exception {\n        final Collection<W> elementWindows =\n                windowAssigner.assignWindows(\n                        TaggedUnion.two(element.getValue()),\n                        element.getTimestamp(),\n                        windowAssignerContext);\n\n        // if element is handled by none of assigned elementWindows\n        boolean isSkippedElement = true;\n\n        final K key = (K) this.getCurrentKey();\n\n        if (windowAssigner instanceof MergingWindowAssigner) {\n            MergingWindowSet<W> mergingWindows = getMergingWindowSet();\n\n            for (W window : elementWindows) {\n\n                // adding the new window might result in a merge, in that case the actualWindow\n                // is the merged window and we work with that. If we don't merge then\n                // actualWindow == window\n                W actualWindow =\n                        mergingWindows.addWindow(\n                                window,\n                                new MergingWindowSet.MergeFunction<>() {\n                                    @Override\n                                    public void merge(\n                                            W mergeResult,\n                                            Collection<W> mergedWindows,\n                                            W stateWindowResult,\n                                            Collection<W> mergedStateWindows)\n                                            throws Exception {\n\n                                        if ((windowAssigner.isEventTime()\n                                                && mergeResult.maxTimestamp() + allowedLateness\n                                                        <= internalTimerService\n                                                                .currentWatermark())) {\n                                            throw new UnsupportedOperationException(\n                                                    \"The end timestamp of an \"\n                                                            + \"event-time window cannot become earlier than the current watermark \"\n                                                            + \"by merging. Current event time: \"\n                                                            + internalTimerService\n                                                                    .currentWatermark()\n                                                            + \" window: \"\n                                                            + mergeResult);\n                                        } else if (!windowAssigner.isEventTime()) {\n                                            long currentProcessingTime =\n                                                    internalTimerService.currentProcessingTime();\n                                            if (mergeResult.maxTimestamp()\n                                                    <= currentProcessingTime) {\n                                                throw new UnsupportedOperationException(\n                                                        \"The end timestamp of a \"\n                                                                + \"processing-time window cannot become earlier than the current processing time \"\n                                                                + \"by merging. Current processing time: \"\n                                                                + currentProcessingTime\n                                                                + \" window: \"\n                                                                + mergeResult);\n                                            }\n                                        }\n\n                                        triggerContext.setKey(key);\n                                        triggerContext.setWindow(mergeResult);\n\n                                        triggerContext.onMerge(mergedWindows);\n\n                                        for (W m : mergedWindows) {\n                                            triggerContext.setWindow(m);\n                                            triggerContext.clear();\n                                            WindowUtils.deleteCleanupTimer(\n                                                    m,\n                                                    windowAssigner,\n                                                    triggerContext,\n                                                    allowedLateness);\n                                        }\n\n                                        // merge the merged state windows into the newly resulting\n                                        // state window\n                                        leftWindowMergingState.mergeNamespaces(\n                                                stateWindowResult, mergedStateWindows);\n                                        rightWindowMergingState.mergeNamespaces(\n                                                stateWindowResult, mergedStateWindows);\n                                    }\n                                });\n\n                // drop if the window is already late\n                if (WindowUtils.isWindowLate(\n                        actualWindow, windowAssigner, internalTimerService, allowedLateness)) {\n                    mergingWindows.retireWindow(actualWindow);\n                    continue;\n                }\n                isSkippedElement = false;\n\n                W stateWindow = mergingWindows.getStateWindow(actualWindow);\n                if (stateWindow == null) {\n                    throw new IllegalStateException(\n                            \"Window \" + window + \" is not in in-flight window set.\");\n                }\n\n                rightWindowState.setCurrentNamespace(stateWindow);\n                collector.setTimestamp(window.maxTimestamp());\n                windowFunctionContext.setWindow(window);\n                windowProcessFunction.onRecord2(\n                        element.getValue(), collector, partitionedContext, windowFunctionContext);\n\n                triggerContext.setKey(key);\n                triggerContext.setWindow(actualWindow);\n\n                TriggerResult triggerResult =\n                        triggerContext.onElement(\n                                new StreamRecord<>(\n                                        TaggedUnion.two(element.getValue()),\n                                        element.getTimestamp()));\n\n                if (triggerResult.isFire()) {\n                    emitWindowContents(actualWindow);\n                }\n\n                if (triggerResult.isPurge()) {\n                    leftWindowState.clear();\n                    rightWindowState.clear();\n                }\n\n                WindowUtils.registerCleanupTimer(\n                        actualWindow, windowAssigner, triggerContext, allowedLateness);\n            }\n\n            // need to make sure to update the merging state in state\n            mergingWindows.persist();\n        } else {\n\n            for (W window : elementWindows) {\n                // drop if the window is already late\n                if (WindowUtils.isWindowLate(\n                        window, windowAssigner, internalTimerService, allowedLateness)) {\n                    continue;\n                }\n                isSkippedElement = false;\n\n                rightWindowState.setCurrentNamespace(window);\n                collector.setTimestamp(window.maxTimestamp());\n                windowFunctionContext.setWindow(window);\n                windowProcessFunction.onRecord2(\n                        element.getValue(), collector, partitionedContext, windowFunctionContext);\n\n                triggerContext.setKey(key);\n                triggerContext.setWindow(window);\n\n                TriggerResult triggerResult =\n                        triggerContext.onElement(\n                                new StreamRecord<>(\n                                        TaggedUnion.two(element.getValue()),\n                                        element.getTimestamp()));\n\n                if (triggerResult.isFire()) {\n                    emitWindowContents(window);\n                }\n\n                if (triggerResult.isPurge()) {\n                    leftWindowState.clear();\n                    rightWindowState.clear();\n                }\n\n                WindowUtils.registerCleanupTimer(\n                        window, windowAssigner, triggerContext, allowedLateness);\n            }\n        }\n\n        // side output input event if element not handled by any window late arriving tag has been\n        // set windowAssigner is event time and current timestamp + allowed lateness no less than\n        // element timestamp.\n        if (isSkippedElement\n                && WindowUtils.isElementLate(\n                        element, windowAssigner, allowedLateness, internalTimerService)) {\n            windowProcessFunction.onLateRecord2(element.getValue(), collector, partitionedContext);\n        }\n    }",
+    "is_static": false,
+    "is_abstract": false,
+    "is_simple_accessor": false,
+    "is_private": false,
+    "is_protected": false,
+    "is_public": true,
+    "lloc": 62,
+    "lloc_metric_version": "1.2-ts",
+    "complexity": 18,
+    "param_count": 1,
+    "complexity_metrics_source": "tree_sitter_inclusive",
+    "cc_metric_version": "inclusive-1.1-ts-annotation-free",
+    "structural_metric_version": "inclusive-1.1-ts-annotation-free",
+    "mnd": 3,
+    "max_bpc": 2,
+    "outgoing_degree": 40,
+    "unique_callee_count": 40,
+    "is_async": false,
+    "type": "method",
+    "class_name": "TwoInputNonBroadcastWindowProcessOperator",
+    "full_class_name": "org.apache.flink.datastream.impl.extension.window.operators.TwoInputNonBroadcastWindowProcessOperator",
+    "modifiers": [
+      "public"
+    ],
+    "imports": [
+      "import org.apache.flink.api.common.state.v2.AppendingState;",
+      "import org.apache.flink.api.common.state.v2.ListStateDescriptor;",
+      "import org.apache.flink.api.common.state.v2.StateDescriptor;",
+      "import org.apache.flink.api.common.state.v2.StateIterator;",
+      "import org.apache.flink.api.common.typeutils.TypeSerializer;",
+      "import org.apache.flink.api.java.tuple.Tuple2;",
+      "import org.apache.flink.api.java.typeutils.runtime.TupleSerializer;",
+      "import org.apache.flink.datastream.api.context.ProcessingTimeManager;",
+      "import org.apache.flink.datastream.api.extension.window.function.TwoInputNonBroadcastWindowStreamProcessFunction;",
+      "import org.apache.flink.datastream.api.stream.KeyedPartitionStream;",
+      "import org.apache.flink.datastream.impl.context.UnsupportedProcessingTimeManager;",
+      "import org.apache.flink.datastream.impl.extension.window.context.DefaultTwoInputWindowContext;",
+      "import org.apache.flink.datastream.impl.extension.window.context.WindowTriggerContext;",
+      "import org.apache.flink.datastream.impl.extension.window.function.InternalTwoInputWindowStreamProcessFunction;",
+      "import org.apache.flink.datastream.impl.extension.window.utils.WindowUtils;",
+      "import org.apache.flink.datastream.impl.operators.BaseKeyedTwoInputNonBroadcastProcessOperator;",
+      "import org.apache.flink.runtime.state.VoidNamespace;",
+      "import org.apache.flink.runtime.state.VoidNamespaceSerializer;",
+      "import org.apache.flink.runtime.state.v2.internal.InternalAppendingState;",
+      "import org.apache.flink.runtime.state.v2.internal.InternalListState;",
+      "import org.apache.flink.runtime.state.v2.internal.InternalMergingState;",
+      "import org.apache.flink.streaming.api.operators.InternalTimer;",
+      "import org.apache.flink.streaming.api.operators.InternalTimerService;",
+      "import org.apache.flink.streaming.api.operators.Triggerable;",
+      "import org.apache.flink.streaming.api.windowing.assigners.MergingWindowAssigner;",
+      "import org.apache.flink.streaming.api.windowing.assigners.WindowAssigner;",
+      "import org.apache.flink.streaming.api.windowing.triggers.Trigger;",
+      "import org.apache.flink.streaming.api.windowing.triggers.TriggerResult;",
+      "import org.apache.flink.streaming.api.windowing.windows.Window;",
+      "import org.apache.flink.streaming.runtime.streamrecord.StreamRecord;",
+      "import org.apache.flink.util.TaggedUnion;",
+      "import java.util.Collection;",
+      "import static org.apache.flink.util.Preconditions.checkArgument;"
+    ],
+    "start_line": 429,
+    "end_line": 604,
+    "class_constructor": [
+      "public TwoInputNonBroadcastWindowProcessOperator(\n            InternalTwoInputWindowStreamProcessFunction<IN1, IN2, OUT, W> windowFunction,\n            WindowAssigner<? super TaggedUnion<IN1, IN2>, W> windowAssigner,\n            Trigger<? super TaggedUnion<IN1, IN2>, ? super W> trigger,\n            TypeSerializer<W> windowSerializer,\n            StateDescriptor<IN1> leftWindowStateDescriptor,\n            StateDescriptor<IN2> rightWindowStateDescriptor,\n            long allowedLateness) {\n        super(windowFunction);\n        checkArgument(allowedLateness >= 0);\n        this.windowProcessFunction = windowFunction.getWindowProcessFunction();\n        this.windowAssigner = windowAssigner;\n        this.trigger = trigger;\n        this.windowSerializer = windowSerializer;\n        this.leftWindowStateDescriptor = leftWindowStateDescriptor;\n        this.rightWindowStateDescriptor = rightWindowStateDescriptor;\n        this.allowedLateness = allowedLateness;\n    }"
+    ],
+    "class_fields": [
+      "protected final long allowedLateness;",
+      "protected transient InternalTimerService<W> internalTimerService;"
+    ],
+    "resolved_project_callee_count": 32,
+    "loose_project_outgoing_degree": 33,
+    "broad_project_outgoing_degree": 35,
+    "unresolved_project_candidate_call_sites": 5,
+    "unresolved_supported_target_count": 1,
+    "unresolved_name_only_target_count": 2,
+    "legacy_like_project_outgoing_degree": 37,
+    "fanout_metric_version": "2.3-inclusive",
+    "project_outgoing_degree": 32,
+    "call_metrics_status": "ok",
+    "cc_percentile": 0.3173076923076923,
+    "fanout_percentile": 0.875,
+    "mnd_percentile": 0.4182692307692308,
+    "max_bpc_percentile": 0.6730769230769231,
+    "complexity_score": 0.5709134615384616,
+    "complexity_tier": "high",
+    "project_root": "/data/home/cjy/Adver_bug/projects/flink",
+    "test_file": "flink-datastream/src/test/java/org/apache/flink/datastream/impl/extension/window/operators/TwoInputNonBroadcastWindowProcessOperatorProcessElement2Tests.java",
+    "context": {
+      "target_function": {
+        "file": "flink-datastream/src/main/java/org/apache/flink/datastream/impl/extension/window/operators/TwoInputNonBroadcastWindowProcessOperator.java",
+        "code": "@Override\n    public void processElement2(StreamRecord<IN2> element) throws Exception {\n        final Collection<W> elementWindows =\n                windowAssigner.assignWindows(\n                        TaggedUnion.two(element.getValue()),\n                        element.getTimestamp(),\n                        windowAssignerContext);\n\n        // if element is handled by none of assigned elementWindows\n        boolean isSkippedElement = true;\n\n        final K key = (K) this.getCurrentKey();\n\n        if (windowAssigner instanceof MergingWindowAssigner) {\n            MergingWindowSet<W> mergingWindows = getMergingWindowSet();\n\n            for (W window : elementWindows) {\n\n                // adding the new window might result in a merge, in that case the actualWindow\n                // is the merged window and we work with that. If we don't merge then\n                // actualWindow == window\n                W actualWindow =\n                        mergingWindows.addWindow(\n                                window,\n                                new MergingWindowSet.MergeFunction<>() {\n                                    @Override\n                                    public void merge(\n                                            W mergeResult,\n                                            Collection<W> mergedWindows,\n                                            W stateWindowResult,\n                                            Collection<W> mergedStateWindows)\n                                            throws Exception {\n\n                                        if ((windowAssigner.isEventTime()\n                                                && mergeResult.maxTimestamp() + allowedLateness\n                                                        <= internalTimerService\n                                                                .currentWatermark())) {\n                                            throw new UnsupportedOperationException(\n                                                    \"The end timestamp of an \"\n                                                            + \"event-time window cannot become earlier than the current watermark \"\n                                                            + \"by merging. Current event time: \"\n                                                            + internalTimerService\n                                                                    .currentWatermark()\n                                                            + \" window: \"\n                                                            + mergeResult);\n                                        } else if (!windowAssigner.isEventTime()) {\n                                            long currentProcessingTime =\n                                                    internalTimerService.currentProcessingTime();\n                                            if (mergeResult.maxTimestamp()\n                                                    <= currentProcessingTime) {\n                                                throw new UnsupportedOperationException(\n                                                        \"The end timestamp of a \"\n                                                                + \"processing-time window cannot become earlier than the current processing time \"\n                                                                + \"by merging. Current processing time: \"\n                                                                + currentProcessingTime\n                                                                + \" window: \"\n                                                                + mergeResult);\n                                            }\n                                        }\n\n                                        triggerContext.setKey(key);\n                                        triggerContext.setWindow(mergeResult);\n\n                                        triggerContext.onMerge(mergedWindows);\n\n                                        for (W m : mergedWindows) {\n                                            triggerContext.setWindow(m);\n                                            triggerContext.clear();\n                                            WindowUtils.deleteCleanupTimer(\n                                                    m,\n                                                    windowAssigner,\n                                                    triggerContext,\n                                                    allowedLateness);\n                                        }\n\n                                        // merge the merged state windows into the newly resulting\n                                        // state window\n                                        leftWindowMergingState.mergeNamespaces(\n                                                stateWindowResult, mergedStateWindows);\n                                        rightWindowMergingState.mergeNamespaces(\n                                                stateWindowResult, mergedStateWindows);\n                                    }\n                                });\n\n                // drop if the window is already late\n                if (WindowUtils.isWindowLate(\n                        actualWindow, windowAssigner, internalTimerService, allowedLateness)) {\n                    mergingWindows.retireWindow(actualWindow);\n                    continue;\n                }\n                isSkippedElement = false;\n\n                W stateWindow = mergingWindows.getStateWindow(actualWindow);\n                if (stateWindow == null) {\n                    throw new IllegalStateException(\n                            \"Window \" + window + \" is not in in-flight window set.\");\n                }\n\n                rightWindowState.setCurrentNamespace(stateWindow);\n                collector.setTimestamp(window.maxTimestamp());\n                windowFunctionContext.setWindow(window);\n                windowProcessFunction.onRecord2(\n                        element.getValue(), collector, partitionedContext, windowFunctionContext);\n\n                triggerContext.setKey(key);\n                triggerContext.setWindow(actualWindow);\n\n                TriggerResult triggerResult =\n                        triggerContext.onElement(\n                                new StreamRecord<>(\n                                        TaggedUnion.two(element.getValue()),\n                                        element.getTimestamp()));\n\n                if (triggerResult.isFire()) {\n                    emitWindowContents(actualWindow);\n                }\n\n                if (triggerResult.isPurge()) {\n                    leftWindowState.clear();\n                    rightWindowState.clear();\n                }\n\n                WindowUtils.registerCleanupTimer(\n                        actualWindow, windowAssigner, triggerContext, allowedLateness);\n            }\n\n            // need to make sure to update the merging state in state\n            mergingWindows.persist();\n        } else {\n\n            for (W window : elementWindows) {\n                // drop if the window is already late\n                if (WindowUtils.isWindowLate(\n                        window, windowAssigner, internalTimerService, allowedLateness)) {\n                    continue;\n                }\n                isSkippedElement = false;\n\n                rightWindowState.setCurrentNamespace(window);\n                collector.setTimestamp(window.maxTimestamp());\n                windowFunctionContext.setWindow(window);\n                windowProcessFunction.onRecord2(\n                        element.getValue(), collector, partitionedContext, windowFunctionContext);\n\n                triggerContext.setKey(key);\n                triggerContext.setWindow(window);\n\n                TriggerResult triggerResult =\n                        triggerContext.onElement(\n                                new StreamRecord<>(\n                                        TaggedUnion.two(element.getValue()),\n                                        element.getTimestamp()));\n\n                if (triggerResult.isFire()) {\n                    emitWindowContents(window);\n                }\n\n                if (triggerResult.isPurge()) {\n                    leftWindowState.clear();\n                    rightWindowState.clear();\n                }\n\n                WindowUtils.registerCleanupTimer(\n                        window, windowAssigner, triggerContext, allowedLateness);\n            }\n        }\n\n        // side output input event if element not handled by any window late arriving tag has been\n        // set windowAssigner is event time and current timestamp + allowed lateness no less than\n        // element timestamp.\n        if (isSkippedElement\n                && WindowUtils.isElementLate(\n                        element, windowAssigner, allowedLateness, internalTimerService)) {\n            windowProcessFunction.onLateRecord2(element.getValue(), collector, partitionedContext);\n        }\n    }",
+        "imports": [
+          "import org.apache.flink.datastream.impl.extension.window.utils.WindowUtils;",
+          "import org.apache.flink.streaming.api.windowing.assigners.MergingWindowAssigner;",
+          "import org.apache.flink.streaming.api.windowing.triggers.TriggerResult;",
+          "import org.apache.flink.streaming.api.windowing.windows.Window;",
+          "import org.apache.flink.streaming.runtime.streamrecord.StreamRecord;",
+          "import org.apache.flink.util.TaggedUnion;",
+          "import java.util.Collection;"
+        ]
+      },
+      "related_tests": [],
+      "direct_callers": [],
+      "dependencies": [
+        {
+          "file": "flink-core-api/src/main/java/org/apache/flink/api/common/state/v2/State.java",
+          "code": "/** Removes the value mapped under the current key. */\nvoid clear();"
+        },
+        {
+          "file": "flink-core-api/src/main/java/org/apache/flink/util/TaggedUnion.java",
+          "code": "public static <T1, T2> TaggedUnion<T1, T2> two(T2 two) {\n        return new TaggedUnion<>(null, two);\n    }"
+        },
+        {
+          "file": "flink-datastream-api/src/main/java/org/apache/flink/datastream/api/extension/window/function/TwoInputNonBroadcastWindowStreamProcessFunction.java",
+          "code": "/**\n     * This method will be invoked when a record is received from input2. Its default behaviors to\n     * store data in built-in window state by {@link TwoInputWindowContext#putRecord2}. If the user\n     * overrides this method, they have to take care of the input data themselves.\n     */\ndefault void onRecord2(\n            IN2 record,\n            Collector<OUT> output,\n            PartitionedContext<OUT> ctx,\n            TwoInputWindowContext<IN1, IN2> windowContext)\n            throws Exception {\n        windowContext.putRecord2(record);\n    }"
+        },
+        {
+          "file": "flink-datastream-api/src/main/java/org/apache/flink/datastream/api/extension/window/function/TwoInputNonBroadcastWindowStreamProcessFunction.java",
+          "code": "/**\n     * This method will be invoked when a record is received from input2 after the window has been\n     * cleaned.\n     */\ndefault void onLateRecord2(IN2 record, Collector<OUT> output, PartitionedContext<OUT> ctx)\n            throws Exception {}"
+        },
+        {
+          "file": "flink-datastream/src/main/java/org/apache/flink/datastream/impl/common/TimestampCollector.java",
+          "code": "public void setTimestamp(long timestamp) {\n        reuse.setTimestamp(timestamp);\n    }"
+        },
+        {
+          "file": "flink-datastream/src/main/java/org/apache/flink/datastream/impl/extension/window/context/DefaultTwoInputWindowContext.java",
+          "code": "public void setWindow(W window) {\n        this.window = window;\n    }"
+        },
+        {
+          "file": "flink-datastream/src/main/java/org/apache/flink/datastream/impl/extension/window/context/WindowTriggerContext.java",
+          "code": "public TriggerResult onElement(StreamRecord<IN> element) throws Exception {\n        return trigger.onElement(element.getValue(), element.getTimestamp(), window, this);\n    }"
+        },
+        {
+          "file": "flink-datastream/src/main/java/org/apache/flink/datastream/impl/extension/window/context/WindowTriggerContext.java",
+          "code": "public void onMerge(Collection<W> mergedWindows) throws Exception {\n        this.mergedWindows = mergedWindows;\n        trigger.onMerge(window, this);\n    }"
+        },
+        {
+          "file": "flink-datastream/src/main/java/org/apache/flink/datastream/impl/extension/window/context/WindowTriggerContext.java",
+          "code": "public void clear() throws Exception {\n        trigger.clear(window, this);\n    }"
+        },
+        {
+          "file": "flink-datastream/src/main/java/org/apache/flink/datastream/impl/extension/window/context/WindowTriggerContext.java",
+          "code": "public void setKey(K key) {\n        this.key = key;\n    }"
+        },
+        {
+          "file": "flink-datastream/src/main/java/org/apache/flink/datastream/impl/extension/window/context/WindowTriggerContext.java",
+          "code": "public void setWindow(W window) {\n        this.window = window;\n    }"
+        },
+        {
+          "file": "flink-datastream/src/main/java/org/apache/flink/datastream/impl/extension/window/operators/MergingWindowSet.java",
+          "code": "/**\n     * Persist the updated mapping to the given state if the mapping changed since initialization.\n     */\npublic void persist() throws Exception {\n        if (!mapping.equals(initialMapping)) {\n            state.update(\n                    mapping.entrySet().stream()\n                            .map((w) -> new Tuple2<>(w.getKey(), w.getValue()))\n                            .collect(Collectors.toList()));\n        }\n    }"
+        },
+        {
+          "file": "flink-datastream/src/main/java/org/apache/flink/datastream/impl/extension/window/operators/MergingWindowSet.java",
+          "code": "/**\n     * Returns the state window for the given in-flight {@code Window}. The state window is the\n     * {@code Window} in which we keep the actual state of a given in-flight window. Windows might\n     * expand but we keep to original state window for keeping the elements of the window to avoid\n     * costly state juggling.\n     *\n     * @param window The window for which to get the state window.\n     */\npublic W getStateWindow(W window) {\n        return mapping.get(window);\n    }"
+        },
+        {
+          "file": "flink-datastream/src/main/java/org/apache/flink/datastream/impl/extension/window/operators/MergingWindowSet.java",
+          "code": "/**\n     * Removes the given window from the set of in-flight windows.\n     *\n     * @param window The {@code Window} to remove.\n     */\npublic void retireWindow(W window) {\n        W removed = this.mapping.remove(window);\n        if (removed == null) {\n            throw new IllegalStateException(\n                    \"Window \" + window + \" is not in in-flight window set.\");\n        }\n    }"
+        },
+        {
+          "file": "flink-datastream/src/main/java/org/apache/flink/datastream/impl/extension/window/operators/MergingWindowSet.java",
+          "code": "/**\n     * Adds a new {@code Window} to the set of in-flight windows. It might happen that this triggers\n     * merging of previously in-flight windows. In that case, the provided {@link MergeFunction} is\n     * called.\n     *\n     * <p>This returns the window that is the representative of the added window after adding. This\n     * can either be the new window itself, if no merge occurred, or the newly merged window. Adding\n     * an element to a window or calling trigger functions should only happen on the returned\n     * representative. This way, we never have to deal with a new window that is immediately\n     * swallowed up by another window.\n     *\n     * <p>If the new window is merged, the {@code MergeFunction} callback arguments also don't\n     * contain the new window as part of the list of merged windows.\n     *\n     * @param newWindow The new {@code Window} to add.\n     * @param mergeFunction The callback to be invoked in case a merge occurs.\n     * @return The {@code Window} that new new {@code Window} ended up in. This can also be the new\n     *     {@code Window} itself in case no merge occurred.\n     * @throws Exception\n     */\npublic W addWindow(W newWindow, MergeFunction<W> mergeFunction) throws Exception {\n\n        List<W> windows = new ArrayList<>();\n\n        windows.addAll(this.mapping.keySet());\n        windows.add(newWindow);\n\n        final Map<W, Collection<W>> mergeResults = new HashMap<>();\n        windowAssigner.mergeWindows(\n                windows,\n                new MergingWindowAssigner.MergeCallback<W>() {\n                    @Override\n                    public void merge(Collection<W> toBeMerged, W mergeResult) {\n                        if (LOG.isDebugEnabled()) {\n                            LOG.debug(\"Merging {} into {}\", toBeMerged, mergeResult);\n                        }\n                        mergeResults.put(mergeResult, toBeMerged);\n                    }\n                });\n\n        W resultWindow = newWindow;\n        boolean mergedNewWindow = false;\n\n        // perform the merge\n        for (Map.Entry<W, Collection<W>> c : mergeResults.entrySet()) {\n            W mergeResult = c.getKey();\n            Collection<W> mergedWindows = c.getValue();\n\n            // if our new window is in the merged windows make the merge result the\n            // result window\n            if (mergedWindows.remove(newWindow)) {\n                mergedNewWindow = true;\n                resultWindow = mergeResult;\n            }\n\n            // pick any of the merged windows and choose that window's state window\n            // as the state window for the merge result\n            W mergedStateWindow = this.mapping.get(mergedWindows.iterator().next());\n\n            // figure out the state windows that we are merging\n            List<W> mergedStateWindows = new ArrayList<>();\n            for (W mergedWindow : mergedWindows) {\n                W res = this.mapping.remove(mergedWindow);\n                if (res != null) {\n                    mergedStateWindows.add(res);\n                }\n            }\n\n            this.mapping.put(mergeResult, mergedStateWindow);\n\n            // don't put the target state window into the merged windows\n            mergedStateWindows.remove(mergedStateWindow);\n\n            // don't merge the new window itself, it never had any state associated with it\n            // i.e. if we are only merging one pre-existing window into itself\n            // without extending the pre-existing window\n            if (!(mergedWindows.contains(mergeResult) && mergedWindows.size() == 1)) {\n                mergeFunction.merge(\n                        mergeResult,\n                        mergedWindows,\n                        this.mapping.get(mergeResult),\n                        mergedStateWindows);\n            }\n        }\n\n        // the new window created a new, self-contained window without merging\n        if (mergeResults.isEmpty() || (resultWindow.equals(newWindow) && !mergedNewWindow)) {\n            this.mapping.put(resultWindow, resultWindow);\n        }\n\n        return resultWindow;\n    }"
+        },
+        {
+          "file": "flink-datastream/src/main/java/org/apache/flink/datastream/impl/extension/window/operators/TwoInputNonBroadcastWindowProcessOperator.java",
+          "code": "/**\n     * Emits the contents of the given window using the user-defined {@link\n     * TwoInputNonBroadcastWindowStreamProcessFunction}.\n     */\nprivate void emitWindowContents(W window) throws Exception {\n        // only time window touch the time concept.\n        collector.setTimestamp(window.maxTimestamp());\n        windowFunctionContext.setWindow(window);\n        windowProcessFunction.onTrigger(collector, partitionedContext, windowFunctionContext);\n    }"
+        },
+        {
+          "file": "flink-datastream/src/main/java/org/apache/flink/datastream/impl/extension/window/operators/TwoInputNonBroadcastWindowProcessOperator.java",
+          "code": "/**\n     * Retrieves the {@link MergingWindowSet} for the currently active key. The caller must ensure\n     * that the correct key is set in the state backend.\n     *\n     * <p>The caller must also ensure to properly persist changes to state using {@link\n     * MergingWindowSet#persist()}.\n     */\nprotected MergingWindowSet<W> getMergingWindowSet() throws Exception {\n        MergingWindowAssigner<? super TaggedUnion<IN1, IN2>, W> mergingAssigner =\n                (MergingWindowAssigner<? super TaggedUnion<IN1, IN2>, W>) windowAssigner;\n        return new MergingWindowSet<>(mergingAssigner, mergingSetsState);\n    }"
+        },
+        {
+          "file": "flink-datastream/src/main/java/org/apache/flink/datastream/impl/extension/window/utils/WindowUtils.java",
+          "code": "/**\n     * Returns {@code true} if the event time is after the end timestamp plus the allowed lateness\n     * of the given window.\n     */\npublic static <W extends Window> boolean isWindowLate(\n            W window,\n            WindowAssigner<?, W> windowAssigner,\n            InternalTimerService<W> internalTimerService,\n            long allowedLateness) {\n        return (windowAssigner.isEventTime()\n                && (cleanupTime(window, windowAssigner, allowedLateness)\n                        <= internalTimerService.currentWatermark()));\n    }"
+        },
+        {
+          "file": "flink-datastream/src/main/java/org/apache/flink/datastream/impl/extension/window/utils/WindowUtils.java",
+          "code": "/**\n     * Decide if a record is currently late, based on current event time and allowed lateness.\n     *\n     * @param element The element to check\n     * @param windowAssigner The window assigner\n     * @param allowedLateness The allowed lateness of the window\n     * @param internalTimerService The timer service to get current event time\n     * @return The element for which should be considered late\n     */\npublic static boolean isElementLate(\n            StreamRecord<?> element,\n            WindowAssigner<?, ?> windowAssigner,\n            long allowedLateness,\n            InternalTimerService<?> internalTimerService) {\n        return (windowAssigner.isEventTime())\n                && (element.getTimestamp() + allowedLateness\n                        <= internalTimerService.currentWatermark());\n    }"
+        },
+        {
+          "file": "flink-datastream/src/main/java/org/apache/flink/datastream/impl/extension/window/utils/WindowUtils.java",
+          "code": "/**\n     * Deletes the cleanup timer set for the contents of the provided window.\n     *\n     * @param window the window whose state to discard\n     * @param windowAssigner The window assigner\n     * @param triggerContext The trigger context\n     * @param allowedLateness The allowed lateness of the window\n     */\npublic static <W extends Window> void deleteCleanupTimer(\n            W window,\n            WindowAssigner<?, ?> windowAssigner,\n            WindowTriggerContext<?, ?, W> triggerContext,\n            long allowedLateness) {\n        long cleanupTime = cleanupTime(window, windowAssigner, allowedLateness);\n        if (cleanupTime == Long.MAX_VALUE) {\n            // no need to clean up because we didn't set one\n            return;\n        }\n        if (windowAssigner.isEventTime()) {\n            triggerContext.deleteEventTimeTimer(cleanupTime);\n        } else {\n            triggerContext.deleteProcessingTimeTimer(cleanupTime);\n        }\n    }"
+        },
+        {
+          "file": "flink-datastream/src/main/java/org/apache/flink/datastream/impl/extension/window/utils/WindowUtils.java",
+          "code": "/**\n     * Registers a timer to cleanup the content of the window.\n     *\n     * @param window the window whose state to discard\n     * @param windowAssigner The window assigner\n     * @param triggerContext The trigger context\n     * @param allowedLateness The allowed lateness of the window\n     */\npublic static <W extends Window> void registerCleanupTimer(\n            W window,\n            WindowAssigner<?, ?> windowAssigner,\n            WindowTriggerContext<?, ?, W> triggerContext,\n            long allowedLateness) {\n        long cleanupTime = cleanupTime(window, windowAssigner, allowedLateness);\n        if (cleanupTime == Long.MAX_VALUE) {\n            // don't set a GC timer for \"end of time\"\n            return;\n        }\n\n        if (windowAssigner.isEventTime()) {\n            triggerContext.registerEventTimeTimer(cleanupTime);\n        } else {\n            triggerContext.registerProcessingTimeTimer(cleanupTime);\n        }\n    }"
+        },
+        {
+          "file": "flink-runtime/src/main/java/org/apache/flink/runtime/state/v2/internal/InternalMergingState.java",
+          "code": "/**\n     * Merges the state of the current key for the given source namespaces into the state of the\n     * target namespace.\n     *\n     * @param target The target namespace where the merged state should be stored.\n     * @param sources The source namespaces whose state should be merged.\n     */\nvoid mergeNamespaces(N target, Collection<N> sources);"
+        },
+        {
+          "file": "flink-runtime/src/main/java/org/apache/flink/runtime/state/v2/internal/InternalPartitionedState.java",
+          "code": "/**\n     * Set current namespace and access state under specified namespace afterward.\n     *\n     * @param namespace the specified namespace\n     */\nvoid setCurrentNamespace(N namespace);"
+        },
+        {
+          "file": "flink-runtime/src/main/java/org/apache/flink/streaming/api/operators/InternalTimerService.java",
+          "code": "/** Returns the current processing time. */\nlong currentProcessingTime();"
+        },
+        {
+          "file": "flink-runtime/src/main/java/org/apache/flink/streaming/api/operators/InternalTimerService.java",
+          "code": "/** Returns the current event-time watermark. */\nlong currentWatermark();"
+        },
+        {
+          "file": "flink-runtime/src/main/java/org/apache/flink/streaming/api/windowing/assigners/WindowAssigner.java",
+          "code": "/**\n     * Returns a {@code Collection} of windows that should be assigned to the element.\n     *\n     * @param element The element to which windows should be assigned.\n     * @param timestamp The timestamp of the element.\n     * @param context The {@link WindowAssignerContext} in which the assigner operates.\n     */\npublic abstract Collection<W> assignWindows(\n            T element, long timestamp, WindowAssignerContext context);"
+        },
+        {
+          "file": "flink-runtime/src/main/java/org/apache/flink/streaming/api/windowing/assigners/WindowAssigner.java",
+          "code": "/**\n     * Returns {@code true} if elements are assigned to windows based on event time, {@code false}\n     * otherwise.\n     */\npublic abstract boolean isEventTime();"
+        },
+        {
+          "file": "flink-runtime/src/main/java/org/apache/flink/streaming/api/windowing/triggers/TriggerResult.java",
+          "code": "public boolean isFire() {\n        return fire;\n    }"
+        },
+        {
+          "file": "flink-runtime/src/main/java/org/apache/flink/streaming/api/windowing/triggers/TriggerResult.java",
+          "code": "public boolean isPurge() {\n        return purge;\n    }"
+        },
+        {
+          "file": "flink-runtime/src/main/java/org/apache/flink/streaming/runtime/streamrecord/StreamRecord.java",
+          "code": "/**\n     * Creates a new StreamRecord wrapping the given value. The timestamp is set to the given\n     * timestamp.\n     *\n     * @param value The value to wrap in this {@link StreamRecord}\n     * @param timestamp The timestamp in milliseconds\n     */\npublic StreamRecord(T value, long timestamp) {\n        this.value = value;\n        this.timestamp = timestamp;\n        this.hasTimestamp = true;\n    }"
+        },
+        {
+          "file": "flink-runtime/src/main/java/org/apache/flink/streaming/runtime/streamrecord/StreamRecord.java",
+          "code": "/** Returns the value wrapped in this stream value. */\npublic T getValue() {\n        return value;\n    }"
+        },
+        {
+          "file": "flink-runtime/src/main/java/org/apache/flink/streaming/runtime/streamrecord/StreamRecord.java",
+          "code": "/** Returns the timestamp associated with this stream value in milliseconds. */\npublic long getTimestamp() {\n        if (hasTimestamp) {\n            return timestamp;\n        } else {\n            return Long.MIN_VALUE;\n            //\t\t\tthrow new IllegalStateException(\n            //\t\t\t\t\t\"Record has no timestamp. Is the time characteristic set to 'ProcessingTime', or\n            // \" +\n            //\t\t\t\t\t\t\t\"did you forget to call 'DataStream.assignTimestampsAndWatermarks(...)'?\");\n        }\n    }"
+        }
+      ],
+      "class_context": [
+        {
+          "file": "flink-datastream/src/main/java/org/apache/flink/datastream/impl/extension/window/operators/TwoInputNonBroadcastWindowProcessOperator.java",
+          "code": "public TwoInputNonBroadcastWindowProcessOperator(\n            InternalTwoInputWindowStreamProcessFunction<IN1, IN2, OUT, W> windowFunction,\n            WindowAssigner<? super TaggedUnion<IN1, IN2>, W> windowAssigner,\n            Trigger<? super TaggedUnion<IN1, IN2>, ? super W> trigger,\n            TypeSerializer<W> windowSerializer,\n            StateDescriptor<IN1> leftWindowStateDescriptor,\n            StateDescriptor<IN2> rightWindowStateDescriptor,\n            long allowedLateness) {\n        super(windowFunction);\n        checkArgument(allowedLateness >= 0);\n        this.windowProcessFunction = windowFunction.getWindowProcessFunction();\n        this.windowAssigner = windowAssigner;\n        this.trigger = trigger;\n        this.windowSerializer = windowSerializer;\n        this.leftWindowStateDescriptor = leftWindowStateDescriptor;\n        this.rightWindowStateDescriptor = rightWindowStateDescriptor;\n        this.allowedLateness = allowedLateness;\n    }"
+        },
+        {
+          "file": "flink-datastream/src/main/java/org/apache/flink/datastream/impl/extension/window/operators/TwoInputNonBroadcastWindowProcessOperator.java",
+          "code": "private static final long serialVersionUID = 1L;"
+        },
+        {
+          "file": "flink-datastream/src/main/java/org/apache/flink/datastream/impl/extension/window/operators/TwoInputNonBroadcastWindowProcessOperator.java",
+          "code": "private final TwoInputNonBroadcastWindowStreamProcessFunction<IN1, IN2, OUT>\n            windowProcessFunction;"
+        },
+        {
+          "file": "flink-datastream/src/main/java/org/apache/flink/datastream/impl/extension/window/operators/TwoInputNonBroadcastWindowProcessOperator.java",
+          "code": "protected final long allowedLateness;"
+        },
+        {
+          "file": "flink-datastream/src/main/java/org/apache/flink/datastream/impl/extension/window/operators/TwoInputNonBroadcastWindowProcessOperator.java",
+          "code": "protected transient InternalTimerService<W> internalTimerService;"
+        },
+        {
+          "file": "flink-datastream/src/main/java/org/apache/flink/datastream/impl/extension/window/operators/TwoInputNonBroadcastWindowProcessOperator.java",
+          "code": "private final TypeSerializer<W> windowSerializer;"
+        },
+        {
+          "file": "flink-datastream/src/main/java/org/apache/flink/datastream/impl/extension/window/operators/TwoInputNonBroadcastWindowProcessOperator.java",
+          "code": "private final WindowAssigner<? super TaggedUnion<IN1, IN2>, W> windowAssigner;"
+        },
+        {
+          "file": "flink-datastream/src/main/java/org/apache/flink/datastream/impl/extension/window/operators/TwoInputNonBroadcastWindowProcessOperator.java",
+          "code": "private transient WindowAssigner.WindowAssignerContext windowAssignerContext;"
+        },
+        {
+          "file": "flink-datastream/src/main/java/org/apache/flink/datastream/impl/extension/window/operators/TwoInputNonBroadcastWindowProcessOperator.java",
+          "code": "private final Trigger<? super TaggedUnion<IN1, IN2>, ? super W> trigger;"
+        },
+        {
+          "file": "flink-datastream/src/main/java/org/apache/flink/datastream/impl/extension/window/operators/TwoInputNonBroadcastWindowProcessOperator.java",
+          "code": "private transient WindowTriggerContext<K, ? super TaggedUnion<IN1, IN2>, W> triggerContext;"
+        },
+        {
+          "file": "flink-datastream/src/main/java/org/apache/flink/datastream/impl/extension/window/operators/TwoInputNonBroadcastWindowProcessOperator.java",
+          "code": "private transient DefaultTwoInputWindowContext<K, IN1, IN2, W> windowFunctionContext;"
+        },
+        {
+          "file": "flink-datastream/src/main/java/org/apache/flink/datastream/impl/extension/window/operators/TwoInputNonBroadcastWindowProcessOperator.java",
+          "code": "private final StateDescriptor<IN1> leftWindowStateDescriptor;"
+        },
+        {
+          "file": "flink-datastream/src/main/java/org/apache/flink/datastream/impl/extension/window/operators/TwoInputNonBroadcastWindowProcessOperator.java",
+          "code": "private final StateDescriptor<IN2> rightWindowStateDescriptor;"
+        },
+        {
+          "file": "flink-datastream/src/main/java/org/apache/flink/datastream/impl/extension/window/operators/TwoInputNonBroadcastWindowProcessOperator.java",
+          "code": "private transient InternalAppendingState<K, W, IN1, IN1, StateIterator<IN1>, Iterable<IN1>>\n            leftWindowState;"
+        },
+        {
+          "file": "flink-datastream/src/main/java/org/apache/flink/datastream/impl/extension/window/operators/TwoInputNonBroadcastWindowProcessOperator.java",
+          "code": "private transient InternalAppendingState<K, W, IN2, IN2, StateIterator<IN2>, Iterable<IN2>>\n            rightWindowState;"
+        },
+        {
+          "file": "flink-datastream/src/main/java/org/apache/flink/datastream/impl/extension/window/operators/TwoInputNonBroadcastWindowProcessOperator.java",
+          "code": "private transient InternalMergingState<K, W, IN1, IN1, StateIterator<IN1>, Iterable<IN1>>\n            leftWindowMergingState;"
+        },
+        {
+          "file": "flink-datastream/src/main/java/org/apache/flink/datastream/impl/extension/window/operators/TwoInputNonBroadcastWindowProcessOperator.java",
+          "code": "private transient InternalMergingState<K, W, IN2, IN2, StateIterator<IN2>, Iterable<IN2>>\n            rightWindowMergingState;"
+        },
+        {
+          "file": "flink-datastream/src/main/java/org/apache/flink/datastream/impl/extension/window/operators/TwoInputNonBroadcastWindowProcessOperator.java",
+          "code": "private transient InternalListState<K, VoidNamespace, Tuple2<W, W>> mergingSetsState;"
+        }
+      ],
+      "related_types": [
+        {
+          "name": "StreamRecord",
+          "qualified_name": "StreamRecord",
+          "language": "java",
+          "file": "flink-runtime/src/main/java/org/apache/flink/streaming/runtime/streamrecord/StreamRecord.java",
+          "kind": "class_declaration",
+          "start_line": 27,
+          "end_line": 185,
+          "code": "@Internal\npublic final class StreamRecord<T> extends StreamElement {\n\n    /** The actual value held by this record. */\n    private T value;\n\n    /** The timestamp of the record. */\n    private long timestamp;\n\n    /** Flag whether the timestamp is actually set. */\n    private boolean hasTimestamp;\n\n    /** Creates a new StreamRecord. The record does not have a timestamp. */\n    public StreamRecord(T value) {\n        this.value = value;\n    }\n\n    /**\n     * Creates a new StreamRecord wrapping the given value. The timestamp is set to the given\n     * timestamp.\n     *\n     * @param value The value to wrap in this {@link StreamRecord}\n     * @param timestamp The timestamp in milliseconds\n     */\n    public StreamRecord(T value, long timestamp) {\n        this.value = value;\n        this.timestamp = timestamp;\n        this.hasTimestamp = true;\n    }\n\n    // ------------------------------------------------------------------------\n    //  Accessors\n    // ------------------------------------------------------------------------\n\n    /** Returns the value wrapped in this stream value. */\n    public T getValue() {\n        return value;\n    }\n\n    /** Returns the timestamp associated with this stream value in milliseconds. */\n    public long getTimestamp() {\n        if (hasTimestamp) {\n            return timestamp;\n        } else {\n            return Long.MIN_VALUE;\n            //\t\t\tthrow new IllegalStateException(\n            //\t\t\t\t\t\"Record has no timestamp. Is the time characteristic set to 'ProcessingTime', or\n            // \" +\n            //\t\t\t\t\t\t\t\"did you forget to call 'DataStream.assignTimestampsAndWatermarks(...)'?\");\n        }\n    }\n\n    /**\n     * Checks whether this record has a timestamp.\n     *\n     * @return True if the record has a timestamp, false if not.\n     */\n    public boolean hasTimestamp() {\n        return hasTimestamp;\n    }\n\n    // ------------------------------------------------------------------------\n    //  Updating\n    // ------------------------------------------------------------------------\n\n    /**\n     * Replace the currently stored value by the given new value. This returns a StreamElement with\n     * the generic type parameter that matches the new value while keeping the old timestamp.\n     *\n     * @param element Element to set in this stream value\n     * @return Returns the StreamElement with replaced value\n     */\n    @SuppressWarnings(\"unchecked\")\n    public <X> StreamRecord<X> replace(X element) {\n        this.value = (T) element;\n        return (StreamRecord<X>) this;\n    }\n\n    /**\n     * Replace the currently stored value by the given new value and the currently stored timestamp\n     * with the new timestamp. This returns a StreamElement with the generic type parameter that\n     * matches the new value.\n     *\n     * @param value The new value to wrap in this StreamRecord\n     * @param timestamp The new timestamp in milliseconds\n     * @return Returns the StreamElement with replaced value\n     */\n    @SuppressWarnings(\"unchecked\")\n    public <X> StreamRecord<X> replace(X value, long timestamp) {\n        this.timestamp = timestamp;\n        this.value = (T) value;\n        this.hasTimestamp = true;\n\n        return (StreamRecord<X>) this;\n    }\n\n    public void setTimestamp(long timestamp) {\n        this.timestamp = timestamp;\n        this.hasTimestamp = true;\n    }\n\n    public void eraseTimestamp() {\n        this.hasTimestamp = false;\n    }\n\n    // ------------------------------------------------------------------------\n    //  Copying\n    // ------------------------------------------------------------------------\n\n    /**\n     * Creates a copy of this stream record. Uses the copied value as the value for the new record,\n     * i.e., only copies timestamp fields.\n     */\n    public StreamRecord<T> copy(T valueCopy) {\n        StreamRecord<T> copy = new StreamRecord<>(valueCopy);\n        copy.timestamp = this.timestamp;\n        copy.hasTimestamp = this.hasTimestamp;\n        return copy;\n    }\n\n    /**\n     * Copies this record into the new stream record. Uses the copied value as the value for the new\n     * record, i.e., only copies timestamp fields.\n     */\n    public void copyTo(T valueCopy, StreamRecord<T> target) {\n        target.value = valueCopy;\n        target.timestamp = this.timestamp;\n        target.hasTimestamp = this.hasTimestamp;\n    }\n\n    // ------------------------------------------------------------------------\n    //  Utilities\n    // ------------------------------------------------------------------------\n\n    @Override\n    public boolean equals(Object o) {\n        if (this == o) {\n            return true;\n        } else if (o != null && getClass() == o.getClass()) {\n            StreamRecord<?> that = (StreamRecord<?>) o;\n            return this.hasTimestamp == that.hasTimestamp\n                    && (!this.hasTimestamp || this.timestamp == that.timestamp)\n                    && (this.value == null ? that.value == null : this.value.equals(that.value));\n        } else {\n            return false;\n        }\n    }\n\n    @Override\n    public int hashCode() {\n        int result = value != null ? value.hashCode() : 0;\n        return 31 * result + (hasTimestamp ? (int) (timestamp ^ (timestamp >>> 32)) : 0);\n    }\n\n    @Override\n    public String toString() {\n        return \"Record @ \" + (hasTimestamp ? timestamp : \"(undef)\") + \" : \" + value;\n    }\n}",
+          "relation_evidence": "type appears explicitly in target parameter/return annotations"
+        }
+      ]
+    },
+    "direct_callers": [],
+    "dependencies": [
+      {
+        "file": "flink-core-api/src/main/java/org/apache/flink/api/common/state/v2/State.java",
+        "code": "/** Removes the value mapped under the current key. */\nvoid clear();"
+      },
+      {
+        "file": "flink-core-api/src/main/java/org/apache/flink/util/TaggedUnion.java",
+        "code": "public static <T1, T2> TaggedUnion<T1, T2> two(T2 two) {\n        return new TaggedUnion<>(null, two);\n    }"
+      },
+      {
+        "file": "flink-datastream-api/src/main/java/org/apache/flink/datastream/api/extension/window/function/TwoInputNonBroadcastWindowStreamProcessFunction.java",
+        "code": "/**\n     * This method will be invoked when a record is received from input2. Its default behaviors to\n     * store data in built-in window state by {@link TwoInputWindowContext#putRecord2}. If the user\n     * overrides this method, they have to take care of the input data themselves.\n     */\ndefault void onRecord2(\n            IN2 record,\n            Collector<OUT> output,\n            PartitionedContext<OUT> ctx,\n            TwoInputWindowContext<IN1, IN2> windowContext)\n            throws Exception {\n        windowContext.putRecord2(record);\n    }"
+      },
+      {
+        "file": "flink-datastream-api/src/main/java/org/apache/flink/datastream/api/extension/window/function/TwoInputNonBroadcastWindowStreamProcessFunction.java",
+        "code": "/**\n     * This method will be invoked when a record is received from input2 after the window has been\n     * cleaned.\n     */\ndefault void onLateRecord2(IN2 record, Collector<OUT> output, PartitionedContext<OUT> ctx)\n            throws Exception {}"
+      },
+      {
+        "file": "flink-datastream/src/main/java/org/apache/flink/datastream/impl/common/TimestampCollector.java",
+        "code": "public void setTimestamp(long timestamp) {\n        reuse.setTimestamp(timestamp);\n    }"
+      },
+      {
+        "file": "flink-datastream/src/main/java/org/apache/flink/datastream/impl/extension/window/context/DefaultTwoInputWindowContext.java",
+        "code": "public void setWindow(W window) {\n        this.window = window;\n    }"
+      },
+      {
+        "file": "flink-datastream/src/main/java/org/apache/flink/datastream/impl/extension/window/context/WindowTriggerContext.java",
+        "code": "public TriggerResult onElement(StreamRecord<IN> element) throws Exception {\n        return trigger.onElement(element.getValue(), element.getTimestamp(), window, this);\n    }"
+      },
+      {
+        "file": "flink-datastream/src/main/java/org/apache/flink/datastream/impl/extension/window/context/WindowTriggerContext.java",
+        "code": "public void onMerge(Collection<W> mergedWindows) throws Exception {\n        this.mergedWindows = mergedWindows;\n        trigger.onMerge(window, this);\n    }"
+      },
+      {
+        "file": "flink-datastream/src/main/java/org/apache/flink/datastream/impl/extension/window/context/WindowTriggerContext.java",
+        "code": "public void clear() throws Exception {\n        trigger.clear(window, this);\n    }"
+      },
+      {
+        "file": "flink-datastream/src/main/java/org/apache/flink/datastream/impl/extension/window/context/WindowTriggerContext.java",
+        "code": "public void setKey(K key) {\n        this.key = key;\n    }"
+      },
+      {
+        "file": "flink-datastream/src/main/java/org/apache/flink/datastream/impl/extension/window/context/WindowTriggerContext.java",
+        "code": "public void setWindow(W window) {\n        this.window = window;\n    }"
+      },
+      {
+        "file": "flink-datastream/src/main/java/org/apache/flink/datastream/impl/extension/window/operators/MergingWindowSet.java",
+        "code": "/**\n     * Persist the updated mapping to the given state if the mapping changed since initialization.\n     */\npublic void persist() throws Exception {\n        if (!mapping.equals(initialMapping)) {\n            state.update(\n                    mapping.entrySet().stream()\n                            .map((w) -> new Tuple2<>(w.getKey(), w.getValue()))\n                            .collect(Collectors.toList()));\n        }\n    }"
+      },
+      {
+        "file": "flink-datastream/src/main/java/org/apache/flink/datastream/impl/extension/window/operators/MergingWindowSet.java",
+        "code": "/**\n     * Returns the state window for the given in-flight {@code Window}. The state window is the\n     * {@code Window} in which we keep the actual state of a given in-flight window. Windows might\n     * expand but we keep to original state window for keeping the elements of the window to avoid\n     * costly state juggling.\n     *\n     * @param window The window for which to get the state window.\n     */\npublic W getStateWindow(W window) {\n        return mapping.get(window);\n    }"
+      },
+      {
+        "file": "flink-datastream/src/main/java/org/apache/flink/datastream/impl/extension/window/operators/MergingWindowSet.java",
+        "code": "/**\n     * Removes the given window from the set of in-flight windows.\n     *\n     * @param window The {@code Window} to remove.\n     */\npublic void retireWindow(W window) {\n        W removed = this.mapping.remove(window);\n        if (removed == null) {\n            throw new IllegalStateException(\n                    \"Window \" + window + \" is not in in-flight window set.\");\n        }\n    }"
+      },
+      {
+        "file": "flink-datastream/src/main/java/org/apache/flink/datastream/impl/extension/window/operators/MergingWindowSet.java",
+        "code": "/**\n     * Adds a new {@code Window} to the set of in-flight windows. It might happen that this triggers\n     * merging of previously in-flight windows. In that case, the provided {@link MergeFunction} is\n     * called.\n     *\n     * <p>This returns the window that is the representative of the added window after adding. This\n     * can either be the new window itself, if no merge occurred, or the newly merged window. Adding\n     * an element to a window or calling trigger functions should only happen on the returned\n     * representative. This way, we never have to deal with a new window that is immediately\n     * swallowed up by another window.\n     *\n     * <p>If the new window is merged, the {@code MergeFunction} callback arguments also don't\n     * contain the new window as part of the list of merged windows.\n     *\n     * @param newWindow The new {@code Window} to add.\n     * @param mergeFunction The callback to be invoked in case a merge occurs.\n     * @return The {@code Window} that new new {@code Window} ended up in. This can also be the new\n     *     {@code Window} itself in case no merge occurred.\n     * @throws Exception\n     */\npublic W addWindow(W newWindow, MergeFunction<W> mergeFunction) throws Exception {\n\n        List<W> windows = new ArrayList<>();\n\n        windows.addAll(this.mapping.keySet());\n        windows.add(newWindow);\n\n        final Map<W, Collection<W>> mergeResults = new HashMap<>();\n        windowAssigner.mergeWindows(\n                windows,\n                new MergingWindowAssigner.MergeCallback<W>() {\n                    @Override\n                    public void merge(Collection<W> toBeMerged, W mergeResult) {\n                        if (LOG.isDebugEnabled()) {\n                            LOG.debug(\"Merging {} into {}\", toBeMerged, mergeResult);\n                        }\n                        mergeResults.put(mergeResult, toBeMerged);\n                    }\n                });\n\n        W resultWindow = newWindow;\n        boolean mergedNewWindow = false;\n\n        // perform the merge\n        for (Map.Entry<W, Collection<W>> c : mergeResults.entrySet()) {\n            W mergeResult = c.getKey();\n            Collection<W> mergedWindows = c.getValue();\n\n            // if our new window is in the merged windows make the merge result the\n            // result window\n            if (mergedWindows.remove(newWindow)) {\n                mergedNewWindow = true;\n                resultWindow = mergeResult;\n            }\n\n            // pick any of the merged windows and choose that window's state window\n            // as the state window for the merge result\n            W mergedStateWindow = this.mapping.get(mergedWindows.iterator().next());\n\n            // figure out the state windows that we are merging\n            List<W> mergedStateWindows = new ArrayList<>();\n            for (W mergedWindow : mergedWindows) {\n                W res = this.mapping.remove(mergedWindow);\n                if (res != null) {\n                    mergedStateWindows.add(res);\n                }\n            }\n\n            this.mapping.put(mergeResult, mergedStateWindow);\n\n            // don't put the target state window into the merged windows\n            mergedStateWindows.remove(mergedStateWindow);\n\n            // don't merge the new window itself, it never had any state associated with it\n            // i.e. if we are only merging one pre-existing window into itself\n            // without extending the pre-existing window\n            if (!(mergedWindows.contains(mergeResult) && mergedWindows.size() == 1)) {\n                mergeFunction.merge(\n                        mergeResult,\n                        mergedWindows,\n                        this.mapping.get(mergeResult),\n                        mergedStateWindows);\n            }\n        }\n\n        // the new window created a new, self-contained window without merging\n        if (mergeResults.isEmpty() || (resultWindow.equals(newWindow) && !mergedNewWindow)) {\n            this.mapping.put(resultWindow, resultWindow);\n        }\n\n        return resultWindow;\n    }"
+      },
+      {
+        "file": "flink-datastream/src/main/java/org/apache/flink/datastream/impl/extension/window/operators/TwoInputNonBroadcastWindowProcessOperator.java",
+        "code": "/**\n     * Emits the contents of the given window using the user-defined {@link\n     * TwoInputNonBroadcastWindowStreamProcessFunction}.\n     */\nprivate void emitWindowContents(W window) throws Exception {\n        // only time window touch the time concept.\n        collector.setTimestamp(window.maxTimestamp());\n        windowFunctionContext.setWindow(window);\n        windowProcessFunction.onTrigger(collector, partitionedContext, windowFunctionContext);\n    }"
+      },
+      {
+        "file": "flink-datastream/src/main/java/org/apache/flink/datastream/impl/extension/window/operators/TwoInputNonBroadcastWindowProcessOperator.java",
+        "code": "/**\n     * Retrieves the {@link MergingWindowSet} for the currently active key. The caller must ensure\n     * that the correct key is set in the state backend.\n     *\n     * <p>The caller must also ensure to properly persist changes to state using {@link\n     * MergingWindowSet#persist()}.\n     */\nprotected MergingWindowSet<W> getMergingWindowSet() throws Exception {\n        MergingWindowAssigner<? super TaggedUnion<IN1, IN2>, W> mergingAssigner =\n                (MergingWindowAssigner<? super TaggedUnion<IN1, IN2>, W>) windowAssigner;\n        return new MergingWindowSet<>(mergingAssigner, mergingSetsState);\n    }"
+      },
+      {
+        "file": "flink-datastream/src/main/java/org/apache/flink/datastream/impl/extension/window/utils/WindowUtils.java",
+        "code": "/**\n     * Returns {@code true} if the event time is after the end timestamp plus the allowed lateness\n     * of the given window.\n     */\npublic static <W extends Window> boolean isWindowLate(\n            W window,\n            WindowAssigner<?, W> windowAssigner,\n            InternalTimerService<W> internalTimerService,\n            long allowedLateness) {\n        return (windowAssigner.isEventTime()\n                && (cleanupTime(window, windowAssigner, allowedLateness)\n                        <= internalTimerService.currentWatermark()));\n    }"
+      },
+      {
+        "file": "flink-datastream/src/main/java/org/apache/flink/datastream/impl/extension/window/utils/WindowUtils.java",
+        "code": "/**\n     * Decide if a record is currently late, based on current event time and allowed lateness.\n     *\n     * @param element The element to check\n     * @param windowAssigner The window assigner\n     * @param allowedLateness The allowed lateness of the window\n     * @param internalTimerService The timer service to get current event time\n     * @return The element for which should be considered late\n     */\npublic static boolean isElementLate(\n            StreamRecord<?> element,\n            WindowAssigner<?, ?> windowAssigner,\n            long allowedLateness,\n            InternalTimerService<?> internalTimerService) {\n        return (windowAssigner.isEventTime())\n                && (element.getTimestamp() + allowedLateness\n                        <= internalTimerService.currentWatermark());\n    }"
+      },
+      {
+        "file": "flink-datastream/src/main/java/org/apache/flink/datastream/impl/extension/window/utils/WindowUtils.java",
+        "code": "/**\n     * Deletes the cleanup timer set for the contents of the provided window.\n     *\n     * @param window the window whose state to discard\n     * @param windowAssigner The window assigner\n     * @param triggerContext The trigger context\n     * @param allowedLateness The allowed lateness of the window\n     */\npublic static <W extends Window> void deleteCleanupTimer(\n            W window,\n            WindowAssigner<?, ?> windowAssigner,\n            WindowTriggerContext<?, ?, W> triggerContext,\n            long allowedLateness) {\n        long cleanupTime = cleanupTime(window, windowAssigner, allowedLateness);\n        if (cleanupTime == Long.MAX_VALUE) {\n            // no need to clean up because we didn't set one\n            return;\n        }\n        if (windowAssigner.isEventTime()) {\n            triggerContext.deleteEventTimeTimer(cleanupTime);\n        } else {\n            triggerContext.deleteProcessingTimeTimer(cleanupTime);\n        }\n    }"
+      },
+      {
+        "file": "flink-datastream/src/main/java/org/apache/flink/datastream/impl/extension/window/utils/WindowUtils.java",
+        "code": "/**\n     * Registers a timer to cleanup the content of the window.\n     *\n     * @param window the window whose state to discard\n     * @param windowAssigner The window assigner\n     * @param triggerContext The trigger context\n     * @param allowedLateness The allowed lateness of the window\n     */\npublic static <W extends Window> void registerCleanupTimer(\n            W window,\n            WindowAssigner<?, ?> windowAssigner,\n            WindowTriggerContext<?, ?, W> triggerContext,\n            long allowedLateness) {\n        long cleanupTime = cleanupTime(window, windowAssigner, allowedLateness);\n        if (cleanupTime == Long.MAX_VALUE) {\n            // don't set a GC timer for \"end of time\"\n            return;\n        }\n\n        if (windowAssigner.isEventTime()) {\n            triggerContext.registerEventTimeTimer(cleanupTime);\n        } else {\n            triggerContext.registerProcessingTimeTimer(cleanupTime);\n        }\n    }"
+      },
+      {
+        "file": "flink-runtime/src/main/java/org/apache/flink/runtime/state/v2/internal/InternalMergingState.java",
+        "code": "/**\n     * Merges the state of the current key for the given source namespaces into the state of the\n     * target namespace.\n     *\n     * @param target The target namespace where the merged state should be stored.\n     * @param sources The source namespaces whose state should be merged.\n     */\nvoid mergeNamespaces(N target, Collection<N> sources);"
+      },
+      {
+        "file": "flink-runtime/src/main/java/org/apache/flink/runtime/state/v2/internal/InternalPartitionedState.java",
+        "code": "/**\n     * Set current namespace and access state under specified namespace afterward.\n     *\n     * @param namespace the specified namespace\n     */\nvoid setCurrentNamespace(N namespace);"
+      },
+      {
+        "file": "flink-runtime/src/main/java/org/apache/flink/streaming/api/operators/InternalTimerService.java",
+        "code": "/** Returns the current processing time. */\nlong currentProcessingTime();"
+      },
+      {
+        "file": "flink-runtime/src/main/java/org/apache/flink/streaming/api/operators/InternalTimerService.java",
+        "code": "/** Returns the current event-time watermark. */\nlong currentWatermark();"
+      },
+      {
+        "file": "flink-runtime/src/main/java/org/apache/flink/streaming/api/windowing/assigners/WindowAssigner.java",
+        "code": "/**\n     * Returns a {@code Collection} of windows that should be assigned to the element.\n     *\n     * @param element The element to which windows should be assigned.\n     * @param timestamp The timestamp of the element.\n     * @param context The {@link WindowAssignerContext} in which the assigner operates.\n     */\npublic abstract Collection<W> assignWindows(\n            T element, long timestamp, WindowAssignerContext context);"
+      },
+      {
+        "file": "flink-runtime/src/main/java/org/apache/flink/streaming/api/windowing/assigners/WindowAssigner.java",
+        "code": "/**\n     * Returns {@code true} if elements are assigned to windows based on event time, {@code false}\n     * otherwise.\n     */\npublic abstract boolean isEventTime();"
+      },
+      {
+        "file": "flink-runtime/src/main/java/org/apache/flink/streaming/api/windowing/triggers/TriggerResult.java",
+        "code": "public boolean isFire() {\n        return fire;\n    }"
+      },
+      {
+        "file": "flink-runtime/src/main/java/org/apache/flink/streaming/api/windowing/triggers/TriggerResult.java",
+        "code": "public boolean isPurge() {\n        return purge;\n    }"
+      },
+      {
+        "file": "flink-runtime/src/main/java/org/apache/flink/streaming/runtime/streamrecord/StreamRecord.java",
+        "code": "/**\n     * Creates a new StreamRecord wrapping the given value. The timestamp is set to the given\n     * timestamp.\n     *\n     * @param value The value to wrap in this {@link StreamRecord}\n     * @param timestamp The timestamp in milliseconds\n     */\npublic StreamRecord(T value, long timestamp) {\n        this.value = value;\n        this.timestamp = timestamp;\n        this.hasTimestamp = true;\n    }"
+      },
+      {
+        "file": "flink-runtime/src/main/java/org/apache/flink/streaming/runtime/streamrecord/StreamRecord.java",
+        "code": "/** Returns the value wrapped in this stream value. */\npublic T getValue() {\n        return value;\n    }"
+      },
+      {
+        "file": "flink-runtime/src/main/java/org/apache/flink/streaming/runtime/streamrecord/StreamRecord.java",
+        "code": "/** Returns the timestamp associated with this stream value in milliseconds. */\npublic long getTimestamp() {\n        if (hasTimestamp) {\n            return timestamp;\n        } else {\n            return Long.MIN_VALUE;\n            //\t\t\tthrow new IllegalStateException(\n            //\t\t\t\t\t\"Record has no timestamp. Is the time characteristic set to 'ProcessingTime', or\n            // \" +\n            //\t\t\t\t\t\t\t\"did you forget to call 'DataStream.assignTimestampsAndWatermarks(...)'?\");\n        }\n    }"
+      }
+    ],
+    "related_tests": [],
+    "related_types": [
+      {
+        "name": "StreamRecord",
+        "qualified_name": "StreamRecord",
+        "language": "java",
+        "file": "flink-runtime/src/main/java/org/apache/flink/streaming/runtime/streamrecord/StreamRecord.java",
+        "kind": "class_declaration",
+        "start_line": 27,
+        "end_line": 185,
+        "code": "@Internal\npublic final class StreamRecord<T> extends StreamElement {\n\n    /** The actual value held by this record. */\n    private T value;\n\n    /** The timestamp of the record. */\n    private long timestamp;\n\n    /** Flag whether the timestamp is actually set. */\n    private boolean hasTimestamp;\n\n    /** Creates a new StreamRecord. The record does not have a timestamp. */\n    public StreamRecord(T value) {\n        this.value = value;\n    }\n\n    /**\n     * Creates a new StreamRecord wrapping the given value. The timestamp is set to the given\n     * timestamp.\n     *\n     * @param value The value to wrap in this {@link StreamRecord}\n     * @param timestamp The timestamp in milliseconds\n     */\n    public StreamRecord(T value, long timestamp) {\n        this.value = value;\n        this.timestamp = timestamp;\n        this.hasTimestamp = true;\n    }\n\n    // ------------------------------------------------------------------------\n    //  Accessors\n    // ------------------------------------------------------------------------\n\n    /** Returns the value wrapped in this stream value. */\n    public T getValue() {\n        return value;\n    }\n\n    /** Returns the timestamp associated with this stream value in milliseconds. */\n    public long getTimestamp() {\n        if (hasTimestamp) {\n            return timestamp;\n        } else {\n            return Long.MIN_VALUE;\n            //\t\t\tthrow new IllegalStateException(\n            //\t\t\t\t\t\"Record has no timestamp. Is the time characteristic set to 'ProcessingTime', or\n            // \" +\n            //\t\t\t\t\t\t\t\"did you forget to call 'DataStream.assignTimestampsAndWatermarks(...)'?\");\n        }\n    }\n\n    /**\n     * Checks whether this record has a timestamp.\n     *\n     * @return True if the record has a timestamp, false if not.\n     */\n    public boolean hasTimestamp() {\n        return hasTimestamp;\n    }\n\n    // ------------------------------------------------------------------------\n    //  Updating\n    // ------------------------------------------------------------------------\n\n    /**\n     * Replace the currently stored value by the given new value. This returns a StreamElement with\n     * the generic type parameter that matches the new value while keeping the old timestamp.\n     *\n     * @param element Element to set in this stream value\n     * @return Returns the StreamElement with replaced value\n     */\n    @SuppressWarnings(\"unchecked\")\n    public <X> StreamRecord<X> replace(X element) {\n        this.value = (T) element;\n        return (StreamRecord<X>) this;\n    }\n\n    /**\n     * Replace the currently stored value by the given new value and the currently stored timestamp\n     * with the new timestamp. This returns a StreamElement with the generic type parameter that\n     * matches the new value.\n     *\n     * @param value The new value to wrap in this StreamRecord\n     * @param timestamp The new timestamp in milliseconds\n     * @return Returns the StreamElement with replaced value\n     */\n    @SuppressWarnings(\"unchecked\")\n    public <X> StreamRecord<X> replace(X value, long timestamp) {\n        this.timestamp = timestamp;\n        this.value = (T) value;\n        this.hasTimestamp = true;\n\n        return (StreamRecord<X>) this;\n    }\n\n    public void setTimestamp(long timestamp) {\n        this.timestamp = timestamp;\n        this.hasTimestamp = true;\n    }\n\n    public void eraseTimestamp() {\n        this.hasTimestamp = false;\n    }\n\n    // ------------------------------------------------------------------------\n    //  Copying\n    // ------------------------------------------------------------------------\n\n    /**\n     * Creates a copy of this stream record. Uses the copied value as the value for the new record,\n     * i.e., only copies timestamp fields.\n     */\n    public StreamRecord<T> copy(T valueCopy) {\n        StreamRecord<T> copy = new StreamRecord<>(valueCopy);\n        copy.timestamp = this.timestamp;\n        copy.hasTimestamp = this.hasTimestamp;\n        return copy;\n    }\n\n    /**\n     * Copies this record into the new stream record. Uses the copied value as the value for the new\n     * record, i.e., only copies timestamp fields.\n     */\n    public void copyTo(T valueCopy, StreamRecord<T> target) {\n        target.value = valueCopy;\n        target.timestamp = this.timestamp;\n        target.hasTimestamp = this.hasTimestamp;\n    }\n\n    // ------------------------------------------------------------------------\n    //  Utilities\n    // ------------------------------------------------------------------------\n\n    @Override\n    public boolean equals(Object o) {\n        if (this == o) {\n            return true;\n        } else if (o != null && getClass() == o.getClass()) {\n            StreamRecord<?> that = (StreamRecord<?>) o;\n            return this.hasTimestamp == that.hasTimestamp\n                    && (!this.hasTimestamp || this.timestamp == that.timestamp)\n                    && (this.value == null ? that.value == null : this.value.equals(that.value));\n        } else {\n            return false;\n        }\n    }\n\n    @Override\n    public int hashCode() {\n        int result = value != null ? value.hashCode() : 0;\n        return 31 * result + (hasTimestamp ? (int) (timestamp ^ (timestamp >>> 32)) : 0);\n    }\n\n    @Override\n    public String toString() {\n        return \"Record @ \" + (hasTimestamp ? timestamp : \"(undef)\") + \" : \" + value;\n    }\n}",
+        "relation_evidence": "type appears explicitly in target parameter/return annotations"
+      }
+    ],
+    "context_status": "ok",
+    "specification": "Functional Description:\nAssigns the input-2 record to windows, then processes each non-late window through the window process function and trigger, with separate handling for merging and non-merging assigners. It also handles merge callbacks, cleanup timers, trigger firing or purging, and invokes the late-record callback when no window handles an element that is late.\nArgs:\n- `element` — `StreamRecord<IN2>`; the input-2 record whose value and timestamp are used for window assignment and processing. Constraints: UNSPECIFIED.\nReturns:\nNone - The function does not return a value.\nPreconditions:\nNone\nPostconditions:\n- The method calls `windowAssigner.assignWindows` with `TaggedUnion.two(element.getValue())`, the element timestamp, and `windowAssignerContext`.\n- For each assigned window that is not late, the method sets the right-state namespace and window context, sets the collector timestamp to the window’s maximum timestamp, and invokes `windowProcessFunction.onRecord2` with the element value and the relevant contexts. It then invokes the trigger with a `StreamRecord` containing the tagged input-2 value and the element timestamp.\n- If that trigger result indicates firing, the method invokes `emitWindowContents` for the relevant window. If it indicates purging, the method clears both left and right window state. It registers a cleanup timer for each processed window.\n- With a merging assigner, lateness checks, trigger context, emission, and cleanup timers use actualWindow returned by mergingWindows.addWindow. The right-state namespace uses stateWindow obtained from the mapping for actualWindow. In contrast, collector.setTimestamp(window.maxTimestamp()) and windowFunctionContext.setWindow(window) use the original assigned window, not actualWindow. After iterating assigned windows, the method calls mergingWindows.persist().\n- When a merge callback runs, it sets the trigger context’s key and merge-result window, invokes `triggerContext.onMerge`, clears trigger state and deletes cleanup timers for the merged windows, then invokes namespace merging for both left and right window state.\n- If all assigned windows are skipped as late, or there are no assigned windows, and `WindowUtils.isElementLate` returns true, the method invokes `windowProcessFunction.onLateRecord2` with the element value and contexts. Otherwise, it does not invoke that callback.\nInvariants:\nNone\nException:\n- `UnsupportedOperationException` — When the assigner is a `MergingWindowAssigner` and `mergingWindows.addWindow` invokes its merge callback, the callback throws this exception if the assigner is event-time and `mergeResult.maxTimestamp() + allowedLateness <= currentWatermark`; if the assigner is not event-time, it throws when `mergeResult.maxTimestamp() <= currentProcessingTime`.\n- `IllegalStateException` — In the merging-assigner branch, after `addWindow` returns a window that is not late, the method throws this exception if `mergingWindows.getStateWindow(actualWindow)` returns `null`.\n- `IllegalStateException` — In the merging-assigner branch, if an assigned window is late, the method calls `mergingWindows.retireWindow(actualWindow)`; this exception escapes if that call removes no mapping value.",
+    "specification_status": "ok"
+  }
+]

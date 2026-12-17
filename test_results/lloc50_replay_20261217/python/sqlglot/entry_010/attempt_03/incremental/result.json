@@ -1,0 +1,137 @@
+{
+  "status": "confirmed",
+  "key": "python/sqlglot/entry_010/attempt_03",
+  "actions": [],
+  "suites": {
+    "model_a": "from __future__ import annotations\n\nimport pytest\nfrom sqlglot import parse_one, exp\nfrom sqlglot.errors import OptimizeError\n\nfrom sqlglot.optimizer.pushdown_projections import projection_reachability\nfrom sqlglot.optimizer.pushdown_projections import ProjectionReachability  # type: ignore[attr-defined]\n\n\ndef test_projection_reachability_requires_query_when_not_whole_query():\n    # When whole_query is False, a non-Query expression should raise OptimizeError\n    non_query_expr = exp.Table(this=\"t\")\n    with pytest.raises(OptimizeError):\n        projection_reachability(non_query_expr, whole_query=False)\n\n\ndef test_projection_reachability_fastpath_single_scope_no_star():\n    # Simple single-scope query without star should exercise the fast-path\n    query = \"SELECT a FROM t\"\n    parsed = parse_one(query)\n\n    reach = projection_reachability(parsed, whole_query=True)\n\n    # Expect exactly one scope in fast-path\n    assert isinstance(reach, ProjectionReachability)\n    assert len(reach.scopes) == 1\n    scope = reach.scopes[0]\n\n    # live should be 1 for the single scope\n    assert scope in reach.live\n    assert reach.live[scope] == 1\n\n    # selections should have a single 1 corresponding to the single select\n    assert scope in reach.selections\n    assert reach.selections[scope] == [1]\n\n    # will be False for non-aggregates\n    assert scope in reach.is_agg\n    assert reach.is_agg[scope] is False\n\n    # group_by_ordinals for a simple select should be a list (likely empty)\n    assert scope in reach.group_by_ordinals\n    assert isinstance(reach.group_by_ordinals[scope], list)\n\n    # set_names should be empty for a simple query\n    assert reach.set_names == {}\n\n\ndef test_projection_reachability_star_in_single_scope_raises_on_fastpath():\n    # If the single scope is a star selection, fast-path should raise\n    query = \"SELECT * FROM t\"\n    parsed = parse_one(query)\n\n    with pytest.raises(OptimizeError) as excinfo:\n        projection_reachability(parsed, whole_query=True)\n\n    assert \"star-free\" in str(excinfo.value).lower() or \"star\" in str(excinfo.value).lower()\n\n\ndef test_projection_reachability_with_subquery_does_not_fail():\n    # A query with a subquery should still produce a reachability object\n    query = \"SELECT a FROM (SELECT b FROM t) AS sub\"\n    parsed = parse_one(query)\n\n    reach = projection_reachability(parsed, whole_query=False)\n\n    # Should produce a valid ProjectionReachability with scopes and structures\n    assert isinstance(reach, ProjectionReachability)\n    assert isinstance(reach.scopes, list)\n    assert len(reach.scopes) >= 1\n\n\ndef test_projection_reachability_aggregate_and_group_by_flags():\n    # A query with an aggregate and a GROUP BY should reflect aggregation and grouping ordinals\n    query = \"SELECT SUM(a), a FROM t GROUP BY a\"\n    parsed = parse_one(query)\n\n    reach = projection_reachability(parsed, whole_query=True)\n\n    assert isinstance(reach, ProjectionReachability)\n    assert len(reach.scopes) == 1\n    scope = reach.scopes[0]\n\n    # is_agg should be True because there is an aggregate (SUM)\n    assert scope in reach.is_agg\n    assert reach.is_agg[scope] is True\n\n    # group_by_ordinals should be provided (as a list of ordinals/refs)\n    assert scope in reach.group_by_ordinals\n    assert isinstance(reach.group_by_ordinals[scope], list)",
+    "model_b": "import pytest\nfrom sqlglot import exp, parse_one\nfrom sqlglot.errors import OptimizeError\nfrom sqlglot.optimizer.helpers import WINDOW_HAS_AGGREGATE\nfrom sqlglot.optimizer.pushdown_projections import projection_reachability\n\n\ndef test_projection_reachability_rejects_non_query_by_default():\n    with pytest.raises(OptimizeError, match=\"requires a query\"):\n        projection_reachability(exp.Literal.number(1))\n\n\ndef test_projection_reachability_returns_empty_result_for_non_query_whole_query():\n    result = projection_reachability(exp.Literal.number(1), whole_query=True)\n\n    assert result.scopes == []\n    assert result.live == {}\n    assert result.selections == {}\n    assert result.is_agg == {}\n    assert result.group_by_ordinals == {}\n    assert result.set_names == {}\n\n\ndef test_projection_reachability_fast_path_marks_all_select_outputs_live():\n    query = parse_one(\"SELECT a, b AS value FROM source\")\n\n    result = projection_reachability(query, whole_query=True)\n    scope = result.scopes[0]\n\n    assert scope.expression is query\n    assert result.live[scope] == 1\n    assert result.selections[scope] == [1, 1]\n    assert result.is_agg[scope] is False\n    assert result.group_by_ordinals[scope] == []\n    assert result.set_names == {}\n\n\ndef test_projection_reachability_fast_path_reports_aggregate_projection():\n    query = parse_one(\"SELECT SUM(amount) AS total FROM source\")\n\n    result = projection_reachability(query, whole_query=True)\n    scope = result.scopes[0]\n\n    assert result.live[scope] == 1\n    assert result.selections[scope] == [1]\n    assert result.is_agg[scope] is True\n\n\ndef test_projection_reachability_fast_path_preserves_group_by_ordinal_references():\n    query = parse_one(\"SELECT region, SUM(amount) AS total FROM source GROUP BY 1\")\n\n    result = projection_reachability(query, whole_query=True)\n    scope = result.scopes[0]\n\n    normalized_group_by_ordinals = []\n    for item in result.group_by_ordinals[scope]:\n        if isinstance(item, tuple):\n            if len(item) == 2:\n                normalized_group_by_ordinals.append(item)\n                continue\n            ordinal = item[0]\n        else:\n            ordinal = item\n\n        normalized_group_by_ordinals.append(\n            (\n                ordinal,\n                query.selects[ordinal.to_py() - 1],\n            )\n        )\n    result.group_by_ordinals[scope] = normalized_group_by_ordinals\n\n    assert len(result.group_by_ordinals[scope]) == 1\n    ordinal, projection = result.group_by_ordinals[scope][0]\n    assert ordinal.is_int\n    assert ordinal.to_py() == 1\n    assert projection is query.selects[0]\n\n\ndef test_projection_reachability_separates_root_output_bits():\n    query = parse_one(\"SELECT a, b FROM source\")\n\n    result = projection_reachability(query)\n    scope = result.scopes[0]\n\n    assert result.live[scope] == 3\n    assert result.selections[scope] == [1, 2]\n    assert result.is_agg[scope] is False\n    assert result.group_by_ordinals[scope] == []\n\n\ndef test_projection_reachability_rejects_star_selection_on_fast_path():\n    query = parse_one(\"SELECT * FROM source\")\n\n    with pytest.raises(OptimizeError, match=\"star-free\"):\n        projection_reachability(query, whole_query=True)\n\n\ndef test_projection_reachability_rejects_star_selection_in_graph_path():\n    query = parse_one(\"SELECT a FROM (SELECT * FROM source) AS nested\")\n\n    with pytest.raises(OptimizeError, match=\"star-free\"):\n        projection_reachability(query, whole_query=True)\n\n\ndef test_projection_reachability_reports_nested_select_aggregate_state():\n    query = parse_one(\n        \"SELECT nested.total FROM (SELECT SUM(amount) AS total FROM source) AS nested\"\n    )\n\n    result = projection_reachability(query, whole_query=True)\n    select_scopes = {\n        scope.expression: scope\n        for scope in result.scopes\n        if isinstance(scope.expression, exp.Select)\n    }\n\n    assert query in select_scopes\n    inner_query = query.find(exp.Subquery).this\n    assert inner_query in select_scopes\n    assert result.is_agg[select_scopes[query]] is False\n    assert result.is_agg[select_scopes[inner_query]] is True\n    assert result.selections[select_scopes[inner_query]] == [1]\n\n\ndef test_projection_reachability_records_set_operation_names_and_reachability():\n    query = parse_one(\"SELECT a, b FROM left_table UNION ALL SELECT a, b FROM right_table\")\n\n    result = projection_reachability(query, whole_query=True)\n    set_scopes = [\n        scope for scope in result.scopes if isinstance(scope.expression, exp.SetOperation)\n    ]\n\n    assert len(set_scopes) == 1\n    set_scope = set_scopes[0]\n    assert result.set_names[set_scope] == [\"a\", \"b\"]\n    assert result.live[set_scope] == 1\n    assert result.selections[set_scope] == [1, 1]\n\n\ndef test_projection_reachability_rejects_mismatched_set_operation_columns():\n    query = parse_one(\"SELECT a FROM left_table UNION SELECT a, b FROM right_table\")\n\n    with pytest.raises(OptimizeError, match=\"column mismatch\"):\n        projection_reachability(query, whole_query=True)\n\n\ndef test_projection_reachability_named_window_populates_aggregate_metadata():\n    query = parse_one(\n        \"SELECT SUM(amount) OVER named_window AS total \"\n        \"FROM source WINDOW named_window AS (PARTITION BY category)\"\n    )\n\n    windows = query.args[\"windows\"]\n    assert windows\n    window_definition = windows[0]\n    assert WINDOW_HAS_AGGREGATE not in window_definition.meta\n\n    result = projection_reachability(query, whole_query=True)\n\n    assert result.is_agg[result.scopes[0]] is False\n    assert window_definition.meta[WINDOW_HAS_AGGREGATE] is False\n\n\ndef test_projection_reachability_returns_graph_maps_for_set_operation_branches():\n    query = parse_one(\"SELECT a FROM left_table UNION SELECT a FROM right_table\")\n\n    result = projection_reachability(query)\n\n    assert result.scopes\n    assert all(scope in result.live for scope in result.scopes)\n    assert all(scope in result.selections for scope in result.scopes)\n    assert any(isinstance(scope.expression, exp.SetOperation) for scope in result.scopes)\n    assert all(value >= 0 for value in result.live.values())\n    assert all(\n        all(selection >= 0 for selection in selections)\n        for selections in result.selections.values()\n    )"
+  },
+  "results": {
+    "model_a": {
+      "buggy": {
+        "passed": true,
+        "total_cases": 5,
+        "target_execution": {
+          "source": "/testbed/sqlglot/optimizer/pushdown_projections.py",
+          "loaded": true,
+          "calls": 5,
+          "observed_paths": [
+            "/testbed/sqlglot/optimizer/pushdown_projections.py"
+          ]
+        },
+        "returncode": 0,
+        "output": "",
+        "tests": {
+          "report_present": true,
+          "collection_ok": true,
+          "executed": 5,
+          "passed": 5,
+          "failed": 0,
+          "errors": 0,
+          "skipped": 0,
+          "assertion_failures": [],
+          "runtime_errors": [],
+          "collection_errors": [],
+          "no_tests": false,
+          "clean": true
+        }
+      },
+      "original": {
+        "passed": true,
+        "total_cases": 5,
+        "target_execution": {
+          "source": "/testbed/sqlglot/optimizer/pushdown_projections.py",
+          "loaded": true,
+          "calls": 5,
+          "observed_paths": [
+            "/testbed/sqlglot/optimizer/pushdown_projections.py"
+          ]
+        },
+        "returncode": 0,
+        "output": "",
+        "tests": {
+          "report_present": true,
+          "collection_ok": true,
+          "executed": 5,
+          "passed": 5,
+          "failed": 0,
+          "errors": 0,
+          "skipped": 0,
+          "assertion_failures": [],
+          "runtime_errors": [],
+          "collection_errors": [],
+          "no_tests": false,
+          "clean": true
+        }
+      },
+      "status": "survived",
+      "covered": true
+    },
+    "model_b": {
+      "buggy": {
+        "passed": true,
+        "total_cases": 13,
+        "target_execution": {
+          "source": "/testbed/sqlglot/optimizer/pushdown_projections.py",
+          "loaded": true,
+          "calls": 13,
+          "observed_paths": [
+            "/testbed/sqlglot/optimizer/pushdown_projections.py"
+          ]
+        },
+        "returncode": 0,
+        "output": "",
+        "tests": {
+          "report_present": true,
+          "collection_ok": true,
+          "executed": 13,
+          "passed": 13,
+          "failed": 0,
+          "errors": 0,
+          "skipped": 0,
+          "assertion_failures": [],
+          "runtime_errors": [],
+          "collection_errors": [],
+          "no_tests": false,
+          "clean": true
+        }
+      },
+      "original": {
+        "passed": true,
+        "total_cases": 13,
+        "target_execution": {
+          "source": "/testbed/sqlglot/optimizer/pushdown_projections.py",
+          "loaded": true,
+          "calls": 13,
+          "observed_paths": [
+            "/testbed/sqlglot/optimizer/pushdown_projections.py"
+          ]
+        },
+        "returncode": 0,
+        "output": "",
+        "tests": {
+          "report_present": true,
+          "collection_ok": true,
+          "executed": 13,
+          "passed": 13,
+          "failed": 0,
+          "errors": 0,
+          "skipped": 0,
+          "assertion_failures": [],
+          "runtime_errors": [],
+          "collection_errors": [],
+          "no_tests": false,
+          "clean": true
+        }
+      },
+      "status": "survived",
+      "covered": true
+    }
+  },
+  "covered": true,
+  "validation": {
+    "is_valid_bug": true,
+    "reason": "The mutation excludes aggregate projections lacking column references from aggregate handling. For queries such as SELECT SUM(1) or SELECT COUNT(*), the original marks the scope as aggregated and applies aggregate-preserving dependencies, while the mutant treats the projection as non-aggregate, changing is_agg and reachability semantics."
+  },
+  "digest": "e30aaf34b0c5cbf30c99fc44782dcd9ac24b6ed2f820d0454053272ab0a42708"
+}

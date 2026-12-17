@@ -1,0 +1,104 @@
+{
+  "status": "protected_test_change",
+  "key": "javascript/imba/entry_012/attempt_01",
+  "actions": [
+    [
+      "model_b",
+      "repair",
+      "gpt-5.6-luna"
+    ]
+  ],
+  "suites": {
+    "model_a": "const { describe, test, expect, beforeAll } = require(\"@jest/globals\");\n\ndescribe(\"Access.js js method (esm)\", () => {\n  let Access;\n  beforeAll(async () => {\n    // Prepare a minimal global STACK used by the compiler\n    globalThis.STACK = { tsc: () => false };\n\n    // Dynamically import the production module to access Access.prototype.js\n    const mod = await import(\n      \"../../../../../../packages/imba/src/compiler/nodes.mjs\"\n    );\n    Access = mod.Access;\n  });\n\n  test(\"generates left-context access for simple right operand\", () => {\n    // Left is the context provider; left.c() should be used as prefix\n    const left = {\n      startLoc: () => \"LEFT-START\",\n      c: () => \"L\",\n    };\n\n    // Right is a Node-like object that coerces to \"VALUE\" when concatenated\n    // Ensure it exposes toString() returning \"VALUE\" so that the final string is \"[VALUE]\"\n    const right = {\n      toString: () => \"VALUE\",\n      startLoc: () => \"RIGHT-START\",\n    };\n\n    // Fake this binding for Access.prototype.js\n    const thisArg = {\n      _left: left,\n      _right: right,\n      _startLoc: null,\n      safechain: () => false,\n      scope__: () => ({\n        context: () => null,\n      }),\n      _call: false,\n      _assigns: false,\n      _optok: \".\",\n      option: () => ({}),\n      util: () => ({}),\n    };\n\n    // Fake stack object passed to js() (only up() is required to exist; we won't hit its branches)\n    const fakeStack = {\n      up: () => ({}),\n    };\n\n    // Call the method with the prepared this binding\n    const result = Access.prototype.js.call(thisArg, fakeStack);\n\n    // Expect \"L[VALUE]\" as the simplified path should produce left context + [VALUE]\n    expect(result).toBe(\"L[VALUE]\");\n  });\n\n  test(\"generates access using contextual scope when left is null\", () => {\n    // Right operand behaves the same as previous test\n    const right = {\n      toString: () => \"VALUE\",\n      startLoc: () => \"RIGHT-START\",\n    };\n\n    // Right now, there is no left; context comes from scope().context()\n    const scopeContext = {\n      c: () => \"CTX\",\n    };\n\n    const thisArg = {\n      _left: null,\n      _right: right,\n      _startLoc: null,\n      safechain: () => false,\n      scope__: () => ({\n        context: () => scopeContext,\n      }),\n      _call: false,\n      _assigns: false,\n      _optok: \".\",\n      option: () => ({}),\n      util: () => ({}),\n    };\n\n    const fakeStack = {\n      up: () => ({}),\n    };\n\n    const result = Access.prototype.js.call(thisArg, fakeStack);\n\n    expect(result).toBe(\"CTX[VALUE]\");\n  });\n\n  test(\"generates safe-chained access when safechain is enabled\", () => {\n    // Left context again\n    const left = {\n      startLoc: () => \"LEFT-START\",\n      c: () => \"L\",\n    };\n\n    const right = {\n      toString: () => \"VALUE\",\n      startLoc: () => \"RIGHT-START\",\n    };\n\n    const thisArg = {\n      _left: left,\n      _right: right,\n      _startLoc: null,\n      safechain: () => true, // enable safe chaining\n      scope__: () => ({\n        context: () => null,\n      }),\n      _call: false,\n      _assigns: false,\n      _optok: \".\",\n      option: () => ({}),\n      util: () => ({}),\n    };\n\n    const fakeStack = {\n      up: () => ({}),\n    };\n\n    const result = Access.prototype.js.call(thisArg, fakeStack);\n\n    // When safechain is enabled, the generated operator before the bracket should be \"?.\"\n    // Final string should be \"L?.[VALUE]\"\n    expect(result).toBe(\"L?.[VALUE]\");\n  });\n});",
+    "model_b": "let Access;\nlet Identifier;\nlet Num;\nlet Str;\n\nbeforeAll(async () => {\n  ({ Access, Identifier, Num, Str } = await import(\n    \"../../../../../../packages/imba/src/compiler/nodes.mjs\"\n  ));\n});\n\nconst stack = {\n  method() {\n    return null;\n  },\n  up() {\n    return null;\n  },\n};\n\nfunction receiver(value = \"obj\") {\n  return {\n    c: () => value,\n    startLoc: () => 10,\n  };\n}\n\ndescribe(\"Access.js\", () => {\n  test(\"generates dot access for a valid identifier\", () => {\n    const access = new Access(\".\", receiver(), new Identifier(\"name\"));\n\n    expect(access.js(stack)).toBe(\"obj.name\");\n  });\n\n  test(\"generates bracket access for an invalid property name\", () => {\n    const access = new Access(\n      \".\",\n      receiver(),\n      new Str(\"not-valid\"),\n    );\n\n    expect(access.js(stack)).toBe(\"obj['not-valid']\");\n  });\n\n  test(\"generates numeric bracket access\", () => {\n    const access = new Access(\".\", receiver(), new Num(2));\n\n    expect(access.js(stack)).toBe(\"obj[2]\");\n  });\n\n  test(\"generates safe chained property access\", () => {\n    const access = new Access(\".\", receiver(), new Identifier(\"name\"));\n    access.safechain = () => true;\n\n    expect(access.js(stack)).toBe(\"obj?.name\");\n  });\n\n  test(\"generates safe chained numeric access\", () => {\n    const access = new Access(\".\", receiver(), new Num(0));\n    access.safechain = () => true;\n\n    expect(access.js(stack)).toBe(\"obj?.[0]\");\n  });\n\n  test(\"generates bracket access for a dynamic right operand\", () => {\n    const dynamic = {\n      c: () => \"keyExpression\",\n      startLoc: () => 20,\n    };\n    const access = new Access(\".\", receiver(), dynamic);\n\n    expect(access.js(stack)).toBe(\"obj[keyExpression]\");\n  });\n\n  test(\"records the starting location on first compilation\", () => {\n    const left = receiver();\n    left.startLoc = () => 37;\n    const access = new Access(\".\", left, new Identifier(\"name\"));\n\n    expect(access._startLoc).toBeUndefined();\n\n    expect(access.js(stack)).toBe(\"obj.name\");\n    expect(access._startLoc).toBe(37);\n  });\n});"
+  },
+  "results": {
+    "model_a": {
+      "buggy": {
+        "returncode": 0,
+        "passed": true,
+        "total_cases": 3,
+        "target_execution": {
+          "source": "/testbed/packages/imba/src/compiler/nodes.mjs",
+          "reported": true,
+          "calls": 3
+        },
+        "tests": {
+          "0:Access.js js method (esm) generates left-context access for simple right operand": "passed",
+          "1:Access.js js method (esm) generates access using contextual scope when left is null": "passed",
+          "2:Access.js js method (esm) generates safe-chained access when safechain is enabled": "passed"
+        },
+        "load_error": false,
+        "output": "(node:8) ExperimentalWarning: VM Modules is an experimental feature and might change at any time\n(Use `node --trace-warnings ...` to show where the warning was created)\nPASS test/packages/imba/src/compiler/nodes/js.test.js\n  Access.js js method (esm)\n    ✓ generates left-context access for simple right operand (3 ms)\n    ✓ generates access using contextual scope when left is null (1 ms)\n    ✓ generates safe-chained access when safechain is enabled (1 ms)\n\nTest Suites: 1 passed, 1 total\nTests:       3 passed, 3 total\nSnapshots:   0 total\nTime:        0.542 s\nRan all test suites within paths \"test/packages/imba/src/compiler/nodes/js.test.js\".\nTest results written to: ../tmp/tmpdh4os65c/report.json"
+      },
+      "original": {
+        "returncode": 0,
+        "passed": true,
+        "total_cases": 3,
+        "target_execution": {
+          "source": "/testbed/packages/imba/src/compiler/nodes.mjs",
+          "reported": true,
+          "calls": 3
+        },
+        "tests": {
+          "0:Access.js js method (esm) generates left-context access for simple right operand": "passed",
+          "1:Access.js js method (esm) generates access using contextual scope when left is null": "passed",
+          "2:Access.js js method (esm) generates safe-chained access when safechain is enabled": "passed"
+        },
+        "load_error": false,
+        "output": "(node:21) ExperimentalWarning: VM Modules is an experimental feature and might change at any time\n(Use `node --trace-warnings ...` to show where the warning was created)\nPASS test/packages/imba/src/compiler/nodes/js.test.js\n  Access.js js method (esm)\n    ✓ generates left-context access for simple right operand (4 ms)\n    ✓ generates access using contextual scope when left is null (1 ms)\n    ✓ generates safe-chained access when safechain is enabled (1 ms)\n\nTest Suites: 1 passed, 1 total\nTests:       3 passed, 3 total\nSnapshots:   0 total\nTime:        0.558 s\nRan all test suites within paths \"test/packages/imba/src/compiler/nodes/js.test.js\".\nTest results written to: ../tmp/tmp__gca3_h/report.json"
+      },
+      "status": "survived",
+      "covered": true
+    },
+    "model_b": {
+      "buggy": {
+        "returncode": 1,
+        "passed": false,
+        "total_cases": 7,
+        "target_execution": {
+          "source": "/testbed/packages/imba/src/compiler/nodes.mjs",
+          "reported": true,
+          "calls": 7
+        },
+        "tests": {
+          "0:Access.js generates dot access for a valid identifier": "passed",
+          "1:Access.js generates bracket access for an invalid property name": "failed",
+          "2:Access.js generates numeric bracket access": "passed",
+          "3:Access.js generates safe chained property access": "passed",
+          "4:Access.js generates safe chained numeric access": "passed",
+          "5:Access.js generates bracket access for a dynamic right operand": "failed",
+          "6:Access.js records the starting location on first compilation": "passed"
+        },
+        "load_error": false,
+        "output": "(node:34) ExperimentalWarning: VM Modules is an experimental feature and might change at any time\n(Use `node --trace-warnings ...` to show where the warning was created)\nFAIL test/packages/imba/src/compiler/nodes/js.test.js\n  Access.js\n    ✓ generates dot access for a valid identifier (3 ms)\n    ✕ generates bracket access for an invalid property name (4 ms)\n    ✓ generates numeric bracket access (1 ms)\n    ✓ generates safe chained property access\n    ✓ generates safe chained numeric access\n    ✕ generates bracket access for a dynamic right operand (1 ms)\n    ✓ records the starting location on first compilation\n\n  ● Access.js › generates bracket access for an invalid property name\n\n    expect(received).toBe(expected) // Object.is equality\n\n    Expected: \"obj['not-valid']\"\n    Received: \"obj[not-valid]\"\n\n    \u001b[0m \u001b[90m 40 |\u001b[39m     )\u001b[33m;\u001b[39m\n     \u001b[90m 41 |\u001b[39m\n    \u001b[31m\u001b[1m>\u001b[22m\u001b[39m\u001b[90m 42 |\u001b[39m     expect(access\u001b[33m.\u001b[39mjs(stack))\u001b[33m.\u001b[39mtoBe(\u001b[32m\"obj['not-valid']\"\u001b[39m)\u001b[33m;\u001b[39m\n     \u001b[90m    |\u001b[39m                              \u001b[31m\u001b[1m^\u001b[22m\u001b[39m\n     \u001b[90m 43 |\u001b[39m   })\u001b[33m;\u001b[39m\n     \u001b[90m 44 |\u001b[39m\n     \u001b[90m 45 |\u001b[39m   test(\u001b[32m\"generates numeric bracket access\"\u001b[39m\u001b[33m,\u001b[39m () \u001b[33m=>\u001b[39m {\u001b[0m\n\n      at Object.<anonymous> (test/packages/imba/src/compiler/nodes/js.test.js:42:30)\n\n  ● Access.js › generates bracket access for a dynamic right operand\n\n    expect(received).toBe(expected) // Object.is equality\n\n    Expected: \"obj[keyExpression]\"\n    Received: \"obj[[object Object]]\"\n\n    \u001b[0m \u001b[90m 70 |\u001b[39m     \u001b[36mconst\u001b[39m access \u001b[33m=\u001b[39m \u001b[36mnew\u001b[39m \u001b[33mAccess\u001b[39m(\u001b[32m\".\"\u001b[39m\u001b[33m,\u001b[39m receiver()\u001b[33m,\u001b[39m dynamic)\u001b[33m;\u001b[39m\n     \u001b[90m 71 |\u001b[39m\n    \u001b[31m\u001b[1m>\u001b[22m\u001b[39m\u001b[90m 72 |\u001b[39m     expect(access\u001b[33m.\u001b[39mjs(stack))\u001b[33m.\u001b[39mtoBe(\u001b[32m\"obj[keyExpression]\"\u001b[39m)\u001b[33m;\u001b[39m\n     \u001b[90m    |\u001b[39m                              \u001b[31m\u001b[1m^\u001b[22m\u001b[39m\n     \u001b[90m 73 |\u001b[39m   })\u001b[33m;\u001b[39m\n     \u001b[90m 74 |\u001b[39m\n     \u001b[90m 75 |\u001b[39m   test(\u001b[32m\"records the starting location on first compilation\"\u001b[39m\u001b[33m,\u001b[39m () \u001b[33m=>\u001b[39m {\u001b[0m\n\n      at Object.<anonymous> (test/packages/imba/src/compiler/nodes/js.test.js:72:30)\n\nTest Suites: 1 failed, 1 total\nTests:       2 failed, 5 passed, 7 total\nSnapshots:   0 total\nTime:        0.502 s\nRan all test suites within paths \"test/packages/imba/src/compiler/nodes/js.test.js\".\nTest results written to: ../tmp/tmpp5ghwo6a/report.json"
+      },
+      "original": {
+        "returncode": 1,
+        "passed": false,
+        "total_cases": 7,
+        "target_execution": {
+          "source": "/testbed/packages/imba/src/compiler/nodes.mjs",
+          "reported": true,
+          "calls": 7
+        },
+        "tests": {
+          "0:Access.js generates dot access for a valid identifier": "passed",
+          "1:Access.js generates bracket access for an invalid property name": "failed",
+          "2:Access.js generates numeric bracket access": "passed",
+          "3:Access.js generates safe chained property access": "passed",
+          "4:Access.js generates safe chained numeric access": "passed",
+          "5:Access.js generates bracket access for a dynamic right operand": "failed",
+          "6:Access.js records the starting location on first compilation": "passed"
+        },
+        "load_error": false,
+        "output": "(node:47) ExperimentalWarning: VM Modules is an experimental feature and might change at any time\n(Use `node --trace-warnings ...` to show where the warning was created)\nFAIL test/packages/imba/src/compiler/nodes/js.test.js\n  Access.js\n    ✓ generates dot access for a valid identifier (3 ms)\n    ✕ generates bracket access for an invalid property name (5 ms)\n    ✓ generates numeric bracket access\n    ✓ generates safe chained property access\n    ✓ generates safe chained numeric access (1 ms)\n    ✕ generates bracket access for a dynamic right operand (1 ms)\n    ✓ records the starting location on first compilation\n\n  ● Access.js › generates bracket access for an invalid property name\n\n    expect(received).toBe(expected) // Object.is equality\n\n    Expected: \"obj['not-valid']\"\n    Received: \"obj[not-valid]\"\n\n    \u001b[0m \u001b[90m 40 |\u001b[39m     )\u001b[33m;\u001b[39m\n     \u001b[90m 41 |\u001b[39m\n    \u001b[31m\u001b[1m>\u001b[22m\u001b[39m\u001b[90m 42 |\u001b[39m     expect(access\u001b[33m.\u001b[39mjs(stack))\u001b[33m.\u001b[39mtoBe(\u001b[32m\"obj['not-valid']\"\u001b[39m)\u001b[33m;\u001b[39m\n     \u001b[90m    |\u001b[39m                              \u001b[31m\u001b[1m^\u001b[22m\u001b[39m\n     \u001b[90m 43 |\u001b[39m   })\u001b[33m;\u001b[39m\n     \u001b[90m 44 |\u001b[39m\n     \u001b[90m 45 |\u001b[39m   test(\u001b[32m\"generates numeric bracket access\"\u001b[39m\u001b[33m,\u001b[39m () \u001b[33m=>\u001b[39m {\u001b[0m\n\n      at Object.<anonymous> (test/packages/imba/src/compiler/nodes/js.test.js:42:30)\n\n  ● Access.js › generates bracket access for a dynamic right operand\n\n    expect(received).toBe(expected) // Object.is equality\n\n    Expected: \"obj[keyExpression]\"\n    Received: \"obj[[object Object]]\"\n\n    \u001b[0m \u001b[90m 70 |\u001b[39m     \u001b[36mconst\u001b[39m access \u001b[33m=\u001b[39m \u001b[36mnew\u001b[39m \u001b[33mAccess\u001b[39m(\u001b[32m\".\"\u001b[39m\u001b[33m,\u001b[39m receiver()\u001b[33m,\u001b[39m dynamic)\u001b[33m;\u001b[39m\n     \u001b[90m 71 |\u001b[39m\n    \u001b[31m\u001b[1m>\u001b[22m\u001b[39m\u001b[90m 72 |\u001b[39m     expect(access\u001b[33m.\u001b[39mjs(stack))\u001b[33m.\u001b[39mtoBe(\u001b[32m\"obj[keyExpression]\"\u001b[39m)\u001b[33m;\u001b[39m\n     \u001b[90m    |\u001b[39m                              \u001b[31m\u001b[1m^\u001b[22m\u001b[39m\n     \u001b[90m 73 |\u001b[39m   })\u001b[33m;\u001b[39m\n     \u001b[90m 74 |\u001b[39m\n     \u001b[90m 75 |\u001b[39m   test(\u001b[32m\"records the starting location on first compilation\"\u001b[39m\u001b[33m,\u001b[39m () \u001b[33m=>\u001b[39m {\u001b[0m\n\n      at Object.<anonymous> (test/packages/imba/src/compiler/nodes/js.test.js:72:30)\n\nTest Suites: 1 failed, 1 total\nTests:       2 failed, 5 passed, 7 total\nSnapshots:   0 total\nTime:        0.594 s\nRan all test suites within paths \"test/packages/imba/src/compiler/nodes/js.test.js\".\nTest results written to: ../tmp/tmpdm5gxqdj/report.json"
+      },
+      "status": "invalid_baseline",
+      "covered": true
+    }
+  },
+  "covered": true,
+  "validation": null,
+  "digest": "ef2dee5daa9f4bc253e6b29a2954d54a39643e4d86fdef814754122e737f6468"
+}

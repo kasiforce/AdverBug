@@ -1,0 +1,182 @@
+{
+  "status": "detected",
+  "key": "python/scikit/entry_014/attempt_01",
+  "actions": [],
+  "suites": {
+    "model_a": "import pytest\nfrom sklearn.datasets import _openml as openml\nfrom sklearn.utils import Bunch\n\n\ndef test_fetch_openml_by_name_success_returns_bunch(monkeypatch):\n    # Arrange: mock internal helpers to simulate a successful fetch by name\n    def fake_get_data_info_by_name(name, version, data_home, n_retries, delay):\n        return {\"did\": 123}\n\n    def fake_get_data_description_by_id(data_id, data_home):\n        return {\n            \"format\": \"dense_arff\",\n            \"name\": \"dummy\",\n            \"url\": \"http://example.org/d/123\",\n            \"md5_checksum\": \"\",\n            \"status\": \"active\",\n            \"version\": \"1\",\n            \"description\": \"desc of dataset\",\n        }\n\n    def fake_get_data_features(data_id, data_home):\n        return []\n\n    def fake_download_data_to_bunch(url, return_sparse, data_home, **kwargs):\n        return Bunch(data=[1], target=[0])\n\n    monkeypatch.setattr(openml, \"_get_data_info_by_name\", fake_get_data_info_by_name)\n    monkeypatch.setattr(openml, \"_get_data_description_by_id\", fake_get_data_description_by_id)\n    monkeypatch.setattr(openml, \"_get_data_features\", fake_get_data_features)\n    monkeypatch.setattr(openml, \"_download_data_to_bunch\", fake_download_data_to_bunch)\n\n    # Act\n    result = openml.fetch_openml(name=\"test_dataset\", cache=False)\n\n    # Assert\n    assert isinstance(result, Bunch)\n    assert result[\"data\"] == [1]\n    assert result[\"target\"] == [0]\n    assert \"DESCR\" in result\n    assert \"Downloaded from openml.org\" in result[\"DESCR\"]\n    assert result[\"url\"] == \"https://www.openml.org/d/123\"\n    assert isinstance(result[\"details\"], dict)\n    assert \"description\" not in result[\"details\"]\n\n\ndef test_fetch_openml_name_and_data_id_conflict_raises(monkeypatch):\n    with pytest.raises(ValueError):\n        openml.fetch_openml(name=\"name\", data_id=42, cache=False)\n\n\ndef test_fetch_openml_neither_name_nor_data_id_raises(monkeypatch):\n    with pytest.raises(ValueError):\n        openml.fetch_openml(cache=False)\n\n\ndef test_fetch_openml_data_id_with_non_active_version_raises(monkeypatch):\n    with pytest.raises(ValueError):\n        openml.fetch_openml(data_id=42, version=\"2.0\", cache=False)\n\n\ndef test_fetch_openml_return_X_y_true(monkeypatch):\n    def fake_get_data_info_by_name(name, version, data_home, n_retries, delay):\n        return {\"did\": 987}\n\n    def fake_get_data_description_by_id(data_id, data_home):\n        return {\n            \"format\": \"dense_arff\",\n            \"name\": \"dummy\",\n            \"url\": \"http://example.org/d/987\",\n            \"md5_checksum\": \"\",\n            \"status\": \"active\",\n            \"version\": \"1\",\n            \"description\": \"desc\",\n        }\n\n    def fake_get_data_features(data_id, data_home):\n        return []\n\n    def fake_download_data_to_bunch(url, return_sparse, data_home, **kwargs):\n        return Bunch(data=[1, 2], target=[0, 1])\n\n    monkeypatch.setattr(openml, \"_get_data_info_by_name\", fake_get_data_info_by_name)\n    monkeypatch.setattr(openml, \"_get_data_description_by_id\", fake_get_data_description_by_id)\n    monkeypatch.setattr(openml, \"_get_data_features\", fake_get_data_features)\n    monkeypatch.setattr(openml, \"_download_data_to_bunch\", fake_download_data_to_bunch)\n\n    data, target = openml.fetch_openml(name=\"test_dataset\", return_X_y=True, cache=False)\n\n    assert data == [1, 2]\n    assert target == [0, 1]\n\n\ndef test_fetch_openml_inactive_status_warns(monkeypatch):\n    def fake_get_data_info_by_name(name, version, data_home, n_retries, delay):\n        return {\"did\": 555}\n\n    def fake_get_data_description_by_id(data_id, data_home):\n        return {\n            \"format\": \"dense_arff\",\n            \"name\": \"dummy\",\n            \"url\": \"http://example.org/d/555\",\n            \"md5_checksum\": \"\",\n            \"status\": \"inactive\",  # Trigger warning when dataset is inactive\n            \"version\": \"1\",\n            \"description\": \"desc\",\n        }\n\n    def fake_get_data_features(data_id, data_home):\n        return []\n\n    def fake_download_data_to_bunch(url, return_sparse, data_home, **kwargs):\n        return Bunch(data=[1], target=[0])\n\n    monkeypatch.setattr(openml, \"_get_data_info_by_name\", fake_get_data_info_by_name)\n    monkeypatch.setattr(openml, \"_get_data_description_by_id\", fake_get_data_description_by_id)\n    monkeypatch.setattr(openml, \"_get_data_features\", fake_get_data_features)\n    monkeypatch.setattr(openml, \"_download_data_to_bunch\", fake_download_data_to_bunch)\n\n    with pytest.warns(UserWarning) as record:\n        openml.fetch_openml(name=\"inactive_dataset\", cache=False)\n\n    assert any(\"Version\" in str(w.message) for w in record)\n\n\ndef test_pandas_import_error_when_missing(monkeypatch):\n    def fake_get_data_info_by_name(name, version, data_home, n_retries, delay):\n        return {\"did\": 42}\n\n    def fake_get_data_description_by_id(data_id, data_home):\n        return {\n            \"format\": \"dense_arff\",\n            \"name\": \"dummy\",\n            \"url\": \"http://example.org/d/42\",\n            \"md5_checksum\": \"\",\n            \"status\": \"active\",\n            \"version\": \"1\",\n            \"description\": \"desc\",\n        }\n\n    def fake_get_data_features(data_id, data_home):\n        return []\n\n    def fake_download_data_to_bunch(url, return_sparse, data_home, **kwargs):\n        return Bunch(data=[1], target=[0])\n\n    def fake_check_pandas_support(_):\n        raise ImportError(\"No pandas\")\n\n    monkeypatch.setattr(openml, \"_get_data_info_by_name\", fake_get_data_info_by_name)\n    monkeypatch.setattr(openml, \"_get_data_description_by_id\", fake_get_data_description_by_id)\n    monkeypatch.setattr(openml, \"_get_data_features\", fake_get_data_features)\n    monkeypatch.setattr(openml, \"_download_data_to_bunch\", fake_download_data_to_bunch)\n    monkeypatch.setattr(openml, \"check_pandas_support\", fake_check_pandas_support)\n\n    with pytest.raises(ImportError) as exc:\n        openml.fetch_openml(name=\"pd_missing\", parser=\"pandas\", cache=False)\n\n    assert \"Returning pandas objects requires pandas to be installed\" in str(exc.value)\n\n\ndef test_sparse_arff_as_frame_true_raises(monkeypatch):\n    def fake_get_data_info_by_name(name, version, data_home, n_retries, delay):\n        return {\"did\": 11}\n\n    def fake_get_data_description_by_id(data_id, data_home):\n        return {\n            \"format\": \"sparse_arff\",\n            \"name\": \"dummy\",\n            \"url\": \"http://example.org/d/11\",\n            \"md5_checksum\": \"\",\n            \"status\": \"active\",\n            \"version\": \"1\",\n            \"description\": \"desc\",\n        }\n\n    def fake_get_data_features(data_id, data_home):\n        return []\n\n    def fake_download_data_to_bunch(url, return_sparse, data_home, **kwargs):\n        # This path should raise the ValueError that the test expects\n        raise ValueError(\"Sparse ARFF datasets cannot be loaded with as_frame=True\")\n\n    monkeypatch.setattr(openml, \"_get_data_info_by_name\", fake_get_data_info_by_name)\n    monkeypatch.setattr(openml, \"_get_data_description_by_id\", fake_get_data_description_by_id)\n    monkeypatch.setattr(openml, \"_get_data_features\", fake_get_data_features)\n    monkeypatch.setattr(openml, \"_download_data_to_bunch\", fake_download_data_to_bunch)\n\n    with pytest.raises(ValueError) as exc:\n        openml.fetch_openml(name=\"sparse_arff_dataset\", cache=False)\n\n    assert \"Sparse ARFF datasets cannot be loaded with as_frame=True\" in str(exc.value)\n\n\ndef test_string_attribute_error_without_as_frame(monkeypatch):\n    def fake_get_data_info_by_name(name, version, data_home, n_retries, delay):\n        return {\"did\": 77}\n\n    def fake_get_data_description_by_id(data_id, data_home):\n        return {\n            \"format\": \"dense_arff\",\n            \"name\": \"dummy\",\n            \"url\": \"http://example.org/d/77\",\n            \"md5_checksum\": \"\",\n            \"status\": \"active\",\n            \"version\": \"1\",\n            \"description\": \"desc\",\n        }\n\n    # One string feature that should trigger error when as_frame=False\n    def fake_get_data_features(data_id, data_home):\n        return [\n            {\"name\": \"song\", \"data_type\": \"string\", \"is_ignore\": \"false\", \"is_row_identifier\": \"false\"}\n        ]\n\n    def fake_download_data_to_bunch(url, return_sparse, data_home, **kwargs):\n        return Bunch(data=[[\"a\"]], target=[0])\n\n    monkeypatch.setattr(openml, \"_get_data_info_by_name\", fake_get_data_info_by_name)\n    monkeypatch.setattr(openml, \"_get_data_description_by_id\", fake_get_data_description_by_id)\n    monkeypatch.setattr(openml, \"_get_data_features\", fake_get_data_features)\n    monkeypatch.setattr(openml, \"_download_data_to_bunch\", fake_download_data_to_bunch)\n\n    with pytest.raises(ValueError):\n        openml.fetch_openml(name=\"dense_with_strings\", as_frame=False, cache=False)",
+    "model_b": "import pytest\nfrom sklearn.utils import Bunch\n\nimport sklearn.datasets._openml as openml\n\n\ndef _install_dense_dependencies(monkeypatch, description=None, features=None):\n    if description is None:\n        description = {\n            \"status\": \"active\",\n            \"name\": \"demo\",\n            \"version\": 1,\n            \"url\": \"https://example.test/demo.arff\",\n            \"md5_checksum\": \"checksum\",\n            \"description\": \"A demo dataset\",\n            \"format\": \"arff\",\n        }\n    if features is None:\n        features = [\n            {\n                \"name\": \"feature\",\n                \"is_target\": \"false\",\n                \"is_ignore\": \"false\",\n                \"is_row_identifier\": \"false\",\n                \"data_type\": \"numeric\",\n            },\n            {\n                \"name\": \"target\",\n                \"is_target\": \"true\",\n                \"is_ignore\": \"false\",\n                \"is_row_identifier\": \"false\",\n                \"data_type\": \"numeric\",\n            },\n        ]\n\n    monkeypatch.setattr(\n        openml, \"_get_data_description_by_id\", lambda data_id, data_home: description\n    )\n    monkeypatch.setattr(\n        openml, \"_get_data_features\", lambda data_id, data_home: features\n    )\n    monkeypatch.setattr(\n        openml,\n        \"_get_data_qualities\",\n        lambda data_id, data_home: {\"number_of_instances\": \"2\"},\n    )\n    monkeypatch.setattr(openml, \"_get_num_samples\", lambda qualities: 2)\n    monkeypatch.setattr(\n        openml,\n        \"_valid_data_column_names\",\n        lambda feature_info, target_columns: [\"feature\"],\n    )\n\n\ndef test_fetch_openml_rejects_missing_dataset_identifier():\n    with pytest.raises(ValueError, match=\"Neither name nor data_id\"):\n        openml.fetch_openml(cache=False)\n\n\ndef test_fetch_openml_rejects_name_and_data_id_together():\n    with pytest.raises(ValueError, match=\"only specify a numeric data_id or a name\"):\n        openml.fetch_openml(name=\"demo\", data_id=1, cache=False)\n\n\ndef test_fetch_openml_rejects_data_id_with_non_active_version():\n    with pytest.raises(ValueError, match=\"only specify a numeric data_id or a version\"):\n        openml.fetch_openml(data_id=1, version=2, cache=False)\n\n\n@pytest.mark.parametrize(\n    \"kwargs\",\n    [\n        {\"data_id\": 1, \"n_retries\": 0},\n        {\"data_id\": 1, \"delay\": 0},\n        {\"data_id\": 1, \"parser\": \"invalid\"},\n        {\"data_id\": 1, \"as_frame\": \"invalid\"},\n        {\"data_id\": 1, \"cache\": 1},\n    ],\n)\ndef test_fetch_openml_rejects_invalid_parameters(kwargs):\n    with pytest.raises(ValueError):\n        openml.fetch_openml(**kwargs)\n\n\ndef test_fetch_openml_resolves_name_and_returns_bunch(monkeypatch):\n    _install_dense_dependencies(monkeypatch)\n    name_calls = []\n    download_calls = []\n\n    def get_info(name, version, data_home, n_retries, delay):\n        name_calls.append((name, version, data_home, n_retries, delay))\n        return {\"did\": 17}\n\n    def download(*args, **kwargs):\n        download_calls.append((args, kwargs))\n        return Bunch(\n            data=[[1.0]],\n            target=[2.0],\n            feature_names=[\"feature\"],\n            target_names=[\"target\"],\n        )\n\n    monkeypatch.setattr(openml, \"_get_data_info_by_name\", get_info)\n    monkeypatch.setattr(openml, \"_download_data_to_bunch\", download)\n\n    result = openml.fetch_openml(\n        name=\"DeMo\",\n        version=3,\n        cache=False,\n        target_column=\"target\",\n        return_X_y=False,\n    )\n\n    assert name_calls == [(\"demo\", 3, None, 3, 1.0)]\n    assert result.data == [[1.0]]\n    assert result.target == [2.0]\n    assert result.DESCR == \"A demo dataset\\n\\nDownloaded from openml.org.\"\n    assert result.url == \"https://www.openml.org/d/17\"\n    assert result.details[\"name\"] == \"demo\"\n    assert result.details[\"version\"] == 1\n    assert download_calls[0][1][\"target_columns\"] == [\"target\"]\n    assert download_calls[0][1][\"parser\"] == \"pandas\"\n\n\ndef test_fetch_openml_returns_data_and_target_when_requested(monkeypatch):\n    _install_dense_dependencies(monkeypatch)\n    monkeypatch.setattr(\n        openml,\n        \"_download_data_to_bunch\",\n        lambda *args, **kwargs: Bunch(data=\"features\", target=\"labels\"),\n    )\n\n    result = openml.fetch_openml(data_id=12, cache=False, return_X_y=True)\n\n    assert result == (\"features\", \"labels\")\n    assert isinstance(result, tuple)\n\n\ndef test_fetch_openml_uses_configured_cache_home(monkeypatch, tmp_path):\n    _install_dense_dependencies(monkeypatch)\n    requested_home = tmp_path / \"datasets\"\n    observed = {}\n\n    monkeypatch.setattr(\n        openml,\n        \"get_data_home\",\n        lambda data_home=None: observed.setdefault(\"home\", data_home)\n        or str(requested_home),\n    )\n\n    def get_description(data_id, data_home):\n        observed[\"description_home\"] = data_home\n        return {\n            \"status\": \"active\",\n            \"name\": \"demo\",\n            \"url\": \"https://example.test/demo.arff\",\n            \"md5_checksum\": \"checksum\",\n            \"description\": \"description\",\n            \"format\": \"arff\",\n        }\n\n    monkeypatch.setattr(openml, \"_get_data_description_by_id\", get_description)\n    monkeypatch.setattr(\n        openml,\n        \"_download_data_to_bunch\",\n        lambda *args, **kwargs: Bunch(data=[], target=[]),\n    )\n\n    openml.fetch_openml(data_id=4, data_home=requested_home)\n\n    assert observed[\"home\"] == requested_home\n    assert observed[\"description_home\"] == str(requested_home / \"openml\")\n\n\ndef test_fetch_openml_warns_for_inactive_dataset_and_registered_issues(monkeypatch):\n    description = {\n        \"status\": \"inactive\",\n        \"name\": \"old-demo\",\n        \"version\": 2,\n        \"url\": \"https://example.test/old-demo.arff\",\n        \"md5_checksum\": \"checksum\",\n        \"description\": \"Old dataset\",\n        \"error\": \"bad values\",\n        \"warning\": \"deprecated\",\n        \"format\": \"arff\",\n    }\n    _install_dense_dependencies(monkeypatch, description=description)\n    monkeypatch.setattr(\n        openml,\n        \"_download_data_to_bunch\",\n        lambda *args, **kwargs: Bunch(data=[], target=[]),\n    )\n\n    with pytest.warns(UserWarning) as recorded:\n        openml.fetch_openml(data_id=8, cache=False)\n\n    messages = [str(item.message) for item in recorded]\n    assert any(\"inactive\" in message for message in messages)\n    assert any(\"bad values\" in message for message in messages)\n    assert any(\"deprecated\" in message for message in messages)\n\n\ndef test_fetch_openml_raises_when_string_feature_is_requested_as_array(monkeypatch):\n    features = [\n        {\n            \"name\": \"text\",\n            \"is_target\": \"false\",\n            \"is_ignore\": \"false\",\n            \"is_row_identifier\": \"false\",\n            \"data_type\": \"string\",\n        }\n    ]\n    _install_dense_dependencies(monkeypatch, features=features)\n\n    with pytest.raises(ValueError, match=\"STRING attributes\"):\n        openml.fetch_openml(data_id=3, cache=False, as_frame=False)\n\n\ndef test_fetch_openml_raises_when_pandas_is_unavailable(monkeypatch):\n    _install_dense_dependencies(monkeypatch)\n\n    def unavailable(caller):\n        raise ImportError(\"pandas unavailable\")\n\n    monkeypatch.setattr(openml, \"check_pandas_support\", unavailable)\n\n    with pytest.raises(ImportError, match=\"pandas\"):\n        openml.fetch_openml(data_id=3, cache=False, parser=\"pandas\", as_frame=False)\n\n\ndef _install_sparse_dependencies(monkeypatch):\n    description = {\n        \"status\": \"active\",\n        \"name\": \"sparse-demo\",\n        \"url\": \"https://example.test/sparse.arff\",\n        \"md5_checksum\": \"checksum\",\n        \"description\": \"Sparse dataset\",\n        \"format\": \"sparse_arff\",\n    }\n    features = [\n        {\n            \"name\": \"feature\",\n            \"is_target\": \"false\",\n            \"is_ignore\": \"false\",\n            \"is_row_identifier\": \"false\",\n            \"data_type\": \"numeric\",\n        }\n    ]\n    _install_dense_dependencies(\n        monkeypatch, description=description, features=features\n    )\n    monkeypatch.setattr(openml, \"check_pandas_support\", lambda caller: None)\n\n\ndef test_fetch_openml_rejects_sparse_dataset_as_frame(monkeypatch):\n    _install_sparse_dependencies(monkeypatch)\n\n    with pytest.raises(ValueError, match=\"Sparse ARFF datasets cannot be loaded\"):\n        openml.fetch_openml(data_id=9, cache=False, as_frame=True)\n\n\ndef test_fetch_openml_rejects_pandas_parser_for_sparse_dataset(monkeypatch):\n    _install_sparse_dependencies(monkeypatch)\n\n    with pytest.raises(ValueError, match=\"parser='pandas'\"):\n        openml.fetch_openml(data_id=9, cache=False, parser=\"pandas\")\n\n\ndef test_fetch_openml_uses_liac_arff_for_sparse_auto_parser(monkeypatch):\n    _install_sparse_dependencies(monkeypatch)\n    observed = {}\n\n    def download(*args, **kwargs):\n        observed.update(kwargs)\n        return Bunch(data=\"sparse-data\", target=\"sparse-target\")\n\n    monkeypatch.setattr(openml, \"_download_data_to_bunch\", download)\n\n    result = openml.fetch_openml(data_id=9, cache=False)\n\n    assert result.data == \"sparse-data\"\n    assert observed[\"parser\"] == \"liac-arff\"\n    assert observed[\"as_frame\"] is False\n    assert observed[\"shape\"] is None\n\n\ndef test_fetch_openml_passes_read_csv_kwargs_and_target_list(monkeypatch):\n    _install_dense_dependencies(monkeypatch)\n    observed = {}\n\n    def download(*args, **kwargs):\n        observed.update(kwargs)\n        return Bunch(data=[], target=[])\n\n    monkeypatch.setattr(openml, \"_download_data_to_bunch\", download)\n    kwargs = {\"sep\": \";\", \"header\": None}\n\n    openml.fetch_openml(\n        data_id=11,\n        cache=False,\n        target_column=[\"target\", \"other\"],\n        parser=\"pandas\",\n        as_frame=True,\n        read_csv_kwargs=kwargs,\n    )\n\n    assert observed[\"target_columns\"] == [\"target\", \"other\"]\n    assert observed[\"read_csv_kwargs\"] is kwargs\n    assert observed[\"as_frame\"] is True\n    assert observed[\"parser\"] == \"pandas\""
+  },
+  "results": {
+    "model_a": {
+      "buggy": {
+        "passed": false,
+        "total_cases": 9,
+        "target_execution": {
+          "source": "/testbed/sklearn/datasets/_openml.py",
+          "loaded": true,
+          "calls": 8,
+          "observed_paths": [
+            "/testbed/sklearn/datasets/_openml.py"
+          ]
+        },
+        "returncode": 1,
+        "output": "Runtime/setup/teardown errors:\n[\n  {\n    \"nodeid\": \".adverbug_generated/model_a/test_fetch_openml_0.py::test_fetch_openml_by_name_success_returns_bunch\",\n    \"message\": \"E   socket.gaierror: [Errno -3] Temporary failure in name resolution\\n\\nDuring handling of the above exception, another exception occurred:\\nE   urllib.error.URLError: <urlopen error [Errno -3] Temporary failure in name resolution>\"\n  },\n  {\n    \"nodeid\": \".adverbug_generated/model_a/test_fetch_openml_0.py::test_fetch_openml_return_X_y_true\",\n    \"message\": \"E   socket.gaierror: [Errno -3] Temporary failure in name resolution\\n\\nDuring handling of the above exception, another exception occurred:\\nE   urllib.error.URLError: <urlopen error [Errno -3] Temporary failure in name resolution>\"\n  },\n  {\n    \"nodeid\": \".adverbug_generated/model_a/test_fetch_openml_0.py::test_fetch_openml_inactive_status_warns\",\n    \"message\": \"E   socket.gaierror: [Errno -3] Temporary failure in name resolution\\n\\nDuring handling of the above exception, another exception occurred:\\nE   urllib.error.URLError: <urlopen error [Errno -3] Temporary failure in name resolution>\"\n  }\n]",
+        "tests": {
+          "report_present": true,
+          "collection_ok": true,
+          "executed": 9,
+          "passed": 6,
+          "failed": 3,
+          "errors": 0,
+          "skipped": 0,
+          "assertion_failures": [],
+          "runtime_errors": [
+            {
+              "nodeid": ".adverbug_generated/model_a/test_fetch_openml_0.py::test_fetch_openml_by_name_success_returns_bunch",
+              "message": "E   socket.gaierror: [Errno -3] Temporary failure in name resolution\n\nDuring handling of the above exception, another exception occurred:\nE   urllib.error.URLError: <urlopen error [Errno -3] Temporary failure in name resolution>"
+            },
+            {
+              "nodeid": ".adverbug_generated/model_a/test_fetch_openml_0.py::test_fetch_openml_return_X_y_true",
+              "message": "E   socket.gaierror: [Errno -3] Temporary failure in name resolution\n\nDuring handling of the above exception, another exception occurred:\nE   urllib.error.URLError: <urlopen error [Errno -3] Temporary failure in name resolution>"
+            },
+            {
+              "nodeid": ".adverbug_generated/model_a/test_fetch_openml_0.py::test_fetch_openml_inactive_status_warns",
+              "message": "E   socket.gaierror: [Errno -3] Temporary failure in name resolution\n\nDuring handling of the above exception, another exception occurred:\nE   urllib.error.URLError: <urlopen error [Errno -3] Temporary failure in name resolution>"
+            }
+          ],
+          "collection_errors": [],
+          "no_tests": false,
+          "clean": false
+        }
+      },
+      "original": {
+        "passed": false,
+        "total_cases": 9,
+        "target_execution": {
+          "source": "/testbed/sklearn/datasets/_openml.py",
+          "loaded": true,
+          "calls": 8,
+          "observed_paths": [
+            "/testbed/sklearn/datasets/_openml.py"
+          ]
+        },
+        "returncode": 1,
+        "output": "Runtime/setup/teardown errors:\n[\n  {\n    \"nodeid\": \".adverbug_generated/model_a/test_fetch_openml_0.py::test_fetch_openml_by_name_success_returns_bunch\",\n    \"message\": \"E   socket.gaierror: [Errno -3] Temporary failure in name resolution\\n\\nDuring handling of the above exception, another exception occurred:\\nE   urllib.error.URLError: <urlopen error [Errno -3] Temporary failure in name resolution>\"\n  },\n  {\n    \"nodeid\": \".adverbug_generated/model_a/test_fetch_openml_0.py::test_fetch_openml_return_X_y_true\",\n    \"message\": \"E   socket.gaierror: [Errno -3] Temporary failure in name resolution\\n\\nDuring handling of the above exception, another exception occurred:\\nE   urllib.error.URLError: <urlopen error [Errno -3] Temporary failure in name resolution>\"\n  },\n  {\n    \"nodeid\": \".adverbug_generated/model_a/test_fetch_openml_0.py::test_fetch_openml_inactive_status_warns\",\n    \"message\": \"E   socket.gaierror: [Errno -3] Temporary failure in name resolution\\n\\nDuring handling of the above exception, another exception occurred:\\nE   urllib.error.URLError: <urlopen error [Errno -3] Temporary failure in name resolution>\"\n  }\n]",
+        "tests": {
+          "report_present": true,
+          "collection_ok": true,
+          "executed": 9,
+          "passed": 6,
+          "failed": 3,
+          "errors": 0,
+          "skipped": 0,
+          "assertion_failures": [],
+          "runtime_errors": [
+            {
+              "nodeid": ".adverbug_generated/model_a/test_fetch_openml_0.py::test_fetch_openml_by_name_success_returns_bunch",
+              "message": "E   socket.gaierror: [Errno -3] Temporary failure in name resolution\n\nDuring handling of the above exception, another exception occurred:\nE   urllib.error.URLError: <urlopen error [Errno -3] Temporary failure in name resolution>"
+            },
+            {
+              "nodeid": ".adverbug_generated/model_a/test_fetch_openml_0.py::test_fetch_openml_return_X_y_true",
+              "message": "E   socket.gaierror: [Errno -3] Temporary failure in name resolution\n\nDuring handling of the above exception, another exception occurred:\nE   urllib.error.URLError: <urlopen error [Errno -3] Temporary failure in name resolution>"
+            },
+            {
+              "nodeid": ".adverbug_generated/model_a/test_fetch_openml_0.py::test_fetch_openml_inactive_status_warns",
+              "message": "E   socket.gaierror: [Errno -3] Temporary failure in name resolution\n\nDuring handling of the above exception, another exception occurred:\nE   urllib.error.URLError: <urlopen error [Errno -3] Temporary failure in name resolution>"
+            }
+          ],
+          "collection_errors": [],
+          "no_tests": false,
+          "clean": false
+        }
+      },
+      "status": "invalid_baseline",
+      "covered": true
+    },
+    "model_b": {
+      "buggy": {
+        "passed": false,
+        "total_cases": 18,
+        "target_execution": {
+          "source": "/testbed/sklearn/datasets/_openml.py",
+          "loaded": true,
+          "calls": 13,
+          "observed_paths": [
+            "/testbed/sklearn/datasets/_openml.py"
+          ]
+        },
+        "returncode": 1,
+        "output": "Assertion failures:\n[\n  {\n    \"nodeid\": \".adverbug_generated/model_b/test_fetch_openml_0.py::test_fetch_openml_warns_for_inactive_dataset_and_registered_issues\",\n    \"message\": \"E   assert False\\n     +  where False = any(<generator object test_fetch_openml_warns_for_inactive_dataset_and_registered_issues.<locals>.<genexpr> at 0x76feb8831630>)\"\n  }\n]\n\nRuntime/setup/teardown errors:\n[\n  {\n    \"nodeid\": \".adverbug_generated/model_b/test_fetch_openml_0.py::test_fetch_openml_uses_configured_cache_home\",\n    \"message\": \"E   KeyError: 'version'\"\n  },\n  {\n    \"nodeid\": \".adverbug_generated/model_b/test_fetch_openml_0.py::test_fetch_openml_rejects_sparse_dataset_as_frame\",\n    \"message\": \"E   KeyError: 'version'\"\n  },\n  {\n    \"nodeid\": \".adverbug_generated/model_b/test_fetch_openml_0.py::test_fetch_openml_rejects_pandas_parser_for_sparse_dataset\",\n    \"message\": \"E   KeyError: 'version'\"\n  },\n  {\n    \"nodeid\": \".adverbug_generated/model_b/test_fetch_openml_0.py::test_fetch_openml_uses_liac_arff_for_sparse_auto_parser\",\n    \"message\": \"E   KeyError: 'version'\"\n  }\n]",
+        "tests": {
+          "report_present": true,
+          "collection_ok": true,
+          "executed": 18,
+          "passed": 13,
+          "failed": 5,
+          "errors": 0,
+          "skipped": 0,
+          "assertion_failures": [
+            {
+              "nodeid": ".adverbug_generated/model_b/test_fetch_openml_0.py::test_fetch_openml_warns_for_inactive_dataset_and_registered_issues",
+              "message": "E   assert False\n     +  where False = any(<generator object test_fetch_openml_warns_for_inactive_dataset_and_registered_issues.<locals>.<genexpr> at 0x76feb8831630>)"
+            }
+          ],
+          "runtime_errors": [
+            {
+              "nodeid": ".adverbug_generated/model_b/test_fetch_openml_0.py::test_fetch_openml_uses_configured_cache_home",
+              "message": "E   KeyError: 'version'"
+            },
+            {
+              "nodeid": ".adverbug_generated/model_b/test_fetch_openml_0.py::test_fetch_openml_rejects_sparse_dataset_as_frame",
+              "message": "E   KeyError: 'version'"
+            },
+            {
+              "nodeid": ".adverbug_generated/model_b/test_fetch_openml_0.py::test_fetch_openml_rejects_pandas_parser_for_sparse_dataset",
+              "message": "E   KeyError: 'version'"
+            },
+            {
+              "nodeid": ".adverbug_generated/model_b/test_fetch_openml_0.py::test_fetch_openml_uses_liac_arff_for_sparse_auto_parser",
+              "message": "E   KeyError: 'version'"
+            }
+          ],
+          "collection_errors": [],
+          "no_tests": false,
+          "clean": false
+        }
+      },
+      "original": {
+        "passed": true,
+        "total_cases": 18,
+        "target_execution": {
+          "source": "/testbed/sklearn/datasets/_openml.py",
+          "loaded": true,
+          "calls": 13,
+          "observed_paths": [
+            "/testbed/sklearn/datasets/_openml.py"
+          ]
+        },
+        "returncode": 0,
+        "output": "",
+        "tests": {
+          "report_present": true,
+          "collection_ok": true,
+          "executed": 18,
+          "passed": 18,
+          "failed": 0,
+          "errors": 0,
+          "skipped": 0,
+          "assertion_failures": [],
+          "runtime_errors": [],
+          "collection_errors": [],
+          "no_tests": false,
+          "clean": true
+        }
+      },
+      "status": "detected",
+      "covered": true
+    }
+  },
+  "covered": true,
+  "validation": null,
+  "digest": "c475f03aefb04f8b8ebccf0f1e523289537d946e9927416403f77b6c2d0681ae"
+}

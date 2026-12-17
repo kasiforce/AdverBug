@@ -1,0 +1,254 @@
+[
+  {
+    "project_root": "/data/home/cjy/Adver_bug/projects/darts",
+    "name": "fit",
+    "src_file": "darts/models/forecasting/theta.py",
+    "test_file": "tests/darts/models/forecasting/Testtheta/test_fit.py",
+    "code": "def fit(self, series, verbose: bool | None = False):\n    super().fit(series, verbose=verbose)\n\n    self.length = len(series)\n    # normalization of data\n    if self.normalization:\n        self.mean = series.to_dataframe(copy=False).mean().mean()\n        if np.isclose(self.mean, 0):\n            raise_log(\n                ValueError(\n                    \"The mean value of the provided series is too close to zero to perform normalization.\"\n                ),\n            )\n        new_ts = series / self.mean\n    else:\n        new_ts = series\n\n    # Check for statistical significance of user-defined season period\n    # or infers season_period from the TimeSeries itself.\n    if self.season_mode is SeasonalityMode.NONE:\n        self.season_period = 1\n    else:\n        self.season_period = self.seasonality_period\n    if self.season_period is None:\n        max_lag = len(series) // 2\n        self.is_seasonal, self.season_period = check_seasonality(\n            series, self.season_period, max_lag=max_lag\n        )\n    else:\n        # force the user-defined seasonality to be considered as a true seasonal period.\n        self.is_seasonal = self.season_period > 1\n\n    # Store and remove seasonality effect if there is any.\n    if self.is_seasonal:\n        _, self.seasonality = extract_trend_and_seasonality(\n            new_ts, self.season_period, model=self.season_mode\n        )\n        new_ts = remove_from_series(\n            new_ts, self.seasonality, model=self.season_mode\n        )\n\n    ts_values = new_ts.univariate_values()\n    if (ts_values <= 0).any():\n        self.model_mode = ModelMode.ADDITIVE\n        self.trend_mode = TrendMode.LINEAR\n        logger.warning(\n            \"Time series has negative values. Fallback to additive and linear model\"\n        )\n\n    # Drift part of the decomposition\n    if self.trend_mode is TrendMode.LINEAR:\n        linreg = ts_values\n    else:\n        linreg = np.log(ts_values)\n    self.drift = np.poly1d(np.polyfit(np.arange(self.length), linreg, 1))\n    theta0_in = self.drift(np.arange(self.length))\n    if self.trend_mode is TrendMode.EXPONENTIAL:\n        theta0_in = np.exp(theta0_in)\n\n    if (theta0_in > 0).all() and self.model_mode is ModelMode.MULTIPLICATIVE:\n        theta_t = (ts_values**self.theta) * (theta0_in ** (1 - self.theta))\n    else:\n        if self.model_mode is ModelMode.MULTIPLICATIVE:\n            logger.warning(\"Negative Theta line. Fallback to additive model\")\n            self.model_mode = ModelMode.ADDITIVE\n        theta_t = self.theta * ts_values + (1 - self.theta) * theta0_in\n\n    # SES part of the decomposition.\n    self.model = hw.SimpleExpSmoothing(\n        endog=theta_t,\n        initialization_method=\"estimated\",\n    ).fit()\n    theta2_in = self.model.fittedvalues\n\n    if (theta2_in > 0).all() and self.model_mode is ModelMode.MULTIPLICATIVE:\n        self.fitted_values = theta2_in**self.wses * theta0_in**self.wdrift\n    else:\n        if self.model_mode is ModelMode.MULTIPLICATIVE:\n            self.model_mode = ModelMode.ADDITIVE\n            logger.warning(\"Negative Theta line. Fallback to additive model\")\n            theta_t = self.theta * ts_values + (1 - self.theta) * theta0_in\n            self.model = hw.SimpleExpSmoothing(theta_t).fit()\n            theta2_in = self.model.fittedvalues\n        self.fitted_values = self.wses * theta2_in + self.wdrift * theta0_in\n    if self.is_seasonal:\n        if self.season_mode is SeasonalityMode.ADDITIVE:\n            self.fitted_values += self.seasonality.univariate_values(copy=False)\n        elif self.season_mode is SeasonalityMode.MULTIPLICATIVE:\n            self.fitted_values *= self.seasonality.univariate_values(copy=False)\n    # Fitted values are the results of the fit of the model on the train series. A good fit of the model\n    # will lead to fitted_values similar to ts. But one cannot see if it overfits.\n    if self.normalization:\n        self.fitted_values *= self.mean\n\n    return self",
+    "is_async": false,
+    "type": "method",
+    "lloc": 55,
+    "lloc_metric_version": "1.2-ts",
+    "complexity": 19,
+    "complexity_metrics_source": "tree_sitter_inclusive",
+    "cc_metric_version": "inclusive-1.1-ts",
+    "structural_metric_version": "inclusive-1.1-ts",
+    "mnd": 2,
+    "max_bpc": 2,
+    "outgoing_degree": 27,
+    "unique_callee_count": 27,
+    "param_count": 3,
+    "has_variadic_params": false,
+    "start_line": 320,
+    "end_line": 414,
+    "imports": [
+      "import math",
+      "import numpy as np",
+      "import statsmodels.tsa.holtwinters as hw",
+      "from darts import TimeSeries",
+      "from darts.logging import get_logger, raise_log",
+      "from darts.models.forecasting.forecasting_model import LocalForecastingModel",
+      "from darts.utils.statistics import (\n    check_seasonality,\n    extract_trend_and_seasonality,\n    remove_from_series,\n)",
+      "from darts.utils.utils import ModelMode, SeasonalityMode, TrendMode",
+      "from darts.metrics import mae"
+    ],
+    "class_name": "FourTheta",
+    "full_class_name": "FourTheta",
+    "class_hierarchy": [
+      "FourTheta"
+    ],
+    "class_constructor": [
+      "def __init__(\n    self,\n    theta: int = 2,\n    seasonality_period: int | None = None,\n    season_mode: SeasonalityMode = SeasonalityMode.MULTIPLICATIVE,\n    model_mode: ModelMode = ModelMode.ADDITIVE,\n    trend_mode: TrendMode = TrendMode.LINEAR,\n    normalization: bool = True,\n    min_train_length: int | None = None,\n):\n    \"\"\"\n    An implementation of the 4Theta method with configurable `theta` parameter.\n\n    See M4 competition `solution <https://github.com/Mcompetitions/M4-methods/blob/master/4Theta%20method.R>`__.\n\n    The training time series is de-seasonalized according to `seasonality_period`,\n    or an inferred seasonality period.\n\n    `season_mode` must be a ``SeasonalityMode`` Enum member.\n    `model_mode` must be a ``ModelMode`` Enum member.\n    `trend_mode` must be a ``TrendMode`` Enum member.\n\n    You can access the different Enums with ``from darts import SeasonalityMode, TrendMode, ModelMode``.\n\n    When called with `theta = X`, `model_mode = Model.ADDITIVE` and `trend_mode = Trend.LINEAR`,\n    this model is equivalent to calling `Theta(theta=X)`.\n\n    Parameters\n    ----------\n    theta\n        Value of the theta parameter. Defaults to 2.\n        If theta = 1, then the fourtheta method restricts to a simple exponential smoothing (SES).\n        If theta = 0, then the fourtheta method restricts to a simple `trend_mode` regression.\n    seasonality_period\n        User-defined seasonality period. If not set, will be tentatively inferred from the training series upon\n        calling `fit()`.\n    model_mode\n        Type of model combining the Theta lines. Either ModelMode.ADDITIVE or ModelMode.MULTIPLICATIVE.\n        Defaults to `ModelMode.ADDITIVE`.\n    season_mode\n        Type of seasonality.\n        Either SeasonalityMode.MULTIPLICATIVE, SeasonalityMode.ADDITIVE or SeasonalityMode.NONE.\n        Defaults to `SeasonalityMode.MULTIPLICATIVE`.\n    trend_mode\n        Type of trend to fit. Either TrendMode.LINEAR or TrendMode.EXPONENTIAL.\n        Defaults to `TrendMode.LINEAR`.\n    normalization\n        If `True`, the data is normalized so that the mean is 1. Defaults to `True`.\n    min_train_length\n        Optionally, set a custom minimum required training series length for this model to allow training on\n        shorter input series. By default, Darts sets a conservative minimum length to avoid downstream issues.\n        Changing this value might lead to such downstream issues. Default: ``None`` (keeps the default requirement).\n\n    Notes\n    -----\n    Even though this model is an improvement of :class:`Theta`, it is a naive\n    implementation of the algorithm, which can potentially be slower.\n\n    Examples\n    --------\n    >>> from darts.datasets import AirPassengersDataset\n    >>> from darts.models import FourTheta\n    >>> series = AirPassengersDataset().load()\n    >>> model = FourTheta(theta=2)\n    >>> model.fit(series)\n    >>> pred = model.predict(6)\n    >>> print(pred.values())\n    [[443.3949283 ]\n     [434.39769555]\n     [495.28886231]\n     [481.08962991]\n     [481.78610361]\n     [546.61463773]]\n    \"\"\"\n\n    super().__init__(min_train_length=min_train_length)\n\n    self.model = None\n    self.drift = None\n    self.mean = 1\n    self.length = 0\n    self.theta = theta\n    self.is_seasonal = False\n    self.seasonality = None\n    self.seasonality_period = seasonality_period\n    self.season_period = None\n    self.model_mode = model_mode\n    self.season_mode = season_mode\n    self.trend_mode = trend_mode\n    self.wses = 0 if self.theta == 0 else (1 / theta)\n    self.wdrift = 1 - self.wses\n    self.fitted_values = None\n    self.normalization = normalization\n\n    if not isinstance(model_mode, ModelMode):\n        raise_log(\n            ValueError(f\"Unknown value for model_mode: {model_mode}.\"),\n        )\n    if not isinstance(trend_mode, TrendMode):\n        raise_log(\n            ValueError(f\"Unknown value for trend_mode: {trend_mode}.\"),\n        )\n    if not isinstance(season_mode, SeasonalityMode):\n        raise_log(\n            ValueError(f\"Unknown value for season_mode: {season_mode}.\"),\n        )"
+    ],
+    "class_fields": [
+      "self.model = None",
+      "self.drift = None",
+      "self.mean = 1",
+      "self.length = 0",
+      "self.theta = theta",
+      "self.is_seasonal = False",
+      "self.seasonality = None",
+      "self.seasonality_period = seasonality_period",
+      "self.season_period = None",
+      "self.model_mode = model_mode",
+      "self.season_mode = season_mode",
+      "self.trend_mode = trend_mode",
+      "self.wses = 0 if self.theta == 0 else (1 / theta)",
+      "self.wdrift = 1 - self.wses",
+      "self.fitted_values = None",
+      "self.normalization = normalization"
+    ],
+    "class_variables": [],
+    "resolved_project_callee_count": 4,
+    "loose_project_outgoing_degree": 4,
+    "broad_project_outgoing_degree": 12,
+    "unresolved_project_candidate_call_sites": 9,
+    "unresolved_supported_target_count": 0,
+    "unresolved_name_only_target_count": 8,
+    "legacy_like_project_outgoing_degree": 13,
+    "fanout_metric_version": "2.3-inclusive",
+    "project_outgoing_degree": 4,
+    "call_metrics_status": "ok",
+    "cc_percentile": 0.13333333333333333,
+    "fanout_percentile": 0.3,
+    "mnd_percentile": 0.06666666666666667,
+    "max_bpc_percentile": 0.43333333333333335,
+    "complexity_score": 0.23333333333333334,
+    "complexity_tier": "low",
+    "direct_callers": [],
+    "dependencies": [
+      {
+        "file": "darts/logging.py",
+        "code": "def raise_log(exception: Exception) -> NoReturn:\n    \"\"\"\n    Can be used to replace \"raise\" when throwing an exception to ensure the logging\n    of the exception. After logging it, the exception is raised.\n\n    The logger is automatically resolved from the calling module's ``__name__``.\n\n    Parameters\n    ----------\n    exception\n        The exception instance to be raised.\n\n    Raises\n    ------\n    Exception\n        The provided exception\n    \"\"\"\n\n    frame = sys._getframe(1)\n    module_name = frame.f_globals.get(\"__name__\", \"darts\")\n    logger = logging.getLogger(module_name)\n\n    exception_type = str(type(exception)).split(\"'\")[1]\n    message = str(exception)\n    logger.error(exception_type + \": \" + message)\n\n    raise exception"
+      },
+      {
+        "file": "darts/utils/statistics.py",
+        "code": "def check_seasonality(\n    ts: TimeSeries, m: int | None = None, max_lag: int = 24, alpha: float = 0.05\n):\n    \"\"\"\n    Checks whether the TimeSeries `ts` is seasonal with period `m` or not.\n\n    If `m` is None, we work under the assumption that there is a unique seasonality period, which is inferred\n    from the Auto-correlation Function (ACF).\n\n    Parameters\n    ----------\n    ts\n        The time series to check for seasonality.\n    m\n        The seasonality period to check.\n    max_lag\n        The maximal lag allowed in the ACF.\n    alpha\n        The desired confidence level (default 5%).\n\n    Returns\n    -------\n    Tuple[bool, int]\n        A tuple `(season, m)`, where season is a boolean indicating whether the series has seasonality or not\n        and `m` is the seasonality period.\n    \"\"\"\n\n    ts._assert_univariate()\n\n    if m is not None and (m < 2 or not isinstance(m, int)):\n        raise_log(ValueError(\"m must be an integer greater than 1.\"))\n\n    if m is not None and m > max_lag:\n        raise_log(ValueError(\"max_lag must be greater than or equal to m.\"))\n\n    n_unique = np.unique(ts.values()).shape[0]\n\n    if n_unique == 1:  # Check for non-constant TimeSeries\n        return False, 0\n\n    r = acf(\n        ts.univariate_values(), nlags=max_lag, fft=False\n    )  # In case user wants to check for seasonality higher than 24 steps.\n\n    # Finds local maxima of Auto-Correlation Function\n    candidates = argrelmax(r)[0]\n\n    if len(candidates) == 0:\n        return False, 0\n\n    if m is not None:\n        # Check for local maximum when m is user defined.\n        test = m not in candidates\n\n        if test:\n            return False, m\n\n        candidates = [m]\n\n    # Remove r[0], the auto-correlation at lag order 0, that introduces bias.\n    r = r[1:]\n\n    # The non-adjusted upper limit of the significance interval.\n    band_upper = r.mean() + norm.ppf(1 - alpha / 2) * r.var()\n\n    # Significance test, stops at first admissible value. The two '-1' below\n    # compensate for the index change due to the restriction of the original r to r[1:].\n    for candidate in candidates:\n        stat = _bartlett_formula(r, candidate - 1, len(ts))\n        if r[candidate - 1] > stat * band_upper:\n            return True, candidate\n    return False, 0"
+      },
+      {
+        "file": "darts/utils/statistics.py",
+        "code": "def extract_trend_and_seasonality(\n    ts: TimeSeries,\n    freq: int | Sequence[int] | None = None,\n    model: SeasonalityMode | ModelMode = ModelMode.MULTIPLICATIVE,\n    method: str = \"naive\",\n    **kwargs,\n) -> tuple[TimeSeries, TimeSeries]:\n    \"\"\"\n    Extracts trend and seasonality from a TimeSeries instance using `statsmodels.tsa`.\n\n    Parameters\n    ----------\n    ts\n        The series to decompose\n    freq\n        The seasonality period to use.\n    model\n        The type of decomposition to use.\n        Must be ``from darts.utils.utils import ModelMode, SeasonalityMode`` Enum member.\n        Either ``MULTIPLICATIVE`` or ``ADDITIVE``.\n        Defaults ``ModelMode.MULTIPLICATIVE``.\n    method\n        The method to be used to decompose the series.\n        - \"naive\" : Seasonal decomposition using moving averages [1]_.\n        - \"STL\" : Season-Trend decomposition using LOESS [2]_. Only compatible with ``ADDITIVE`` model type.\n        - \"MSTL\" : Season-Trend decomposition using LOESS with multiple seasonalities [3]_.\n        Only compatible with ``ADDITIVE`` model type.\n    kwargs\n        Other keyword arguments are passed down to the decomposition method.\n\n    Returns\n    -------\n    Tuple[TimeSeries, TimeSeries]\n        A tuple of (trend, seasonal) time series.\n\n    References\n    ----------\n    .. [1] https://www.statsmodels.org/devel/generated/statsmodels.tsa.seasonal.seasonal_decompose.html\n    .. [2] https://www.statsmodels.org/devel/generated/statsmodels.tsa.seasonal.STL.html\n    .. [3] https://www.statsmodels.org/devel/generated/statsmodels.tsa.seasonal.MSTL.html\n    \"\"\"\n\n    ts._assert_univariate()\n    if not (model in ModelMode or model in SeasonalityMode):  # pragma: no cover\n        raise_log(ValueError(f\"Unknown value for model_mode: {model}.\"))\n\n    if model is SeasonalityMode.NONE:\n        raise_log(\n            ValueError(\"The model must be either MULTIPLICATIVE or ADDITIVE.\"),\n        )\n\n    if isinstance(freq, Sequence) and method != \"MSTL\":\n        raise_log(\n            ValueError(\n                f\"{method} decomposition cannot be performed with more than one seasonality, received {freq}.\"\n            ),\n        )\n\n    if method == \"naive\":\n        decomp = seasonal_decompose(\n            ts.to_series(), period=freq, model=model.value, extrapolate_trend=\"freq\"\n        )\n\n    elif method == \"STL\":\n        if model not in [SeasonalityMode.ADDITIVE, ModelMode.ADDITIVE]:\n            raise_log(\n                ValueError(\n                    f\"Only ADDITIVE model is compatible with the STL method. Current model is {model}.\"\n                ),\n            )\n\n        decomp = STL(\n            endog=ts.to_series(),\n            period=freq,\n            **kwargs,\n        ).fit()\n\n    elif method == \"MSTL\":\n        if model not in [SeasonalityMode.ADDITIVE, ModelMode.ADDITIVE]:\n            raise_log(\n                ValueError(\n                    f\"Only ADDITIVE model is compatible with the MSTL method. Current model is {model}.\"\n                ),\n            )\n\n        decomp = MSTL(\n            endog=ts.to_series(),\n            periods=freq,\n            **kwargs,\n        ).fit()\n\n    else:\n        raise_log(ValueError(f\"Unknown value for method: {method}.\"))\n\n    # keep components, ... only if the number of components matches\n    season_shape = decomp.seasonal.shape\n    if len(season_shape) == 1:\n        season_shape = (season_shape[0], 1)\n    if season_shape[1] == ts.n_components:\n        components = ts.components\n        static_covariates = ts.static_covariates\n        hierarchy = ts.hierarchy\n    else:\n        components = None\n        static_covariates = None\n        hierarchy = None\n\n    season = TimeSeries(\n        times=ts.time_index,\n        values=decomp.seasonal,\n        components=components,\n        static_covariates=static_covariates,\n        hierarchy=hierarchy,\n        metadata=ts.metadata,\n        copy=False,\n    )\n    trend = TimeSeries(\n        times=ts.time_index,\n        values=decomp.trend,\n        components=ts.components,\n        copy=False,\n        **ts._attrs,\n    )\n    return trend, season"
+      },
+      {
+        "file": "darts/utils/statistics.py",
+        "code": "def remove_from_series(\n    ts: TimeSeries, other: TimeSeries, model: SeasonalityMode | ModelMode\n) -> TimeSeries:\n    \"\"\"\n    Removes the TimeSeries `other` from the TimeSeries `ts` as specified by `model`.\n    Use e.g. to remove an additive or multiplicative trend from a series.\n\n    Parameters\n    ----------\n    ts\n        The TimeSeries to be modified.\n    other\n        The TimeSeries to remove.\n    model\n        The type of model considered.\n        Must be ``from darts.utils.utils import ModelMode, SeasonalityMode`` Enums member.\n        Either ``MULTIPLICATIVE`` or ``ADDITIVE``.\n        Defaults ``ModelMode.MULTIPLICATIVE``.\n\n    Returns\n    -------\n    TimeSeries\n        A TimeSeries defined by removing `other` from `ts`.\n    \"\"\"\n\n    ts._assert_univariate()\n    if not (model in ModelMode or model in SeasonalityMode):  # pragma: no cover\n        raise_log(ValueError(f\"Unknown value for model_mode: {model}.\"))\n\n    if model.value == \"multiplicative\":\n        new_ts = ts / other\n    elif model.value == \"additive\":\n        new_ts = ts - other\n    else:\n        raise_log(\n            ValueError(\n                f\"Invalid parameter; must be either ADDITIVE or MULTIPLICATIVE. Was: {model}.\"\n            )\n        )\n    return new_ts"
+      }
+    ],
+    "related_tests": [],
+    "related_types": [],
+    "class_context": [
+      {
+        "file": "darts/models/forecasting/theta.py",
+        "code": "def __init__(\n        self,\n        theta: int = 2,\n        seasonality_period: int | None = None,\n        season_mode: SeasonalityMode = SeasonalityMode.MULTIPLICATIVE,\n        model_mode: ModelMode = ModelMode.ADDITIVE,\n        trend_mode: TrendMode = TrendMode.LINEAR,\n        normalization: bool = True,\n        min_train_length: int | None = None,\n    ):\n        \"\"\"\n        An implementation of the 4Theta method with configurable `theta` parameter.\n\n        See M4 competition `solution <https://github.com/Mcompetitions/M4-methods/blob/master/4Theta%20method.R>`__.\n\n        The training time series is de-seasonalized according to `seasonality_period`,\n        or an inferred seasonality period.\n\n        `season_mode` must be a ``SeasonalityMode`` Enum member.\n        `model_mode` must be a ``ModelMode`` Enum member.\n        `trend_mode` must be a ``TrendMode`` Enum member.\n\n        You can access the different Enums with ``from darts import SeasonalityMode, TrendMode, ModelMode``.\n\n        When called with `theta = X`, `model_mode = Model.ADDITIVE` and `trend_mode = Trend.LINEAR`,\n        this model is equivalent to calling `Theta(theta=X)`.\n\n        Parameters\n        ----------\n        theta\n            Value of the theta parameter. Defaults to 2.\n            If theta = 1, then the fourtheta method restricts to a simple exponential smoothing (SES).\n            If theta = 0, then the fourtheta method restricts to a simple `trend_mode` regression.\n        seasonality_period\n            User-defined seasonality period. If not set, will be tentatively inferred from the training series upon\n            calling `fit()`.\n        model_mode\n            Type of model combining the Theta lines. Either ModelMode.ADDITIVE or ModelMode.MULTIPLICATIVE.\n            Defaults to `ModelMode.ADDITIVE`.\n        season_mode\n            Type of seasonality.\n            Either SeasonalityMode.MULTIPLICATIVE, SeasonalityMode.ADDITIVE or SeasonalityMode.NONE.\n            Defaults to `SeasonalityMode.MULTIPLICATIVE`.\n        trend_mode\n            Type of trend to fit. Either TrendMode.LINEAR or TrendMode.EXPONENTIAL.\n            Defaults to `TrendMode.LINEAR`.\n        normalization\n            If `True`, the data is normalized so that the mean is 1. Defaults to `True`.\n        min_train_length\n            Optionally, set a custom minimum required training series length for this model to allow training on\n            shorter input series. By default, Darts sets a conservative minimum length to avoid downstream issues.\n            Changing this value might lead to such downstream issues. Default: ``None`` (keeps the default requirement).\n\n        Notes\n        -----\n        Even though this model is an improvement of :class:`Theta`, it is a naive\n        implementation of the algorithm, which can potentially be slower.\n\n        Examples\n        --------\n        >>> from darts.datasets import AirPassengersDataset\n        >>> from darts.models import FourTheta\n        >>> series = AirPassengersDataset().load()\n        >>> model = FourTheta(theta=2)\n        >>> model.fit(series)\n        >>> pred = model.predict(6)\n        >>> print(pred.values())\n        [[443.3949283 ]\n         [434.39769555]\n         [495.28886231]\n         [481.08962991]\n         [481.78610361]\n         [546.61463773]]\n        \"\"\"\n\n        super().__init__(min_train_length=min_train_length)\n\n        self.model = None\n        self.drift = None\n        self.mean = 1\n        self.length = 0\n        self.theta = theta\n        self.is_seasonal = False\n        self.seasonality = None\n        self.seasonality_period = seasonality_period\n        self.season_period = None\n        self.model_mode = model_mode\n        self.season_mode = season_mode\n        self.trend_mode = trend_mode\n        self.wses = 0 if self.theta == 0 else (1 / theta)\n        self.wdrift = 1 - self.wses\n        self.fitted_values = None\n        self.normalization = normalization\n\n        if not isinstance(model_mode, ModelMode):\n            raise_log(\n                ValueError(f\"Unknown value for model_mode: {model_mode}.\"),\n            )\n        if not isinstance(trend_mode, TrendMode):\n            raise_log(\n                ValueError(f\"Unknown value for trend_mode: {trend_mode}.\"),\n            )\n        if not isinstance(season_mode, SeasonalityMode):\n            raise_log(\n                ValueError(f\"Unknown value for season_mode: {season_mode}.\"),\n            )"
+      }
+    ],
+    "context_status": "ok",
+    "specification": "Functional Description:\n`fit` first calls the superclass implementation, records the series length, and optionally normalizes the series by its mean. It determines whether to remove seasonality, builds drift and smoothed Theta components, applies additive or multiplicative fallbacks when required by the computed values, and stores fitted values on the instance.\nArgs:\n- `self` (`FourTheta`): The instance whose model state is set during fitting.\n- `series` (UNSPECIFIED): Training series passed to the superclass and used for normalization, seasonality handling, and fitting. Constraints: UNSPECIFIED.\n- `verbose` (`bool | None`, default `False`): Forwarded to the superclass `fit` call.\nReturns:\n`FourTheta` - Returns `self` after the fitting procedure completes normally.\nPreconditions:\nNone\nPostconditions:\n- After the superclass call completes, `self.length` is set to `len(series)`.\n- If normalization is enabled, `self.mean` is set to the mean of the series dataframe’s column means, the series used for subsequent calculations is divided by that mean, and the final `self.fitted_values` is multiplied by `self.mean`.\n- If `self.season_mode` is `SeasonalityMode.NONE`, `self.season_period` is set to `1`; otherwise it is set to `self.seasonality_period`. If that value is `None`, `check_seasonality` is called with `max_lag=len(series) // 2` and its returned values are stored in `self.is_seasonal` and `self.season_period`. If the value is not `None`, `self.is_seasonal` is set to whether it is greater than `1`.\n- If `self.is_seasonal` is true, the method stores the extracted seasonality in `self.seasonality` and uses `remove_from_series` to produce the series used in subsequent calculations.\n- If any values in `ts_values` are nonpositive, `self.model_mode` is set to `ModelMode.ADDITIVE`, `self.trend_mode` to `TrendMode.LINEAR`, and a warning is logged.\n- The method sets `self.drift` to a linear polynomial fit of the selected drift input (`ts_values` for linear trend, otherwise `log(ts_values)`). For exponential trend, it exponentiates the drift values used in later calculations.\n- If the drift values `theta0_in` are not entirely positive while `self.model_mode` is multiplicative, the method changes `self.model_mode` to additive, logs a warning, and uses the additive Theta-line calculation.\n- The method fits a `SimpleExpSmoothing` model and stores it in `self.model`. If its fitted values are not entirely positive while `self.model_mode` is multiplicative, the method switches to additive mode, logs a warning, recomputes the Theta line, and fits a replacement smoothing model.\n- `self.fitted_values` is set from the drift and smoothing components; when seasonal, the stored seasonal values are added for additive seasonality or multiplied for multiplicative seasonality.\n- The method logs warnings in the fallback conditions described above and returns `self` on normal completion.\nInvariants:\nNone\nException:\n- `ValueError` escapes if the superclass `fit` call completes, normalization is enabled, and the computed series mean satisfies `np.isclose(self.mean, 0)`. In that case, the method raises it through `raise_log` before constructing the normalized series or proceeding to seasonality and model fitting.",
+    "specification_status": "ok",
+    "buggy_code": [
+      "def fit(self, series, verbose: bool | None = False):\n    super().fit(series, verbose=verbose)\n\n    self.length = len(series)\n    if self.normalization:\n        self.mean = series.to_dataframe(copy=False).mean().mean()\n        if np.isclose(self.mean, 0):\n            raise_log(\n                ValueError(\n                    \"The mean value of the provided series is too close to zero to perform normalization.\"\n                ),\n            )\n        new_ts = series / self.mean\n    else:\n        new_ts = series\n\n    if self.season_mode is SeasonalityMode.NONE:\n        self.season_period = 1\n    else:\n        self.season_period = self.seasonality_period\n    if self.season_period is None:\n        max_lag = len(series) // 2\n        self.is_seasonal, self.season_period = check_seasonality(\n            series, self.season_period, max_lag=max_lag\n        )\n    else:\n        self.is_seasonal = self.season_period > 1\n\n    if self.is_seasonal:\n        _, self.seasonality = extract_trend_and_seasonality(\n            new_ts, self.season_period, model=self.season_mode\n        )\n        new_ts = remove_from_series(\n            new_ts, self.seasonality, model=self.season_mode\n        )\n\n    ts_values = new_ts.univariate_values()\n    if (ts_values <= 0).any():\n        self.model_mode = ModelMode.ADDITIVE\n        self.trend_mode = TrendMode.LINEAR\n        logger.warning(\n            \"Time series has negative values. Fallback to additive and linear model\"\n        )\n\n    if self.trend_mode is TrendMode.LINEAR:\n        linreg = ts_values\n    else:\n        linreg = np.log(ts_values)\n    self.drift = np.poly1d(np.polyfit(np.arange(self.length), linreg, 1))\n    theta0_in = self.drift(np.arange(self.length))\n    if self.trend_mode is TrendMode.EXPONENTIAL:\n        theta0_in = np.exp(theta0_in)\n\n    if (theta0_in > 0).all() and self.model_mode is ModelMode.MULTIPLICATIVE:\n        theta_t = (ts_values**self.theta) * (theta0_in ** (1 - self.theta))\n    else:\n        if self.model_mode is ModelMode.MULTIPLICATIVE:\n            logger.warning(\"Negative Theta line. Fallback to additive model\")\n            self.model_mode = ModelMode.ADDITIVE\n        theta_t = self.theta * ts_values + (1 - self.theta) * theta0_in\n\n    self.model = hw.SimpleExpSmoothing(\n        endog=theta_t,\n        initialization_method=\"estimated\",\n    ).fit()\n    theta2_in = self.model.fittedvalues\n\n    if (theta2_in > 0).all() and self.model_mode is ModelMode.MULTIPLICATIVE:\n        self.fitted_values = theta2_in**self.wses * theta0_in**self.wdrift\n    else:\n        if self.model_mode is ModelMode.MULTIPLICATIVE:\n            self.model_mode = ModelMode.ADDITIVE\n            logger.warning(\"Negative Theta line. Fallback to additive model\")\n            theta_t = self.theta * ts_values + (1 - self.theta) * theta0_in\n            self.model = hw.SimpleExpSmoothing(theta_t).fit()\n            theta2_in = self.model.fittedvalues\n        self.fitted_values = self.wses * theta2_in + self.wdrift * theta0_in\n\n    if self.is_seasonal:\n        if self.season_mode is SeasonalityMode.ADDITIVE:\n            self.fitted_values -= self.seasonality.univariate_values(copy=False)\n        elif self.season_mode is SeasonalityMode.MULTIPLICATIVE:\n            self.fitted_values *= self.seasonality.univariate_values(copy=False)\n\n    if self.normalization:\n        self.fitted_values *= self.mean\n\n    return self"
+    ],
+    "bug_summary": "Additive seasonality is incorrectly subtracted from the fitted values instead of added, causing seasonally adjusted forecasts to have the wrong seasonal direction while leaving seasonality extraction and multiplicative-seasonality paths unchanged.",
+    "tests": [
+      "import pytest\nimport numpy as np\nfrom darts.models.forecasting.theta import FourTheta\nfrom darts import TimeSeries\nfrom darts.utils.utils import ModelMode, SeasonalityMode, TrendMode\n\ndef test_fit_basic_returns_self_and_sets_length_and_fitted_values_present():\n    # Simple positive series\n    values = np.array([1.0, 2.0, 3.0, 4.0, 5.0])\n    series = TimeSeries.from_values(values)\n\n    model = FourTheta()\n    result = model.fit(series, verbose=False)\n\n    assert result is model\n    assert hasattr(model, \"length\")\n    assert model.length == len(series)\n    assert hasattr(model, \"fitted_values\")\n    assert model.fitted_values is not None\n\ndef test_fit_raises_on_zero_mean_with_normalization_true():\n    # A zero-mean series will trigger the boundary condition when normalization is enabled\n    values = np.array([0.0, 0.0, 0.0])\n    series = TimeSeries.from_values(values)\n\n    model = FourTheta()\n    # Enable normalization to exercise boundary condition\n    model.normalization = True\n\n    with pytest.raises(ValueError):\n        model.fit(series, verbose=False)\n\ndef test_fit_sets_additive_when_negative_values_present():\n    # Series contains negative values to trigger additive fallback\n    values = np.array([-1.0, -0.5, 0.0, 0.5, 1.0])\n    series = TimeSeries.from_values(values)\n\n    model = FourTheta()\n    model.normalization = False  # ensure normalization does not mask behavior\n\n    result = model.fit(series, verbose=False)\n\n    # Expect additive model mode due to nonpositive values\n    assert result.model_mode == ModelMode.ADDITIVE\n    assert result.trend_mode == TrendMode.LINEAR",
+      "import numpy as np\nimport pytest\n\nfrom darts import TimeSeries\nfrom darts.models.forecasting.theta import FourTheta\nimport darts.models.forecasting.theta as theta_module\nfrom darts.utils.utils import ModelMode, SeasonalityMode, TrendMode\n\n\ndef _series(values):\n    return TimeSeries.from_values(np.asarray(values, dtype=float))\n\n\ndef test_fit_returns_self_and_sets_basic_state():\n    series = _series([2, 3, 4, 5, 6, 7, 8, 9])\n    model = FourTheta(\n        season_mode=SeasonalityMode.NONE,\n        normalization=True,\n        model_mode=ModelMode.ADDITIVE,\n        trend_mode=TrendMode.LINEAR,\n    )\n\n    result = model.fit(series)\n\n    assert result is model\n    assert model.length == len(series)\n    assert model.season_period == 1\n    assert model.is_seasonal is False\n    assert model.model is not None\n    assert model.drift is not None\n    assert model.fitted_values is not None\n    assert len(model.fitted_values) == len(series)\n    assert np.isfinite(model.fitted_values).all()\n    assert model.mean == pytest.approx(np.mean([2, 3, 4, 5, 6, 7, 8, 9]))\n\n\ndef test_fit_forwards_verbose_to_superclass(monkeypatch):\n    series = _series([1, 2, 3, 4, 5, 6])\n    calls = []\n    original_fit = theta_module.LocalForecastingModel.fit\n\n    def wrapped_fit(self, passed_series, verbose=False):\n        calls.append((passed_series, verbose))\n        return original_fit(self, passed_series, verbose=verbose)\n\n    monkeypatch.setattr(theta_module.LocalForecastingModel, \"fit\", wrapped_fit)\n\n    model = FourTheta(season_mode=SeasonalityMode.NONE, normalization=False)\n    model.fit(series, verbose=True)\n\n    assert calls == [(series, True)]\n\n\ndef test_fit_without_normalization_keeps_default_mean_and_fits_series():\n    series = _series([3, 4, 5, 6, 7, 8])\n    model = FourTheta(\n        season_mode=SeasonalityMode.NONE,\n        normalization=False,\n        model_mode=ModelMode.ADDITIVE,\n        trend_mode=TrendMode.LINEAR,\n    )\n\n    result = model.fit(series)\n\n    assert result is model\n    assert model.mean == 1\n    assert model.length == len(series)\n    assert np.isfinite(model.fitted_values).all()\n\n\ndef test_fit_raises_for_zero_mean_when_normalization_enabled():\n    series = _series([-3, -1, 1, 3])\n    model = FourTheta(normalization=True, season_mode=SeasonalityMode.NONE)\n\n    with pytest.raises(ValueError, match=\"too close to zero\"):\n        model.fit(series)\n\n    assert model.length == len(series)\n    assert model.model is None\n    assert model.fitted_values is None\n\n\ndef test_fit_falls_back_to_additive_linear_for_nonpositive_values():\n    series = _series([-2, -1, 1, 2, 3, 4, 5, 6])\n    model = FourTheta(\n        normalization=False,\n        season_mode=SeasonalityMode.NONE,\n        model_mode=ModelMode.MULTIPLICATIVE,\n        trend_mode=TrendMode.EXPONENTIAL,\n    )\n\n    model.fit(series)\n\n    assert model.model_mode is ModelMode.ADDITIVE\n    assert model.trend_mode is TrendMode.LINEAR\n    assert model.model is not None\n    assert np.isfinite(model.fitted_values).all()\n\n\ndef test_fit_supports_exponential_trend_with_multiplicative_model():\n    series = _series([2, 2.5, 3, 3.8, 4.7, 5.8, 7.1, 8.6])\n    model = FourTheta(\n        normalization=True,\n        season_mode=SeasonalityMode.NONE,\n        model_mode=ModelMode.MULTIPLICATIVE,\n        trend_mode=TrendMode.EXPONENTIAL,\n    )\n\n    model.fit(series)\n\n    assert model.model_mode is ModelMode.MULTIPLICATIVE\n    assert model.trend_mode is TrendMode.EXPONENTIAL\n    assert model.drift is not None\n    assert np.isfinite(model.fitted_values).all()\n\n\ndef test_fit_uses_explicit_seasonality_and_reapplies_additive_component():\n    series = _series([10, 12, 11, 13, 12, 14, 13, 15])\n    model = FourTheta(\n        seasonality_period=2,\n        season_mode=SeasonalityMode.ADDITIVE,\n        normalization=False,\n    )\n\n    model.fit(series)\n\n    assert model.season_period == 2\n    assert model.is_seasonal is True\n    assert model.seasonality is not None\n    assert len(model.seasonality) == len(series)\n    assert np.isfinite(model.fitted_values).all()\n\n\ndef test_fit_calls_inferred_seasonality_dependencies_with_max_lag(monkeypatch):\n    series = _series([10, 11, 12, 13, 14, 15, 16, 17])\n    calls = {}\n    extracted_seasonality = _series([0.1] * len(series))\n\n    def fake_check_seasonality(passed_series, period, max_lag):\n        calls[\"check\"] = (passed_series, period, max_lag)\n        return True, 2\n\n    def fake_extract(passed_series, period, model):\n        calls[\"extract\"] = (passed_series, period, model)\n        return None, extracted_seasonality\n\n    def fake_remove(passed_series, seasonality, model):\n        calls[\"remove\"] = (passed_series, seasonality, model)\n        return passed_series\n\n    monkeypatch.setattr(theta_module, \"check_seasonality\", fake_check_seasonality)\n    monkeypatch.setattr(\n        theta_module, \"extract_trend_and_seasonality\", fake_extract\n    )\n    monkeypatch.setattr(theta_module, \"remove_from_series\", fake_remove)\n\n    model = FourTheta(\n        seasonality_period=None,\n        season_mode=SeasonalityMode.ADDITIVE,\n        normalization=False,\n    )\n    model.fit(series)\n\n    assert calls[\"check\"] == (series, None, len(series) // 2)\n    assert calls[\"extract\"][1] == 2\n    assert calls[\"extract\"][2] is SeasonalityMode.ADDITIVE\n    assert calls[\"remove\"][1] is extracted_seasonality\n    assert calls[\"remove\"][2] is SeasonalityMode.ADDITIVE\n    assert model.is_seasonal is True\n    assert model.season_period == 2\n    assert model.seasonality is extracted_seasonality"
+    ],
+    "status": "accepted",
+    "validation_result": {
+      "is_valid_bug": true,
+      "reason": "For additive seasonality, the mutation subtracts the extracted seasonal component instead of adding it back to self.fitted_values, producing incorrect fitted values whenever the series is seasonal."
+    },
+    "replay_key": "python/darts/entry_002/attempt_02",
+    "filter_results": {
+      "model_a": {
+        "buggy": {
+          "passed": true,
+          "total_cases": 3,
+          "target_execution": {
+            "source": "/testbed/darts/models/forecasting/theta.py",
+            "loaded": true,
+            "calls": 3,
+            "observed_paths": [
+              "/testbed/darts/models/forecasting/forecasting_model.py",
+              "/testbed/darts/models/forecasting/theta.py",
+              "/usr/local/lib/python3.11/site-packages/statsmodels/tsa/holtwinters/model.py"
+            ]
+          },
+          "returncode": 0,
+          "output": "",
+          "tests": {
+            "report_present": true,
+            "collection_ok": true,
+            "executed": 3,
+            "passed": 3,
+            "failed": 0,
+            "errors": 0,
+            "skipped": 0,
+            "assertion_failures": [],
+            "runtime_errors": [],
+            "collection_errors": [],
+            "no_tests": false,
+            "clean": true
+          }
+        },
+        "original": {
+          "passed": true,
+          "total_cases": 3,
+          "target_execution": {
+            "source": "/testbed/darts/models/forecasting/theta.py",
+            "loaded": true,
+            "calls": 3,
+            "observed_paths": [
+              "/testbed/darts/models/forecasting/forecasting_model.py",
+              "/testbed/darts/models/forecasting/theta.py",
+              "/usr/local/lib/python3.11/site-packages/statsmodels/tsa/holtwinters/model.py"
+            ]
+          },
+          "returncode": 0,
+          "output": "",
+          "tests": {
+            "report_present": true,
+            "collection_ok": true,
+            "executed": 3,
+            "passed": 3,
+            "failed": 0,
+            "errors": 0,
+            "skipped": 0,
+            "assertion_failures": [],
+            "runtime_errors": [],
+            "collection_errors": [],
+            "no_tests": false,
+            "clean": true
+          }
+        },
+        "status": "survived",
+        "covered": true
+      },
+      "model_b": {
+        "buggy": {
+          "passed": true,
+          "total_cases": 8,
+          "target_execution": {
+            "source": "/testbed/darts/models/forecasting/theta.py",
+            "loaded": true,
+            "calls": 8,
+            "observed_paths": [
+              "/testbed/darts/models/forecasting/forecasting_model.py",
+              "/testbed/darts/models/forecasting/theta.py",
+              "/usr/local/lib/python3.11/site-packages/statsmodels/tsa/holtwinters/model.py"
+            ]
+          },
+          "returncode": 0,
+          "output": "",
+          "tests": {
+            "report_present": true,
+            "collection_ok": true,
+            "executed": 8,
+            "passed": 8,
+            "failed": 0,
+            "errors": 0,
+            "skipped": 0,
+            "assertion_failures": [],
+            "runtime_errors": [],
+            "collection_errors": [],
+            "no_tests": false,
+            "clean": true
+          }
+        },
+        "original": {
+          "passed": true,
+          "total_cases": 8,
+          "target_execution": {
+            "source": "/testbed/darts/models/forecasting/theta.py",
+            "loaded": true,
+            "calls": 8,
+            "observed_paths": [
+              "/testbed/darts/models/forecasting/forecasting_model.py",
+              "/testbed/darts/models/forecasting/theta.py",
+              "/usr/local/lib/python3.11/site-packages/statsmodels/tsa/holtwinters/model.py"
+            ]
+          },
+          "returncode": 0,
+          "output": "",
+          "tests": {
+            "report_present": true,
+            "collection_ok": true,
+            "executed": 8,
+            "passed": 8,
+            "failed": 0,
+            "errors": 0,
+            "skipped": 0,
+            "assertion_failures": [],
+            "runtime_errors": [],
+            "collection_errors": [],
+            "no_tests": false,
+            "clean": true
+          }
+        },
+        "status": "survived",
+        "covered": true
+      }
+    },
+    "covered": true
+  }
+]

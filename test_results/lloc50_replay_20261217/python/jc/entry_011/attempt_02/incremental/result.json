@@ -1,0 +1,174 @@
+{
+  "status": "unresolved_suite",
+  "key": "python/jc/entry_011/attempt_02",
+  "actions": [
+    [
+      "model_b",
+      "repair",
+      "gpt-5.6-luna"
+    ]
+  ],
+  "suites": {
+    "model_a": "import pytest\n\nimport jc.parsers.iftop as iftop\nfrom jc.parsers.iftop import parse\n\nimport jc.utils\n\n\ndef test_parse_empty_input_raw_true(monkeypatch):\n    # Patch dependencies to isolate parse behavior\n    monkeypatch.setattr(iftop, \"_process\", lambda raw_output, quiet=False: raw_output)\n    monkeypatch.setattr(jc.utils, \"has_data\", lambda s: False)\n    monkeypatch.setattr(jc.utils, \"compatibility\", lambda *args, **kwargs: None)\n    # When data is empty and raw is True, should return empty list\n    result = parse(\"\", raw=True)\n    assert result == []\n\n\ndef test_parse_basic_interface_single_block_raw_true(monkeypatch):\n    monkeypatch.setattr(iftop, \"_process\", lambda raw_output, quiet=False: raw_output)\n    monkeypatch.setattr(jc.utils, \"has_data\", lambda s: True)\n    monkeypatch.setattr(jc.utils, \"compatibility\", lambda *args, **kwargs: None)\n\n    data = (\n        \"interface: eth0\\n\"\n        \"IP address is: 192.168.0.1\\n\"\n        \"MAC address is: aa:bb:cc:dd:ee:ff\\n\"\n        \"# Host name (port/service if enabled)\\n\"\n        \"=======================\\n\"\n    )\n    result = parse(data, raw=True)\n    assert isinstance(result, list)\n    assert len(result) == 1\n    iface = result[0]\n    assert iface.get(\"device\") == \"eth0\"\n    assert iface.get(\"ip_address\") == \"192.168.0.1\"\n    assert iface.get(\"mac_address\") == \"aa:bb:cc:dd:ee:ff\"\n    assert iface.get(\"clients\") == []\n\n\ndef test_parse_multiple_interfaces_raw_true(monkeypatch):\n    monkeypatch.setattr(iftop, \"_process\", lambda raw_output, quiet=False: raw_output)\n    monkeypatch.setattr(jc.utils, \"has_data\", lambda s: True)\n    monkeypatch.setattr(jc.utils, \"compatibility\", lambda *args, **kwargs: None)\n\n    data = (\n        \"interface: eth0\\n\"\n        \"IP address is: 10.0.0.1\\n\"\n        \"MAC address is: 'aa:bb:cc:dd:ee:ff'\\n\"\n        \"# Host name (port/service if enabled)\\n\"\n        \"=======================\\n\"\n        \"interface: eth1\\n\"\n        \"IP address is: 10.0.0.2\\n\"\n        \"MAC address is: 11:22:33:44:55:66\\n\"\n        \"# Host name (port/service if enabled)\\n\"\n        \"=======================\\n\"\n    )\n\n    result = parse(data, raw=True)\n    assert isinstance(result, list)\n    assert len(result) == 2\n    assert result[0].get(\"device\") == \"eth0\"\n    assert result[1].get(\"device\") == \"eth1\"\n\n\ndef test_parse_totals_raw_true(monkeypatch):\n    monkeypatch.setattr(iftop, \"_process\", lambda raw_output, quiet=False: raw_output)\n    monkeypatch.setattr(jc.utils, \"has_data\", lambda s: True)\n    monkeypatch.setattr(jc.utils, \"compatibility\", lambda *args, **kwargs: None)\n\n    data = (\n        \"interface: eth0\\n\"\n        \"IP address is: 1.1.1.1\\n\"\n        \"MAC address is: aa:bb:cc:dd:ee:ff\\n\"\n        \"# Host name (port/service if enabled)\\n\"\n        \"Total send rate: 1.2 2.3 3.4\\n\"\n        \"Total receive rate: 4.5 5.6 6.7\\n\"\n        \"Total send and receive rate: 7.8 8.9 9.0\\n\"\n        \"======================\\n\"\n    )\n\n    result = parse(data, raw=True)\n    assert isinstance(result, list)\n    iface = result[0]\n    assert iface.get(\"total_send_rate\") == {\n        \"last_2s\": \"1.2\",\n        \"last_10s\": \"2.3\",\n        \"last_40s\": \"3.4\",\n    }\n    assert iface.get(\"total_receive_rate\") == {\n        \"last_2s\": \"4.5\",\n        \"last_10s\": \"5.6\",\n        \"last_40s\": \"6.7\",\n    }\n    assert iface.get(\"total_send_and_receive_rate\") == {\n        \"last_2s\": \"7.8\",\n        \"last_10s\": \"8.9\",\n        \"last_40s\": \"9.0\",\n    }\n\n\ndef test_parse_invalid_input_type_raises_typeerror(monkeypatch):\n    monkeypatch.setattr(iftop, \"_process\", lambda raw_output, quiet=False: raw_output)\n    monkeypatch.setattr(jc.utils, \"compatibility\", lambda *args, **kwargs: None)\n\n    def fake_input_type_check(data):\n        if not isinstance(data, str):\n            raise TypeError(\"data must be a string\")\n\n    monkeypatch.setattr(jc.utils, \"input_type_check\", fake_input_type_check)\n    monkeypatch.setattr(jc.utils, \"has_data\", lambda s: True)\n\n    with pytest.raises(TypeError):\n        parse(123)",
+    "model_b": "import pytest\n\nfrom jc.parsers.iftop import parse\n\n\nSAMPLE = \"\"\"\\\ninterface: eth0\nIP address is: 192.0.2.10\nMAC address is: aa:bb:cc:dd:ee:ff\n# Host name (port/service if enabled)\n  1 host.example:ssh => 1K 2K 3K 4K\n    198.51.100.20:5432 <= 5K 6K 7K 8K\nTotal send rate: 1K 2K 3K\nTotal receive rate: 4K 5K 6K\nTotal send and receive rate: 7K 8K 9K\nPeak rate (sent/received/total): 10K 11K 12K\nCumulative (sent/received/total): 13K 14K 15K\n====================\n\"\"\"\n\n\ndef test_parse_raw_complete_interface():\n    assert parse(SAMPLE, raw=True, quiet=True) == [\n        {\n            \"device\": \"eth0\",\n            \"ip_address\": \"192.0.2.10\",\n            \"mac_address\": \"aa:bb:cc:dd:ee:ff\",\n            \"clients\": [\n                {\n                    \"index\": 1,\n                    \"connections\": [\n                        {\n                            \"last_2s\": \"5K\",\n                            \"last_10s\": \"6K\",\n                            \"last_40s\": \"7K\",\n                            \"cumulative\": \"8K\",\n                            \"host_name\": \"198.51.100.20\",\n                            \"host_port\": \"5432\",\n                            \"direction\": \"receive\",\n                        },\n                        {\n                            \"last_2s\": \"1K\",\n                            \"last_10s\": \"2K\",\n                            \"last_40s\": \"3K\",\n                            \"cumulative\": \"4K\",\n                            \"host_name\": \"host.example\",\n                            \"host_port\": \"ssh\",\n                            \"direction\": \"send\",\n                        },\n                    ],\n                }\n            ],\n            \"total_send_rate\": {\n                \"last_2s\": \"1K\",\n                \"last_10s\": \"2K\",\n                \"last_40s\": \"3K\",\n            },\n            \"total_receive_rate\": {\n                \"last_2s\": \"4K\",\n                \"last_10s\": \"5K\",\n                \"last_40s\": \"6K\",\n            },\n            \"total_send_and_receive_rate\": {\n                \"last_2s\": \"7K\",\n                \"last_10s\": \"8K\",\n                \"last_40s\": \"9K\",\n            },\n            \"peak_rate\": {\n                \"last_2s\": \"10K\",\n                \"last_10s\": \"11K\",\n                \"last_40s\": \"12K\",\n            },\n            \"cumulative_rate\": {\n                \"last_2s\": \"13K\",\n                \"last_10s\": \"14K\",\n                \"last_40s\": \"15K\",\n            },\n        }\n    ]\n\n\ndef test_parse_processed_converts_connection_and_interface_sizes():\n    result = parse(SAMPLE, quiet=True)\n\n    assert result[0][\"clients\"][0][\"index\"] == 1\n    assert result[0][\"clients\"][0][\"connections\"] == [\n        {\n            \"last_2s\": 5000,\n            \"last_10s\": 6000,\n            \"last_40s\": 7000,\n            \"cumulative\": 8000,\n            \"host_name\": \"198.51.100.20\",\n            \"host_port\": \"5432\",\n            \"direction\": \"receive\",\n        },\n        {\n            \"last_2s\": 1000,\n            \"last_10s\": 2000,\n            \"last_40s\": 3000,\n            \"cumulative\": 4000,\n            \"host_name\": \"host.example\",\n            \"host_port\": \"ssh\",\n            \"direction\": \"send\",\n        },\n    ]\n    assert result[0][\"total_send_rate\"] == {\n        \"last_2s\": 1000,\n        \"last_10s\": 2000,\n        \"last_40s\": 3000,\n    }\n    assert result[0][\"total_receive_rate\"] == {\n        \"last_2s\": 4000,\n        \"last_10s\": 5000,\n        \"last_40s\": 6000,\n    }\n    assert result[0][\"peak_rate\"][\"last_40s\"] == 12000\n    assert result[0][\"cumulative_rate\"] == {\n        \"last_2s\": 13000,\n        \"last_10s\": 14000,\n        \"last_40s\": 15000,\n    }\n\n\ndef test_parse_empty_and_whitespace_input_returns_empty_list():\n    assert parse(\"\", quiet=True) == []\n    assert parse(\" \\n\\t\\r\\n\", raw=True, quiet=True) == []\n\n\ndef test_parse_returns_only_completed_interface_blocks():\n    data = \"\"\"\\\ninterface: first\n# Host name (port/service if enabled)\n  1 first-host => 1 2 3 4\n  first-peer <= 5 6 7 8\n====================\ninterface: second\n# Host name (port/service if enabled)\n  2 second-host => 9 10 11 12\n  second-peer <= 13 14 15 16\n====================\ninterface: incomplete\n# Host name (port/service if enabled)\n  3 unfinished => 1 2 3 4\n\"\"\"\n    result = parse(data, raw=True, quiet=True)\n\n    assert len(result) == 2\n    assert [entry[\"device\"] for entry in result] == [\"first\", \"second\"]\n    assert [entry[\"clients\"][0][\"index\"] for entry in result] == [1, 2]\n\n\ndef test_parse_second_header_preserves_interface_identity_and_resets_clients():\n    data = \"\"\"\\\ninterface: eth9\nIP address is: 203.0.113.9\nMAC address is: 00:11:22:33:44:55\n# Host name (port/service if enabled)\n  1 old-host => 1 2 3 4\n  old-peer <= 5 6 7 8\n# Host name (port/service if enabled)\n  2 new-host => 9 10 11 12\n  new-peer <= 13 14 15 16\n====================\n\"\"\"\n    result = parse(data, raw=True, quiet=True)\n\n    assert result == [\n        {\n            \"device\": \"eth9\",\n            \"ip_address\": \"203.0.113.9\",\n            \"mac_address\": \"00:11:22:33:44:55\",\n            \"clients\": [\n                {\n                    \"index\": 2,\n                    \"connections\": [\n                        {\n                            \"last_2s\": \"13\",\n                            \"last_10s\": \"14\",\n                            \"last_40s\": \"15\",\n                            \"cumulative\": \"16\",\n                            \"host_name\": \"new-peer\",\n                            \"direction\": \"receive\",\n                        },\n                        {\n                            \"last_2s\": \"9\",\n                            \"last_10s\": \"10\",\n                            \"last_40s\": \"11\",\n                            \"cumulative\": \"12\",\n                            \"host_name\": \"new-host\",\n                            \"direction\": \"send\",\n                        },\n                    ],\n                }\n            ],\n        }\n    ]\n\n\ndef test_parse_accepts_connections_without_ports():\n    data = \"\"\"\\\ninterface: lo\n# Host name (port/service if enabled)\n  7 sender => 0 0 0 0\n  receiver <= 0 0 0 0\n====================\n\"\"\"\n    result = parse(data, raw=True, quiet=True)\n    connections = result[0][\"clients\"][0][\"connections\"]\n\n    assert connections[0][\"host_name\"] == \"receiver\"\n    assert \"host_port\" not in connections[0]\n    assert connections[1][\"host_name\"] == \"sender\"\n    assert \"host_port\" not in connections[1]\n\n\ndef test_parse_ignores_malformed_or_short_metric_lines():\n    data = \"\"\"\\\ninterface: eth0\n# Host name (port/service if enabled)\n  1 too-short => 1 2 3\n  peer <= 4 5 6\nTotal send rate: 1 2\nTotal receive rate: 3 4 5\n====================\n\"\"\"\n    result = parse(data, raw=True, quiet=True)\n\n    assert result == [\n        {\n            \"device\": \"eth0\",\n            \"clients\": [],\n            \"total_receive_rate\": {\n                \"last_2s\": \"3\",\n                \"last_10s\": \"4\",\n                \"last_40s\": \"5\",\n            },\n        }\n    ]\n\n\ndef test_parse_type_check_occurs_after_compatibility(monkeypatch):\n    calls = []\n\n    def compatibility(*args, **kwargs):\n        calls.append(\"compatibility\")\n\n    monkeypatch.setattr(\n        \"jc.parsers.iftop.jc.utils.compatibility\",\n        compatibility,\n    )\n\n    with pytest.raises(TypeError):\n        parse(None, quiet=True)\n\n    assert calls == [\"compatibility\"]\n\n\ndef test_parse_quiet_flag_is_forwarded_to_compatibility(monkeypatch):\n    calls = []\n\n    def compatibility(*args, **kwargs):\n        calls.append((args, kwargs))\n\n    monkeypatch.setattr(\n        \"jc.parsers.iftop.jc.utils.compatibility\",\n        compatibility,\n    )\n\n    assert parse(\"\", quiet=True) == []\n    assert calls == [((\"jc.parsers.iftop\", [\"linux\"], True), {})]"
+  },
+  "results": {
+    "model_a": {
+      "buggy": {
+        "passed": true,
+        "total_cases": 5,
+        "target_execution": {
+          "source": "/testbed/jc/parsers/iftop.py",
+          "loaded": true,
+          "calls": 5,
+          "observed_paths": [
+            "/testbed/jc/parsers/iftop.py",
+            "/usr/local/lib/python3.11/ast.py",
+            "/usr/local/lib/python3.11/re/_parser.py"
+          ]
+        },
+        "returncode": 0,
+        "output": "",
+        "tests": {
+          "report_present": true,
+          "collection_ok": true,
+          "executed": 5,
+          "passed": 5,
+          "failed": 0,
+          "errors": 0,
+          "skipped": 0,
+          "assertion_failures": [],
+          "runtime_errors": [],
+          "collection_errors": [],
+          "no_tests": false,
+          "clean": true
+        }
+      },
+      "original": {
+        "passed": true,
+        "total_cases": 5,
+        "target_execution": {
+          "source": "/testbed/jc/parsers/iftop.py",
+          "loaded": true,
+          "calls": 5,
+          "observed_paths": [
+            "/testbed/jc/parsers/iftop.py",
+            "/usr/local/lib/python3.11/ast.py",
+            "/usr/local/lib/python3.11/re/_parser.py"
+          ]
+        },
+        "returncode": 0,
+        "output": "",
+        "tests": {
+          "report_present": true,
+          "collection_ok": true,
+          "executed": 5,
+          "passed": 5,
+          "failed": 0,
+          "errors": 0,
+          "skipped": 0,
+          "assertion_failures": [],
+          "runtime_errors": [],
+          "collection_errors": [],
+          "no_tests": false,
+          "clean": true
+        }
+      },
+      "status": "survived",
+      "covered": true
+    },
+    "model_b": {
+      "buggy": {
+        "passed": true,
+        "total_cases": 9,
+        "target_execution": {
+          "source": "/testbed/jc/parsers/iftop.py",
+          "loaded": true,
+          "calls": 10,
+          "observed_paths": [
+            "/testbed/jc/parsers/iftop.py",
+            "/usr/local/lib/python3.11/ast.py",
+            "/usr/local/lib/python3.11/re/_parser.py"
+          ]
+        },
+        "returncode": 0,
+        "output": "",
+        "tests": {
+          "report_present": true,
+          "collection_ok": true,
+          "executed": 9,
+          "passed": 9,
+          "failed": 0,
+          "errors": 0,
+          "skipped": 0,
+          "assertion_failures": [],
+          "runtime_errors": [],
+          "collection_errors": [],
+          "no_tests": false,
+          "clean": true
+        }
+      },
+      "original": {
+        "passed": false,
+        "total_cases": 9,
+        "target_execution": {
+          "source": "/testbed/jc/parsers/iftop.py",
+          "loaded": true,
+          "calls": 10,
+          "observed_paths": [
+            "/testbed/jc/parsers/iftop.py",
+            "/usr/local/lib/python3.11/ast.py",
+            "/usr/local/lib/python3.11/re/_parser.py"
+          ]
+        },
+        "returncode": 1,
+        "output": "Assertion failures:\n[\n  {\n    \"nodeid\": \".adverbug_generated/model_b/test_parse_0.py::test_parse_raw_complete_interface\",\n    \"message\": \"E   AssertionError: assert [{'device': '...: '3K'}, ...}] == [{'device': '......}]}], ...}]\\n      \\n      At index 0 diff: {'device': 'eth0', 'ip_address': '192.0.2.10', 'mac_address': 'aa:bb:cc:dd:ee:ff', 'total_send_rate': {'last_2s': '1K', 'last_10s': '2K', 'last_40s': '3K'}, 'total_receive_rate': {'last_2s': '4K', 'last_10s': '5K', 'last_40s': '6K'}, 'total_send_and_receive_rate': {'last_2s': '7K', 'last_10s': '8K', 'last_40s': '9K'}, 'peak_rate': {'last_2s': '10K', 'last_10s': '11K', 'last_40s': '12K'}, 'cumulative_rate': {'last_2s': '13K', 'last_10s': '14K', 'last_40s': '15K'}, 'clients': [{'index': 1, 'connections': [{'host_name': 'host.example', 'host_port': 'ssh', ...\\n      \\n      ...Full output truncated (2 lines hidden), use '-vv' to show\"\n  },\n  {\n    \"nodeid\": \".adverbug_generated/model_b/test_parse_0.py::test_parse_processed_converts_connection_and_interface_sizes\",\n    \"message\": \"E   AssertionError: assert [{'host_name'...': 6000, ...}] == [{'last_2s': ...': 4000, ...}]\\n      \\n      At index 0 diff: {'host_name': 'host.example', 'host_port': 'ssh', 'last_2s': 1000, 'last_10s': 2000, 'last_40s': 3000, 'cumulative': 4000, 'direction': 'send'} != {'last_2s': 5000, 'last_10s': 6000, 'last_40s': 7000, 'cumulative': 8000, 'host_name': '198.51.100.20', 'host_port': '5432', 'direction': 'receive'}\\n      Use -v to get more diff\"\n  },\n  {\n    \"nodeid\": \".adverbug_generated/model_b/test_parse_0.py::test_parse_second_header_preserves_interface_identity_and_resets_clients\",\n    \"message\": \"E   AssertionError: assert [{'device': '...clients': []}] == [{'device': '...12', ...}]}]}]\\n      \\n      At index 0 diff: {'device': 'eth9', 'ip_address': '203.0.113.9', 'mac_address': '00:11:22:33:44:55', 'clients': []} != {'device': 'eth9', 'ip_address': '203.0.113.9', 'mac_address': '00:11:22:33:44:55', 'clients': [{'index': 2, 'connections': [{'last_2s': '13', 'last_10s': '14', 'last_40s': '15', 'cumulative': '16', 'host_name': 'new-peer', 'direction': 'receive'}, {'last_2s': '9', 'last_10s': '10', 'last_40s': '11', 'cumulative': '12', 'host_name': 'new-host', 'direction': 'send'}]}]}\\n      Use -v to get more diff\"\n  },\n  {\n    \"nodeid\": \".adverbug_generated/model_b/test_parse_0.py::test_parse_quiet_flag_is_forwarded_to_compatibility\",\n    \"message\": \"E   AssertionError: assert [(('jc.parser...], True), {})] == [(('jc.parser...], True), {})]\\n      \\n      Left contains one more item: (('jc.parsers.iftop', ['linux'], True), {})\\n      Use -v to get more diff\"\n  }\n]\n\nRuntime/setup/teardown errors:\n[\n  {\n    \"nodeid\": \".adverbug_generated/model_b/test_parse_0.py::test_parse_returns_only_completed_interface_blocks\",\n    \"message\": \"E   KeyError: 'ip_address'\"\n  },\n  {\n    \"nodeid\": \".adverbug_generated/model_b/test_parse_0.py::test_parse_accepts_connections_without_ports\",\n    \"message\": \"E   IndexError: list index out of range\"\n  }\n]",
+        "tests": {
+          "report_present": true,
+          "collection_ok": true,
+          "executed": 9,
+          "passed": 3,
+          "failed": 6,
+          "errors": 0,
+          "skipped": 0,
+          "assertion_failures": [
+            {
+              "nodeid": ".adverbug_generated/model_b/test_parse_0.py::test_parse_raw_complete_interface",
+              "message": "E   AssertionError: assert [{'device': '...: '3K'}, ...}] == [{'device': '......}]}], ...}]\n      \n      At index 0 diff: {'device': 'eth0', 'ip_address': '192.0.2.10', 'mac_address': 'aa:bb:cc:dd:ee:ff', 'total_send_rate': {'last_2s': '1K', 'last_10s': '2K', 'last_40s': '3K'}, 'total_receive_rate': {'last_2s': '4K', 'last_10s': '5K', 'last_40s': '6K'}, 'total_send_and_receive_rate': {'last_2s': '7K', 'last_10s': '8K', 'last_40s': '9K'}, 'peak_rate': {'last_2s': '10K', 'last_10s': '11K', 'last_40s': '12K'}, 'cumulative_rate': {'last_2s': '13K', 'last_10s': '14K', 'last_40s': '15K'}, 'clients': [{'index': 1, 'connections': [{'host_name': 'host.example', 'host_port': 'ssh', ...\n      \n      ...Full output truncated (2 lines hidden), use '-vv' to show"
+            },
+            {
+              "nodeid": ".adverbug_generated/model_b/test_parse_0.py::test_parse_processed_converts_connection_and_interface_sizes",
+              "message": "E   AssertionError: assert [{'host_name'...': 6000, ...}] == [{'last_2s': ...': 4000, ...}]\n      \n      At index 0 diff: {'host_name': 'host.example', 'host_port': 'ssh', 'last_2s': 1000, 'last_10s': 2000, 'last_40s': 3000, 'cumulative': 4000, 'direction': 'send'} != {'last_2s': 5000, 'last_10s': 6000, 'last_40s': 7000, 'cumulative': 8000, 'host_name': '198.51.100.20', 'host_port': '5432', 'direction': 'receive'}\n      Use -v to get more diff"
+            },
+            {
+              "nodeid": ".adverbug_generated/model_b/test_parse_0.py::test_parse_second_header_preserves_interface_identity_and_resets_clients",
+              "message": "E   AssertionError: assert [{'device': '...clients': []}] == [{'device': '...12', ...}]}]}]\n      \n      At index 0 diff: {'device': 'eth9', 'ip_address': '203.0.113.9', 'mac_address': '00:11:22:33:44:55', 'clients': []} != {'device': 'eth9', 'ip_address': '203.0.113.9', 'mac_address': '00:11:22:33:44:55', 'clients': [{'index': 2, 'connections': [{'last_2s': '13', 'last_10s': '14', 'last_40s': '15', 'cumulative': '16', 'host_name': 'new-peer', 'direction': 'receive'}, {'last_2s': '9', 'last_10s': '10', 'last_40s': '11', 'cumulative': '12', 'host_name': 'new-host', 'direction': 'send'}]}]}\n      Use -v to get more diff"
+            },
+            {
+              "nodeid": ".adverbug_generated/model_b/test_parse_0.py::test_parse_quiet_flag_is_forwarded_to_compatibility",
+              "message": "E   AssertionError: assert [(('jc.parser...], True), {})] == [(('jc.parser...], True), {})]\n      \n      Left contains one more item: (('jc.parsers.iftop', ['linux'], True), {})\n      Use -v to get more diff"
+            }
+          ],
+          "runtime_errors": [
+            {
+              "nodeid": ".adverbug_generated/model_b/test_parse_0.py::test_parse_returns_only_completed_interface_blocks",
+              "message": "E   KeyError: 'ip_address'"
+            },
+            {
+              "nodeid": ".adverbug_generated/model_b/test_parse_0.py::test_parse_accepts_connections_without_ports",
+              "message": "E   IndexError: list index out of range"
+            }
+          ],
+          "collection_errors": [],
+          "no_tests": false,
+          "clean": false
+        }
+      },
+      "status": "invalid_baseline",
+      "covered": true
+    }
+  },
+  "covered": true,
+  "validation": null,
+  "digest": "576bcb343e760825b3b98d8cc86b6b4a426b29010f3d56148a4e0fcf86268da6"
+}

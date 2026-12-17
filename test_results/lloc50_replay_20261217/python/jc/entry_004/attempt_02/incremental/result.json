@@ -1,0 +1,149 @@
+{
+  "status": "confirmed",
+  "key": "python/jc/entry_004/attempt_02",
+  "actions": [],
+  "suites": {
+    "model_a": "import pytest\nfrom jc.parsers.proc import parse\nfrom jc.exceptions import ParseError\nimport jc.parsers.proc as jc_proc\n\n\ndef test_parse_non_string_raises_TypeError():\n    with pytest.raises(TypeError):\n        parse(123)\n\n\ndef test_parse_empty_data_raises_ParseError():\n    with pytest.raises(ParseError) as exc:\n        parse(\"\")\n    assert \"Proc file could not be identified\" in str(exc.value)\n\n\ndef test_parse_delegates_to_cmdline_parser_and_forwards_flags(monkeypatch):\n    calls = {}\n\n    class FakeParser:\n        def __init__(self, name):\n            self.name = name\n\n        def parse(self, data, quiet=False, raw=False):\n            calls['parser'] = self.name\n            calls['data_len'] = len(data)\n            calls['quiet'] = quiet\n            calls['raw'] = raw\n            return {'parser': self.name, 'data_len': len(data), 'quiet': quiet, 'raw': raw}\n\n    def fake_get_parser(name):\n        return FakeParser(name)\n\n    monkeypatch.setattr(jc_proc, 'get_parser', fake_get_parser)\n\n    data = \"BOOT_IMAGE=/vmlinuz\\n\"\n    result = parse(data, raw=True, quiet=False)\n\n    assert result == {'parser': 'proc_cmdline', 'data_len': len(data), 'quiet': False, 'raw': True}\n    assert calls['parser'] == 'proc_cmdline'\n    assert calls['data_len'] == len(data)\n    assert calls['quiet'] is False\n    assert calls['raw'] is True\n\n\ndef test_parse_module_not_found_raises_ParseError(monkeypatch):\n    def fake_get_parser(name):\n        raise ModuleNotFoundError\n\n    monkeypatch.setattr(jc_proc, 'get_parser', fake_get_parser)\n\n    data = \"BOOT_IMAGE=/vmlinuz\\n\"\n    with pytest.raises(ParseError) as exc:\n        parse(data)\n\n    assert \"Proc file type not yet implemented.\" in str(exc.value)\n\n\ndef test_parse_no_signature_match_raises_ParseError():\n    # Data that should not match any known signature\n    data = \"This is some random text that does not resemble a proc file.\"\n    with pytest.raises(ParseError) as exc:\n        parse(data)\n    assert \"Proc file could not be identified.\" in str(exc.value)",
+    "model_b": "import pytest\n\nfrom jc.exceptions import ParseError\nfrom jc.parsers import proc\n\n\nclass ParserStub:\n    def __init__(self, result):\n        self.result = result\n        self.calls = []\n\n    def parse(self, data, *, quiet, raw):\n        self.calls.append((data, quiet, raw))\n        return self.result\n\n\n@pytest.mark.parametrize(\"value\", [None, 1, 1.5, b\"BOOT_IMAGE=test\", [], {}])\ndef test_parse_rejects_non_string_input(value):\n    with pytest.raises(TypeError):\n        proc.parse(value)\n\n\n@pytest.mark.parametrize(\"data\", [\"\", \" \", \"\\t\", \"\\n\", \" \\t\\n\"])\ndef test_parse_rejects_empty_or_whitespace_input(data):\n    with pytest.raises(ParseError, match=r\"^Proc file could not be identified\\.$\"):\n        proc.parse(data)\n\n\ndef test_parse_rejects_unrecognized_nonempty_input():\n    with pytest.raises(ParseError, match=r\"^Proc file could not be identified\\.$\"):\n        proc.parse(\"this is not a recognized proc file\")\n\n\ndef test_parse_delegates_to_matching_parser_with_defaults(monkeypatch):\n    data = \"BOOT_IMAGE=/vmlinuz-test\"\n    result = [{\"name\": \"value\"}]\n    parser = ParserStub(result)\n    calls = []\n\n    def fake_get_parser(parser_name):\n        calls.append(parser_name)\n        return parser\n\n    monkeypatch.setattr(proc, \"get_parser\", fake_get_parser)\n\n    assert proc.parse(data) is result\n    assert calls == [\"proc_cmdline\"]\n    assert parser.calls == [(data, False, False)]\n\n\ndef test_parse_forwards_raw_and_quiet_flags(monkeypatch):\n    data = \"BOOT_IMAGE=/vmlinuz-test\\n\"\n    result = {\"parsed\": True}\n    parser = ParserStub(result)\n    monkeypatch.setattr(proc, \"get_parser\", lambda parser_name: parser)\n\n    assert proc.parse(data, raw=True, quiet=True) is result\n    assert parser.calls == [(data, True, True)]\n\n\ndef test_parse_uses_the_first_matching_signature(monkeypatch):\n    data = (\n        \"000000000001-000000000002 rw-p 00000000 00:00 1 /mapped-file\\n\"\n        \"Size: 4 kB\\n\"\n    )\n    parser = ParserStub([])\n    selected = []\n\n    def fake_get_parser(parser_name):\n        selected.append(parser_name)\n        return parser\n\n    monkeypatch.setattr(proc, \"get_parser\", fake_get_parser)\n\n    assert proc.parse(data) == []\n    assert selected == [\"proc_pid_smaps\"]\n    assert parser.calls == [(data, False, False)]\n\n\ndef test_parse_converts_missing_parser_module_to_parse_error(monkeypatch):\n    data = \"BOOT_IMAGE=/vmlinuz-test\"\n\n    def missing_parser(_parser_name):\n        raise ModuleNotFoundError(\"missing parser\")\n\n    monkeypatch.setattr(proc, \"get_parser\", missing_parser)\n\n    with pytest.raises(ParseError, match=r\"^Proc file type not yet implemented\\.$\"):\n        proc.parse(data)\n\n\ndef test_parse_converts_missing_dependency_during_parser_call_to_parse_error(monkeypatch):\n    data = \"BOOT_IMAGE=/vmlinuz-test\"\n\n    class MissingDependencyParser:\n        @staticmethod\n        def parse(data, *, quiet, raw):\n            raise ModuleNotFoundError(\"missing dependency\")\n\n    monkeypatch.setattr(proc, \"get_parser\", lambda parser_name: MissingDependencyParser())\n\n    with pytest.raises(ParseError, match=r\"^Proc file type not yet implemented\\.$\"):\n        proc.parse(data)\n\n\ndef test_parse_propagates_non_module_parser_errors(monkeypatch):\n    data = \"BOOT_IMAGE=/vmlinuz-test\"\n\n    class FailingParser:\n        @staticmethod\n        def parse(data, *, quiet, raw):\n            raise ValueError(\"invalid parser state\")\n\n    monkeypatch.setattr(proc, \"get_parser\", lambda parser_name: FailingParser())\n\n    with pytest.raises(ValueError, match=\"invalid parser state\"):\n        proc.parse(data)"
+  },
+  "results": {
+    "model_a": {
+      "buggy": {
+        "passed": true,
+        "total_cases": 5,
+        "target_execution": {
+          "source": "/testbed/jc/parsers/proc.py",
+          "loaded": true,
+          "calls": 5,
+          "observed_paths": [
+            "/testbed/.adverbug_generated/model_a/test_parse_0.py",
+            "/testbed/jc/parsers/proc.py",
+            "/usr/local/lib/python3.11/ast.py",
+            "/usr/local/lib/python3.11/re/_parser.py"
+          ]
+        },
+        "returncode": 0,
+        "output": "",
+        "tests": {
+          "report_present": true,
+          "collection_ok": true,
+          "executed": 5,
+          "passed": 5,
+          "failed": 0,
+          "errors": 0,
+          "skipped": 0,
+          "assertion_failures": [],
+          "runtime_errors": [],
+          "collection_errors": [],
+          "no_tests": false,
+          "clean": true
+        }
+      },
+      "original": {
+        "passed": true,
+        "total_cases": 5,
+        "target_execution": {
+          "source": "/testbed/jc/parsers/proc.py",
+          "loaded": true,
+          "calls": 5,
+          "observed_paths": [
+            "/testbed/.adverbug_generated/model_a/test_parse_0.py",
+            "/testbed/jc/parsers/proc.py",
+            "/usr/local/lib/python3.11/ast.py",
+            "/usr/local/lib/python3.11/re/_parser.py"
+          ]
+        },
+        "returncode": 0,
+        "output": "",
+        "tests": {
+          "report_present": true,
+          "collection_ok": true,
+          "executed": 5,
+          "passed": 5,
+          "failed": 0,
+          "errors": 0,
+          "skipped": 0,
+          "assertion_failures": [],
+          "runtime_errors": [],
+          "collection_errors": [],
+          "no_tests": false,
+          "clean": true
+        }
+      },
+      "status": "survived",
+      "covered": true
+    },
+    "model_b": {
+      "buggy": {
+        "passed": true,
+        "total_cases": 18,
+        "target_execution": {
+          "source": "/testbed/jc/parsers/proc.py",
+          "loaded": true,
+          "calls": 18,
+          "observed_paths": [
+            "/testbed/.adverbug_generated/model_b/test_parse_0.py",
+            "/testbed/jc/parsers/proc.py",
+            "/usr/local/lib/python3.11/ast.py",
+            "/usr/local/lib/python3.11/re/_parser.py"
+          ]
+        },
+        "returncode": 0,
+        "output": "",
+        "tests": {
+          "report_present": true,
+          "collection_ok": true,
+          "executed": 18,
+          "passed": 18,
+          "failed": 0,
+          "errors": 0,
+          "skipped": 0,
+          "assertion_failures": [],
+          "runtime_errors": [],
+          "collection_errors": [],
+          "no_tests": false,
+          "clean": true
+        }
+      },
+      "original": {
+        "passed": true,
+        "total_cases": 18,
+        "target_execution": {
+          "source": "/testbed/jc/parsers/proc.py",
+          "loaded": true,
+          "calls": 18,
+          "observed_paths": [
+            "/testbed/.adverbug_generated/model_b/test_parse_0.py",
+            "/testbed/jc/parsers/proc.py",
+            "/usr/local/lib/python3.11/ast.py",
+            "/usr/local/lib/python3.11/re/_parser.py"
+          ]
+        },
+        "returncode": 0,
+        "output": "",
+        "tests": {
+          "report_present": true,
+          "collection_ok": true,
+          "executed": 18,
+          "passed": 18,
+          "failed": 0,
+          "errors": 0,
+          "skipped": 0,
+          "assertion_failures": [],
+          "runtime_errors": [],
+          "collection_errors": [],
+          "no_tests": false,
+          "clean": true
+        }
+      },
+      "status": "survived",
+      "covered": true
+    }
+  },
+  "covered": true,
+  "validation": {
+    "is_valid_bug": true,
+    "reason": "The net_dev_mcast signature was changed from requiring 12 hexadecimal characters to requiring only 11. This makes malformed inputs such as `1 eth0 2 3 abcdef12345` match proc_net_dev_mcast in the mutant, whereas the original raises `ParseError` for no matching signature."
+  },
+  "digest": "d1bc33d69669756d33f42ee7d2d402da1d9b3aa68d8c2d9b01a9c5827b70ee89"
+}

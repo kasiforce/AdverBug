@@ -1,0 +1,208 @@
+[
+  {
+    "name": "draw",
+    "export_kind": null,
+    "exported_name": null,
+    "src_file": "web/pdf_page_view.js",
+    "test_file": "test/web/pdf_page_view/draw.test.js",
+    "code": "async draw() {\n    if (this.renderingState !== RenderingStates.INITIAL) {\n      console.error(\"Must be in new state before drawing\");\n      this.reset(); // Ensure that we reset all state to prevent issues.\n    }\n    const { div, l10n, pdfPage, viewport } = this;\n\n    if (!pdfPage) {\n      this.renderingState = RenderingStates.FINISHED;\n      throw new Error(\"pdfPage is not loaded\");\n    }\n\n    this.renderingState = RenderingStates.RUNNING;\n\n    const canvasWrapper = this._ensureCanvasWrapper();\n\n    if (\n      !this.textLayer &&\n      this.#textLayerMode !== TextLayerMode.DISABLE &&\n      !pdfPage.isPureXfa\n    ) {\n      this._accessibilityManager ||= new TextAccessibilityManager();\n\n      this.textLayer = new TextLayerBuilder({\n        pdfPage,\n        highlighter: this._textHighlighter,\n        accessibilityManager: this._accessibilityManager,\n        enablePermissions:\n          this.#textLayerMode === TextLayerMode.ENABLE_PERMISSIONS,\n        onAppend: textLayerDiv => {\n          // Pause translation when inserting the textLayer in the DOM.\n          this.l10n.pause();\n          this.#addLayer(textLayerDiv, \"textLayer\");\n          this.l10n.resume();\n        },\n        abortSignal: this.#abortSignal,\n      });\n      if (this.enableSelectionRendering) {\n        this.textLayer.div.classList.add(\"selectionRendering\");\n      }\n    }\n\n    if (\n      !this.annotationLayer &&\n      this.#annotationMode !== AnnotationMode.DISABLE\n    ) {\n      const {\n        annotationStorage,\n        annotationEditorUIManager,\n        downloadManager,\n        enableComment,\n        enableScripting,\n        fieldObjectsPromise,\n        hasJSActionsPromise,\n        linkService,\n      } = this.#layerProperties;\n\n      this._annotationCanvasMap ||= new Map();\n      this.annotationLayer = new AnnotationLayerBuilder({\n        pdfPage,\n        annotationStorage,\n        imageResourcesPath: this.imageResourcesPath,\n        renderForms: this.#annotationMode === AnnotationMode.ENABLE_FORMS,\n        linkService,\n        downloadManager,\n        enableComment,\n        enableScripting,\n        hasJSActionsPromise,\n        fieldObjectsPromise,\n        annotationCanvasMap: this._annotationCanvasMap,\n        accessibilityManager: this._accessibilityManager,\n        annotationEditorUIManager,\n        commentManager: this.#commentManager,\n        onAppend: annotationLayerDiv => {\n          this.#addLayer(annotationLayerDiv, \"annotationLayer\");\n        },\n      });\n    }\n\n    const { width, height } = viewport;\n    this.#originalViewport = viewport;\n\n    const { canvas, prevCanvas } = this._createCanvas(newCanvas => {\n      // Always inject the canvas as the first element in the wrapper.\n      canvasWrapper.prepend(newCanvas);\n    });\n    canvas.setAttribute(\"role\", \"presentation\");\n\n    if (!this.outputScale) {\n      this.#computeScale();\n    }\n    const { outputScale } = this;\n    this.#hasRestrictedScaling = this.#needsRestrictedScaling;\n\n    const sfx = approximateFraction(outputScale.sx);\n    const sfy = approximateFraction(outputScale.sy);\n\n    const canvasWidth = (canvas.width = floorToDivide(\n      calcRound(width * outputScale.sx),\n      sfx[0]\n    ));\n    const canvasHeight = (canvas.height = floorToDivide(\n      calcRound(height * outputScale.sy),\n      sfy[0]\n    ));\n    const pageWidth = floorToDivide(calcRound(width), sfx[1]);\n    const pageHeight = floorToDivide(calcRound(height), sfy[1]);\n    outputScale.sx = canvasWidth / pageWidth;\n    outputScale.sy = canvasHeight / pageHeight;\n\n    if (this.#scaleRoundX !== sfx[1]) {\n      div.style.setProperty(\"--scale-round-x\", `${sfx[1]}px`);\n      this.#scaleRoundX = sfx[1];\n    }\n    if (this.#scaleRoundY !== sfy[1]) {\n      div.style.setProperty(\"--scale-round-y\", `${sfy[1]}px`);\n      this.#scaleRoundY = sfy[1];\n    }\n\n    const recordBBoxes =\n      this.enableOptimizedPartialRendering &&\n      this.#hasRestrictedScaling &&\n      !this.recordedBBoxes;\n\n    const recordImages =\n      this.imagesRightClickMinSize !== -1 && !this.imageCoordinates;\n\n    // Rendering area\n    const transform = outputScale.scaled\n      ? [outputScale.sx, 0, 0, outputScale.sy, 0, 0]\n      : null;\n    const resultPromise = this._drawCanvas(\n      this._getRenderingContext(canvas, transform, recordBBoxes, recordImages),\n      () => {\n        prevCanvas?.remove();\n        this._resetCanvas();\n      },\n      renderTask => {\n        // Ensure that the thumbnails won't become partially (or fully) blank,\n        // for documents that contain interactive form elements.\n        this.#useThumbnailCanvas.regularAnnotations =\n          !renderTask.separateAnnots;\n\n        this.dispatchPageRendered(\n          /* cssTransform */ false,\n          /* isDetailView */ false\n        );\n      }\n    ).then(async () => {\n      if (this.renderingState !== RenderingStates.FINISHED) {\n        // The rendering has been cancelled.\n        return;\n      }\n      this.structTreeLayer ||= new StructTreeLayerBuilder(\n        pdfPage,\n        viewport.rawDims\n      );\n\n      const textLayerPromise = this.textLayer ? this.#renderTextLayer() : null;\n\n      if (this.annotationLayer) {\n        await this.#renderAnnotationLayer(textLayerPromise);\n      }\n\n      this.drawLayer ||= new DrawLayerBuilder({\n        pageIndex: this.id,\n        textLayer: this.enableSelectionRendering ? this.textLayer?.div : null,\n        filterFactory: this.pdfPage?.filterFactory,\n        pageColors: this.pageColors,\n      });\n      await this.#renderDrawLayer();\n      this.drawLayer.setParent(canvasWrapper);\n\n      const { annotationEditorUIManager } = this.#layerProperties;\n\n      if (!annotationEditorUIManager) {\n        return;\n      }\n      if (\n        this.annotationLayer ||\n        this.#annotationMode === AnnotationMode.DISABLE\n      ) {\n        this.annotationEditorLayer ||= new AnnotationEditorLayerBuilder({\n          uiManager: annotationEditorUIManager,\n          pageIndex: this.id - 1,\n          l10n,\n          structTreeLayer: this.structTreeLayer,\n          accessibilityManager: this._accessibilityManager,\n          annotationLayer: this.annotationLayer?.annotationLayer,\n          textLayer: this.textLayer,\n          drawLayer: this.drawLayer.getDrawLayer(),\n          onAppend: annotationEditorLayerDiv => {\n            this.#addLayer(annotationEditorLayerDiv, \"annotationEditorLayer\");\n          },\n        });\n        this.#renderAnnotationEditorLayer();\n      }\n    });\n\n    if (pdfPage.isPureXfa) {\n      if (!this.xfaLayer) {\n        const { annotationStorage, linkService } = this.#layerProperties;\n\n        this.xfaLayer = new XfaLayerBuilder({\n          pdfPage,\n          annotationStorage,\n          linkService,\n        });\n      }\n      this.#renderXfaLayer();\n    }\n\n    div.setAttribute(\"data-loaded\", true);\n\n    this.dispatchPageRender();\n\n    return resultPromise;\n  }",
+    "is_async": true,
+    "is_exported": true,
+    "type": "method",
+    "complexity": 30,
+    "lloc": 77,
+    "lloc_metric_version": "1.2-ts",
+    "cc_metric_version": "inclusive-1.1-ts",
+    "structural_metric_version": "inclusive-1.1-ts",
+    "complexity_metrics_source": "tree_sitter",
+    "mnd": 2,
+    "max_bpc": 3,
+    "param_count": 0,
+    "unique_callee_count": 39,
+    "callable_start_line": 1066,
+    "callable_start_byte": 34500,
+    "callable_end_byte": 41359,
+    "outgoing_degree": 39,
+    "start_line": 1066,
+    "end_line": 1283,
+    "imports": [
+      "import {\n  AbortException,\n  AnnotationMode,\n  OutputScale,\n  PixelsPerInch,\n  setLayerDimensions,\n  shadow,\n  TextLayerImages,\n} from \"pdfjs-lib\";",
+      "import {\n  approximateFraction,\n  calcRound,\n  DEFAULT_SCALE,\n  floorToDivide,\n  TextLayerMode,\n} from \"./ui_utils.js\";",
+      "import { AnnotationEditorLayerBuilder } from \"./annotation_editor_layer_builder.js\";",
+      "import { AnnotationLayerBuilder } from \"./annotation_layer_builder.js\";",
+      "import { AppOptions } from \"./app_options.js\";",
+      "import { Autolinker } from \"./autolinker.js\";",
+      "import { BasePDFPageView } from \"./base_pdf_page_view.js\";",
+      "import { DrawLayerBuilder } from \"./draw_layer_builder.js\";",
+      "import { GenericL10n } from \"web-null_l10n\";",
+      "import { PDFPageDetailView } from \"./pdf_page_detail_view.js\";",
+      "import { RenderingStates } from \"./renderable_view.js\";",
+      "import { SimpleLinkService } from \"./pdf_link_service.js\";",
+      "import { StructTreeLayerBuilder } from \"./struct_tree_layer_builder.js\";",
+      "import { TextAccessibilityManager } from \"./text_accessibility.js\";",
+      "import { TextHighlighter } from \"./text_highlighter.js\";",
+      "import { TextLayerBuilder } from \"./text_layer_builder.js\";",
+      "import { XfaLayerBuilder } from \"./xfa_layer_builder.js\";"
+    ],
+    "has_variadic_params": false,
+    "class_hierarchy": [
+      "PDFPageView"
+    ],
+    "class_name": "PDFPageView",
+    "full_class_name": "PDFPageView",
+    "class_constructor": [
+      "constructor(options) {\n    super(options);\n\n    const { container, defaultViewport } = options;\n\n    this.renderingId = \"page\" + this.id;\n    this.#layerProperties = options.layerProperties || DEFAULT_LAYER_PROPERTIES;\n    this.#abortSignal = options.abortSignal || null;\n\n    this.pdfPage = null;\n    this.pageLabel = null;\n    this.rotation = 0;\n    this.scale = options.scale || DEFAULT_SCALE;\n    this.viewport = defaultViewport;\n    this.pdfPageRotate = defaultViewport.rotation;\n    this._optionalContentConfigPromise =\n      options.optionalContentConfigPromise || null;\n    this.#textLayerMode = options.textLayerMode ?? TextLayerMode.ENABLE;\n    this.#annotationMode =\n      options.annotationMode ?? AnnotationMode.ENABLE_FORMS;\n    this.imageResourcesPath = options.imageResourcesPath || \"\";\n    this.enableDetailCanvas = options.enableDetailCanvas ?? true;\n    this.maxCanvasPixels =\n      options.maxCanvasPixels ?? AppOptions.get(\"maxCanvasPixels\");\n    this.maxCanvasDim = options.maxCanvasDim || AppOptions.get(\"maxCanvasDim\");\n    this.capCanvasAreaFactor =\n      options.capCanvasAreaFactor ?? AppOptions.get(\"capCanvasAreaFactor\");\n    this.#enableAutoLinking = options.enableAutoLinking !== false;\n    this.#commentManager = options.commentManager || null;\n\n    this.l10n = options.l10n;\n    if (typeof PDFJSDev === \"undefined\" || PDFJSDev.test(\"GENERIC\")) {\n      this.l10n ||= new GenericL10n();\n    }\n\n    if (typeof PDFJSDev === \"undefined\" || PDFJSDev.test(\"GENERIC\")) {\n      this._isStandalone = !this.renderingQueue?.hasViewer();\n      this._container = container;\n    }\n\n    this._annotationCanvasMap = null;\n\n    this.annotationLayer = null;\n    this.annotationEditorLayer = null;\n    this.textLayer = null;\n    this.xfaLayer = null;\n    this.structTreeLayer = null;\n    this.drawLayer = null;\n\n    this.detailView = null;\n\n    const div = document.createElement(\"div\");\n    div.className = \"page\";\n    div.setAttribute(\"data-page-number\", this.id);\n    div.setAttribute(\"role\", \"region\");\n    div.setAttribute(\"data-l10n-id\", \"pdfjs-page-landmark\");\n    div.setAttribute(\"data-l10n-args\", JSON.stringify({ page: this.id }));\n    this.div = div;\n    this.#setDimensions();\n    container?.append(div);\n\n    if (\n      (typeof PDFJSDev === \"undefined\" || PDFJSDev.test(\"GENERIC\")) &&\n      this._isStandalone\n    ) {\n      // Ensure that the various layers always get the correct initial size,\n      // see issue 15795.\n      container?.style.setProperty(\n        \"--scale-factor\",\n        this.scale * PixelsPerInch.PDF_TO_CSS_UNITS\n      );\n\n      if (this.pageColors?.background) {\n        container?.style.setProperty(\n          \"--page-bg-color\",\n          this.pageColors.background\n        );\n      }\n\n      const { optionalContentConfigPromise } = options;\n      if (optionalContentConfigPromise) {\n        // Ensure that the thumbnails always display the *initial* document\n        // state, for documents with optional content.\n        optionalContentConfigPromise.then(optionalContentConfig => {\n          if (\n            optionalContentConfigPromise !== this._optionalContentConfigPromise\n          ) {\n            return;\n          }\n          this.#useThumbnailCanvas.initialOptionalContent =\n            optionalContentConfig.hasInitialVisibility;\n        });\n      }\n\n      // Ensure that Fluent is connected in e.g. the COMPONENTS build.\n      if (!options.l10n) {\n        this.l10n.translate(this.div);\n      }\n    }\n  }"
+    ],
+    "class_fields": [],
+    "class_is_anonymous": false,
+    "class_export_kind": "esm_named",
+    "class_exported_name": "PDFPageView",
+    "resolved_project_callee_count": 12,
+    "loose_project_outgoing_degree": 12,
+    "broad_project_outgoing_degree": 27,
+    "unresolved_project_candidate_call_sites": 16,
+    "unresolved_supported_target_count": 0,
+    "unresolved_name_only_target_count": 15,
+    "legacy_like_project_outgoing_degree": 28,
+    "fanout_metric_version": "2.3-inclusive",
+    "project_outgoing_degree": 12,
+    "call_metrics_status": "ok",
+    "project_root": "/data/home/cjy/Adver_bug/projects/pdf.js",
+    "cc_percentile": 0.5376344086021505,
+    "fanout_percentile": 0.8333333333333334,
+    "mnd_percentile": 0.06989247311827956,
+    "max_bpc_percentile": 0.5806451612903226,
+    "complexity_score": 0.5053763440860215,
+    "complexity_tier": "medium",
+    "direct_callers": [],
+    "dependencies": [
+      {
+        "file": "web/annotation_editor_layer_builder.js",
+        "code": "/**\n   * @param {AnnotationEditorLayerBuilderOptions} options\n   */\nconstructor(options) {\n    this.pageIndex = options.pageIndex;\n    this.accessibilityManager = options.accessibilityManager;\n    this.l10n = options.l10n;\n    if (typeof PDFJSDev === \"undefined\" || PDFJSDev.test(\"GENERIC\")) {\n      this.l10n ||= new GenericL10n();\n    }\n    this.annotationEditorLayer = null;\n    this.div = null;\n    this._cancelled = false;\n    this.#uiManager = options.uiManager;\n    this.#annotationLayer = options.annotationLayer || null;\n    this.#textLayer = options.textLayer || null;\n    this.#drawLayer = options.drawLayer || null;\n    this.#onAppend = options.onAppend || null;\n    this.#structTreeLayer = options.structTreeLayer || null;\n  }"
+      },
+      {
+        "file": "web/annotation_layer_builder.js",
+        "code": "/**\n   * @param {AnnotationLayerBuilderOptions} options\n   */\nconstructor({\n    pdfPage,\n    linkService,\n    downloadManager,\n    annotationStorage = null,\n    imageResourcesPath = \"\",\n    renderForms = true,\n    enableComment = false,\n    commentManager = null,\n    enableScripting = false,\n    hasJSActionsPromise = null,\n    fieldObjectsPromise = null,\n    annotationCanvasMap = null,\n    accessibilityManager = null,\n    annotationEditorUIManager = null,\n    onAppend = null,\n  }) {\n    this.pdfPage = pdfPage;\n    this.linkService = linkService;\n    this.downloadManager = downloadManager;\n    this.imageResourcesPath = imageResourcesPath;\n    this.renderForms = renderForms;\n    this.annotationStorage = annotationStorage;\n    this.enableComment = enableComment;\n    this.#commentManager = commentManager;\n    this.enableScripting = enableScripting;\n    this._hasJSActionsPromise = hasJSActionsPromise || Promise.resolve(false);\n    this._fieldObjectsPromise = fieldObjectsPromise || Promise.resolve(null);\n    this._annotationCanvasMap = annotationCanvasMap;\n    this._accessibilityManager = accessibilityManager;\n    this._annotationEditorUIManager = annotationEditorUIManager;\n    this.#onAppend = onAppend;\n\n    this.annotationLayer = null;\n    this.div = null;\n    this._cancelled = false;\n    this._eventBus = linkService.eventBus;\n  }"
+      },
+      {
+        "file": "web/draw_layer_builder.js",
+        "code": "/**\n   * @param {DrawLayerBuilderOptions} options\n   *   Configuration.\n   */\nconstructor(options) {\n    this.pageIndex = options.pageIndex;\n    this.textLayer = options.textLayer || null;\n    this.filterFactory = options.filterFactory || null;\n    this.pageColors = options.pageColors || null;\n  }"
+      },
+      {
+        "file": "web/pdf_page_view.js",
+        "code": "_resetCanvas() {\n    super._resetCanvas();\n    this.#originalViewport = null;\n  }"
+      },
+      {
+        "file": "web/pdf_page_view.js",
+        "code": "reset({\n    keepAnnotationLayer = false,\n    keepAnnotationEditorLayer = false,\n    keepXfaLayer = false,\n    keepTextLayer = false,\n    keepCanvasWrapper = false,\n    preserveDetailViewState = false,\n  } = {}) {\n    const keepPdfBugGroups = this.pdfPage?._pdfBug ?? false;\n\n    this.cancelRendering({\n      keepAnnotationLayer,\n      keepAnnotationEditorLayer,\n      keepXfaLayer,\n      keepTextLayer,\n    });\n    this.renderingState = RenderingStates.INITIAL;\n\n    const div = this.div;\n\n    const childNodes = div.childNodes,\n      annotationLayerNode =\n        (keepAnnotationLayer && this.annotationLayer?.div) || null,\n      annotationEditorLayerNode =\n        (keepAnnotationEditorLayer && this.annotationEditorLayer?.div) || null,\n      xfaLayerNode = (keepXfaLayer && this.xfaLayer?.div) || null,\n      textLayerNode = (keepTextLayer && this.textLayer?.div) || null,\n      canvasWrapperNode = (keepCanvasWrapper && this.#canvasWrapper) || null;\n    for (let i = childNodes.length - 1; i >= 0; i--) {\n      const node = childNodes[i];\n      switch (node) {\n        case annotationLayerNode:\n        case annotationEditorLayerNode:\n        case xfaLayerNode:\n        case textLayerNode:\n        case canvasWrapperNode:\n          continue;\n      }\n      if (keepPdfBugGroups && node.classList.contains(\"pdfBugGroupsLayer\")) {\n        continue;\n      }\n      node.remove();\n      const layerIndex = this.#layers.indexOf(node);\n      if (layerIndex >= 0) {\n        this.#layers[layerIndex] = null;\n      }\n    }\n    div.removeAttribute(\"data-loaded\");\n\n    if (annotationLayerNode) {\n      // Hide the annotation layer until all elements are resized\n      // so they are not displayed on the already resized page.\n      this.annotationLayer.hide();\n    }\n    if (annotationEditorLayerNode) {\n      this.annotationEditorLayer.hide();\n    }\n    if (xfaLayerNode) {\n      // Hide the XFA layer until all elements are resized\n      // so they are not displayed on the already resized page.\n      this.xfaLayer.hide();\n    }\n    if (textLayerNode) {\n      this.textLayer.hide();\n    }\n    this.structTreeLayer?.hide();\n\n    if (!keepCanvasWrapper && this.#canvasWrapper) {\n      this.#canvasWrapper = null;\n      this._resetCanvas();\n    }\n\n    if (!preserveDetailViewState) {\n      this.detailView?.reset({ keepCanvas: keepCanvasWrapper });\n\n      // If we are keeping the canvas around we must also keep the `detailView`\n      // object, so that next time we need a detail view we'll update the\n      // existing canvas rather than creating a new one.\n      if (!keepCanvasWrapper) {\n        this.detailView = null;\n      }\n    }\n  }"
+      },
+      {
+        "file": "web/pdf_page_view.js",
+        "code": "// Wrap the canvas so that if it has a CSS transform for high DPI the\n  // overflow will be hidden in Firefox.\n_ensureCanvasWrapper() {\n    let canvasWrapper = this.#canvasWrapper;\n    if (!canvasWrapper) {\n      canvasWrapper = this.#canvasWrapper = document.createElement(\"div\");\n      canvasWrapper.classList.add(\"canvasWrapper\");\n      this.#addLayer(canvasWrapper, \"canvasWrapper\");\n    }\n    return canvasWrapper;\n  }"
+      },
+      {
+        "file": "web/pdf_page_view.js",
+        "code": "_getRenderingContext(canvas, transform, recordOperations, recordImages) {\n    return {\n      canvas,\n      transform,\n      viewport: this.viewport,\n      annotationMode: this.#annotationMode,\n      optionalContentConfigPromise: this._optionalContentConfigPromise,\n      annotationCanvasMap: this._annotationCanvasMap,\n      pageColors: this.pageColors,\n      isEditing: this.#isEditing,\n      recordOperations,\n      recordImages,\n      partialFrames: true,\n    };\n  }"
+      },
+      {
+        "file": "web/struct_tree_layer_builder.js",
+        "code": "/**\n   * @param {PDFPageProxy} pdfPage\n   * @param {object} rawDims\n   */\nconstructor(pdfPage, rawDims) {\n    this.#promise = pdfPage.getStructTree();\n    this.#rawDims = rawDims;\n  }"
+      },
+      {
+        "file": "web/text_layer_builder.js",
+        "code": "/**\n   * @param {TextLayerBuilderOptions} options\n   */\nconstructor({\n    pdfPage,\n    highlighter = null,\n    accessibilityManager = null,\n    enablePermissions = false,\n    onAppend = null,\n    abortSignal = null,\n  }) {\n    this.pdfPage = pdfPage;\n    this.highlighter = highlighter;\n    this.accessibilityManager = accessibilityManager;\n    this.#enablePermissions = enablePermissions === true;\n    this.#onAppend = onAppend;\n    this.#abortSignal = abortSignal;\n\n    this.div = document.createElement(\"div\");\n    this.div.tabIndex = 0;\n    this.div.className = \"textLayer\";\n  }"
+      },
+      {
+        "file": "web/ui_utils.js",
+        "code": "/**\n *  Approximates float number as a fraction using Farey sequence (max order\n *  of 8).\n *  @param {number} x - Positive float number.\n *  @returns {Array} Estimated fraction: the first array item is a numerator,\n *                   the second one is a denominator.\n *                   They are both natural numbers.\n */\nfunction approximateFraction(x) {\n  // Fast paths for int numbers or their inversions.\n  if (Math.floor(x) === x) {\n    return [x, 1];\n  }\n  const xinv = 1 / x;\n  const limit = 8;\n  if (xinv > limit) {\n    return [1, limit];\n  } else if (Math.floor(xinv) === xinv) {\n    return [1, xinv];\n  }\n\n  const x_ = x > 1 ? xinv : x;\n  // a/b and c/d are neighbours in Farey sequence.\n  let a = 0,\n    b = 1,\n    c = 1,\n    d = 1;\n  // Limiting search to order 8.\n  while (true) {\n    // Generating next term in sequence (order of q).\n    const p = a + c,\n      q = b + d;\n    if (q > limit) {\n      break;\n    }\n    if (x_ <= p / q) {\n      c = p;\n      d = q;\n    } else {\n      a = p;\n      b = q;\n    }\n  }\n  // Select closest of the neighbours to x.\n  if (x_ - a / b < c / d - x_) {\n    return x_ === x ? [a, b] : [b, a];\n  }\n  return x_ === x ? [c, d] : [d, c];\n}"
+      },
+      {
+        "file": "web/ui_utils.js",
+        "code": "/**\n * @param {number} x - A positive number to round to a multiple of `div`.\n * @param {number} div - A natural number.\n */\nfunction floorToDivide(x, div) {\n  return x - (x % div);\n}"
+      },
+      {
+        "file": "web/xfa_layer_builder.js",
+        "code": "/**\n   * @param {XfaLayerBuilderOptions} options\n   */\nconstructor({\n    pdfPage,\n    annotationStorage = null,\n    linkService,\n    xfaHtml = null,\n  }) {\n    this.pdfPage = pdfPage;\n    this.annotationStorage = annotationStorage;\n    this.linkService = linkService;\n    this.xfaHtml = xfaHtml;\n  }"
+      }
+    ],
+    "related_tests": [],
+    "related_types": [],
+    "class_context": [
+      {
+        "file": "web/pdf_page_view.js",
+        "code": "constructor(options) {\n    super(options);\n\n    const { container, defaultViewport } = options;\n\n    this.renderingId = \"page\" + this.id;\n    this.#layerProperties = options.layerProperties || DEFAULT_LAYER_PROPERTIES;\n    this.#abortSignal = options.abortSignal || null;\n\n    this.pdfPage = null;\n    this.pageLabel = null;\n    this.rotation = 0;\n    this.scale = options.scale || DEFAULT_SCALE;\n    this.viewport = defaultViewport;\n    this.pdfPageRotate = defaultViewport.rotation;\n    this._optionalContentConfigPromise =\n      options.optionalContentConfigPromise || null;\n    this.#textLayerMode = options.textLayerMode ?? TextLayerMode.ENABLE;\n    this.#annotationMode =\n      options.annotationMode ?? AnnotationMode.ENABLE_FORMS;\n    this.imageResourcesPath = options.imageResourcesPath || \"\";\n    this.enableDetailCanvas = options.enableDetailCanvas ?? true;\n    this.maxCanvasPixels =\n      options.maxCanvasPixels ?? AppOptions.get(\"maxCanvasPixels\");\n    this.maxCanvasDim = options.maxCanvasDim || AppOptions.get(\"maxCanvasDim\");\n    this.capCanvasAreaFactor =\n      options.capCanvasAreaFactor ?? AppOptions.get(\"capCanvasAreaFactor\");\n    this.#enableAutoLinking = options.enableAutoLinking !== false;\n    this.#commentManager = options.commentManager || null;\n\n    this.l10n = options.l10n;\n    if (typeof PDFJSDev === \"undefined\" || PDFJSDev.test(\"GENERIC\")) {\n      this.l10n ||= new GenericL10n();\n    }\n\n    if (typeof PDFJSDev === \"undefined\" || PDFJSDev.test(\"GENERIC\")) {\n      this._isStandalone = !this.renderingQueue?.hasViewer();\n      this._container = container;\n    }\n\n    this._annotationCanvasMap = null;\n\n    this.annotationLayer = null;\n    this.annotationEditorLayer = null;\n    this.textLayer = null;\n    this.xfaLayer = null;\n    this.structTreeLayer = null;\n    this.drawLayer = null;\n\n    this.detailView = null;\n\n    const div = document.createElement(\"div\");\n    div.className = \"page\";\n    div.setAttribute(\"data-page-number\", this.id);\n    div.setAttribute(\"role\", \"region\");\n    div.setAttribute(\"data-l10n-id\", \"pdfjs-page-landmark\");\n    div.setAttribute(\"data-l10n-args\", JSON.stringify({ page: this.id }));\n    this.div = div;\n    this.#setDimensions();\n    container?.append(div);\n\n    if (\n      (typeof PDFJSDev === \"undefined\" || PDFJSDev.test(\"GENERIC\")) &&\n      this._isStandalone\n    ) {\n      // Ensure that the various layers always get the correct initial size,\n      // see issue 15795.\n      container?.style.setProperty(\n        \"--scale-factor\",\n        this.scale * PixelsPerInch.PDF_TO_CSS_UNITS\n      );\n\n      if (this.pageColors?.background) {\n        container?.style.setProperty(\n          \"--page-bg-color\",\n          this.pageColors.background\n        );\n      }\n\n      const { optionalContentConfigPromise } = options;\n      if (optionalContentConfigPromise) {\n        // Ensure that the thumbnails always display the *initial* document\n        // state, for documents with optional content.\n        optionalContentConfigPromise.then(optionalContentConfig => {\n          if (\n            optionalContentConfigPromise !== this._optionalContentConfigPromise\n          ) {\n            return;\n          }\n          this.#useThumbnailCanvas.initialOptionalContent =\n            optionalContentConfig.hasInitialVisibility;\n        });\n      }\n\n      // Ensure that Fluent is connected in e.g. the COMPONENTS build.\n      if (!options.l10n) {\n        this.l10n.translate(this.div);\n      }\n    }\n  }"
+      },
+      {
+        "file": "web/pdf_page_view.js",
+        "code": "#abortSignal = null"
+      },
+      {
+        "file": "web/pdf_page_view.js",
+        "code": "#annotationMode = AnnotationMode.ENABLE_FORMS"
+      },
+      {
+        "file": "web/pdf_page_view.js",
+        "code": "#canvasWrapper = null"
+      },
+      {
+        "file": "web/pdf_page_view.js",
+        "code": "#commentManager = null"
+      },
+      {
+        "file": "web/pdf_page_view.js",
+        "code": "#enableAutoLinking = true"
+      },
+      {
+        "file": "web/pdf_page_view.js",
+        "code": "#hasRestrictedScaling = false"
+      },
+      {
+        "file": "web/pdf_page_view.js",
+        "code": "#isEditing = false"
+      },
+      {
+        "file": "web/pdf_page_view.js",
+        "code": "#layerProperties = null"
+      },
+      {
+        "file": "web/pdf_page_view.js",
+        "code": "#needsRestrictedScaling = false"
+      },
+      {
+        "file": "web/pdf_page_view.js",
+        "code": "#originalViewport = null"
+      },
+      {
+        "file": "web/pdf_page_view.js",
+        "code": "#previousRotation = null"
+      },
+      {
+        "file": "web/pdf_page_view.js",
+        "code": "#scaleRoundX = 1"
+      },
+      {
+        "file": "web/pdf_page_view.js",
+        "code": "#scaleRoundY = 1"
+      },
+      {
+        "file": "web/pdf_page_view.js",
+        "code": "#textLayerMode = TextLayerMode.ENABLE"
+      },
+      {
+        "file": "web/pdf_page_view.js",
+        "code": "#userUnit = 1"
+      },
+      {
+        "file": "web/pdf_page_view.js",
+        "code": "#useThumbnailCanvas = {\n    directDrawing: true,\n    initialOptionalContent: true,\n    regularAnnotations: true,\n  }"
+      },
+      {
+        "file": "web/pdf_page_view.js",
+        "code": "#layers = [null, null, null, null]"
+      }
+    ],
+    "context_status": "ok",
+    "specification": "Functional Description:\n`draw` resets the page view if it is not in the initial rendering state, then marks it running and prepares a canvas and any enabled text or annotation layers. It computes canvas dimensions from the viewport and output scale, starts canvas rendering, and, after successful completion while the view remains finished, renders available structure, text, annotation, draw, and annotation editor layers; pure XFA pages also trigger XFA layer rendering.\nArgs:\nNone\nReturns:\n`Promise` — returns the promise from `_drawCanvas(...).then(...)`. It fulfills with that chain’s value after the canvas rendering and eligible follow-up work complete; if the continuation sees that `renderingState` is not `FINISHED`, it returns without running that follow-up work. If an awaited operation in the chain rejects, the returned promise rejects.\nPreconditions:\nNone\nPostconditions:\n- If `renderingState` is not `INITIAL` on entry, logs an error and calls `reset()` before proceeding.\n- If `pdfPage` is falsy, sets `renderingState` to `FINISHED` and throws an `Error` with message `\"pdfPage is not loaded\"`.\n- Once a truthy `pdfPage` passes that check, sets `renderingState` to `RUNNING`.\n- Creates or reuses a canvas wrapper and inserts a newly created canvas at its beginning; sets the canvas role to `\"presentation\"`.\n- Computes canvas and page dimensions using `viewport` and `outputScale`, updates `outputScale.sx` and `.sy`, and updates the page’s `--scale-round-x` and `--scale-round-y` style properties when their stored values differ.\n- Creates the text layer only if no text layer exists, text layers are enabled, and `pdfPage.isPureXfa` is falsy. Creates the annotation layer only if no annotation layer exists and annotation rendering is enabled.\n- Starts canvas rendering through `_drawCanvas`. Its completion callback removes `prevCanvas` if present, calls `_resetCanvas()`, and dispatches `dispatchPageRendered(false, false)`.\n- If the rendering promise fulfills while `renderingState` is not `FINISHED`, the continuation returns without creating or rendering the subsequent layers.\n- If that continuation runs while `renderingState` is `FINISHED`, creates or reuses the structure tree layer, renders the text layer when present, awaits annotation layer rendering when that layer exists, creates or reuses the draw layer, awaits draw layer rendering, and sets the draw layer’s parent to the canvas wrapper. It creates and renders an annotation editor layer only when an annotation editor UI manager exists and either an annotation layer exists or annotation mode is disabled.\n- If `pdfPage.isPureXfa` is truthy, creates the XFA layer if absent and calls `_renderXfaLayer()`.\n- Sets the page element’s `data-loaded` attribute to `true` and calls `dispatchPageRender()` after starting canvas rendering and any XFA layer rendering.\nInvariants:\nNone\nException:\n- Throws `Error(\"pdfPage is not loaded\")` when `pdfPage` is falsy, after setting `renderingState` to `FINISHED`; this occurs after any entry-state reset and before setting the state to `RUNNING`.\n- The returned promise rejects if `_drawCanvas` rejects, or if an awaited layer-rendering operation in its fulfillment continuation rejects. The continuation’s layer operations are reached only if the canvas-rendering promise fulfills and `renderingState` is `FINISHED`; the annotation-layer await is conditional on `this.annotationLayer`, and the later annotation editor rendering path is conditional on an annotation editor UI manager and either an annotation layer or disabled annotation mode.",
+    "specification_status": "ok"
+  }
+]

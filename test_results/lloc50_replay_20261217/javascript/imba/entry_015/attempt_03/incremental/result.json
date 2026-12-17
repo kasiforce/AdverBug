@@ -1,0 +1,96 @@
+{
+  "status": "protected_test_change",
+  "key": "javascript/imba/entry_015/attempt_03",
+  "actions": [
+    [
+      "model_a",
+      "repair",
+      "gpt-5-nano"
+    ],
+    [
+      "model_b",
+      "generate",
+      "gpt-5.6-luna"
+    ],
+    [
+      "model_b",
+      "repair",
+      "gpt-5.6-luna"
+    ]
+  ],
+  "suites": {
+    "model_a": "describe('MethodDeclaration.visit', () => {\n  let MethodDeclaration;\n  beforeAll(async () => {\n    const mod = await import('../../../../../../packages/imba/src/compiler/nodes.mjs');\n    MethodDeclaration = mod.MethodDeclaration;\n  });\n\n  test('returns undefined when excluded and does not visit scope', () => {\n    const scopeObj = { visit: jest.fn() };\n\n    const mock = {\n      option: (key) => {\n        if (key === 'type') return undefined;\n        if (key === 'def') return null;\n        if (key === 'inObject') return false;\n        if (key === 'export') return false;\n        return undefined;\n      },\n      up: () => undefined,\n      isExcluded: () => true,\n      scope: () => scopeObj,\n      _options: {},\n      _params: {},\n      _body: {},\n      name: () => 'm',\n      target: () => null,\n      isSetter: () => false,\n      returnType: () => null\n    };\n\n    const visitFn = MethodDeclaration.prototype.visit;\n    const result = visitFn.call(mock);\n\n    expect(result).toBeUndefined();\n    expect(scopeObj.visit).not.toHaveBeenCalled();\n  });\n\n  test('inObject branch traverses params/body and returns this object', () => {\n    const scopeObj = { visit: jest.fn() };\n\n    const mock = {\n      option: (key) => {\n        if (key === 'inObject') return true;\n        return false;\n      },\n      up: () => ({ collectDecorators: () => null }),\n      isExcluded: () => false,\n      scope: () => scopeObj,\n      _options: {},\n      _params: { traverse: jest.fn() },\n      _body: { traverse: jest.fn() },\n      name: () => 'm',\n      target: () => null,\n      isSetter: () => false,\n      returnType: () => null\n    };\n\n    const visitFn = MethodDeclaration.prototype.visit;\n    const result = visitFn.call(mock);\n\n    expect(result).toBe(mock);\n    expect(scopeObj.visit).toHaveBeenCalledTimes(1);\n    expect(mock._params.traverse).toHaveBeenCalled();\n    expect(mock._body.traverse).toHaveBeenCalled();\n  });\n});",
+    "model_b": "import { MethodDeclaration } from \"../../../../../packages/imba/src/compiler/nodes.mjs\";\n\ndescribe(\"MethodDeclaration.visit\", () => {\n  afterEach(() => {\n    jest.restoreAllMocks();\n  });\n\n  function createMethod({\n    options = {},\n    parent,\n    excluded = false,\n    inObject = false,\n    setter = false,\n    getter = false,\n    constructor = false,\n    target,\n    methodName = \"example\",\n    returnNode = null,\n    variable,\n  } = {}) {\n    const params = [];\n    params.traverse = jest.fn();\n\n    const body = {\n      add: jest.fn(),\n      traverse: jest.fn(),\n    };\n\n    const returnType = returnNode\n      ? {\n          traverse: jest.fn(),\n        }\n      : null;\n\n    const scopeParent = {\n      closure: jest.fn(() => ({})),\n      register: jest.fn((name, node, registrationOptions) => ({\n        name,\n        node,\n        ...registrationOptions,\n      })),\n    };\n\n    const scope = {\n      visit: jest.fn(),\n      parent: jest.fn(() => scopeParent),\n      lookup: jest.fn(),\n    };\n\n    const method = Object.create(MethodDeclaration.prototype);\n    method._options = {\n      ...options,\n      ...(variable === undefined ? {} : { variable }),\n      ...(inObject ? { inObject: true } : {}),\n    };\n    method._params = params;\n    method._body = body;\n    method._name = {};\n    method._scope = scope;\n    method._returnType = returnType;\n\n    method.option = jest.fn((key) => method._options[key]);\n    method.up = jest.fn(() => parent);\n    method.isExcluded = jest.fn(() => excluded);\n    method.scope = jest.fn(() => scope);\n    method.isSetter = jest.fn(() => setter);\n    method.isGetter = jest.fn(() => getter);\n    method.isConstructor = jest.fn(() => constructor);\n    method.target = jest.fn(() => target);\n    method.name = jest.fn(() => methodName);\n    method.namepath = jest.fn(() => `Test.${methodName}`);\n    method.returnType = jest.fn(() => returnType);\n    method.set = jest.fn(function set(values) {\n      Object.assign(this, values);\n    });\n    method.warn = jest.fn();\n\n    return { method, params, body, scope, scopeParent, returnType };\n  }\n\n  test(\"sets the type and decorators before returning for an excluded method\", () => {\n    const decorators = [{ name: \"memoized\" }];\n    const parent = {\n      collectDecorators: jest.fn(() => decorators),\n    };\n    const { method, scope } = createMethod({\n      options: {\n        type: \"async\",\n        def: { _value: \"definition\" },\n      },\n      parent,\n      excluded: true,\n    });\n\n    expect(method.visit()).toBeUndefined();\n    expect(method._type).toBe(\"async\");\n    expect(method._decorators).toBe(decorators);\n    expect(scope.visit).not.toHaveBeenCalled();\n  });\n\n  test(\"falls back from type to the definition value and then to def\", () => {\n    const withDefinition = createMethod({\n      options: { def: { _value: \"getter\" } },\n      excluded: true,\n    });\n    withDefinition.method.visit();\n    expect(withDefinition.method._type).toBe(\"getter\");\n\n    const withoutDefinition = createMethod({ excluded: true });\n    withoutDefinition.method.visit();\n    expect(withoutDefinition.method._type).toBe(\"def\");\n    expect(withoutDefinition.method._decorators).toBeUndefined();\n  });\n\n  test(\"visits an in-object method and returns the method\", () => {\n    const parent = {\n      collectDecorators: jest.fn(() => [\"decorator\"]),\n    };\n    const { method, params, body, scope } = createMethod({\n      parent,\n      inObject: true,\n    });\n\n    expect(method.visit()).toBe(method);\n    expect(scope.visit).toHaveBeenCalledTimes(1);\n    expect(params.traverse).toHaveBeenCalledTimes(1);\n    expect(body.traverse).toHaveBeenCalledTimes(1);\n  });\n\n  test(\"moves the last setter parameter into the method body\", () => {\n    const parent = {};\n    const { method, params, body } = createMethod({\n      parent,\n      setter: true,\n      inObject: true,\n      methodName: \"value\",\n    });\n    params.push({ _value: \"newValue\" }, { _value: \"ignored\" }, { _value: \"lastValue\" });\n\n    const warning = jest.spyOn(console, \"warn\").mockImplementation(() => {});\n\n    expect(method.visit()).toBe(method);\n    expect(params).toHaveLength(2);\n    expect(body.add).toHaveBeenCalledWith(expect.anything(), 0);\n    expect(warning).toHaveBeenCalledWith(\n      \"setter with more than two params not allowed\",\n      \"value\",\n    );\n    expect(body.traverse).toHaveBeenCalledTimes(1);\n  });\n\n  test(\"visits scope, parameters, body, and return type, then registers a method\", () => {\n    const parent = {\n      collectDecorators: jest.fn(() => []),\n    };\n    const { method, params, body, scope, scopeParent, returnType } = createMethod({\n      parent,\n      methodName: \"render\",\n      returnNode: {},\n    });\n\n    const result = method.visit();\n\n    expect(result).toBe(method);\n    expect(scope.visit).toHaveBeenCalledTimes(1);\n    expect(params.traverse).toHaveBeenCalledTimes(1);\n    expect(body.traverse).toHaveBeenCalledTimes(1);\n    expect(returnType.traverse).toHaveBeenCalledTimes(1);\n    expect(scopeParent.register).toHaveBeenCalledWith(\n      \"render\",\n      method,\n      { type: \"const\" },\n    );\n    expect(method._variable).toEqual({\n      name: \"render\",\n      node: method,\n      type: \"const\",\n    });\n  });\n\n  test(\"registers variable methods with the requested type and warns when they have a target\", () => {\n    const target = {};\n    const { method, scopeParent } = createMethod({\n      methodName: \"compute\",\n      variable: \"let\",\n      target,\n    });\n\n    method.visit();\n\n    expect(scopeParent.register).toHaveBeenCalledWith(\n      \"compute\",\n      method,\n      { type: \"let\" },\n    );\n    expect(method._variable).toEqual({\n      name: \"compute\",\n      node: method,\n      type: \"let\",\n    });\n    expect(method.warn).toHaveBeenCalledWith(\"let def cannot have a target\");\n  });\n\n  test(\"warns for a predicate that is neither a getter nor a setter\", () => {\n    const { method } = createMethod({ methodName: \"valid?\" });\n    method._name = {\n      isPredicate: jest.fn(() => true),\n      toRaw: jest.fn(() => \"valid?\"),\n      warn: jest.fn(),\n    };\n\n    method.visit();\n\n    expect(method._name.warn).toHaveBeenCalledWith(\n      \"Only getters/setters should end with ? (method: valid?)\",\n    );\n  });\n});"
+  },
+  "results": {
+    "model_a": {
+      "buggy": {
+        "returncode": 0,
+        "passed": true,
+        "total_cases": 2,
+        "target_execution": {
+          "source": "/testbed/packages/imba/src/compiler/nodes.mjs",
+          "reported": true,
+          "calls": 2
+        },
+        "tests": {
+          "0:MethodDeclaration.visit returns undefined when excluded and does not visit scope": "passed",
+          "1:MethodDeclaration.visit inObject branch traverses params/body and returns this object": "passed"
+        },
+        "load_error": false,
+        "output": "(node:7) ExperimentalWarning: VM Modules is an experimental feature and might change at any time\n(Use `node --trace-warnings ...` to show where the warning was created)\nPASS test/packages/imba/src/compiler/nodes/visit.test.js\n  MethodDeclaration.visit\n    ✓ returns undefined when excluded and does not visit scope (3 ms)\n    ✓ inObject branch traverses params/body and returns this object (1 ms)\n\nTest Suites: 1 passed, 1 total\nTests:       2 passed, 2 total\nSnapshots:   0 total\nTime:        0.457 s\nRan all test suites within paths \"test/packages/imba/src/compiler/nodes/visit.test.js\".\nTest results written to: ../tmp/tmpkv841prg/report.json"
+      },
+      "original": {
+        "returncode": 0,
+        "passed": true,
+        "total_cases": 2,
+        "target_execution": {
+          "source": "/testbed/packages/imba/src/compiler/nodes.mjs",
+          "reported": true,
+          "calls": 2
+        },
+        "tests": {
+          "0:MethodDeclaration.visit returns undefined when excluded and does not visit scope": "passed",
+          "1:MethodDeclaration.visit inObject branch traverses params/body and returns this object": "passed"
+        },
+        "load_error": false,
+        "output": "(node:20) ExperimentalWarning: VM Modules is an experimental feature and might change at any time\n(Use `node --trace-warnings ...` to show where the warning was created)\nPASS test/packages/imba/src/compiler/nodes/visit.test.js\n  MethodDeclaration.visit\n    ✓ returns undefined when excluded and does not visit scope (4 ms)\n    ✓ inObject branch traverses params/body and returns this object (1 ms)\n\nTest Suites: 1 passed, 1 total\nTests:       2 passed, 2 total\nSnapshots:   0 total\nTime:        0.555 s\nRan all test suites within paths \"test/packages/imba/src/compiler/nodes/visit.test.js\".\nTest results written to: ../tmp/tmpo2bqjbtz/report.json"
+      },
+      "status": "survived",
+      "covered": true
+    },
+    "model_b": {
+      "buggy": {
+        "returncode": 1,
+        "passed": false,
+        "total_cases": 0,
+        "target_execution": {
+          "source": "/testbed/packages/imba/src/compiler/nodes.mjs",
+          "reported": false,
+          "calls": null
+        },
+        "tests": {},
+        "load_error": true,
+        "output": "FAIL test/packages/imba/src/compiler/nodes/visit.test.js\n  ● Test suite failed to run\n\n    Jest encountered an unexpected token\n\n    Jest failed to parse a file. This happens e.g. when your code or its dependencies use non-standard JavaScript syntax, or when Jest is not configured to support such syntax.\n\n    Out of the box Jest supports Babel, which will be used to transform your files into valid JS based on your Babel configuration.\n\n    By default \"node_modules\" folder is ignored by transformers.\n\n    Here's what you can do:\n     • If you are trying to use ECMAScript Modules, see https://jestjs.io/docs/ecmascript-modules for how to enable it.\n     • If you are trying to use TypeScript, see https://jestjs.io/docs/getting-started#using-typescript\n     • To have some of your \"node_modules\" files transformed, you can specify a custom \"transformIgnorePatterns\" in your config.\n     • If you need a custom transformation, specify a \"transform\" option in your config.\n     • If you simply want to mock your non-JS modules (e.g. binary assets) you can stub them out with the \"moduleNameMapper\" config option.\n\n    You'll find more details and examples of these config options in the docs:\n    https://jestjs.io/docs/configuration\n    For information about custom transformations, see:\n    https://jestjs.io/docs/code-transformation\n\n    Details:\n\n    /testbed/test/packages/imba/src/compiler/nodes/visit.test.js:1\n    import { MethodDeclaration } from \"../../../../../packages/imba/src/compiler/nodes.mjs\";\n    ^^^^^^\n\n    SyntaxError: Cannot use import statement outside a module\n\n      at Runtime.createScriptFromCode (.adverbug_jest_runtime/node_modules/jest-runtime/build/index.js:1316:40)\n\nTest Suites: 1 failed, 1 total\nTests:       0 total\nSnapshots:   0 total\nTime:        0.33 s\nRan all test suites within paths \"test/packages/imba/src/compiler/nodes/visit.test.js\".\nTest results written to: ../tmp/tmp374wi96g/report.json"
+      },
+      "original": {
+        "returncode": 1,
+        "passed": false,
+        "total_cases": 0,
+        "target_execution": {
+          "source": "/testbed/packages/imba/src/compiler/nodes.mjs",
+          "reported": false,
+          "calls": null
+        },
+        "tests": {},
+        "load_error": true,
+        "output": "FAIL test/packages/imba/src/compiler/nodes/visit.test.js\n  ● Test suite failed to run\n\n    Jest encountered an unexpected token\n\n    Jest failed to parse a file. This happens e.g. when your code or its dependencies use non-standard JavaScript syntax, or when Jest is not configured to support such syntax.\n\n    Out of the box Jest supports Babel, which will be used to transform your files into valid JS based on your Babel configuration.\n\n    By default \"node_modules\" folder is ignored by transformers.\n\n    Here's what you can do:\n     • If you are trying to use ECMAScript Modules, see https://jestjs.io/docs/ecmascript-modules for how to enable it.\n     • If you are trying to use TypeScript, see https://jestjs.io/docs/getting-started#using-typescript\n     • To have some of your \"node_modules\" files transformed, you can specify a custom \"transformIgnorePatterns\" in your config.\n     • If you need a custom transformation, specify a \"transform\" option in your config.\n     • If you simply want to mock your non-JS modules (e.g. binary assets) you can stub them out with the \"moduleNameMapper\" config option.\n\n    You'll find more details and examples of these config options in the docs:\n    https://jestjs.io/docs/configuration\n    For information about custom transformations, see:\n    https://jestjs.io/docs/code-transformation\n\n    Details:\n\n    /testbed/test/packages/imba/src/compiler/nodes/visit.test.js:1\n    import { MethodDeclaration } from \"../../../../../packages/imba/src/compiler/nodes.mjs\";\n    ^^^^^^\n\n    SyntaxError: Cannot use import statement outside a module\n\n      at Runtime.createScriptFromCode (.adverbug_jest_runtime/node_modules/jest-runtime/build/index.js:1316:40)\n\nTest Suites: 1 failed, 1 total\nTests:       0 total\nSnapshots:   0 total\nTime:        0.324 s\nRan all test suites within paths \"test/packages/imba/src/compiler/nodes/visit.test.js\".\nTest results written to: ../tmp/tmpdhzwho6x/report.json"
+      },
+      "status": "invalid_baseline",
+      "covered": false
+    }
+  },
+  "covered": false,
+  "validation": null,
+  "digest": "2ce1b5d5e1846512a09320d71df462fdf89e5976c9b445965238d40560114bc1"
+}

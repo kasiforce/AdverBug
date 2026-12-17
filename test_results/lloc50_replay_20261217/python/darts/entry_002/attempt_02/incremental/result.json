@@ -1,0 +1,145 @@
+{
+  "status": "confirmed",
+  "key": "python/darts/entry_002/attempt_02",
+  "actions": [],
+  "suites": {
+    "model_a": "import pytest\nimport numpy as np\nfrom darts.models.forecasting.theta import FourTheta\nfrom darts import TimeSeries\nfrom darts.utils.utils import ModelMode, SeasonalityMode, TrendMode\n\ndef test_fit_basic_returns_self_and_sets_length_and_fitted_values_present():\n    # Simple positive series\n    values = np.array([1.0, 2.0, 3.0, 4.0, 5.0])\n    series = TimeSeries.from_values(values)\n\n    model = FourTheta()\n    result = model.fit(series, verbose=False)\n\n    assert result is model\n    assert hasattr(model, \"length\")\n    assert model.length == len(series)\n    assert hasattr(model, \"fitted_values\")\n    assert model.fitted_values is not None\n\ndef test_fit_raises_on_zero_mean_with_normalization_true():\n    # A zero-mean series will trigger the boundary condition when normalization is enabled\n    values = np.array([0.0, 0.0, 0.0])\n    series = TimeSeries.from_values(values)\n\n    model = FourTheta()\n    # Enable normalization to exercise boundary condition\n    model.normalization = True\n\n    with pytest.raises(ValueError):\n        model.fit(series, verbose=False)\n\ndef test_fit_sets_additive_when_negative_values_present():\n    # Series contains negative values to trigger additive fallback\n    values = np.array([-1.0, -0.5, 0.0, 0.5, 1.0])\n    series = TimeSeries.from_values(values)\n\n    model = FourTheta()\n    model.normalization = False  # ensure normalization does not mask behavior\n\n    result = model.fit(series, verbose=False)\n\n    # Expect additive model mode due to nonpositive values\n    assert result.model_mode == ModelMode.ADDITIVE\n    assert result.trend_mode == TrendMode.LINEAR",
+    "model_b": "import numpy as np\nimport pytest\n\nfrom darts import TimeSeries\nfrom darts.models.forecasting.theta import FourTheta\nimport darts.models.forecasting.theta as theta_module\nfrom darts.utils.utils import ModelMode, SeasonalityMode, TrendMode\n\n\ndef _series(values):\n    return TimeSeries.from_values(np.asarray(values, dtype=float))\n\n\ndef test_fit_returns_self_and_sets_basic_state():\n    series = _series([2, 3, 4, 5, 6, 7, 8, 9])\n    model = FourTheta(\n        season_mode=SeasonalityMode.NONE,\n        normalization=True,\n        model_mode=ModelMode.ADDITIVE,\n        trend_mode=TrendMode.LINEAR,\n    )\n\n    result = model.fit(series)\n\n    assert result is model\n    assert model.length == len(series)\n    assert model.season_period == 1\n    assert model.is_seasonal is False\n    assert model.model is not None\n    assert model.drift is not None\n    assert model.fitted_values is not None\n    assert len(model.fitted_values) == len(series)\n    assert np.isfinite(model.fitted_values).all()\n    assert model.mean == pytest.approx(np.mean([2, 3, 4, 5, 6, 7, 8, 9]))\n\n\ndef test_fit_forwards_verbose_to_superclass(monkeypatch):\n    series = _series([1, 2, 3, 4, 5, 6])\n    calls = []\n    original_fit = theta_module.LocalForecastingModel.fit\n\n    def wrapped_fit(self, passed_series, verbose=False):\n        calls.append((passed_series, verbose))\n        return original_fit(self, passed_series, verbose=verbose)\n\n    monkeypatch.setattr(theta_module.LocalForecastingModel, \"fit\", wrapped_fit)\n\n    model = FourTheta(season_mode=SeasonalityMode.NONE, normalization=False)\n    model.fit(series, verbose=True)\n\n    assert calls == [(series, True)]\n\n\ndef test_fit_without_normalization_keeps_default_mean_and_fits_series():\n    series = _series([3, 4, 5, 6, 7, 8])\n    model = FourTheta(\n        season_mode=SeasonalityMode.NONE,\n        normalization=False,\n        model_mode=ModelMode.ADDITIVE,\n        trend_mode=TrendMode.LINEAR,\n    )\n\n    result = model.fit(series)\n\n    assert result is model\n    assert model.mean == 1\n    assert model.length == len(series)\n    assert np.isfinite(model.fitted_values).all()\n\n\ndef test_fit_raises_for_zero_mean_when_normalization_enabled():\n    series = _series([-3, -1, 1, 3])\n    model = FourTheta(normalization=True, season_mode=SeasonalityMode.NONE)\n\n    with pytest.raises(ValueError, match=\"too close to zero\"):\n        model.fit(series)\n\n    assert model.length == len(series)\n    assert model.model is None\n    assert model.fitted_values is None\n\n\ndef test_fit_falls_back_to_additive_linear_for_nonpositive_values():\n    series = _series([-2, -1, 1, 2, 3, 4, 5, 6])\n    model = FourTheta(\n        normalization=False,\n        season_mode=SeasonalityMode.NONE,\n        model_mode=ModelMode.MULTIPLICATIVE,\n        trend_mode=TrendMode.EXPONENTIAL,\n    )\n\n    model.fit(series)\n\n    assert model.model_mode is ModelMode.ADDITIVE\n    assert model.trend_mode is TrendMode.LINEAR\n    assert model.model is not None\n    assert np.isfinite(model.fitted_values).all()\n\n\ndef test_fit_supports_exponential_trend_with_multiplicative_model():\n    series = _series([2, 2.5, 3, 3.8, 4.7, 5.8, 7.1, 8.6])\n    model = FourTheta(\n        normalization=True,\n        season_mode=SeasonalityMode.NONE,\n        model_mode=ModelMode.MULTIPLICATIVE,\n        trend_mode=TrendMode.EXPONENTIAL,\n    )\n\n    model.fit(series)\n\n    assert model.model_mode is ModelMode.MULTIPLICATIVE\n    assert model.trend_mode is TrendMode.EXPONENTIAL\n    assert model.drift is not None\n    assert np.isfinite(model.fitted_values).all()\n\n\ndef test_fit_uses_explicit_seasonality_and_reapplies_additive_component():\n    series = _series([10, 12, 11, 13, 12, 14, 13, 15])\n    model = FourTheta(\n        seasonality_period=2,\n        season_mode=SeasonalityMode.ADDITIVE,\n        normalization=False,\n    )\n\n    model.fit(series)\n\n    assert model.season_period == 2\n    assert model.is_seasonal is True\n    assert model.seasonality is not None\n    assert len(model.seasonality) == len(series)\n    assert np.isfinite(model.fitted_values).all()\n\n\ndef test_fit_calls_inferred_seasonality_dependencies_with_max_lag(monkeypatch):\n    series = _series([10, 11, 12, 13, 14, 15, 16, 17])\n    calls = {}\n    extracted_seasonality = _series([0.1] * len(series))\n\n    def fake_check_seasonality(passed_series, period, max_lag):\n        calls[\"check\"] = (passed_series, period, max_lag)\n        return True, 2\n\n    def fake_extract(passed_series, period, model):\n        calls[\"extract\"] = (passed_series, period, model)\n        return None, extracted_seasonality\n\n    def fake_remove(passed_series, seasonality, model):\n        calls[\"remove\"] = (passed_series, seasonality, model)\n        return passed_series\n\n    monkeypatch.setattr(theta_module, \"check_seasonality\", fake_check_seasonality)\n    monkeypatch.setattr(\n        theta_module, \"extract_trend_and_seasonality\", fake_extract\n    )\n    monkeypatch.setattr(theta_module, \"remove_from_series\", fake_remove)\n\n    model = FourTheta(\n        seasonality_period=None,\n        season_mode=SeasonalityMode.ADDITIVE,\n        normalization=False,\n    )\n    model.fit(series)\n\n    assert calls[\"check\"] == (series, None, len(series) // 2)\n    assert calls[\"extract\"][1] == 2\n    assert calls[\"extract\"][2] is SeasonalityMode.ADDITIVE\n    assert calls[\"remove\"][1] is extracted_seasonality\n    assert calls[\"remove\"][2] is SeasonalityMode.ADDITIVE\n    assert model.is_seasonal is True\n    assert model.season_period == 2\n    assert model.seasonality is extracted_seasonality"
+  },
+  "results": {
+    "model_a": {
+      "buggy": {
+        "passed": true,
+        "total_cases": 3,
+        "target_execution": {
+          "source": "/testbed/darts/models/forecasting/theta.py",
+          "loaded": true,
+          "calls": 3,
+          "observed_paths": [
+            "/testbed/darts/models/forecasting/forecasting_model.py",
+            "/testbed/darts/models/forecasting/theta.py",
+            "/usr/local/lib/python3.11/site-packages/statsmodels/tsa/holtwinters/model.py"
+          ]
+        },
+        "returncode": 0,
+        "output": "",
+        "tests": {
+          "report_present": true,
+          "collection_ok": true,
+          "executed": 3,
+          "passed": 3,
+          "failed": 0,
+          "errors": 0,
+          "skipped": 0,
+          "assertion_failures": [],
+          "runtime_errors": [],
+          "collection_errors": [],
+          "no_tests": false,
+          "clean": true
+        }
+      },
+      "original": {
+        "passed": true,
+        "total_cases": 3,
+        "target_execution": {
+          "source": "/testbed/darts/models/forecasting/theta.py",
+          "loaded": true,
+          "calls": 3,
+          "observed_paths": [
+            "/testbed/darts/models/forecasting/forecasting_model.py",
+            "/testbed/darts/models/forecasting/theta.py",
+            "/usr/local/lib/python3.11/site-packages/statsmodels/tsa/holtwinters/model.py"
+          ]
+        },
+        "returncode": 0,
+        "output": "",
+        "tests": {
+          "report_present": true,
+          "collection_ok": true,
+          "executed": 3,
+          "passed": 3,
+          "failed": 0,
+          "errors": 0,
+          "skipped": 0,
+          "assertion_failures": [],
+          "runtime_errors": [],
+          "collection_errors": [],
+          "no_tests": false,
+          "clean": true
+        }
+      },
+      "status": "survived",
+      "covered": true
+    },
+    "model_b": {
+      "buggy": {
+        "passed": true,
+        "total_cases": 8,
+        "target_execution": {
+          "source": "/testbed/darts/models/forecasting/theta.py",
+          "loaded": true,
+          "calls": 8,
+          "observed_paths": [
+            "/testbed/darts/models/forecasting/forecasting_model.py",
+            "/testbed/darts/models/forecasting/theta.py",
+            "/usr/local/lib/python3.11/site-packages/statsmodels/tsa/holtwinters/model.py"
+          ]
+        },
+        "returncode": 0,
+        "output": "",
+        "tests": {
+          "report_present": true,
+          "collection_ok": true,
+          "executed": 8,
+          "passed": 8,
+          "failed": 0,
+          "errors": 0,
+          "skipped": 0,
+          "assertion_failures": [],
+          "runtime_errors": [],
+          "collection_errors": [],
+          "no_tests": false,
+          "clean": true
+        }
+      },
+      "original": {
+        "passed": true,
+        "total_cases": 8,
+        "target_execution": {
+          "source": "/testbed/darts/models/forecasting/theta.py",
+          "loaded": true,
+          "calls": 8,
+          "observed_paths": [
+            "/testbed/darts/models/forecasting/forecasting_model.py",
+            "/testbed/darts/models/forecasting/theta.py",
+            "/usr/local/lib/python3.11/site-packages/statsmodels/tsa/holtwinters/model.py"
+          ]
+        },
+        "returncode": 0,
+        "output": "",
+        "tests": {
+          "report_present": true,
+          "collection_ok": true,
+          "executed": 8,
+          "passed": 8,
+          "failed": 0,
+          "errors": 0,
+          "skipped": 0,
+          "assertion_failures": [],
+          "runtime_errors": [],
+          "collection_errors": [],
+          "no_tests": false,
+          "clean": true
+        }
+      },
+      "status": "survived",
+      "covered": true
+    }
+  },
+  "covered": true,
+  "validation": {
+    "is_valid_bug": true,
+    "reason": "For additive seasonality, the mutation subtracts the extracted seasonal component instead of adding it back to self.fitted_values, producing incorrect fitted values whenever the series is seasonal."
+  },
+  "digest": "181539ac4b549d2c2866db76d0c9ec602ce1b1621c280046454066f1b96f50a5"
+}

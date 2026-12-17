@@ -1,0 +1,444 @@
+[
+  {
+    "name": "preprocessWay",
+    "method_key": "preprocessWay(ReaderWay way, WaySegmentParser.CoordinateSupplier coordinateSupplier,\n                                 WaySegmentParser.NodeTagSupplier nodeTagSupplier)",
+    "src_file": "core/src/main/java/com/graphhopper/reader/osm/OSMReader.java",
+    "code": "protected void preprocessWay(ReaderWay way, WaySegmentParser.CoordinateSupplier coordinateSupplier,\n                                 WaySegmentParser.NodeTagSupplier nodeTagSupplier) {\n        Map<String, KValue> map = new LinkedHashMap<>();\n        if (config.isParseWayNames()) {\n            // http://wiki.openstreetmap.org/wiki/Key:name\n            String name = \"\";\n            if (!config.getPreferredLanguage().isEmpty())\n                name = fixWayName(way.getTag(\"name:\" + config.getPreferredLanguage()));\n            if (name.isEmpty())\n                name = fixWayName(way.getTag(\"name\"));\n            if (name.isEmpty())\n                name = fixWayName(way.getTag(\"is_sidepath:of:name\"));\n            if (name.isEmpty())\n                name = fixWayName(way.getTag(\"street:name\"));\n            if (!name.isEmpty())\n                map.put(STREET_NAME, new KValue(name));\n\n            // http://wiki.openstreetmap.org/wiki/Key:ref\n            String refName = fixWayName(way.getTag(\"ref\"));\n            if (!refName.isEmpty())\n                map.put(STREET_REF, new KValue(refName));\n\n            if (way.hasTag(\"destination:ref\")) {\n                map.put(STREET_DESTINATION_REF, new KValue(fixWayName(way.getTag(\"destination:ref\"))));\n            } else {\n                String fwdStr = fixWayName(way.getTag(\"destination:ref:forward\"));\n                String bwdStr = fixWayName(way.getTag(\"destination:ref:backward\"));\n                if (!fwdStr.isEmpty() || !bwdStr.isEmpty())\n                    map.put(STREET_DESTINATION_REF, new KValue(fwdStr.isEmpty() ? null : fwdStr, bwdStr.isEmpty() ? null : bwdStr));\n            }\n            if (way.hasTag(\"destination\")) {\n                map.put(STREET_DESTINATION, new KValue(fixWayName(way.getTag(\"destination\"))));\n            } else {\n                String fwdStr = fixWayName(way.getTag(\"destination:forward\"));\n                String bwdStr = fixWayName(way.getTag(\"destination:backward\"));\n                if (!fwdStr.isEmpty() || !bwdStr.isEmpty())\n                    map.put(STREET_DESTINATION, new KValue(fwdStr.isEmpty() ? null : fwdStr, bwdStr.isEmpty() ? null : bwdStr));\n            }\n\n            // copy node name of motorway_junction\n            LongArrayList nodes = way.getNodes();\n            if (!nodes.isEmpty() && (way.hasTag(\"highway\", \"motorway\") || way.hasTag(\"highway\", \"motorway_link\"))) {\n                // index 0 assumes oneway=yes\n                Map<String, Object> nodeTags = nodeTagSupplier.getTags(nodes.get(0));\n                String nodeName = (String) nodeTags.getOrDefault(\"name\", \"\");\n                if (!nodeName.isEmpty() && \"motorway_junction\".equals(nodeTags.getOrDefault(\"highway\", \"\")))\n                    map.put(MOTORWAY_JUNCTION, new KValue(nodeName));\n            }\n        }\n\n        if (way.getTags().size() > 1) // at least highway tag\n            for (Map.Entry<String, Object> entry : way.getTags().entrySet()) {\n                if (entry.getKey().endsWith(\":conditional\") && entry.getValue() instanceof String &&\n                        // for now reduce index size a bit and focus on access tags\n                        !entry.getKey().startsWith(\"maxspeed\") && !entry.getKey().startsWith(\"maxweight\")) {\n                    // remove spaces as they unnecessarily increase the unique number of values:\n                    String value = KVStorage.cutString(((String) entry.getValue()).\n                            replace(\" \", \"\").replace(\"bicycle\", \"bike\"));\n                    String key = entry.getKey().replace(':', '_').replace(\"bicycle\", \"bike\");\n                    boolean fwd = key.contains(\"forward\");\n                    boolean bwd = key.contains(\"backward\");\n                    if (!value.isEmpty()) {\n                        if (fwd == bwd)\n                            map.put(key, new KValue(value));\n                        else\n                            map.put(key, new KValue(fwd ? value : null, bwd ? value : null));\n                    }\n                }\n            }\n\n        way.setTag(\"key_values\", map);\n\n        if (!isCalculateWayDistance(way))\n            return;\n\n        double distance = calc2DDistance(way, coordinateSupplier);\n        if (Double.isNaN(distance)) {\n            // Some nodes were missing, and we cannot determine the distance. This can happen when ways are only\n            // included partially in an OSM extract. In this case we cannot calculate the speed either, so we return.\n            LOGGER.warn(\"Could not determine distance for OSM way: \" + way.getId());\n            return;\n        }\n        way.setTag(\"way_distance_2d\", distance);\n\n        // For ways with a duration tag we determine the average speed. This is needed for e.g. ferry routes, because\n        // the duration tag is only valid for the entire way, and it would be wrong to use it after splitting the way\n        // into edges.\n        String durationTag = way.getTag(\"duration\");\n        if (durationTag == null) {\n            // no duration tag -> we cannot derive speed. happens very frequently for short ferries, but also for some long ones, see: #2532\n            if (isFerry(way) && distance > 500_000)\n                OSM_WARNING_LOGGER.warn(\"Long ferry OSM way without duration tag: \" + way.getId() + \", distance: \" + Math.round(distance / 1000.0) + \" km\");\n            return;\n        }\n        long durationInSeconds;\n        try {\n            durationInSeconds = OSMReaderUtility.parseDuration(durationTag);\n        } catch (Exception e) {\n            OSM_WARNING_LOGGER.warn(\"Could not parse duration tag '\" + durationTag + \"' in OSM way: \" + way.getId());\n            return;\n        }\n\n        if (distance / 1000 / (durationInSeconds / 60.0 / 60.0) < 0.1d) {\n            // Often there are mapping errors like duration=30:00 (30h) instead of duration=00:30 (30min). In this case we\n            // ignore the duration tag. If no such cases show up anymore, because they were fixed, maybe raise the limit to find some more.\n            OSM_WARNING_LOGGER.warn(\"Unrealistic low speed calculated from duration. Maybe the duration is too long, or it is applied to a way that only represents a part of the connection? OSM way: \"\n                    + way.getId() + \". duration=\" + durationTag + \" (= \" + Math.round(durationInSeconds / 60.0) +\n                    \" minutes), distance=\" + distance + \" m\");\n            return;\n        }\n        // tag will be present if 1) isCalculateWayDistance was true for this way, 2) no OSM nodes were missing\n        // such that the distance could actually be calculated, 3) there was a duration tag we could parse, and 4) the\n        // derived speed was not unrealistically slow.\n        way.setTag(\"duration_in_seconds\", durationInSeconds);\n    }",
+    "is_static": false,
+    "is_abstract": false,
+    "is_simple_accessor": false,
+    "is_private": false,
+    "is_protected": true,
+    "is_public": false,
+    "lloc": 67,
+    "lloc_metric_version": "1.2-ts",
+    "complexity": 40,
+    "param_count": 3,
+    "complexity_metrics_source": "tree_sitter_inclusive",
+    "cc_metric_version": "inclusive-1.1-ts-annotation-free",
+    "structural_metric_version": "inclusive-1.1-ts-annotation-free",
+    "mnd": 6,
+    "max_bpc": 4,
+    "outgoing_degree": 44,
+    "unique_callee_count": 44,
+    "is_async": false,
+    "type": "method",
+    "class_name": "OSMReader",
+    "full_class_name": "com.graphhopper.reader.osm.OSMReader",
+    "modifiers": [
+      "protected"
+    ],
+    "imports": [
+      "import com.carrotsearch.hppc.BitSet;",
+      "import com.carrotsearch.hppc.LongArrayList;",
+      "import com.graphhopper.coll.GHLongLongHashMap;",
+      "import com.graphhopper.reader.ReaderElement;",
+      "import com.graphhopper.reader.ReaderNode;",
+      "import com.graphhopper.reader.ReaderRelation;",
+      "import com.graphhopper.reader.ReaderWay;",
+      "import com.graphhopper.reader.dem.EdgeElevationSmoothingMovingAverage;",
+      "import com.graphhopper.reader.dem.EdgeElevationSmoothingRamer;",
+      "import com.graphhopper.reader.dem.EdgeSampling;",
+      "import com.graphhopper.reader.dem.ElevationProvider;",
+      "import com.graphhopper.routing.OSMReaderConfig;",
+      "import com.graphhopper.routing.ev.Country;",
+      "import com.graphhopper.routing.ev.EdgeIntAccess;",
+      "import com.graphhopper.routing.ev.State;",
+      "import com.graphhopper.routing.util.AreaIndex;",
+      "import com.graphhopper.routing.util.CustomArea;",
+      "import com.graphhopper.routing.util.FerrySpeedCalculator;",
+      "import com.graphhopper.routing.util.OSMParsers;",
+      "import com.graphhopper.routing.util.parsers.RestrictionSetter;",
+      "import com.graphhopper.search.KVStorage;",
+      "import com.graphhopper.storage.BaseGraph;",
+      "import com.graphhopper.storage.IntsRef;",
+      "import com.graphhopper.storage.NodeAccess;",
+      "import com.graphhopper.storage.TurnCostStorage;",
+      "import com.graphhopper.util.*;",
+      "import com.graphhopper.util.shapes.GHPoint;",
+      "import com.graphhopper.util.shapes.GHPoint3D;",
+      "import org.slf4j.Logger;",
+      "import org.slf4j.LoggerFactory;",
+      "import java.io.File;",
+      "import java.io.IOException;",
+      "import java.util.*;",
+      "import java.util.function.LongToIntFunction;",
+      "import java.util.regex.Pattern;",
+      "import java.util.stream.Collectors;",
+      "import static com.graphhopper.search.KVStorage.KValue;",
+      "import static com.graphhopper.util.GHUtility.OSM_WARNING_LOGGER;",
+      "import static com.graphhopper.util.Helper.nf;",
+      "import static com.graphhopper.util.Parameters.Details.*;",
+      "import static java.util.Collections.emptyList;"
+    ],
+    "start_line": 420,
+    "end_line": 534,
+    "class_constructor": [
+      "public OSMReader(BaseGraph baseGraph, OSMParsers osmParsers, OSMReaderConfig config) {\n        this.baseGraph = baseGraph;\n        this.edgeIntAccess = baseGraph.getEdgeAccess();\n        this.config = config;\n        this.nodeAccess = baseGraph.getNodeAccess();\n        this.osmParsers = osmParsers;\n        this.restrictionSetter = new RestrictionSetter(baseGraph, osmParsers.getRestrictionTagParsers().stream().map(RestrictionTagParser::getTurnRestrictionEnc).toList());\n\n        simplifyAlgo.setMaxDistance(config.getMaxWayPointDistance());\n        simplifyAlgo.setElevationMaxDistance(config.getElevationMaxWayPointDistance());\n        turnCostStorage = baseGraph.getTurnCostStorage();\n\n        tempRelFlags = osmParsers.createRelationFlags();\n        if (tempRelFlags.length != 2)\n            // we use a long to store relation flags currently, so the relation flags ints ref must have length 2\n            throw new IllegalArgumentException(\"OSMReader cannot use relation flags with != 2 integers\");\n    }"
+    ],
+    "class_fields": [],
+    "resolved_project_callee_count": 17,
+    "loose_project_outgoing_degree": 18,
+    "broad_project_outgoing_degree": 34,
+    "unresolved_project_candidate_call_sites": 41,
+    "unresolved_supported_target_count": 1,
+    "unresolved_name_only_target_count": 16,
+    "legacy_like_project_outgoing_degree": 58,
+    "fanout_metric_version": "2.3-inclusive",
+    "project_outgoing_degree": 17,
+    "call_metrics_status": "ok",
+    "cc_percentile": 0.8888888888888888,
+    "fanout_percentile": 0.4722222222222222,
+    "mnd_percentile": 0.9861111111111112,
+    "max_bpc_percentile": 0.875,
+    "complexity_score": 0.8055555555555556,
+    "complexity_tier": "high",
+    "project_root": "/data/home/cjy/Adver_bug/projects/graphhopper",
+    "test_file": "core/src/test/java/com/graphhopper/reader/osm/OSMReaderPreprocessWayTests.java",
+    "context": {
+      "target_function": {
+        "file": "core/src/main/java/com/graphhopper/reader/osm/OSMReader.java",
+        "code": "/**\n     * This method is called for each way during the second pass and before the way is split into edges.\n     * We currently use it to parse road names and calculate the distance of a way to determine the speed based on\n     * the duration tag when it is present. The latter cannot be done on a per-edge basis, because the duration tag\n     * refers to the duration of the entire way.\n     */\nprotected void preprocessWay(ReaderWay way, WaySegmentParser.CoordinateSupplier coordinateSupplier,\n                                 WaySegmentParser.NodeTagSupplier nodeTagSupplier) {\n        Map<String, KValue> map = new LinkedHashMap<>();\n        if (config.isParseWayNames()) {\n            // http://wiki.openstreetmap.org/wiki/Key:name\n            String name = \"\";\n            if (!config.getPreferredLanguage().isEmpty())\n                name = fixWayName(way.getTag(\"name:\" + config.getPreferredLanguage()));\n            if (name.isEmpty())\n                name = fixWayName(way.getTag(\"name\"));\n            if (name.isEmpty())\n                name = fixWayName(way.getTag(\"is_sidepath:of:name\"));\n            if (name.isEmpty())\n                name = fixWayName(way.getTag(\"street:name\"));\n            if (!name.isEmpty())\n                map.put(STREET_NAME, new KValue(name));\n\n            // http://wiki.openstreetmap.org/wiki/Key:ref\n            String refName = fixWayName(way.getTag(\"ref\"));\n            if (!refName.isEmpty())\n                map.put(STREET_REF, new KValue(refName));\n\n            if (way.hasTag(\"destination:ref\")) {\n                map.put(STREET_DESTINATION_REF, new KValue(fixWayName(way.getTag(\"destination:ref\"))));\n            } else {\n                String fwdStr = fixWayName(way.getTag(\"destination:ref:forward\"));\n                String bwdStr = fixWayName(way.getTag(\"destination:ref:backward\"));\n                if (!fwdStr.isEmpty() || !bwdStr.isEmpty())\n                    map.put(STREET_DESTINATION_REF, new KValue(fwdStr.isEmpty() ? null : fwdStr, bwdStr.isEmpty() ? null : bwdStr));\n            }\n            if (way.hasTag(\"destination\")) {\n                map.put(STREET_DESTINATION, new KValue(fixWayName(way.getTag(\"destination\"))));\n            } else {\n                String fwdStr = fixWayName(way.getTag(\"destination:forward\"));\n                String bwdStr = fixWayName(way.getTag(\"destination:backward\"));\n                if (!fwdStr.isEmpty() || !bwdStr.isEmpty())\n                    map.put(STREET_DESTINATION, new KValue(fwdStr.isEmpty() ? null : fwdStr, bwdStr.isEmpty() ? null : bwdStr));\n            }\n\n            // copy node name of motorway_junction\n            LongArrayList nodes = way.getNodes();\n            if (!nodes.isEmpty() && (way.hasTag(\"highway\", \"motorway\") || way.hasTag(\"highway\", \"motorway_link\"))) {\n                // index 0 assumes oneway=yes\n                Map<String, Object> nodeTags = nodeTagSupplier.getTags(nodes.get(0));\n                String nodeName = (String) nodeTags.getOrDefault(\"name\", \"\");\n                if (!nodeName.isEmpty() && \"motorway_junction\".equals(nodeTags.getOrDefault(\"highway\", \"\")))\n                    map.put(MOTORWAY_JUNCTION, new KValue(nodeName));\n            }\n        }\n\n        if (way.getTags().size() > 1) // at least highway tag\n            for (Map.Entry<String, Object> entry : way.getTags().entrySet()) {\n                if (entry.getKey().endsWith(\":conditional\") && entry.getValue() instanceof String &&\n                        // for now reduce index size a bit and focus on access tags\n                        !entry.getKey().startsWith(\"maxspeed\") && !entry.getKey().startsWith(\"maxweight\")) {\n                    // remove spaces as they unnecessarily increase the unique number of values:\n                    String value = KVStorage.cutString(((String) entry.getValue()).\n                            replace(\" \", \"\").replace(\"bicycle\", \"bike\"));\n                    String key = entry.getKey().replace(':', '_').replace(\"bicycle\", \"bike\");\n                    boolean fwd = key.contains(\"forward\");\n                    boolean bwd = key.contains(\"backward\");\n                    if (!value.isEmpty()) {\n                        if (fwd == bwd)\n                            map.put(key, new KValue(value));\n                        else\n                            map.put(key, new KValue(fwd ? value : null, bwd ? value : null));\n                    }\n                }\n            }\n\n        way.setTag(\"key_values\", map);\n\n        if (!isCalculateWayDistance(way))\n            return;\n\n        double distance = calc2DDistance(way, coordinateSupplier);\n        if (Double.isNaN(distance)) {\n            // Some nodes were missing, and we cannot determine the distance. This can happen when ways are only\n            // included partially in an OSM extract. In this case we cannot calculate the speed either, so we return.\n            LOGGER.warn(\"Could not determine distance for OSM way: \" + way.getId());\n            return;\n        }\n        way.setTag(\"way_distance_2d\", distance);\n\n        // For ways with a duration tag we determine the average speed. This is needed for e.g. ferry routes, because\n        // the duration tag is only valid for the entire way, and it would be wrong to use it after splitting the way\n        // into edges.\n        String durationTag = way.getTag(\"duration\");\n        if (durationTag == null) {\n            // no duration tag -> we cannot derive speed. happens very frequently for short ferries, but also for some long ones, see: #2532\n            if (isFerry(way) && distance > 500_000)\n                OSM_WARNING_LOGGER.warn(\"Long ferry OSM way without duration tag: \" + way.getId() + \", distance: \" + Math.round(distance / 1000.0) + \" km\");\n            return;\n        }\n        long durationInSeconds;\n        try {\n            durationInSeconds = OSMReaderUtility.parseDuration(durationTag);\n        } catch (Exception e) {\n            OSM_WARNING_LOGGER.warn(\"Could not parse duration tag '\" + durationTag + \"' in OSM way: \" + way.getId());\n            return;\n        }\n\n        if (distance / 1000 / (durationInSeconds / 60.0 / 60.0) < 0.1d) {\n            // Often there are mapping errors like duration=30:00 (30h) instead of duration=00:30 (30min). In this case we\n            // ignore the duration tag. If no such cases show up anymore, because they were fixed, maybe raise the limit to find some more.\n            OSM_WARNING_LOGGER.warn(\"Unrealistic low speed calculated from duration. Maybe the duration is too long, or it is applied to a way that only represents a part of the connection? OSM way: \"\n                    + way.getId() + \". duration=\" + durationTag + \" (= \" + Math.round(durationInSeconds / 60.0) +\n                    \" minutes), distance=\" + distance + \" m\");\n            return;\n        }\n        // tag will be present if 1) isCalculateWayDistance was true for this way, 2) no OSM nodes were missing\n        // such that the distance could actually be calculated, 3) there was a duration tag we could parse, and 4) the\n        // derived speed was not unrealistically slow.\n        way.setTag(\"duration_in_seconds\", durationInSeconds);\n    }",
+        "imports": [
+          "import com.carrotsearch.hppc.LongArrayList;",
+          "import com.graphhopper.reader.ReaderWay;",
+          "import com.graphhopper.search.KVStorage;",
+          "import com.graphhopper.util.*;",
+          "import java.util.*;",
+          "import static com.graphhopper.search.KVStorage.KValue;",
+          "import static com.graphhopper.util.GHUtility.OSM_WARNING_LOGGER;",
+          "import static com.graphhopper.util.Parameters.Details.*;"
+        ]
+      },
+      "related_tests": [],
+      "direct_callers": [],
+      "dependencies": [
+        {
+          "file": "core/src/main/java/com/graphhopper/reader/ReaderElement.java",
+          "code": "public long getId() {\n        return id;\n    }"
+        },
+        {
+          "file": "core/src/main/java/com/graphhopper/reader/ReaderElement.java",
+          "code": "public Map<String, Object> getTags() {\n        return properties;\n    }"
+        },
+        {
+          "file": "core/src/main/java/com/graphhopper/reader/ReaderElement.java",
+          "code": "public String getTag(String name) {\n        return (String) properties.get(name);\n    }"
+        },
+        {
+          "file": "core/src/main/java/com/graphhopper/reader/ReaderElement.java",
+          "code": "public void setTag(String name, Object value) {\n        properties.put(name, value);\n    }"
+        },
+        {
+          "file": "core/src/main/java/com/graphhopper/reader/ReaderElement.java",
+          "code": "/**\n     * Check that a given tag has one of the specified values. If no values are given, just checks\n     * for presence of the tag\n     */\npublic boolean hasTag(String key, String... values) {\n        Object value = properties.get(key);\n        if (value == null)\n            return false;\n\n        // tag present, no values given: success\n        if (values.length == 0)\n            return true;\n\n        for (String val : values) {\n            if (val.equals(value))\n                return true;\n        }\n        return false;\n    }"
+        },
+        {
+          "file": "core/src/main/java/com/graphhopper/reader/ReaderWay.java",
+          "code": "public LongArrayList getNodes() {\n        return nodes;\n    }"
+        },
+        {
+          "file": "core/src/main/java/com/graphhopper/reader/osm/OSMReader.java",
+          "code": "/**\n     * @return true if the length of the way shall be calculated and added as an artificial way tag\n     */\nprotected boolean isCalculateWayDistance(ReaderWay way) {\n        return isFerry(way);\n    }"
+        },
+        {
+          "file": "core/src/main/java/com/graphhopper/reader/osm/OSMReader.java",
+          "code": "private boolean isFerry(ReaderWay way) {\n        return FerrySpeedCalculator.isFerry(way);\n    }"
+        },
+        {
+          "file": "core/src/main/java/com/graphhopper/reader/osm/OSMReader.java",
+          "code": "static String fixWayName(String str) {\n        if (str == null)\n            return \"\";\n        // the KVStorage does not accept too long strings -> Helper.cutStringForKV\n        return KVStorage.cutString(WAY_NAME_PATTERN.matcher(str).replaceAll(\", \"));\n    }"
+        },
+        {
+          "file": "core/src/main/java/com/graphhopper/reader/osm/OSMReader.java",
+          "code": "/**\n     * @return the 2D distance of the given way or NaN if some nodes were missing\n     */\nstatic double calc2DDistance(ReaderWay way, WaySegmentParser.CoordinateSupplier coordinateSupplier) {\n        LongArrayList nodes = way.getNodes();\n        // every way has at least two nodes according to our acceptWay function\n        GHPoint3D prevPoint = coordinateSupplier.getCoordinate(nodes.get(0));\n        if (prevPoint == null)\n            return Double.NaN;\n        // Use 2D distance: pillar node elevation is not yet available during preprocessing\n        double distance = 0;\n        for (int i = 1; i < nodes.size(); i++) {\n            GHPoint3D point = coordinateSupplier.getCoordinate(nodes.get(i));\n            if (point == null)\n                return Double.NaN;\n            distance += DistanceCalcEarth.DIST_EARTH.calcDist(prevPoint.lat, prevPoint.lon, point.lat, point.lon);\n            prevPoint = point;\n        }\n        return distance;\n    }"
+        },
+        {
+          "file": "core/src/main/java/com/graphhopper/reader/osm/OSMReaderUtility.java",
+          "code": "/**\n     * Parser according to http://wiki.openstreetmap.org/wiki/Key:duration The value consists of a\n     * string ala 'hh:mm', format for hours and minutes 'mm', 'hh:mm' or 'hh:mm:ss', or\n     * alternatively ISO_8601 duration\n     * <p>\n     *\n     * @return duration value in seconds\n     */\npublic static long parseDuration(String str) throws IllegalArgumentException {\n        if (str == null)\n            return 0;\n\n        // Check for ISO_8601 format\n        if (str.startsWith(\"P\")) {\n            // A common mistake is when the minutes format is intended but the month format is specified \n            // e.g. one month \"P1M\" is set, but one minute \"PT1M\" is meant.\n            try {\n                Duration dur = DatatypeFactory.newInstance().newDuration(str);\n                return dur.getTimeInMillis(STATIC_DATE) / 1000;\n            } catch (Exception ex) {\n                throw new IllegalArgumentException(\"Cannot parse duration tag value: \" + str, ex);\n            }\n        }\n\n        try {\n            int index = str.indexOf(\":\");\n            if (index > 0) {\n                String hourStr = str.substring(0, index);\n                String minStr = str.substring(index + 1);\n                String secondsStr = \"0\";\n                index = minStr.indexOf(\":\");\n                if (index > 0) {\n                    secondsStr = minStr.substring(index + 1, index + 3);\n                    minStr = minStr.substring(0, index);\n                }\n\n                long seconds = Integer.parseInt(hourStr) * 60L * 60;\n                seconds += Integer.parseInt(minStr) * 60L;\n                seconds += Integer.parseInt(secondsStr);\n                return seconds;\n            } else {\n                // value contains minutes\n                return Integer.parseInt(str) * 60L;\n            }\n        } catch (Exception ex) {\n            throw new IllegalArgumentException(\"Cannot parse duration tag value: \" + str, ex);\n        }\n    }"
+        },
+        {
+          "file": "core/src/main/java/com/graphhopper/reader/osm/WaySegmentParser.java",
+          "code": "Map<String, Object> getTags(long osmNodeId);"
+        },
+        {
+          "file": "core/src/main/java/com/graphhopper/routing/OSMReaderConfig.java",
+          "code": "public String getPreferredLanguage() {\n        return preferredLanguage;\n    }"
+        },
+        {
+          "file": "core/src/main/java/com/graphhopper/routing/OSMReaderConfig.java",
+          "code": "public boolean isParseWayNames() {\n        return parseWayNames;\n    }"
+        },
+        {
+          "file": "core/src/main/java/com/graphhopper/search/KVStorage.java",
+          "code": "public KValue(Object obj) {\n            if (obj == null)\n                throw new IllegalArgumentException(\"Object cannot be null if forward and backward is both true\");\n            fwdValue = bwdValue = obj;\n            fwdBwdEqual = true;\n        }"
+        },
+        {
+          "file": "core/src/main/java/com/graphhopper/search/KVStorage.java",
+          "code": "public KValue(Object fwd, Object bwd) {\n            fwdValue = fwd;\n            bwdValue = bwd;\n            if (fwdValue != null && bwdValue != null && fwd.getClass() != bwd.getClass())\n                throw new IllegalArgumentException(\"If both values are not null they have to be they same class but was: \"\n                        + fwdValue.getClass() + \" vs \" + bwdValue.getClass());\n            if (fwdValue == null && bwdValue == null)\n                throw new IllegalArgumentException(\"If both values are null just do not store them\");\n            fwdBwdEqual = false;\n        }"
+        },
+        {
+          "file": "core/src/main/java/com/graphhopper/search/KVStorage.java",
+          "code": "/**\n     * This method limits the specified String value to the length currently accepted for values in the KVStorage.\n     */\npublic static String cutString(String value) {\n        byte[] bytes = value.getBytes(Helper.UTF_CS);\n        // See #2609 and test why we use a value < 255\n        return bytes.length > 250 ? new String(bytes, 0, 250, Helper.UTF_CS) : value;\n    }"
+        }
+      ],
+      "class_context": [
+        {
+          "file": "core/src/main/java/com/graphhopper/reader/osm/OSMReader.java",
+          "code": "public OSMReader(BaseGraph baseGraph, OSMParsers osmParsers, OSMReaderConfig config) {\n        this.baseGraph = baseGraph;\n        this.edgeIntAccess = baseGraph.getEdgeAccess();\n        this.config = config;\n        this.nodeAccess = baseGraph.getNodeAccess();\n        this.osmParsers = osmParsers;\n        this.restrictionSetter = new RestrictionSetter(baseGraph, osmParsers.getRestrictionTagParsers().stream().map(RestrictionTagParser::getTurnRestrictionEnc).toList());\n\n        simplifyAlgo.setMaxDistance(config.getMaxWayPointDistance());\n        simplifyAlgo.setElevationMaxDistance(config.getElevationMaxWayPointDistance());\n        turnCostStorage = baseGraph.getTurnCostStorage();\n\n        tempRelFlags = osmParsers.createRelationFlags();\n        if (tempRelFlags.length != 2)\n            // we use a long to store relation flags currently, so the relation flags ints ref must have length 2\n            throw new IllegalArgumentException(\"OSMReader cannot use relation flags with != 2 integers\");\n    }"
+        },
+        {
+          "file": "core/src/main/java/com/graphhopper/reader/osm/OSMReader.java",
+          "code": "private static final Logger LOGGER = LoggerFactory.getLogger(OSMReader.class);"
+        },
+        {
+          "file": "core/src/main/java/com/graphhopper/reader/osm/OSMReader.java",
+          "code": "private static final Pattern WAY_NAME_PATTERN = Pattern.compile(\"; *\");"
+        },
+        {
+          "file": "core/src/main/java/com/graphhopper/reader/osm/OSMReader.java",
+          "code": "private final OSMReaderConfig config;"
+        },
+        {
+          "file": "core/src/main/java/com/graphhopper/reader/osm/OSMReader.java",
+          "code": "private final BaseGraph baseGraph;"
+        },
+        {
+          "file": "core/src/main/java/com/graphhopper/reader/osm/OSMReader.java",
+          "code": "private final EdgeIntAccess edgeIntAccess;"
+        },
+        {
+          "file": "core/src/main/java/com/graphhopper/reader/osm/OSMReader.java",
+          "code": "private final NodeAccess nodeAccess;"
+        },
+        {
+          "file": "core/src/main/java/com/graphhopper/reader/osm/OSMReader.java",
+          "code": "private final TurnCostStorage turnCostStorage;"
+        },
+        {
+          "file": "core/src/main/java/com/graphhopper/reader/osm/OSMReader.java",
+          "code": "private final OSMParsers osmParsers;"
+        },
+        {
+          "file": "core/src/main/java/com/graphhopper/reader/osm/OSMReader.java",
+          "code": "private final DistanceCalc distCalc = DistanceCalcEarth.DIST_EARTH;"
+        },
+        {
+          "file": "core/src/main/java/com/graphhopper/reader/osm/OSMReader.java",
+          "code": "private final RestrictionSetter restrictionSetter;"
+        },
+        {
+          "file": "core/src/main/java/com/graphhopper/reader/osm/OSMReader.java",
+          "code": "private ElevationProvider eleProvider = ElevationProvider.NOOP;"
+        },
+        {
+          "file": "core/src/main/java/com/graphhopper/reader/osm/OSMReader.java",
+          "code": "private AreaIndex<CustomArea> areaIndex;"
+        },
+        {
+          "file": "core/src/main/java/com/graphhopper/reader/osm/OSMReader.java",
+          "code": "private File osmFile;"
+        },
+        {
+          "file": "core/src/main/java/com/graphhopper/reader/osm/OSMReader.java",
+          "code": "private final RamerDouglasPeucker simplifyAlgo = new RamerDouglasPeucker();"
+        },
+        {
+          "file": "core/src/main/java/com/graphhopper/reader/osm/OSMReader.java",
+          "code": "private int bugCounter = 0;"
+        },
+        {
+          "file": "core/src/main/java/com/graphhopper/reader/osm/OSMReader.java",
+          "code": "private final IntsRef tempRelFlags;"
+        },
+        {
+          "file": "core/src/main/java/com/graphhopper/reader/osm/OSMReader.java",
+          "code": "private Date osmDataDate;"
+        },
+        {
+          "file": "core/src/main/java/com/graphhopper/reader/osm/OSMReader.java",
+          "code": "private long zeroCounter = 0;"
+        },
+        {
+          "file": "core/src/main/java/com/graphhopper/reader/osm/OSMReader.java",
+          "code": "private GHLongLongHashMap osmWayIdToRelationFlagsMap = new GHLongLongHashMap(200, .5f);"
+        },
+        {
+          "file": "core/src/main/java/com/graphhopper/reader/osm/OSMReader.java",
+          "code": "private WayToEdgesMap restrictedWaysToEdgesMap = new WayToEdgesMap();"
+        },
+        {
+          "file": "core/src/main/java/com/graphhopper/reader/osm/OSMReader.java",
+          "code": "private List<ReaderRelation> restrictionRelations = new ArrayList<>();"
+        }
+      ],
+      "related_types": [
+        {
+          "name": "CoordinateSupplier",
+          "qualified_name": "WaySegmentParser.CoordinateSupplier",
+          "language": "java",
+          "file": "core/src/main/java/com/graphhopper/reader/osm/WaySegmentParser.java",
+          "kind": "interface_declaration",
+          "start_line": 543,
+          "end_line": 545,
+          "code": "public interface CoordinateSupplier {\n        GHPoint3D getCoordinate(long osmNodeId);\n    }",
+          "relation_evidence": "type appears explicitly in target parameter/return annotations"
+        },
+        {
+          "name": "NodeTagSupplier",
+          "qualified_name": "WaySegmentParser.NodeTagSupplier",
+          "language": "java",
+          "file": "core/src/main/java/com/graphhopper/reader/osm/WaySegmentParser.java",
+          "kind": "interface_declaration",
+          "start_line": 547,
+          "end_line": 549,
+          "code": "public interface NodeTagSupplier {\n        Map<String, Object> getTags(long osmNodeId);\n    }",
+          "relation_evidence": "type appears explicitly in target parameter/return annotations"
+        },
+        {
+          "name": "ReaderWay",
+          "qualified_name": "ReaderWay",
+          "language": "java",
+          "file": "core/src/main/java/com/graphhopper/reader/ReaderWay.java",
+          "kind": "class_declaration",
+          "start_line": 28,
+          "end_line": 43,
+          "code": "public class ReaderWay extends ReaderElement {\n    protected final LongArrayList nodes = new LongArrayList(5);\n\n    public ReaderWay(long id) {\n        super(id, Type.WAY);\n    }\n\n    public LongArrayList getNodes() {\n        return nodes;\n    }\n\n    @Override\n    public String toString() {\n        return \"Way id:\" + getId() + \", nodes:\" + nodes.size() + \", tags:\" + super.toString();\n    }\n}",
+          "relation_evidence": "type appears explicitly in target parameter/return annotations"
+        },
+        {
+          "name": "WaySegmentParser",
+          "qualified_name": "WaySegmentParser",
+          "language": "java",
+          "file": "core/src/main/java/com/graphhopper/reader/osm/WaySegmentParser.java",
+          "kind": "class_declaration",
+          "start_line": 61,
+          "end_line": 550,
+          "code": "public class WaySegmentParser {\n    private static final Logger LOGGER = LoggerFactory.getLogger(WaySegmentParser.class);\n    private static final Set<String> INCLUDE_IF_NODE_TAGS = new HashSet<>(Arrays.asList(\"barrier\", \"highway\", \"railway\", \"crossing\", \"ford\"));\n\n    private Predicate<ReaderWay> wayFilter = way -> true;\n    private Predicate<ReaderNode> splitNodeFilter = node -> false;\n    private WayPreprocessor wayPreprocessor = (way, coordinateSupplier, nodeTagSupplier) -> {\n    };\n    private Consumer<ReaderRelation> relationPreprocessor = relation -> {\n    };\n    private RelationProcessor relationProcessor = (relation, map) -> {\n    };\n    private EdgeHandler edgeHandler = (from, to, pointList, way, nodeTags) ->\n            System.out.println(\"edge \" + from + \"->\" + to + \" (\" + pointList.size() + \" points)\");\n    private int workerThreads = 2;\n\n    private final OSMNodeData nodeData;\n    private Date timestamp;\n\n    private WaySegmentParser(OSMNodeData nodeData) {\n        this.nodeData = nodeData;\n    }\n\n    /**\n     * @param osmFile the OSM file to parse, supported formats include .osm.xml, .osm.gz and .xml.pbf\n     */\n    public void readOSM(File osmFile) {\n        if (nodeData.getNodeCount() > 0)\n            throw new IllegalStateException(\"You can only run way segment parser once\");\n\n        LOGGER.info(\"Start reading OSM file: '\" + osmFile + \"'\");\n        LOGGER.info(\"pass1 - start\");\n        StopWatch sw1 = StopWatch.started();\n        readOSM(osmFile, new Pass1Handler(), new SkipOptions(true, false, false));\n        LOGGER.info(\"pass1 - finished, took: {}\", sw1.stop().getTimeString());\n\n        long nodes = nodeData.getNodeCount();\n\n        LOGGER.info(\"Creating graph. Node count (pillar+tower): \" + nodes + \", \" + Helper.getMemInfo());\n\n        LOGGER.info(\"pass2 - start\");\n        StopWatch sw2 = new StopWatch().start();\n        readOSM(osmFile, new Pass2Handler(), SkipOptions.none());\n        LOGGER.info(\"pass2 - finished, took: {}\", sw2.stop().getTimeString());\n\n        nodeData.release();\n\n        LOGGER.info(\"Finished reading OSM file.\" +\n                \" pass1: \" + (int) sw1.getSeconds() + \"s, \" +\n                \" pass2: \" + (int) sw2.getSeconds() + \"s, \" +\n                \" total: \" + (int) (sw1.getSeconds() + sw2.getSeconds()) + \"s\" +\n                \" memory: \" + Helper.getMemInfo());\n    }\n\n    /**\n     * @return the timestamp read from the OSM file, or null if nothing was read yet\n     */\n    public Date getTimestamp() {\n        return timestamp;\n    }\n\n    private class Pass1Handler implements ReaderElementHandler {\n        private boolean handledWays;\n        private boolean handledRelations;\n        private long wayCounter = 0;\n        private long acceptedWays = 0;\n        private long relationsCounter = 0;\n\n        @Override\n        public void handleWay(ReaderWay way) {\n            if (!handledWays) {\n                LOGGER.info(\"pass1 - start reading OSM ways\");\n                handledWays = true;\n            }\n            if (handledRelations)\n                throw new IllegalStateException(\"OSM way elements must be located before relation elements in OSM file\");\n\n            if (++wayCounter % 10_000_000 == 0)\n                LOGGER.info(\"pass1 - processed ways: \" + nf(wayCounter) + \", accepted ways: \" + nf(acceptedWays) +\n                        \", way nodes: \" + nf(nodeData.getNodeCount()) + \", \" + Helper.getMemInfo());\n\n            if (!wayFilter.test(way))\n                return;\n            acceptedWays++;\n\n            for (LongCursor node : way.getNodes()) {\n                final boolean isEnd = node.index == 0 || node.index == way.getNodes().size() - 1;\n                final long osmId = node.value;\n                nodeData.setOrUpdateNodeType(osmId,\n                        isEnd ? END_NODE : INTERMEDIATE_NODE,\n                        // connection nodes are those where (only) two OSM ways are connected at their ends\n                        prev -> prev == END_NODE && isEnd ? CONNECTION_NODE : JUNCTION_NODE);\n            }\n        }\n\n        @Override\n        public void handleRelation(ReaderRelation relation) {\n            if (!handledRelations) {\n                LOGGER.info(\"pass1 - start reading OSM relations\");\n                handledRelations = true;\n            }\n\n            if (++relationsCounter % 1_000_000 == 0)\n                LOGGER.info(\"pass1 - processed relations: \" + nf(relationsCounter) + \", \" + Helper.getMemInfo());\n\n            relationPreprocessor.accept(relation);\n        }\n\n        @Override\n        public void handleFileHeader(OSMFileHeader fileHeader) throws ParseException {\n            timestamp = Helper.createFormatter().parse(fileHeader.getTag(\"timestamp\"));\n        }\n\n        @Override\n        public void onFinish() {\n            LOGGER.info(\"pass1 - finished, processed ways: \" + nf(wayCounter) + \", accepted ways: \" +\n                    nf(acceptedWays) + \", way nodes: \" + nf(nodeData.getNodeCount()) + \", relations: \" +\n                    nf(relationsCounter) + \", \" + Helper.getMemInfo());\n        }\n    }\n\n    private class Pass2Handler implements ReaderElementHandler {\n        private boolean handledNodes;\n        private boolean handledWays;\n        private boolean handledRelations;\n        private long nodeCounter = 0;\n        private long acceptedNodes = 0;\n        private long ignoredSplitNodes = 0;\n        private long wayCounter = 0;\n\n        @Override\n        public void handleNode(ReaderNode node) {\n            if (!handledNodes) {\n                LOGGER.info(\"pass2 - start reading OSM nodes\");\n                handledNodes = true;\n            }\n            if (handledWays)\n                throw new IllegalStateException(\"OSM node elements must be located before way elements in OSM file\");\n            if (handledRelations)\n                throw new IllegalStateException(\"OSM node elements must be located before relation elements in OSM file\");\n\n            if (++nodeCounter % 10_000_000 == 0)\n                LOGGER.info(\"pass2 - processed nodes: \" + nf(nodeCounter) + \", accepted nodes: \" + nf(acceptedNodes) +\n                        \", \" + Helper.getMemInfo());\n\n            long nodeType = nodeData.addCoordinatesIfMapped(node.getId(), node.getLat(), node.getLon());\n            if (nodeType == EMPTY_NODE)\n                return;\n\n            acceptedNodes++;\n\n            // remember which nodes we want to split\n            if (splitNodeFilter.test(node)) {\n                if (nodeType == JUNCTION_NODE) {\n                    LOGGER.debug(\"OSM node {} at {},{} is a barrier node at a junction. The barrier will be ignored\",\n                            node.getId(), Helper.round(node.getLat(), 7), Helper.round(node.getLon(), 7));\n                    ignoredSplitNodes++;\n                } else\n                    nodeData.setSplitNode(node.getId());\n            }\n\n            // store node tags if at least one important tag is included and make this available for the edge handler\n            for (Map.Entry<String, Object> e : node.getTags().entrySet()) {\n                if (INCLUDE_IF_NODE_TAGS.contains(e.getKey())) {\n                    node.removeTag(\"created_by\");\n                    node.removeTag(\"source\");\n                    node.removeTag(\"note\");\n                    node.removeTag(\"fixme\");\n                    nodeData.setTags(node);\n                    break;\n                }\n            }\n        }\n\n        @Override\n        public void handleWay(ReaderWay way) {\n            if (!handledWays) {\n                LOGGER.info(\"pass2 - start reading OSM ways\");\n                handledWays = true;\n            }\n            if (handledRelations)\n                throw new IllegalStateException(\"OSM way elements must be located before relation elements in OSM file\");\n\n            if (++wayCounter % 10_000_000 == 0)\n                LOGGER.info(\"pass2 - processed ways: \" + nf(wayCounter) + \", \" + Helper.getMemInfo());\n\n            if (!wayFilter.test(way))\n                return;\n            List<SegmentNode> segment = new ArrayList<>(way.getNodes().size());\n            for (LongCursor node : way.getNodes())\n                segment.add(new SegmentNode(node.value, nodeData.getId(node.value), nodeData.getTags(node.value)));\n            wayPreprocessor.preprocessWay(way, osmNodeId -> nodeData.getCoordinates(nodeData.getId(osmNodeId)), osmNodeId -> nodeData.getTags(osmNodeId));\n            splitWayAtJunctionsAndEmptySections(segment, way);\n        }\n\n        private void splitWayAtJunctionsAndEmptySections(List<SegmentNode> fullSegment, ReaderWay way) {\n            List<SegmentNode> segment = new ArrayList<>();\n            for (SegmentNode node : fullSegment) {\n                if (!isNodeId(node.id)) {\n                    // this node exists in ways, but not in nodes. we ignore it, but we split the way when we encounter\n                    // such a missing node. for example an OSM way might lead out of an area where nodes are available and\n                    // back into it. we do not want to connect the exit/entry points using a straight line. this usually\n                    // should only happen for OSM extracts\n                    if (segment.size() > 1) {\n                        splitLoopSegments(segment, way);\n                        segment = new ArrayList<>();\n                    }\n                } else if (isTowerNode(node.id)) {\n                    if (!segment.isEmpty()) {\n                        segment.add(node);\n                        splitLoopSegments(segment, way);\n                        segment = new ArrayList<>();\n                    }\n                    segment.add(node);\n                } else {\n                    segment.add(node);\n                }\n            }\n            // the last segment might end at the end of the way\n            if (segment.size() > 1)\n                splitLoopSegments(segment, way);\n        }\n\n        private void splitLoopSegments(List<SegmentNode> segment, ReaderWay way) {\n            if (segment.size() < 2)\n                throw new IllegalStateException(\"Segment size must be >= 2, but was: \" + segment.size());\n\n            boolean isLoop = segment.get(0).osmNodeId == segment.get(segment.size() - 1).osmNodeId;\n            if (segment.size() == 2 && isLoop) {\n                LOGGER.warn(\"Loop in OSM way: {}, will be ignored, duplicate node: {}\", way.getId(), segment.get(0).osmNodeId);\n            } else if (isLoop) {\n                // split into two segments\n                splitSegmentAtSplitNodes(segment.subList(0, segment.size() - 1), way);\n                splitSegmentAtSplitNodes(segment.subList(segment.size() - 2, segment.size()), way);\n            } else {\n                splitSegmentAtSplitNodes(segment, way);\n            }\n        }\n\n        private void splitSegmentAtSplitNodes(List<SegmentNode> parentSegment, ReaderWay way) {\n            List<SegmentNode> segment = new ArrayList<>();\n            for (int i = 0; i < parentSegment.size(); i++) {\n                SegmentNode node = parentSegment.get(i);\n                if (nodeData.isSplitNode(node.osmNodeId)) {\n                    // do not split this node again. for example a barrier can be connecting two ways (appear in both\n                    // ways) and we only want to add a barrier edge once (but we want to add one).\n                    nodeData.unsetSplitNode(node.osmNodeId);\n\n                    // this node is a barrier. we will copy it and add an extra edge\n                    SegmentNode barrierFrom = node;\n                    SegmentNode barrierTo = nodeData.addCopyOfNode(node);\n                    if (i == parentSegment.size() - 1) {\n                        // make sure the barrier node is always on the inside of the segment\n                        SegmentNode tmp = barrierFrom;\n                        barrierFrom = barrierTo;\n                        barrierTo = tmp;\n                    }\n                    if (!segment.isEmpty()) {\n                        segment.add(bar\n... [truncated by --max-code-chars] ...",
+          "relation_evidence": "type appears explicitly in target parameter/return annotations"
+        }
+      ]
+    },
+    "direct_callers": [],
+    "dependencies": [
+      {
+        "file": "core/src/main/java/com/graphhopper/reader/ReaderElement.java",
+        "code": "public long getId() {\n        return id;\n    }"
+      },
+      {
+        "file": "core/src/main/java/com/graphhopper/reader/ReaderElement.java",
+        "code": "public Map<String, Object> getTags() {\n        return properties;\n    }"
+      },
+      {
+        "file": "core/src/main/java/com/graphhopper/reader/ReaderElement.java",
+        "code": "public String getTag(String name) {\n        return (String) properties.get(name);\n    }"
+      },
+      {
+        "file": "core/src/main/java/com/graphhopper/reader/ReaderElement.java",
+        "code": "public void setTag(String name, Object value) {\n        properties.put(name, value);\n    }"
+      },
+      {
+        "file": "core/src/main/java/com/graphhopper/reader/ReaderElement.java",
+        "code": "/**\n     * Check that a given tag has one of the specified values. If no values are given, just checks\n     * for presence of the tag\n     */\npublic boolean hasTag(String key, String... values) {\n        Object value = properties.get(key);\n        if (value == null)\n            return false;\n\n        // tag present, no values given: success\n        if (values.length == 0)\n            return true;\n\n        for (String val : values) {\n            if (val.equals(value))\n                return true;\n        }\n        return false;\n    }"
+      },
+      {
+        "file": "core/src/main/java/com/graphhopper/reader/ReaderWay.java",
+        "code": "public LongArrayList getNodes() {\n        return nodes;\n    }"
+      },
+      {
+        "file": "core/src/main/java/com/graphhopper/reader/osm/OSMReader.java",
+        "code": "/**\n     * @return true if the length of the way shall be calculated and added as an artificial way tag\n     */\nprotected boolean isCalculateWayDistance(ReaderWay way) {\n        return isFerry(way);\n    }"
+      },
+      {
+        "file": "core/src/main/java/com/graphhopper/reader/osm/OSMReader.java",
+        "code": "private boolean isFerry(ReaderWay way) {\n        return FerrySpeedCalculator.isFerry(way);\n    }"
+      },
+      {
+        "file": "core/src/main/java/com/graphhopper/reader/osm/OSMReader.java",
+        "code": "static String fixWayName(String str) {\n        if (str == null)\n            return \"\";\n        // the KVStorage does not accept too long strings -> Helper.cutStringForKV\n        return KVStorage.cutString(WAY_NAME_PATTERN.matcher(str).replaceAll(\", \"));\n    }"
+      },
+      {
+        "file": "core/src/main/java/com/graphhopper/reader/osm/OSMReader.java",
+        "code": "/**\n     * @return the 2D distance of the given way or NaN if some nodes were missing\n     */\nstatic double calc2DDistance(ReaderWay way, WaySegmentParser.CoordinateSupplier coordinateSupplier) {\n        LongArrayList nodes = way.getNodes();\n        // every way has at least two nodes according to our acceptWay function\n        GHPoint3D prevPoint = coordinateSupplier.getCoordinate(nodes.get(0));\n        if (prevPoint == null)\n            return Double.NaN;\n        // Use 2D distance: pillar node elevation is not yet available during preprocessing\n        double distance = 0;\n        for (int i = 1; i < nodes.size(); i++) {\n            GHPoint3D point = coordinateSupplier.getCoordinate(nodes.get(i));\n            if (point == null)\n                return Double.NaN;\n            distance += DistanceCalcEarth.DIST_EARTH.calcDist(prevPoint.lat, prevPoint.lon, point.lat, point.lon);\n            prevPoint = point;\n        }\n        return distance;\n    }"
+      },
+      {
+        "file": "core/src/main/java/com/graphhopper/reader/osm/OSMReaderUtility.java",
+        "code": "/**\n     * Parser according to http://wiki.openstreetmap.org/wiki/Key:duration The value consists of a\n     * string ala 'hh:mm', format for hours and minutes 'mm', 'hh:mm' or 'hh:mm:ss', or\n     * alternatively ISO_8601 duration\n     * <p>\n     *\n     * @return duration value in seconds\n     */\npublic static long parseDuration(String str) throws IllegalArgumentException {\n        if (str == null)\n            return 0;\n\n        // Check for ISO_8601 format\n        if (str.startsWith(\"P\")) {\n            // A common mistake is when the minutes format is intended but the month format is specified \n            // e.g. one month \"P1M\" is set, but one minute \"PT1M\" is meant.\n            try {\n                Duration dur = DatatypeFactory.newInstance().newDuration(str);\n                return dur.getTimeInMillis(STATIC_DATE) / 1000;\n            } catch (Exception ex) {\n                throw new IllegalArgumentException(\"Cannot parse duration tag value: \" + str, ex);\n            }\n        }\n\n        try {\n            int index = str.indexOf(\":\");\n            if (index > 0) {\n                String hourStr = str.substring(0, index);\n                String minStr = str.substring(index + 1);\n                String secondsStr = \"0\";\n                index = minStr.indexOf(\":\");\n                if (index > 0) {\n                    secondsStr = minStr.substring(index + 1, index + 3);\n                    minStr = minStr.substring(0, index);\n                }\n\n                long seconds = Integer.parseInt(hourStr) * 60L * 60;\n                seconds += Integer.parseInt(minStr) * 60L;\n                seconds += Integer.parseInt(secondsStr);\n                return seconds;\n            } else {\n                // value contains minutes\n                return Integer.parseInt(str) * 60L;\n            }\n        } catch (Exception ex) {\n            throw new IllegalArgumentException(\"Cannot parse duration tag value: \" + str, ex);\n        }\n    }"
+      },
+      {
+        "file": "core/src/main/java/com/graphhopper/reader/osm/WaySegmentParser.java",
+        "code": "Map<String, Object> getTags(long osmNodeId);"
+      },
+      {
+        "file": "core/src/main/java/com/graphhopper/routing/OSMReaderConfig.java",
+        "code": "public String getPreferredLanguage() {\n        return preferredLanguage;\n    }"
+      },
+      {
+        "file": "core/src/main/java/com/graphhopper/routing/OSMReaderConfig.java",
+        "code": "public boolean isParseWayNames() {\n        return parseWayNames;\n    }"
+      },
+      {
+        "file": "core/src/main/java/com/graphhopper/search/KVStorage.java",
+        "code": "public KValue(Object obj) {\n            if (obj == null)\n                throw new IllegalArgumentException(\"Object cannot be null if forward and backward is both true\");\n            fwdValue = bwdValue = obj;\n            fwdBwdEqual = true;\n        }"
+      },
+      {
+        "file": "core/src/main/java/com/graphhopper/search/KVStorage.java",
+        "code": "public KValue(Object fwd, Object bwd) {\n            fwdValue = fwd;\n            bwdValue = bwd;\n            if (fwdValue != null && bwdValue != null && fwd.getClass() != bwd.getClass())\n                throw new IllegalArgumentException(\"If both values are not null they have to be they same class but was: \"\n                        + fwdValue.getClass() + \" vs \" + bwdValue.getClass());\n            if (fwdValue == null && bwdValue == null)\n                throw new IllegalArgumentException(\"If both values are null just do not store them\");\n            fwdBwdEqual = false;\n        }"
+      },
+      {
+        "file": "core/src/main/java/com/graphhopper/search/KVStorage.java",
+        "code": "/**\n     * This method limits the specified String value to the length currently accepted for values in the KVStorage.\n     */\npublic static String cutString(String value) {\n        byte[] bytes = value.getBytes(Helper.UTF_CS);\n        // See #2609 and test why we use a value < 255\n        return bytes.length > 250 ? new String(bytes, 0, 250, Helper.UTF_CS) : value;\n    }"
+      }
+    ],
+    "related_tests": [],
+    "related_types": [
+      {
+        "name": "CoordinateSupplier",
+        "qualified_name": "WaySegmentParser.CoordinateSupplier",
+        "language": "java",
+        "file": "core/src/main/java/com/graphhopper/reader/osm/WaySegmentParser.java",
+        "kind": "interface_declaration",
+        "start_line": 543,
+        "end_line": 545,
+        "code": "public interface CoordinateSupplier {\n        GHPoint3D getCoordinate(long osmNodeId);\n    }",
+        "relation_evidence": "type appears explicitly in target parameter/return annotations"
+      },
+      {
+        "name": "NodeTagSupplier",
+        "qualified_name": "WaySegmentParser.NodeTagSupplier",
+        "language": "java",
+        "file": "core/src/main/java/com/graphhopper/reader/osm/WaySegmentParser.java",
+        "kind": "interface_declaration",
+        "start_line": 547,
+        "end_line": 549,
+        "code": "public interface NodeTagSupplier {\n        Map<String, Object> getTags(long osmNodeId);\n    }",
+        "relation_evidence": "type appears explicitly in target parameter/return annotations"
+      },
+      {
+        "name": "ReaderWay",
+        "qualified_name": "ReaderWay",
+        "language": "java",
+        "file": "core/src/main/java/com/graphhopper/reader/ReaderWay.java",
+        "kind": "class_declaration",
+        "start_line": 28,
+        "end_line": 43,
+        "code": "public class ReaderWay extends ReaderElement {\n    protected final LongArrayList nodes = new LongArrayList(5);\n\n    public ReaderWay(long id) {\n        super(id, Type.WAY);\n    }\n\n    public LongArrayList getNodes() {\n        return nodes;\n    }\n\n    @Override\n    public String toString() {\n        return \"Way id:\" + getId() + \", nodes:\" + nodes.size() + \", tags:\" + super.toString();\n    }\n}",
+        "relation_evidence": "type appears explicitly in target parameter/return annotations"
+      },
+      {
+        "name": "WaySegmentParser",
+        "qualified_name": "WaySegmentParser",
+        "language": "java",
+        "file": "core/src/main/java/com/graphhopper/reader/osm/WaySegmentParser.java",
+        "kind": "class_declaration",
+        "start_line": 61,
+        "end_line": 550,
+        "code": "public class WaySegmentParser {\n    private static final Logger LOGGER = LoggerFactory.getLogger(WaySegmentParser.class);\n    private static final Set<String> INCLUDE_IF_NODE_TAGS = new HashSet<>(Arrays.asList(\"barrier\", \"highway\", \"railway\", \"crossing\", \"ford\"));\n\n    private Predicate<ReaderWay> wayFilter = way -> true;\n    private Predicate<ReaderNode> splitNodeFilter = node -> false;\n    private WayPreprocessor wayPreprocessor = (way, coordinateSupplier, nodeTagSupplier) -> {\n    };\n    private Consumer<ReaderRelation> relationPreprocessor = relation -> {\n    };\n    private RelationProcessor relationProcessor = (relation, map) -> {\n    };\n    private EdgeHandler edgeHandler = (from, to, pointList, way, nodeTags) ->\n            System.out.println(\"edge \" + from + \"->\" + to + \" (\" + pointList.size() + \" points)\");\n    private int workerThreads = 2;\n\n    private final OSMNodeData nodeData;\n    private Date timestamp;\n\n    private WaySegmentParser(OSMNodeData nodeData) {\n        this.nodeData = nodeData;\n    }\n\n    /**\n     * @param osmFile the OSM file to parse, supported formats include .osm.xml, .osm.gz and .xml.pbf\n     */\n    public void readOSM(File osmFile) {\n        if (nodeData.getNodeCount() > 0)\n            throw new IllegalStateException(\"You can only run way segment parser once\");\n\n        LOGGER.info(\"Start reading OSM file: '\" + osmFile + \"'\");\n        LOGGER.info(\"pass1 - start\");\n        StopWatch sw1 = StopWatch.started();\n        readOSM(osmFile, new Pass1Handler(), new SkipOptions(true, false, false));\n        LOGGER.info(\"pass1 - finished, took: {}\", sw1.stop().getTimeString());\n\n        long nodes = nodeData.getNodeCount();\n\n        LOGGER.info(\"Creating graph. Node count (pillar+tower): \" + nodes + \", \" + Helper.getMemInfo());\n\n        LOGGER.info(\"pass2 - start\");\n        StopWatch sw2 = new StopWatch().start();\n        readOSM(osmFile, new Pass2Handler(), SkipOptions.none());\n        LOGGER.info(\"pass2 - finished, took: {}\", sw2.stop().getTimeString());\n\n        nodeData.release();\n\n        LOGGER.info(\"Finished reading OSM file.\" +\n                \" pass1: \" + (int) sw1.getSeconds() + \"s, \" +\n                \" pass2: \" + (int) sw2.getSeconds() + \"s, \" +\n                \" total: \" + (int) (sw1.getSeconds() + sw2.getSeconds()) + \"s\" +\n                \" memory: \" + Helper.getMemInfo());\n    }\n\n    /**\n     * @return the timestamp read from the OSM file, or null if nothing was read yet\n     */\n    public Date getTimestamp() {\n        return timestamp;\n    }\n\n    private class Pass1Handler implements ReaderElementHandler {\n        private boolean handledWays;\n        private boolean handledRelations;\n        private long wayCounter = 0;\n        private long acceptedWays = 0;\n        private long relationsCounter = 0;\n\n        @Override\n        public void handleWay(ReaderWay way) {\n            if (!handledWays) {\n                LOGGER.info(\"pass1 - start reading OSM ways\");\n                handledWays = true;\n            }\n            if (handledRelations)\n                throw new IllegalStateException(\"OSM way elements must be located before relation elements in OSM file\");\n\n            if (++wayCounter % 10_000_000 == 0)\n                LOGGER.info(\"pass1 - processed ways: \" + nf(wayCounter) + \", accepted ways: \" + nf(acceptedWays) +\n                        \", way nodes: \" + nf(nodeData.getNodeCount()) + \", \" + Helper.getMemInfo());\n\n            if (!wayFilter.test(way))\n                return;\n            acceptedWays++;\n\n            for (LongCursor node : way.getNodes()) {\n                final boolean isEnd = node.index == 0 || node.index == way.getNodes().size() - 1;\n                final long osmId = node.value;\n                nodeData.setOrUpdateNodeType(osmId,\n                        isEnd ? END_NODE : INTERMEDIATE_NODE,\n                        // connection nodes are those where (only) two OSM ways are connected at their ends\n                        prev -> prev == END_NODE && isEnd ? CONNECTION_NODE : JUNCTION_NODE);\n            }\n        }\n\n        @Override\n        public void handleRelation(ReaderRelation relation) {\n            if (!handledRelations) {\n                LOGGER.info(\"pass1 - start reading OSM relations\");\n                handledRelations = true;\n            }\n\n            if (++relationsCounter % 1_000_000 == 0)\n                LOGGER.info(\"pass1 - processed relations: \" + nf(relationsCounter) + \", \" + Helper.getMemInfo());\n\n            relationPreprocessor.accept(relation);\n        }\n\n        @Override\n        public void handleFileHeader(OSMFileHeader fileHeader) throws ParseException {\n            timestamp = Helper.createFormatter().parse(fileHeader.getTag(\"timestamp\"));\n        }\n\n        @Override\n        public void onFinish() {\n            LOGGER.info(\"pass1 - finished, processed ways: \" + nf(wayCounter) + \", accepted ways: \" +\n                    nf(acceptedWays) + \", way nodes: \" + nf(nodeData.getNodeCount()) + \", relations: \" +\n                    nf(relationsCounter) + \", \" + Helper.getMemInfo());\n        }\n    }\n\n    private class Pass2Handler implements ReaderElementHandler {\n        private boolean handledNodes;\n        private boolean handledWays;\n        private boolean handledRelations;\n        private long nodeCounter = 0;\n        private long acceptedNodes = 0;\n        private long ignoredSplitNodes = 0;\n        private long wayCounter = 0;\n\n        @Override\n        public void handleNode(ReaderNode node) {\n            if (!handledNodes) {\n                LOGGER.info(\"pass2 - start reading OSM nodes\");\n                handledNodes = true;\n            }\n            if (handledWays)\n                throw new IllegalStateException(\"OSM node elements must be located before way elements in OSM file\");\n            if (handledRelations)\n                throw new IllegalStateException(\"OSM node elements must be located before relation elements in OSM file\");\n\n            if (++nodeCounter % 10_000_000 == 0)\n                LOGGER.info(\"pass2 - processed nodes: \" + nf(nodeCounter) + \", accepted nodes: \" + nf(acceptedNodes) +\n                        \", \" + Helper.getMemInfo());\n\n            long nodeType = nodeData.addCoordinatesIfMapped(node.getId(), node.getLat(), node.getLon());\n            if (nodeType == EMPTY_NODE)\n                return;\n\n            acceptedNodes++;\n\n            // remember which nodes we want to split\n            if (splitNodeFilter.test(node)) {\n                if (nodeType == JUNCTION_NODE) {\n                    LOGGER.debug(\"OSM node {} at {},{} is a barrier node at a junction. The barrier will be ignored\",\n                            node.getId(), Helper.round(node.getLat(), 7), Helper.round(node.getLon(), 7));\n                    ignoredSplitNodes++;\n                } else\n                    nodeData.setSplitNode(node.getId());\n            }\n\n            // store node tags if at least one important tag is included and make this available for the edge handler\n            for (Map.Entry<String, Object> e : node.getTags().entrySet()) {\n                if (INCLUDE_IF_NODE_TAGS.contains(e.getKey())) {\n                    node.removeTag(\"created_by\");\n                    node.removeTag(\"source\");\n                    node.removeTag(\"note\");\n                    node.removeTag(\"fixme\");\n                    nodeData.setTags(node);\n                    break;\n                }\n            }\n        }\n\n        @Override\n        public void handleWay(ReaderWay way) {\n            if (!handledWays) {\n                LOGGER.info(\"pass2 - start reading OSM ways\");\n                handledWays = true;\n            }\n            if (handledRelations)\n                throw new IllegalStateException(\"OSM way elements must be located before relation elements in OSM file\");\n\n            if (++wayCounter % 10_000_000 == 0)\n                LOGGER.info(\"pass2 - processed ways: \" + nf(wayCounter) + \", \" + Helper.getMemInfo());\n\n            if (!wayFilter.test(way))\n                return;\n            List<SegmentNode> segment = new ArrayList<>(way.getNodes().size());\n            for (LongCursor node : way.getNodes())\n                segment.add(new SegmentNode(node.value, nodeData.getId(node.value), nodeData.getTags(node.value)));\n            wayPreprocessor.preprocessWay(way, osmNodeId -> nodeData.getCoordinates(nodeData.getId(osmNodeId)), osmNodeId -> nodeData.getTags(osmNodeId));\n            splitWayAtJunctionsAndEmptySections(segment, way);\n        }\n\n        private void splitWayAtJunctionsAndEmptySections(List<SegmentNode> fullSegment, ReaderWay way) {\n            List<SegmentNode> segment = new ArrayList<>();\n            for (SegmentNode node : fullSegment) {\n                if (!isNodeId(node.id)) {\n                    // this node exists in ways, but not in nodes. we ignore it, but we split the way when we encounter\n                    // such a missing node. for example an OSM way might lead out of an area where nodes are available and\n                    // back into it. we do not want to connect the exit/entry points using a straight line. this usually\n                    // should only happen for OSM extracts\n                    if (segment.size() > 1) {\n                        splitLoopSegments(segment, way);\n                        segment = new ArrayList<>();\n                    }\n                } else if (isTowerNode(node.id)) {\n                    if (!segment.isEmpty()) {\n                        segment.add(node);\n                        splitLoopSegments(segment, way);\n                        segment = new ArrayList<>();\n                    }\n                    segment.add(node);\n                } else {\n                    segment.add(node);\n                }\n            }\n            // the last segment might end at the end of the way\n            if (segment.size() > 1)\n                splitLoopSegments(segment, way);\n        }\n\n        private void splitLoopSegments(List<SegmentNode> segment, ReaderWay way) {\n            if (segment.size() < 2)\n                throw new IllegalStateException(\"Segment size must be >= 2, but was: \" + segment.size());\n\n            boolean isLoop = segment.get(0).osmNodeId == segment.get(segment.size() - 1).osmNodeId;\n            if (segment.size() == 2 && isLoop) {\n                LOGGER.warn(\"Loop in OSM way: {}, will be ignored, duplicate node: {}\", way.getId(), segment.get(0).osmNodeId);\n            } else if (isLoop) {\n                // split into two segments\n                splitSegmentAtSplitNodes(segment.subList(0, segment.size() - 1), way);\n                splitSegmentAtSplitNodes(segment.subList(segment.size() - 2, segment.size()), way);\n            } else {\n                splitSegmentAtSplitNodes(segment, way);\n            }\n        }\n\n        private void splitSegmentAtSplitNodes(List<SegmentNode> parentSegment, ReaderWay way) {\n            List<SegmentNode> segment = new ArrayList<>();\n            for (int i = 0; i < parentSegment.size(); i++) {\n                SegmentNode node = parentSegment.get(i);\n                if (nodeData.isSplitNode(node.osmNodeId)) {\n                    // do not split this node again. for example a barrier can be connecting two ways (appear in both\n                    // ways) and we only want to add a barrier edge once (but we want to add one).\n                    nodeData.unsetSplitNode(node.osmNodeId);\n\n                    // this node is a barrier. we will copy it and add an extra edge\n                    SegmentNode barrierFrom = node;\n                    SegmentNode barrierTo = nodeData.addCopyOfNode(node);\n                    if (i == parentSegment.size() - 1) {\n                        // make sure the barrier node is always on the inside of the segment\n                        SegmentNode tmp = barrierFrom;\n                        barrierFrom = barrierTo;\n                        barrierTo = tmp;\n                    }\n                    if (!segment.isEmpty()) {\n                        segment.add(bar\n... [truncated by --max-code-chars] ...",
+        "relation_evidence": "type appears explicitly in target parameter/return annotations"
+      }
+    ],
+    "context_status": "ok",
+    "specification": "Functional Description:\nBuilds normalized way key/value metadata and optionally computes whole-way distance and duration tags. The key_values map is installed before any distance-related early return; duration parse failures are logged and returned from normally.\nArgs:\n- way (ReaderWay): Supplies OSM tags/nodes and is mutated with key_values and conditional distance/duration tags; other constraints UNSPECIFIED.\n- coordinateSupplier (WaySegmentParser.CoordinateSupplier): Used only when isCalculateWayDistance selects distance calculation.\n- nodeTagSupplier (WaySegmentParser.NodeTagSupplier): Used for the first node's motorway-junction name when name parsing is enabled and the way is a nonempty motorway/motorway_link.\nReturns:\nNone - The function does not return a value.\nPreconditions:\nNone\nPostconditions:\n- When name parsing is enabled, selects the first nonempty normalized preferred-language name, name, is_sidepath:of:name or street:name; adds nonempty ref. A nondirectional destination/ref tag takes precedence over forward/backward values, with null for an absent directional side.\n- If more than one way tag exists, converts string :conditional tags except maxspeed*/maxweight*: removes spaces, replaces bicycle with bike, changes colons in keys to underscores, truncates values with KVStorage.cutString and chooses directional KValue storage from forward/backward key substrings.\n- Always replaces key_values with the newly built LinkedHashMap. Returns if isCalculateWayDistance is false (the base helper selects ferries), or logs/returns on NaN distance. Otherwise writes way_distance_2d before inspecting duration.\n- For absent duration, may warn for a ferry longer than 500000 meters and returns. Catches any Exception from parseDuration, logs and returns. Also logs/returns if computed speed is below 0.1 km/h; otherwise writes duration_in_seconds. No clearing of a previously present distance/duration tag is performed by these early returns.\nInvariants:\nNone\nException:\nNone",
+    "specification_status": "ok"
+  }
+]

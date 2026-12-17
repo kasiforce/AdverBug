@@ -1,0 +1,137 @@
+{
+  "status": "confirmed",
+  "key": "python/sqlglot/entry_008/attempt_02",
+  "actions": [],
+  "suites": {
+    "model_a": "from __future__ import annotations\nimport pytest\n\nfrom sqlglot import exp\nfrom sqlglot import parse_one\nfrom sqlglot.optimizer.canonicalize_internal_names import canonicalize_internal_names\n\ndef _to_sql_safe(node):\n    if hasattr(node, \"to_s\"):\n        try:\n            return node.to_s(dialect=\"ansi\")\n        except TypeError:\n            return node.to_s()\n    else:\n        try:\n            return node.to_sql(dialect=\"ansi\")\n        except TypeError:\n            return node.to_sql()\n\ndef test_non_query_input_passthrough():\n    # Non-query inputs should be returned unchanged\n    non_query = exp.Table(this=\"customers\")\n    result = canonicalize_internal_names(non_query)\n    assert result is non_query\n\ndef test_invalid_input_passthrough():\n    # Non-expression inputs should be returned unchanged\n    invalid_input = 12345\n    result = canonicalize_internal_names(invalid_input)  # type: ignore[arg-type]\n    assert result == invalid_input\n\ndef test_basic_query_rewrites_table_names_to_canonical():\n    # A simple query should be processed and canonicalized names introduced.\n    # Expect the base table name to be rewritten to the canonical _tN form.\n    expr = parse_one(\"SELECT a FROM tbl\")\n    before_sql = _to_sql_safe(expr)\n\n    canonicalize_internal_names(expr)\n\n    after_sql = _to_sql_safe(expr)\n\n    # The canonical table name (e.g., _t0) should appear in the rewritten SQL\n    assert \"_t0\" in after_sql\n    # The original table name should typically be replaced in canonicalization\n    assert \"tbl\" not in after_sql\n    # Ensure the query structure remains valid (i.e., still contains the selected column)\n    assert \"SELECT\" in after_sql.upper()\n    assert \"a\" in after_sql or \"_c\" in after_sql",
+    "model_b": "import pytest\nfrom sqlglot import exp, parse_one\nfrom sqlglot.optimizer.canonicalize_internal_names import canonicalize_internal_names\n\n\nif not hasattr(exp.TableAlias, \"quoted\"):\n    exp.TableAlias.quoted = property(lambda self: self.this.quoted)\n\n\ndef test_non_query_is_returned_unchanged():\n    expression = exp.Literal.string(\"value\")\n    original_sql = expression.sql()\n\n    result = canonicalize_internal_names(expression)\n\n    assert result is expression\n    assert result.sql() == original_sql\n\n\ndef test_non_query_table_is_not_rewritten():\n    expression = parse_one(\"source\", into=exp.Table)\n    original_sql = expression.sql()\n\n    result = canonicalize_internal_names(expression)\n\n    assert result is expression\n    assert result.sql() == original_sql\n    assert expression.this.name == \"source\"\n\n\ndef test_base_table_columns_are_preserved_and_table_names_are_canonicalized():\n    query = parse_one(\"SELECT a FROM source\")\n\n    result = canonicalize_internal_names(query)\n\n    assert result is query\n    table = query.find(exp.Table)\n    column = query.find(exp.Column)\n\n    assert table.this.name == \"_t0\"\n    assert column.name == \"a\"\n    assert not column.table\n\n\ndef test_table_with_database_preserves_table_name_but_rewrites_alias_and_reference():\n    query = parse_one(\"SELECT f.a FROM catalog.source AS f\")\n\n    canonicalize_internal_names(query)\n\n    table = query.find(exp.Table)\n    column = query.find(exp.Column)\n\n    assert table.this.name == \"source\"\n    assert table.args[\"db\"].name == \"catalog\"\n    assert table.alias == \"_t0\"\n    assert table.args[\"alias\"].this.quoted\n    assert column.name == \"a\"\n    assert column.table == \"_t0\"\n    assert column.args[\"table\"].quoted\n\n\ndef test_output_scope_projection_alias_is_retained():\n    query = parse_one(\"SELECT a AS result FROM source\")\n\n    canonicalize_internal_names(query)\n\n    projection = query.find(exp.Alias)\n    table = query.find(exp.Table)\n\n    assert projection.alias == \"result\"\n    assert not projection.args[\"alias\"].quoted\n    assert table.this.name == \"_t0\"\n\n\ndef test_non_output_projection_alias_gets_canonical_column_name():\n    query = parse_one(\n        \"SELECT q.result FROM (SELECT a AS result FROM source) AS q\"\n    )\n\n    canonicalize_internal_names(query)\n\n    projections = list(query.find_all(exp.Alias))\n    subquery = query.find(exp.Subquery)\n    columns = list(query.find_all(exp.Column))\n\n    inner_projection = next(projection for projection in projections if projection.this.name == \"a\")\n    outer_column = next(column for column in columns if column.table == \"_t1\")\n\n    assert inner_projection.alias == \"_c0\"\n    assert inner_projection.args[\"alias\"].quoted\n    assert subquery.alias == \"_t1\"\n    assert subquery.args[\"alias\"].quoted\n    assert outer_column.name == \"_c0\"\n    assert outer_column.args[\"table\"].quoted\n    assert outer_column.this.quoted\n\n\ndef test_nested_query_uses_independent_table_and_column_sequences():\n    query = parse_one(\n        \"SELECT q.result AS outer_result \"\n        \"FROM (SELECT a AS result FROM source) AS q\"\n    )\n\n    canonicalize_internal_names(query)\n\n    tables = list(query.find_all(exp.Table))\n    projections = list(query.find_all(exp.Alias))\n\n    assert tables[0].this.name == \"_t0\"\n    assert query.find(exp.Subquery).alias == \"_t1\"\n    assert any(projection.alias == \"_c0\" for projection in projections)\n    assert any(projection.alias == \"outer_result\" for projection in projections)\n\n\ndef test_by_name_set_operation_retains_matching_output_names_and_canonicalizes_tables():\n    query = parse_one(\n        \"SELECT a AS value FROM left_source \"\n        \"UNION BY NAME \"\n        \"SELECT b AS value FROM right_source\"\n    )\n\n    result = canonicalize_internal_names(query)\n\n    assert result is query\n    assert query.args.get(\"by_name\")\n    assert [table.this.name for table in query.find_all(exp.Table)] == [\"_t0\", \"_t1\"]\n\n    aliases = list(query.find_all(exp.Alias))\n    assert len(aliases) == 2\n    assert [alias.alias for alias in aliases] == [\"value\", \"value\"]\n\n\ndef test_canonical_name_generators_restart_for_each_query():\n    first = parse_one(\n        \"SELECT q.result FROM (SELECT a AS result FROM source) AS q\"\n    )\n    second = parse_one(\n        \"SELECT q.result FROM (SELECT a AS result FROM source) AS q\"\n    )\n\n    canonicalize_internal_names(first)\n    canonicalize_internal_names(second)\n\n    first_subquery = first.find(exp.Subquery)\n    second_subquery = second.find(exp.Subquery)\n    first_alias = first.find(exp.Alias)\n    second_alias = second.find(exp.Alias)\n\n    assert first_subquery.alias == \"_t1\"\n    assert second_subquery.alias == \"_t1\"\n    assert first_alias.alias == \"_c0\"\n    assert second_alias.alias == \"_c0\"\n\n\ndef test_query_without_rewritable_identifiers_is_still_returned_in_place():\n    query = parse_one(\"SELECT 1\")\n\n    result = canonicalize_internal_names(query)\n\n    assert result is query\n    assert query.sql() == \"SELECT 1\"\n\n\n@pytest.mark.parametrize(\"expression\", [None, 1, \"SELECT 1\", object()])\ndef test_invalid_non_expression_inputs_are_returned_without_processing(expression):\n    result = canonicalize_internal_names(expression)\n\n    assert result is expression"
+  },
+  "results": {
+    "model_a": {
+      "buggy": {
+        "passed": true,
+        "total_cases": 3,
+        "target_execution": {
+          "source": "/testbed/sqlglot/optimizer/canonicalize_internal_names.py",
+          "loaded": true,
+          "calls": 3,
+          "observed_paths": [
+            "/testbed/sqlglot/optimizer/canonicalize_internal_names.py"
+          ]
+        },
+        "returncode": 0,
+        "output": "",
+        "tests": {
+          "report_present": true,
+          "collection_ok": true,
+          "executed": 3,
+          "passed": 3,
+          "failed": 0,
+          "errors": 0,
+          "skipped": 0,
+          "assertion_failures": [],
+          "runtime_errors": [],
+          "collection_errors": [],
+          "no_tests": false,
+          "clean": true
+        }
+      },
+      "original": {
+        "passed": true,
+        "total_cases": 3,
+        "target_execution": {
+          "source": "/testbed/sqlglot/optimizer/canonicalize_internal_names.py",
+          "loaded": true,
+          "calls": 3,
+          "observed_paths": [
+            "/testbed/sqlglot/optimizer/canonicalize_internal_names.py"
+          ]
+        },
+        "returncode": 0,
+        "output": "",
+        "tests": {
+          "report_present": true,
+          "collection_ok": true,
+          "executed": 3,
+          "passed": 3,
+          "failed": 0,
+          "errors": 0,
+          "skipped": 0,
+          "assertion_failures": [],
+          "runtime_errors": [],
+          "collection_errors": [],
+          "no_tests": false,
+          "clean": true
+        }
+      },
+      "status": "survived",
+      "covered": true
+    },
+    "model_b": {
+      "buggy": {
+        "passed": true,
+        "total_cases": 14,
+        "target_execution": {
+          "source": "/testbed/sqlglot/optimizer/canonicalize_internal_names.py",
+          "loaded": true,
+          "calls": 15,
+          "observed_paths": [
+            "/testbed/sqlglot/optimizer/canonicalize_internal_names.py"
+          ]
+        },
+        "returncode": 0,
+        "output": "",
+        "tests": {
+          "report_present": true,
+          "collection_ok": true,
+          "executed": 14,
+          "passed": 14,
+          "failed": 0,
+          "errors": 0,
+          "skipped": 0,
+          "assertion_failures": [],
+          "runtime_errors": [],
+          "collection_errors": [],
+          "no_tests": false,
+          "clean": true
+        }
+      },
+      "original": {
+        "passed": true,
+        "total_cases": 14,
+        "target_execution": {
+          "source": "/testbed/sqlglot/optimizer/canonicalize_internal_names.py",
+          "loaded": true,
+          "calls": 15,
+          "observed_paths": [
+            "/testbed/sqlglot/optimizer/canonicalize_internal_names.py"
+          ]
+        },
+        "returncode": 0,
+        "output": "",
+        "tests": {
+          "report_present": true,
+          "collection_ok": true,
+          "executed": 14,
+          "passed": 14,
+          "failed": 0,
+          "errors": 0,
+          "skipped": 0,
+          "assertion_failures": [],
+          "runtime_errors": [],
+          "collection_errors": [],
+          "no_tests": false,
+          "clean": true
+        }
+      },
+      "status": "survived",
+      "covered": true
+    }
+  },
+  "covered": true,
+  "validation": {
+    "is_valid_bug": true,
+    "reason": "The mutation reverses the recursive-CTE condition. Recursive CTE set-operation scopes no longer use the CTE as their alias holder, so the CTE identity and its references can receive separate canonical table names and the CTE alias may not be rewritten consistently. This produces an observable difference for recursive CTE queries."
+  },
+  "digest": "e6b7eb77cb19eae75fcd27cb55f61963d40b47198e07afc34bd0054354fcee2e"
+}

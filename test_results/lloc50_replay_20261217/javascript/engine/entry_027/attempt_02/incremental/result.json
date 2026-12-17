@@ -1,0 +1,84 @@
+{
+  "status": "protected_test_change",
+  "key": "javascript/engine/entry_027/attempt_02",
+  "actions": [
+    [
+      "model_a",
+      "discard_invalid_saved_suite"
+    ],
+    [
+      "model_a",
+      "generate",
+      "gpt-5-nano"
+    ],
+    [
+      "model_a",
+      "repair",
+      "gpt-5-nano"
+    ],
+    [
+      "model_a",
+      "repair",
+      "gpt-5-nano"
+    ],
+    [
+      "model_a",
+      "repair",
+      "gpt-5-nano"
+    ]
+  ],
+  "suites": {
+    "model_a": "import { Http } from '../../../../src/platform/net/http.js';\nimport { describe, test, beforeEach, afterEach, expect, jest } from '@jest/globals';\n\ndescribe('Http.request', () => {\n  let originalXMLHttpRequest;\n  beforeEach(() => {\n    originalXMLHttpRequest = global.XMLHttpRequest;\n\n    class MockXHR {\n      constructor() {\n        this.headers = {};\n        this.openArgs = null;\n        this.readyState = 0;\n        this.status = 0;\n        this.onreadystatechange = null;\n        this.onerror = null;\n        this.withCredentials = undefined;\n        this.responseType = '';\n        this._sentBody = undefined;\n        this._throwOnSend = false;\n        this._headersSet = [];\n      }\n      open(method, url, async) {\n        this.openArgs = { method, url, async };\n        this.readyState = 1;\n      }\n      setRequestHeader(name, value) {\n        this._headersSet.push([name, value]);\n        this.headers[name] = value;\n      }\n      send(body) {\n        this._sentBody = body;\n        if (this._throwOnSend) {\n          throw new Error('send failed');\n        }\n        // Do nothing; test can trigger onreadystatechange manually\n      }\n    }\n\n    global.XMLHttpRequest = MockXHR;\n  });\n\n  afterEach(() => {\n    global.XMLHttpRequest = originalXMLHttpRequest;\n  });\n\n  test('sends form-url-encoded postdata when postdata is object and no explicit JSON content-type', () => {\n    const http = new Http();\n    // Acquire will call send() synchronously in our test\n    const acquireSpy = jest.spyOn(http, '_acquire').mockImplementation((xhr, opts, send) => {\n      // Do not modify; call send immediately\n      send();\n    });\n\n    const xhr = http.request('POST', 'https://example.com/api', { postdata: { a: '1', b: '2' } });\n\n    expect(acquireSpy).toHaveBeenCalled();\n    expect(xhr.openArgs.method).toBe('POST');\n    expect(xhr.openArgs.url).toBe('https://example.com/api');\n    // Body should be form-url-encoded by default (Content-Type should be FORM_URLENCODED)\n    expect(typeof xhr._sentBody).toBe('string');\n    expect(xhr._sentBody).toContain('a=1');\n    expect(xhr._sentBody).toContain('b=2');\n    expect(xhr.headers['Content-Type']).toBe(Http.ContentType.FORM_URLENCODED);\n  });\n\n  test('sends JSON postdata when Content-Type is application/json', () => {\n    const http = new Http();\n    jest.spyOn(http, '_acquire').mockImplementation((xhr, opts, send) => {\n      send();\n    });\n\n    const xhr = http.request('POST', 'https://example.com/api', {\n      postdata: { foo: 'bar' },\n      headers: { 'Content-Type': Http.ContentType.JSON }\n    });\n\n    expect(xhr._sentBody).toBe(JSON.stringify({ foo: 'bar' }));\n    expect(xhr.headers['Content-Type']).toBe(Http.ContentType.JSON);\n  });\n\n  test('adds ts timestamp to URL when cache is false', () => {\n    const http = new Http();\n    let capturedXhr;\n    jest.spyOn(http, '_acquire').mockImplementation((xhr, opts, send) => {\n      capturedXhr = xhr;\n      // Do not send here; we only want to inspect the URL\n    });\n\n    const xhr = http.request('GET', 'https://example.com/path', { cache: false });\n\n    // url should contain ts=...\n    expect(xhr.openArgs.url).toContain('ts=');\n  });\n\n  test('merges options.query into URL query parameters', () => {\n    const http = new Http();\n    let finalUrl;\n    jest.spyOn(http, '_acquire').mockImplementation((xhr, opts, send) => {\n      finalUrl = xhr.openArgs.url;\n      // Do not send\n    });\n\n    const xhr = http.request('GET', 'https://example.com/path?existing=2', { query: { a: 1, b: 2 } });\n\n    expect(xhr.openArgs.url).toContain('existing=2');\n    expect(xhr.openArgs.url).toContain('a=1');\n    expect(xhr.openArgs.url).toContain('b=2');\n  });\n\n  test('when retry is set, options are copied and original is not mutated', () => {\n    const http = new Http();\n    const original = { retry: true, retries: 99, maxRetries: 7, postdata: null };\n    let capturedOpts;\n    jest.spyOn(http, '_acquire').mockImplementation((xhr, opts, send) => {\n      capturedOpts = opts;\n      // Do not proceed with sending\n    });\n\n    http.request('GET', 'https://example.com', original);\n\n    expect(capturedOpts).toBeDefined();\n    expect(capturedOpts.retries).toBe(0);\n    expect(capturedOpts.maxRetries).toBe(5);\n    // Original should remain unchanged\n    expect(original.retries).toBe(99);\n    expect(original.maxRetries).toBe(7);\n  });\n\n  test('calls error callback when send throws if not already errored', () => {\n    const http = new Http();\n    jest.spyOn(http, '_acquire').mockImplementation((xhr, opts, send) => {\n      // Simulate a throw on send\n      xhr._throwOnSend = true;\n      xhr.status = 500;\n      // Ensure error callback exists\n      if (typeof opts.error !== 'function') {\n        opts.error = jest.fn();\n      }\n      send();\n    });\n\n    const errorSpy = jest.fn();\n    const xhr = http.request('GET', 'https://example.com', { postdata: { a: 1 }, error: errorSpy });\n\n    // error callback should have been called with (status, xhr, error)\n    expect(errorSpy).toHaveBeenCalled();\n    const args = errorSpy.mock.calls[0];\n    expect(args[0]).toBe(500);\n  });\n\n  test('binds onreadystatechange and calls _onReadyStateChange', () => {\n    const http = new Http();\n    const onReadySpy = jest.spyOn(http, '_onReadyStateChange');\n    jest.spyOn(http, '_acquire').mockImplementation((xhr, opts, send) => {\n      // Do not automatically send\n    });\n\n    const xhr = http.request('GET', 'https://example.com', {});\n\n    // Simulate state change\n    xhr.readyState = 4;\n    if (typeof xhr.onreadystatechange === 'function') {\n      xhr.onreadystatechange();\n    }\n\n    expect(onReadySpy).toHaveBeenCalled();\n    expect(onReadySpy).toHaveBeenCalledWith('GET', 'https://example.com', expect.any(Object), xhr);\n  });\n});"
+  },
+  "results": {
+    "model_a": {
+      "buggy": {
+        "returncode": 1,
+        "passed": false,
+        "total_cases": 7,
+        "target_execution": {
+          "source": "/testbed/src/platform/net/http.js",
+          "reported": true,
+          "calls": 7
+        },
+        "tests": {
+          "0:Http.request sends form-url-encoded postdata when postdata is object and no explicit JSON content-type": "failed",
+          "1:Http.request sends JSON postdata when Content-Type is application/json": "failed",
+          "2:Http.request adds ts timestamp to URL when cache is false": "passed",
+          "3:Http.request merges options.query into URL query parameters": "passed",
+          "4:Http.request when retry is set, options are copied and original is not mutated": "failed",
+          "5:Http.request calls error callback when send throws if not already errored": "failed",
+          "6:Http.request binds onreadystatechange and calls _onReadyStateChange": "failed"
+        },
+        "load_error": false,
+        "output": ".<anonymous> (test/platform/net/http/request.test.js:73:22)\n\n  ● Http.request › when retry is set, options are copied and original is not mutated\n\n    expect(received).toBe(expected) // Object.is equality\n\n    Expected: 0\n    Received: 99\n\n    \u001b[0m \u001b[90m 121 |\u001b[39m\n     \u001b[90m 122 |\u001b[39m     expect(capturedOpts)\u001b[33m.\u001b[39mtoBeDefined()\u001b[33m;\u001b[39m\n    \u001b[31m\u001b[1m>\u001b[22m\u001b[39m\u001b[90m 123 |\u001b[39m     expect(capturedOpts\u001b[33m.\u001b[39mretries)\u001b[33m.\u001b[39mtoBe(\u001b[35m0\u001b[39m)\u001b[33m;\u001b[39m\n     \u001b[90m     |\u001b[39m                                  \u001b[31m\u001b[1m^\u001b[22m\u001b[39m\n     \u001b[90m 124 |\u001b[39m     expect(capturedOpts\u001b[33m.\u001b[39mmaxRetries)\u001b[33m.\u001b[39mtoBe(\u001b[35m5\u001b[39m)\u001b[33m;\u001b[39m\n     \u001b[90m 125 |\u001b[39m     \u001b[90m// Original should remain unchanged\u001b[39m\n     \u001b[90m 126 |\u001b[39m     expect(original\u001b[33m.\u001b[39mretries)\u001b[33m.\u001b[39mtoBe(\u001b[35m99\u001b[39m)\u001b[33m;\u001b[39m\u001b[0m\n\n      at Object.<anonymous> (test/platform/net/http/request.test.js:123:34)\n\n  ● Http.request › calls error callback when send throws if not already errored\n\n    ReferenceError: Document is not defined\n\n    \u001b[0m \u001b[90m 403 |\u001b[39m\n     \u001b[90m 404 |\u001b[39m         \u001b[36mif\u001b[39m (options\u001b[33m.\u001b[39mpostdata \u001b[33m!=\u001b[39m \u001b[36mnull\u001b[39m) {\n    \u001b[31m\u001b[1m>\u001b[22m\u001b[39m\u001b[90m 405 |\u001b[39m             \u001b[36mif\u001b[39m (options\u001b[33m.\u001b[39mpostdata \u001b[36minstanceof\u001b[39m \u001b[33mDocument\u001b[39m) {\n     \u001b[90m     |\u001b[39m                                             \u001b[31m\u001b[1m^\u001b[22m\u001b[39m\n     \u001b[90m 406 |\u001b[39m                 \u001b[90m// It's an XML document, so we can send it directly.\u001b[39m\n     \u001b[90m 407 |\u001b[39m                 \u001b[90m// XMLHttpRequest will set the content type correctly.\u001b[39m\n     \u001b[90m 408 |\u001b[39m                 postdata \u001b[33m=\u001b[39m options\u001b[33m.\u001b[39mpostdata\u001b[33m;\u001b[39m\u001b[0m\n\n      at Http.request (src/platform/net/http.js:405:45)\n      at Object.<anonymous> (test/platform/net/http/request.test.js:144:22)\n\n  ● Http.request › binds onreadystatechange and calls _onReadyStateChange\n\n    TypeError: options.callback is not a function\n\n    \u001b[0m \u001b[90m 635 |\u001b[39m         } \u001b[36melse\u001b[39m {\n     \u001b[90m 636 |\u001b[39m             \u001b[90m// no more retries or not retry so just fail\u001b[39m\n    \u001b[31m\u001b[1m>\u001b[22m\u001b[39m\u001b[90m 637 |\u001b[39m             options\u001b[33m.\u001b[39mcallback(xhr\u001b[33m.\u001b[39mstatus \u001b[33m===\u001b[39m \u001b[35m0\u001b[39m \u001b[33m?\u001b[39m \u001b[32m'Network error'\u001b[39m \u001b[33m:\u001b[39m xhr\u001b[33m.\u001b[39mstatus\u001b[33m,\u001b[39m \u001b[36mnull\u001b[39m)\u001b[33m;\u001b[39m\n     \u001b[90m     |\u001b[39m                     \u001b[31m\u001b[1m^\u001b[22m\u001b[39m\n     \u001b[90m 638 |\u001b[39m         }\n     \u001b[90m 639 |\u001b[39m     }\n     \u001b[90m 640 |\u001b[39m\u001b[0m\n\n      at Http._onError (src/platform/net/http.js:637:21)\n      at Http._onReadyStateChange (src/platform/net/http.js:570:26)\n      at MockXHR.xhr.onreadystatechange (src/platform/net/http.js:488:18)\n      at Object.<anonymous> (test/platform/net/http/request.test.js:164:11)\n\nTest Suites: 1 failed, 1 total\nTests:       5 failed, 2 passed, 7 total\nSnapshots:   0 total\nTime:        0.515 s\nRan all test suites within paths \"test/platform/net/http/request.test.js\".\nTest results written to: ../tmp/tmp49lc1lfi/report.json"
+      },
+      "original": {
+        "returncode": 1,
+        "passed": false,
+        "total_cases": 7,
+        "target_execution": {
+          "source": "/testbed/src/platform/net/http.js",
+          "reported": true,
+          "calls": 7
+        },
+        "tests": {
+          "0:Http.request sends form-url-encoded postdata when postdata is object and no explicit JSON content-type": "failed",
+          "1:Http.request sends JSON postdata when Content-Type is application/json": "failed",
+          "2:Http.request adds ts timestamp to URL when cache is false": "passed",
+          "3:Http.request merges options.query into URL query parameters": "passed",
+          "4:Http.request when retry is set, options are copied and original is not mutated": "failed",
+          "5:Http.request calls error callback when send throws if not already errored": "failed",
+          "6:Http.request binds onreadystatechange and calls _onReadyStateChange": "failed"
+        },
+        "load_error": false,
+        "output": ".<anonymous> (test/platform/net/http/request.test.js:73:22)\n\n  ● Http.request › when retry is set, options are copied and original is not mutated\n\n    expect(received).toBe(expected) // Object.is equality\n\n    Expected: 0\n    Received: 99\n\n    \u001b[0m \u001b[90m 121 |\u001b[39m\n     \u001b[90m 122 |\u001b[39m     expect(capturedOpts)\u001b[33m.\u001b[39mtoBeDefined()\u001b[33m;\u001b[39m\n    \u001b[31m\u001b[1m>\u001b[22m\u001b[39m\u001b[90m 123 |\u001b[39m     expect(capturedOpts\u001b[33m.\u001b[39mretries)\u001b[33m.\u001b[39mtoBe(\u001b[35m0\u001b[39m)\u001b[33m;\u001b[39m\n     \u001b[90m     |\u001b[39m                                  \u001b[31m\u001b[1m^\u001b[22m\u001b[39m\n     \u001b[90m 124 |\u001b[39m     expect(capturedOpts\u001b[33m.\u001b[39mmaxRetries)\u001b[33m.\u001b[39mtoBe(\u001b[35m5\u001b[39m)\u001b[33m;\u001b[39m\n     \u001b[90m 125 |\u001b[39m     \u001b[90m// Original should remain unchanged\u001b[39m\n     \u001b[90m 126 |\u001b[39m     expect(original\u001b[33m.\u001b[39mretries)\u001b[33m.\u001b[39mtoBe(\u001b[35m99\u001b[39m)\u001b[33m;\u001b[39m\u001b[0m\n\n      at Object.<anonymous> (test/platform/net/http/request.test.js:123:34)\n\n  ● Http.request › calls error callback when send throws if not already errored\n\n    ReferenceError: Document is not defined\n\n    \u001b[0m \u001b[90m 403 |\u001b[39m\n     \u001b[90m 404 |\u001b[39m         \u001b[36mif\u001b[39m (options\u001b[33m.\u001b[39mpostdata \u001b[33m!=\u001b[39m \u001b[36mnull\u001b[39m) {\n    \u001b[31m\u001b[1m>\u001b[22m\u001b[39m\u001b[90m 405 |\u001b[39m             \u001b[36mif\u001b[39m (options\u001b[33m.\u001b[39mpostdata \u001b[36minstanceof\u001b[39m \u001b[33mDocument\u001b[39m) {\n     \u001b[90m     |\u001b[39m                                             \u001b[31m\u001b[1m^\u001b[22m\u001b[39m\n     \u001b[90m 406 |\u001b[39m                 \u001b[90m// It's an XML document, so we can send it directly.\u001b[39m\n     \u001b[90m 407 |\u001b[39m                 \u001b[90m// XMLHttpRequest will set the content type correctly.\u001b[39m\n     \u001b[90m 408 |\u001b[39m                 postdata \u001b[33m=\u001b[39m options\u001b[33m.\u001b[39mpostdata\u001b[33m;\u001b[39m\u001b[0m\n\n      at Http.request (src/platform/net/http.js:405:45)\n      at Object.<anonymous> (test/platform/net/http/request.test.js:144:22)\n\n  ● Http.request › binds onreadystatechange and calls _onReadyStateChange\n\n    TypeError: options.callback is not a function\n\n    \u001b[0m \u001b[90m 635 |\u001b[39m         } \u001b[36melse\u001b[39m {\n     \u001b[90m 636 |\u001b[39m             \u001b[90m// no more retries or not retry so just fail\u001b[39m\n    \u001b[31m\u001b[1m>\u001b[22m\u001b[39m\u001b[90m 637 |\u001b[39m             options\u001b[33m.\u001b[39mcallback(xhr\u001b[33m.\u001b[39mstatus \u001b[33m===\u001b[39m \u001b[35m0\u001b[39m \u001b[33m?\u001b[39m \u001b[32m'Network error'\u001b[39m \u001b[33m:\u001b[39m xhr\u001b[33m.\u001b[39mstatus\u001b[33m,\u001b[39m \u001b[36mnull\u001b[39m)\u001b[33m;\u001b[39m\n     \u001b[90m     |\u001b[39m                     \u001b[31m\u001b[1m^\u001b[22m\u001b[39m\n     \u001b[90m 638 |\u001b[39m         }\n     \u001b[90m 639 |\u001b[39m     }\n     \u001b[90m 640 |\u001b[39m\u001b[0m\n\n      at Http._onError (src/platform/net/http.js:637:21)\n      at Http._onReadyStateChange (src/platform/net/http.js:570:26)\n      at MockXHR.xhr.onreadystatechange (src/platform/net/http.js:488:18)\n      at Object.<anonymous> (test/platform/net/http/request.test.js:164:11)\n\nTest Suites: 1 failed, 1 total\nTests:       5 failed, 2 passed, 7 total\nSnapshots:   0 total\nTime:        0.479 s\nRan all test suites within paths \"test/platform/net/http/request.test.js\".\nTest results written to: ../tmp/tmpa0pduazb/report.json"
+      },
+      "status": "invalid_baseline",
+      "covered": true
+    }
+  },
+  "covered": false,
+  "validation": null,
+  "digest": "b82f848d3b7e7ae93817aaa02946bbb36cdc7b97f7f9f67792b9dd4ad0fe7073"
+}

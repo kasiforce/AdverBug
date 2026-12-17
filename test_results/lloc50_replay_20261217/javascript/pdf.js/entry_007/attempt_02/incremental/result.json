@@ -1,0 +1,108 @@
+{
+  "status": "unresolved_suite",
+  "key": "javascript/pdf.js/entry_007/attempt_02",
+  "actions": [
+    [
+      "model_b",
+      "repair",
+      "gpt-5.6-luna"
+    ]
+  ],
+  "suites": {
+    "model_a": "import { PDFDocument } from \"../../../src/core/document.js\";\nimport { Ref } from \"../../../src/core/primitives.js\";\n\ndescribe(\"PDFDocument.prototype.toJSObject\", () => {\n  afterEach(() => {\n    if (global.PDFJSDev) {\n      delete global.PDFJSDev;\n    }\n  });\n\n  test(\"null value at top-level resolves trailer value\", async () => {\n    const doc = Object.create(PDFDocument.prototype);\n    doc.xref = { trailer: 123 };\n    const result = await doc.toJSObject(null, true);\n    expect(result).toBe(123);\n  });\n\n  test(\"Ref value delegates to xref.fetch on first call\", async () => {\n    const doc = Object.create(PDFDocument.prototype);\n    const fetchResult = { fetched: true };\n    doc.xref = { fetch: () => fetchResult };\n    const fakeRef = Object.create(Ref.prototype);\n    fakeRef.num = 1;\n    fakeRef.gen = 0;\n    const result = await doc.toJSObject(fakeRef, true);\n    expect(result).toBe(fetchResult);\n  });\n\n  test(\"array input is recursively converted\", async () => {\n    const doc = Object.create(PDFDocument.prototype);\n    doc.xref = {};\n    const arr = [1, \"a\", 3];\n    const result = await doc.toJSObject(arr, true);\n    expect(result).toEqual([1, \"a\", 3]);\n  });\n\n  test(\"primitive value returned unchanged\", async () => {\n    const doc = Object.create(PDFDocument.prototype);\n    doc.xref = {};\n    const result = await doc.toJSObject(\"hello\", false);\n    expect(result).toBe(\"hello\");\n  });\n\n  test(\"throws Not implemented when gating fails\", async () => {\n    global.PDFJSDev = { test: () => false };\n    const doc = Object.create(PDFDocument.prototype);\n    doc.xref = { trailer: 0 };\n    await expect(doc.toJSObject(null, true)).rejects.toThrow(\"Not implemented: toJSObject\");\n  });\n});",
+    "model_b": "import { jest } from \"@jest/globals\";\nimport { PDFDocument } from \"../../../src/core/document.js\";\nimport { Dict, Name, Ref } from \"../../../src/core/primitives.js\";\n\ndescribe(\"PDFDocument.toJSObject\", () => {\n  function makeDocument({ trailer = null, fetch } = {}) {\n    const document = Object.create(PDFDocument.prototype);\n    document.xref = {\n      trailer,\n      fetch: fetch ?? (() => {\n        throw new Error(\"Unexpected xref.fetch call\");\n      }),\n    };\n    return document;\n  }\n\n  test(\"returns primitive and unsupported values unchanged\", async () => {\n    const document = makeDocument();\n    const object = { value: 1 };\n\n    await expect(document.toJSObject(null, false)).resolves.toBeNull();\n    await expect(document.toJSObject(undefined)).resolves.toBeNull();\n    await expect(document.toJSObject(false)).resolves.toBe(false);\n    await expect(document.toJSObject(0)).resolves.toBe(0);\n    await expect(document.toJSObject(\"text\")).resolves.toBe(\"text\");\n    await expect(document.toJSObject(object)).resolves.toBe(object);\n  });\n\n  test(\"recursively converts dictionaries and arrays\", async () => {\n    const nested = new Dict(null);\n    nested.set(\"number\", 42);\n    nested.set(\"text\", \"value\");\n\n    const values = [nested, null, true];\n    const dictionary = new Dict(null);\n    dictionary.set(\"nested\", nested);\n    dictionary.set(\"values\", values);\n\n    const result = await makeDocument().toJSObject(dictionary);\n\n    expect(Object.getPrototypeOf(result)).toBeNull();\n    expect(Object.getPrototypeOf(result.nested)).toBeNull();\n    expect(result.nested).toEqual({\n      number: 42,\n      text: \"value\",\n    });\n    expect(result.values).toHaveLength(3);\n    expect(Object.getPrototypeOf(result.values[0])).toBeNull();\n    expect(result.values[0]).toEqual({\n      number: 42,\n      text: \"value\",\n    });\n    expect(result.values[1]).toBeNull();\n    expect(result.values[2]).toBe(true);\n  });\n\n  test(\"converts a top-level null through the trailer\", async () => {\n    const trailer = new Dict(null);\n    trailer.set(\"Size\", 7);\n    trailer.set(\"Root\", \"catalog\");\n\n    const result = await makeDocument({ trailer }).toJSObject(null);\n\n    expect(Object.getPrototypeOf(result)).toBeNull();\n    expect(result).toEqual({\n      Size: 7,\n      Root: \"catalog\",\n    });\n  });\n\n  test(\"fetches and converts a top-level reference\", async () => {\n    const reference = Ref.get(12, 3);\n    const fetched = new Dict(null);\n    fetched.set(\"Type\", Name.get(\"Catalog\"));\n    fetched.set(\"Version\", \"1.7\");\n\n    const fetch = jest.fn(() => fetched);\n    const result = await makeDocument({ fetch }).toJSObject(reference);\n\n    expect(fetch).toHaveBeenCalledTimes(1);\n    expect(fetch).toHaveBeenCalledWith(reference);\n    expect(Object.getPrototypeOf(result)).toBeNull();\n    expect(result).toEqual({\n      Type: Name.get(\"Catalog\"),\n      Version: \"1.7\",\n    });\n  });\n\n  test(\"represents references without fetching them during recursive conversion\", async () => {\n    const reference = Ref.get(8, 2);\n    const dictionary = new Dict(null);\n    dictionary.set(\"Child\", reference);\n    dictionary.set(\"Children\", [reference]);\n\n    const fetch = jest.fn();\n    const result = await makeDocument({ fetch }).toJSObject(dictionary);\n\n    expect(fetch).not.toHaveBeenCalled();\n    expect(Object.getPrototypeOf(result.Child)).toBeNull();\n    expect(result.Child).toEqual({ num: 8, gen: 2 });\n    expect(Object.getPrototypeOf(result.Children[0])).toBeNull();\n    expect(result.Children[0]).toEqual({ num: 8, gen: 2 });\n  });\n\n  test(\"preserves dictionary keys and handles empty dictionaries and arrays\", async () => {\n    const emptyDictionary = new Dict(null);\n    const dictionary = new Dict(null);\n    dictionary.set(\"EmptyDict\", emptyDictionary);\n    dictionary.set(\"EmptyArray\", []);\n\n    const result = await makeDocument().toJSObject(dictionary);\n\n    expect(Object.getPrototypeOf(result)).toBeNull();\n    expect(Object.getPrototypeOf(result.EmptyDict)).toBeNull();\n    expect(result.EmptyDict).toEqual(Object.create(null));\n    expect(result.EmptyArray).toEqual([]);\n  });\n\n  test(\"honors firstCall false for references\", async () => {\n    const reference = Ref.get(21, 0);\n    const fetch = jest.fn();\n    const document = makeDocument({ fetch });\n\n    const result = await document.toJSObject(reference, false);\n\n    expect(fetch).not.toHaveBeenCalled();\n    expect(Object.getPrototypeOf(result)).toBeNull();\n    expect(result).toEqual({ num: 21, gen: 0 });\n  });\n});"
+  },
+  "results": {
+    "model_a": {
+      "buggy": {
+        "returncode": 0,
+        "passed": true,
+        "total_cases": 5,
+        "target_execution": {
+          "source": "/testbed/src/core/document.js",
+          "reported": true,
+          "calls": 10
+        },
+        "tests": {
+          "0:PDFDocument.prototype.toJSObject null value at top-level resolves trailer value": "passed",
+          "1:PDFDocument.prototype.toJSObject Ref value delegates to xref.fetch on first call": "passed",
+          "2:PDFDocument.prototype.toJSObject array input is recursively converted": "passed",
+          "3:PDFDocument.prototype.toJSObject primitive value returned unchanged": "passed",
+          "4:PDFDocument.prototype.toJSObject throws Not implemented when gating fails": "passed"
+        },
+        "load_error": false,
+        "output": "(node:8) ExperimentalWarning: VM Modules is an experimental feature and might change at any time\n(Use `node --trace-warnings ...` to show where the warning was created)\nPASS test/core/document/toJSObject.test.js\n  PDFDocument.prototype.toJSObject\n    ✓ null value at top-level resolves trailer value (5 ms)\n    ✓ Ref value delegates to xref.fetch on first call (1 ms)\n    ✓ array input is recursively converted (1 ms)\n    ✓ primitive value returned unchanged\n    ✓ throws Not implemented when gating fails (3 ms)\n\nTest Suites: 1 passed, 1 total\nTests:       5 passed, 5 total\nSnapshots:   0 total\nTime:        0.731 s\nRan all test suites within paths \"test/core/document/toJSObject.test.js\".\nTest results written to: ../tmp/tmpmajk2wf8/report.json"
+      },
+      "original": {
+        "returncode": 0,
+        "passed": true,
+        "total_cases": 5,
+        "target_execution": {
+          "source": "/testbed/src/core/document.js",
+          "reported": true,
+          "calls": 10
+        },
+        "tests": {
+          "0:PDFDocument.prototype.toJSObject null value at top-level resolves trailer value": "passed",
+          "1:PDFDocument.prototype.toJSObject Ref value delegates to xref.fetch on first call": "passed",
+          "2:PDFDocument.prototype.toJSObject array input is recursively converted": "passed",
+          "3:PDFDocument.prototype.toJSObject primitive value returned unchanged": "passed",
+          "4:PDFDocument.prototype.toJSObject throws Not implemented when gating fails": "passed"
+        },
+        "load_error": false,
+        "output": "(node:21) ExperimentalWarning: VM Modules is an experimental feature and might change at any time\n(Use `node --trace-warnings ...` to show where the warning was created)\nPASS test/core/document/toJSObject.test.js\n  PDFDocument.prototype.toJSObject\n    ✓ null value at top-level resolves trailer value (6 ms)\n    ✓ Ref value delegates to xref.fetch on first call\n    ✓ array input is recursively converted (1 ms)\n    ✓ primitive value returned unchanged\n    ✓ throws Not implemented when gating fails (4 ms)\n\nTest Suites: 1 passed, 1 total\nTests:       5 passed, 5 total\nSnapshots:   0 total\nTime:        0.8 s\nRan all test suites within paths \"test/core/document/toJSObject.test.js\".\nTest results written to: ../tmp/tmpmbbbbkaf/report.json"
+      },
+      "status": "survived",
+      "covered": true
+    },
+    "model_b": {
+      "buggy": {
+        "returncode": 1,
+        "passed": false,
+        "total_cases": 7,
+        "target_execution": {
+          "source": "/testbed/src/core/document.js",
+          "reported": true,
+          "calls": 28
+        },
+        "tests": {
+          "0:PDFDocument.toJSObject returns primitive and unsupported values unchanged": "failed",
+          "1:PDFDocument.toJSObject recursively converts dictionaries and arrays": "passed",
+          "2:PDFDocument.toJSObject converts a top-level null through the trailer": "passed",
+          "3:PDFDocument.toJSObject fetches and converts a top-level reference": "passed",
+          "4:PDFDocument.toJSObject represents references without fetching them during recursive conversion": "passed",
+          "5:PDFDocument.toJSObject preserves dictionary keys and handles empty dictionaries and arrays": "passed",
+          "6:PDFDocument.toJSObject honors firstCall false for references": "passed"
+        },
+        "load_error": false,
+        "output": "(node:34) ExperimentalWarning: VM Modules is an experimental feature and might change at any time\n(Use `node --trace-warnings ...` to show where the warning was created)\nFAIL test/core/document/toJSObject.test.js\n  PDFDocument.toJSObject\n    ✕ returns primitive and unsupported values unchanged (6 ms)\n    ✓ recursively converts dictionaries and arrays (2 ms)\n    ✓ converts a top-level null through the trailer (1 ms)\n    ✓ fetches and converts a top-level reference (2 ms)\n    ✓ represents references without fetching them during recursive conversion (1 ms)\n    ✓ preserves dictionary keys and handles empty dictionaries and arrays\n    ✓ honors firstCall false for references (1 ms)\n\n  ● PDFDocument.toJSObject › returns primitive and unsupported values unchanged\n\n    expect(received).resolves.toBeNull()\n\n    Received: undefined\n\n    \u001b[0m \u001b[90m 20 |\u001b[39m\n     \u001b[90m 21 |\u001b[39m     \u001b[36mawait\u001b[39m expect(document\u001b[33m.\u001b[39mtoJSObject(\u001b[36mnull\u001b[39m\u001b[33m,\u001b[39m \u001b[36mfalse\u001b[39m))\u001b[33m.\u001b[39mresolves\u001b[33m.\u001b[39mtoBeNull()\u001b[33m;\u001b[39m\n    \u001b[31m\u001b[1m>\u001b[22m\u001b[39m\u001b[90m 22 |\u001b[39m     \u001b[36mawait\u001b[39m expect(document\u001b[33m.\u001b[39mtoJSObject(undefined))\u001b[33m.\u001b[39mresolves\u001b[33m.\u001b[39mtoBeNull()\u001b[33m;\u001b[39m\n     \u001b[90m    |\u001b[39m                                                           \u001b[31m\u001b[1m^\u001b[22m\u001b[39m\n     \u001b[90m 23 |\u001b[39m     \u001b[36mawait\u001b[39m expect(document\u001b[33m.\u001b[39mtoJSObject(\u001b[36mfalse\u001b[39m))\u001b[33m.\u001b[39mresolves\u001b[33m.\u001b[39mtoBe(\u001b[36mfalse\u001b[39m)\u001b[33m;\u001b[39m\n     \u001b[90m 24 |\u001b[39m     \u001b[36mawait\u001b[39m expect(document\u001b[33m.\u001b[39mtoJSObject(\u001b[35m0\u001b[39m))\u001b[33m.\u001b[39mresolves\u001b[33m.\u001b[39mtoBe(\u001b[35m0\u001b[39m)\u001b[33m;\u001b[39m\n     \u001b[90m 25 |\u001b[39m     \u001b[36mawait\u001b[39m expect(document\u001b[33m.\u001b[39mtoJSObject(\u001b[32m\"text\"\u001b[39m))\u001b[33m.\u001b[39mresolves\u001b[33m.\u001b[39mtoBe(\u001b[32m\"text\"\u001b[39m)\u001b[33m;\u001b[39m\u001b[0m\n\n      at Object.toBeNull (.adverbug_jest_runtime/node_modules/expect/build/index.js:2140:20)\n      at Object.<anonymous> (test/core/document/toJSObject.test.js:22:59)\n\nTest Suites: 1 failed, 1 total\nTests:       1 failed, 6 passed, 7 total\nSnapshots:   0 total\nTime:        0.685 s\nRan all test suites within paths \"test/core/document/toJSObject.test.js\".\nTest results written to: ../tmp/tmpnn5zve2h/report.json"
+      },
+      "original": {
+        "returncode": 1,
+        "passed": false,
+        "total_cases": 7,
+        "target_execution": {
+          "source": "/testbed/src/core/document.js",
+          "reported": true,
+          "calls": 28
+        },
+        "tests": {
+          "0:PDFDocument.toJSObject returns primitive and unsupported values unchanged": "failed",
+          "1:PDFDocument.toJSObject recursively converts dictionaries and arrays": "passed",
+          "2:PDFDocument.toJSObject converts a top-level null through the trailer": "passed",
+          "3:PDFDocument.toJSObject fetches and converts a top-level reference": "passed",
+          "4:PDFDocument.toJSObject represents references without fetching them during recursive conversion": "passed",
+          "5:PDFDocument.toJSObject preserves dictionary keys and handles empty dictionaries and arrays": "passed",
+          "6:PDFDocument.toJSObject honors firstCall false for references": "passed"
+        },
+        "load_error": false,
+        "output": "(node:47) ExperimentalWarning: VM Modules is an experimental feature and might change at any time\n(Use `node --trace-warnings ...` to show where the warning was created)\nFAIL test/core/document/toJSObject.test.js\n  PDFDocument.toJSObject\n    ✕ returns primitive and unsupported values unchanged (7 ms)\n    ✓ recursively converts dictionaries and arrays (3 ms)\n    ✓ converts a top-level null through the trailer (1 ms)\n    ✓ fetches and converts a top-level reference (2 ms)\n    ✓ represents references without fetching them during recursive conversion (1 ms)\n    ✓ preserves dictionary keys and handles empty dictionaries and arrays (1 ms)\n    ✓ honors firstCall false for references\n\n  ● PDFDocument.toJSObject › returns primitive and unsupported values unchanged\n\n    expect(received).resolves.toBeNull()\n\n    Received: undefined\n\n    \u001b[0m \u001b[90m 20 |\u001b[39m\n     \u001b[90m 21 |\u001b[39m     \u001b[36mawait\u001b[39m expect(document\u001b[33m.\u001b[39mtoJSObject(\u001b[36mnull\u001b[39m\u001b[33m,\u001b[39m \u001b[36mfalse\u001b[39m))\u001b[33m.\u001b[39mresolves\u001b[33m.\u001b[39mtoBeNull()\u001b[33m;\u001b[39m\n    \u001b[31m\u001b[1m>\u001b[22m\u001b[39m\u001b[90m 22 |\u001b[39m     \u001b[36mawait\u001b[39m expect(document\u001b[33m.\u001b[39mtoJSObject(undefined))\u001b[33m.\u001b[39mresolves\u001b[33m.\u001b[39mtoBeNull()\u001b[33m;\u001b[39m\n     \u001b[90m    |\u001b[39m                                                           \u001b[31m\u001b[1m^\u001b[22m\u001b[39m\n     \u001b[90m 23 |\u001b[39m     \u001b[36mawait\u001b[39m expect(document\u001b[33m.\u001b[39mtoJSObject(\u001b[36mfalse\u001b[39m))\u001b[33m.\u001b[39mresolves\u001b[33m.\u001b[39mtoBe(\u001b[36mfalse\u001b[39m)\u001b[33m;\u001b[39m\n     \u001b[90m 24 |\u001b[39m     \u001b[36mawait\u001b[39m expect(document\u001b[33m.\u001b[39mtoJSObject(\u001b[35m0\u001b[39m))\u001b[33m.\u001b[39mresolves\u001b[33m.\u001b[39mtoBe(\u001b[35m0\u001b[39m)\u001b[33m;\u001b[39m\n     \u001b[90m 25 |\u001b[39m     \u001b[36mawait\u001b[39m expect(document\u001b[33m.\u001b[39mtoJSObject(\u001b[32m\"text\"\u001b[39m))\u001b[33m.\u001b[39mresolves\u001b[33m.\u001b[39mtoBe(\u001b[32m\"text\"\u001b[39m)\u001b[33m;\u001b[39m\u001b[0m\n\n      at Object.toBeNull (.adverbug_jest_runtime/node_modules/expect/build/index.js:2140:20)\n      at Object.<anonymous> (test/core/document/toJSObject.test.js:22:59)\n\nTest Suites: 1 failed, 1 total\nTests:       1 failed, 6 passed, 7 total\nSnapshots:   0 total\nTime:        0.771 s\nRan all test suites within paths \"test/core/document/toJSObject.test.js\".\nTest results written to: ../tmp/tmpr78f2re0/report.json"
+      },
+      "status": "invalid_baseline",
+      "covered": true
+    }
+  },
+  "covered": true,
+  "validation": null,
+  "digest": "fcc062a5550c969cd909a3e2d991016acefc5bbf623da89ac6961a0bca4d199b"
+}

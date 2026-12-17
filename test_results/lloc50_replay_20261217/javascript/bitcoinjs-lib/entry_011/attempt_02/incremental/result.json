@@ -1,0 +1,144 @@
+{
+  "status": "judge_rejected",
+  "key": "javascript/bitcoinjs-lib/entry_011/attempt_02",
+  "actions": [
+    [
+      "model_a",
+      "repair",
+      "gpt-5-nano"
+    ],
+    [
+      "model_b",
+      "generate",
+      "gpt-5.6-luna"
+    ],
+    [
+      "model_b",
+      "repair",
+      "gpt-5.6-luna"
+    ],
+    [
+      "model_b",
+      "repair",
+      "gpt-5.6-luna"
+    ],
+    [
+      "model_b",
+      "repair",
+      "gpt-5.6-luna"
+    ],
+    [
+      "judge",
+      "validate",
+      "gpt-5.6-luna"
+    ]
+  ],
+  "suites": {
+    "model_a": "'use strict';\n\nimport * as p2trModule from '../../../../src/cjs/payments/p2tr.cjs';\nconst p2tr = p2trModule.p2tr;\nimport * as networksModule from '../../../../src/cjs/networks.cjs';\nconst bitcoin = networksModule.bitcoin;\n\ndescribe('p2tr', () => {\n  test('throws Not enough data when insufficient input', () => {\n    expect(() => p2tr({})).toThrow('Not enough data');\n  });\n\n  test('accepts minimal witness array when validate is false', () => {\n    const a = { witness: [Buffer.alloc(0), Buffer.alloc(0)] };\n    const res = p2tr(a, { validate: false });\n    expect(res).toBeInstanceOf(Object);\n    expect(res.name).toBe('p2tr');\n    expect(res.network).toBe(bitcoin);\n    expect(res.witness).toBe(a.witness);\n  });\n\n  test('uses provided pubkey when given and validate is false', () => {\n    const pubkey = Buffer.alloc(32, 0xAB);\n    const res = p2tr({ pubkey }, { validate: false });\n    expect(res.pubkey).toBe(pubkey);\n  });\n\n  test('override name via input (assign merges last)', () => {\n    const a = { name: 'custom', pubkey: Buffer.alloc(32, 0x01) };\n    const res = p2tr(a, { validate: false });\n    expect(res.name).toBe('custom');\n  });\n});",
+    "model_b": "import * as ecc from 'tiny-secp256k1';\nimport { initEccLib } from '../../../../src/cjs/ecc_lib.cjs';\nimport p2trModule from '../../../../src/cjs/payments/p2tr.cjs';\n\ninitEccLib(ecc);\n\nconst { p2tr } = p2trModule;\n\nconst pubkey = Buffer.from(\n  '79be667ef9dcbbac55a06295ce870b07029bfcdb2dce28d959f2815b16f81798',\n  'hex',\n);\nconst alternatePubkey = Buffer.from(\n  'c6047f9441ed7d6d3045406e95c07cd85c778e4b8cef3ca7abac09b95c709ee5',\n  'hex',\n);\n\ndescribe('p2tr', () => {\n  test('throws when no usable input is provided', () => {\n    expect(() => p2tr({})).toThrow(TypeError);\n  });\n\n  test('constructs a key-spend output from an x-only public key', () => {\n    const payment = p2tr({ pubkey }, { validate: false });\n\n    expect(payment.name).toBe('p2tr');\n    expect(payment.network.bech32).toBe('bc');\n    expect(Buffer.from(payment.pubkey)).toEqual(pubkey);\n    expect(Buffer.from(payment.output)).toEqual(\n      Buffer.concat([Buffer.from([0x51, 0x20]), pubkey]),\n    );\n    expect(payment.redeemVersion).toBe(0xc0);\n  });\n\n  test('derives an address from the public key and parses it back', () => {\n    const created = p2tr({ pubkey }, { validate: false });\n    const parsed = p2tr({ address: created.address });\n\n    expect(typeof created.address).toBe('string');\n    expect(created.address.startsWith('bc1p')).toBe(true);\n    expect(Buffer.from(parsed.pubkey)).toEqual(pubkey);\n    expect(Buffer.from(parsed.output)).toEqual(\n      Buffer.concat([Buffer.from([0x51, 0x20]), pubkey]),\n    );\n    expect(parsed.address).toBe(created.address);\n  });\n\n  test('supports a custom network when encoding and validating an address', () => {\n    const network = { bech32: 'tb' };\n    const created = p2tr({ pubkey, network }, { validate: false });\n    const parsed = p2tr({ address: created.address, network });\n\n    expect(created.address.startsWith('tb1p')).toBe(true);\n    expect(parsed.network).toBe(network);\n    expect(Buffer.from(parsed.pubkey)).toEqual(pubkey);\n  });\n\n  test('derives the public key from a valid output script', () => {\n    const output = Buffer.concat([Buffer.from([0x51, 0x20]), pubkey]);\n    const payment = p2tr({ output }, { validate: false });\n\n    expect(Buffer.from(payment.output)).toEqual(output);\n    expect(Buffer.from(payment.pubkey)).toEqual(pubkey);\n  });\n\n  test('rejects an output with an invalid script prefix', () => {\n    const output = Buffer.concat([Buffer.from([0x00, 0x20]), pubkey]);\n\n    expect(() => p2tr({ output })).toThrow('Output is invalid');\n  });\n\n  test('rejects a public key with an invalid length', () => {\n    expect(() =>\n      p2tr({ pubkey: Buffer.alloc(31) }, { validate: false }),\n    ).toThrow();\n  });\n\n  test('rejects inconsistent address and public key data', () => {\n    const address = p2tr({ pubkey }, { validate: false }).address;\n\n    expect(() => p2tr({ address, pubkey: alternatePubkey })).toThrow(\n      'Pubkey mismatch',\n    );\n  });\n\n  test('derives a signature from a one-item witness', () => {\n    const signature = Buffer.alloc(64, 0x11);\n    const payment = p2tr(\n      { pubkey, witness: [signature] },\n      { validate: false },\n    );\n\n    expect(Buffer.from(payment.signature)).toEqual(signature);\n    expect(payment.witness).toEqual([signature]);\n  });\n\n  test('removes an annex before deriving the signature', () => {\n    const signature = Buffer.alloc(65, 0x22);\n    const annex = Buffer.from([0x50, 0xaa]);\n    const payment = p2tr(\n      { pubkey, witness: [signature, annex] },\n      { validate: false },\n    );\n\n    expect(Buffer.from(payment.signature)).toEqual(signature);\n  });\n\n  test('derives redeem data and internal key from a script-path witness', () => {\n    const script = Buffer.from([0x51]);\n    const controlBlock = Buffer.concat([\n      Buffer.from([0xc0]),\n      pubkey,\n    ]);\n    const payment = p2tr(\n      { witness: [script, controlBlock] },\n      { validate: false },\n    );\n\n    expect(Buffer.from(payment.internalPubkey)).toEqual(pubkey);\n    expect(payment.redeemVersion).toBe(0xc0);\n    expect(Buffer.from(payment.redeem.output)).toEqual(script);\n    expect(payment.redeem.witness).toEqual([]);\n  });\n\n  test('preserves enumerable input overrides in the returned object', () => {\n    const network = { bech32: 'custom' };\n    const payment = p2tr(\n      { pubkey, network, name: 'overridden' },\n      { validate: false },\n    );\n\n    expect(payment.name).toBe('overridden');\n    expect(payment.network).toBe(network);\n    expect(Buffer.from(payment.pubkey)).toEqual(pubkey);\n  });\n});"
+  },
+  "results": {
+    "model_a": {
+      "buggy": {
+        "returncode": 0,
+        "passed": true,
+        "total_cases": 4,
+        "target_execution": {
+          "source": "/testbed/src/cjs/payments/p2tr.cjs",
+          "reported": true,
+          "calls": 4
+        },
+        "tests": {
+          "0:p2tr throws Not enough data when insufficient input": "passed",
+          "1:p2tr accepts minimal witness array when validate is false": "passed",
+          "2:p2tr uses provided pubkey when given and validate is false": "passed",
+          "3:p2tr override name via input (assign merges last)": "passed"
+        },
+        "load_error": false,
+        "output": "(node:7) ExperimentalWarning: VM Modules is an experimental feature and might change at any time\n(Use `node --trace-warnings ...` to show where the warning was created)\nPASS test/cjs/payments/p2tr/p2tr.test.js\n  p2tr\n    ✓ throws Not enough data when insufficient input (6 ms)\n    ✓ accepts minimal witness array when validate is false (2 ms)\n    ✓ uses provided pubkey when given and validate is false (1 ms)\n    ✓ override name via input (assign merges last) (1 ms)\n\nTest Suites: 1 passed, 1 total\nTests:       4 passed, 4 total\nSnapshots:   0 total\nTime:        0.501 s\nRan all test suites within paths \"test/cjs/payments/p2tr/p2tr.test.js\".\nTest results written to: ../tmp/tmp8zemhmld/report.json"
+      },
+      "original": {
+        "returncode": 0,
+        "passed": true,
+        "total_cases": 4,
+        "target_execution": {
+          "source": "/testbed/src/cjs/payments/p2tr.cjs",
+          "reported": true,
+          "calls": 4
+        },
+        "tests": {
+          "0:p2tr throws Not enough data when insufficient input": "passed",
+          "1:p2tr accepts minimal witness array when validate is false": "passed",
+          "2:p2tr uses provided pubkey when given and validate is false": "passed",
+          "3:p2tr override name via input (assign merges last)": "passed"
+        },
+        "load_error": false,
+        "output": "(node:21) ExperimentalWarning: VM Modules is an experimental feature and might change at any time\n(Use `node --trace-warnings ...` to show where the warning was created)\nPASS test/cjs/payments/p2tr/p2tr.test.js\n  p2tr\n    ✓ throws Not enough data when insufficient input (6 ms)\n    ✓ accepts minimal witness array when validate is false (2 ms)\n    ✓ uses provided pubkey when given and validate is false (1 ms)\n    ✓ override name via input (assign merges last)\n\nTest Suites: 1 passed, 1 total\nTests:       4 passed, 4 total\nSnapshots:   0 total\nTime:        0.496 s\nRan all test suites within paths \"test/cjs/payments/p2tr/p2tr.test.js\".\nTest results written to: ../tmp/tmp__kl6ug4/report.json"
+      },
+      "status": "survived",
+      "covered": true
+    },
+    "model_b": {
+      "buggy": {
+        "returncode": 0,
+        "passed": true,
+        "total_cases": 12,
+        "target_execution": {
+          "source": "/testbed/src/cjs/payments/p2tr.cjs",
+          "reported": true,
+          "calls": 15
+        },
+        "tests": {
+          "0:p2tr throws when no usable input is provided": "passed",
+          "1:p2tr constructs a key-spend output from an x-only public key": "passed",
+          "2:p2tr derives an address from the public key and parses it back": "passed",
+          "3:p2tr supports a custom network when encoding and validating an address": "passed",
+          "4:p2tr derives the public key from a valid output script": "passed",
+          "5:p2tr rejects an output with an invalid script prefix": "passed",
+          "6:p2tr rejects a public key with an invalid length": "passed",
+          "7:p2tr rejects inconsistent address and public key data": "passed",
+          "8:p2tr derives a signature from a one-item witness": "passed",
+          "9:p2tr removes an annex before deriving the signature": "passed",
+          "10:p2tr derives redeem data and internal key from a script-path witness": "passed",
+          "11:p2tr preserves enumerable input overrides in the returned object": "passed"
+        },
+        "load_error": false,
+        "output": "(node:7) ExperimentalWarning: VM Modules is an experimental feature and might change at any time\n(Use `node --trace-warnings ...` to show where the warning was created)\nPASS test/cjs/payments/p2tr/p2tr.test.js\n  p2tr\n    ✓ throws when no usable input is provided (5 ms)\n    ✓ constructs a key-spend output from an x-only public key (4 ms)\n    ✓ derives an address from the public key and parses it back (2 ms)\n    ✓ supports a custom network when encoding and validating an address (2 ms)\n    ✓ derives the public key from a valid output script (1 ms)\n    ✓ rejects an output with an invalid script prefix (1 ms)\n    ✓ rejects a public key with an invalid length (1 ms)\n    ✓ rejects inconsistent address and public key data (1 ms)\n    ✓ derives a signature from a one-item witness (1 ms)\n    ✓ removes an annex before deriving the signature (1 ms)\n    ✓ derives redeem data and internal key from a script-path witness (1 ms)\n    ✓ preserves enumerable input overrides in the returned object\n\nTest Suites: 1 passed, 1 total\nTests:       12 passed, 12 total\nSnapshots:   0 total\nTime:        0.496 s\nRan all test suites within paths \"test/cjs/payments/p2tr/p2tr.test.js\".\nTest results written to: ../tmp/tmp13841oxo/report.json"
+      },
+      "original": {
+        "returncode": 0,
+        "passed": true,
+        "total_cases": 12,
+        "target_execution": {
+          "source": "/testbed/src/cjs/payments/p2tr.cjs",
+          "reported": true,
+          "calls": 15
+        },
+        "tests": {
+          "0:p2tr throws when no usable input is provided": "passed",
+          "1:p2tr constructs a key-spend output from an x-only public key": "passed",
+          "2:p2tr derives an address from the public key and parses it back": "passed",
+          "3:p2tr supports a custom network when encoding and validating an address": "passed",
+          "4:p2tr derives the public key from a valid output script": "passed",
+          "5:p2tr rejects an output with an invalid script prefix": "passed",
+          "6:p2tr rejects a public key with an invalid length": "passed",
+          "7:p2tr rejects inconsistent address and public key data": "passed",
+          "8:p2tr derives a signature from a one-item witness": "passed",
+          "9:p2tr removes an annex before deriving the signature": "passed",
+          "10:p2tr derives redeem data and internal key from a script-path witness": "passed",
+          "11:p2tr preserves enumerable input overrides in the returned object": "passed"
+        },
+        "load_error": false,
+        "output": "(node:20) ExperimentalWarning: VM Modules is an experimental feature and might change at any time\n(Use `node --trace-warnings ...` to show where the warning was created)\nPASS test/cjs/payments/p2tr/p2tr.test.js\n  p2tr\n    ✓ throws when no usable input is provided (6 ms)\n    ✓ constructs a key-spend output from an x-only public key (5 ms)\n    ✓ derives an address from the public key and parses it back (3 ms)\n    ✓ supports a custom network when encoding and validating an address (1 ms)\n    ✓ derives the public key from a valid output script (1 ms)\n    ✓ rejects an output with an invalid script prefix (1 ms)\n    ✓ rejects a public key with an invalid length (2 ms)\n    ✓ rejects inconsistent address and public key data (1 ms)\n    ✓ derives a signature from a one-item witness (1 ms)\n    ✓ removes an annex before deriving the signature (1 ms)\n    ✓ derives redeem data and internal key from a script-path witness (1 ms)\n    ✓ preserves enumerable input overrides in the returned object (1 ms)\n\nTest Suites: 1 passed, 1 total\nTests:       12 passed, 12 total\nSnapshots:   0 total\nTime:        0.54 s\nRan all test suites within paths \"test/cjs/payments/p2tr/p2tr.test.js\".\nTest results written to: ../tmp/tmp2bj534e3/report.json"
+      },
+      "status": "survived",
+      "covered": true
+    }
+  },
+  "covered": true,
+  "validation": {
+    "is_valid_bug": false,
+    "reason": "The supplied implementation is semantically identical to the original function; no reachable behavioral mutation is present."
+  },
+  "digest": "e2a667ab9cc255a3c4bd16fb2ef916bd37bd0bed72add93e01a4a0423ec695c4"
+}

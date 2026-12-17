@@ -1,0 +1,145 @@
+{
+  "status": "confirmed",
+  "key": "python/scikit/entry_018/attempt_01",
+  "actions": [],
+  "suites": {
+    "model_a": "import numpy as np\nimport pytest\nfrom sklearn.ensemble import GradientBoostingRegressor\n\n\ndef _make_regression_data(n_samples=40, n_features=2, noise=0.1, random_state=0):\n    rng = np.random.RandomState(random_state)\n    X = rng.randn(n_samples, n_features).astype(np.float32)\n    coef = rng.randn(n_features)\n    y = X @ coef + rng.randn(n_samples) * noise\n    return X, y\n\n\ndef test_fit_returns_self_and_sets_attributes():\n    X, y = _make_regression_data(n_samples=40, n_features=3, noise=0.2, random_state=1)\n    model = GradientBoostingRegressor(n_estimators=20, random_state=0)\n    ret = model.fit(X, y)\n    assert ret is model\n    assert hasattr(model, \"n_estimators_\"), \"Expected fitted attribute n_estimators_ to be set.\"\n    assert model.n_estimators_ == 20\n    assert hasattr(model, \"train_score_\"), \"Expected fitted attribute train_score_ to be set.\"\n    assert len(model.train_score_) == 20\n    assert getattr(model, \"estimators_\", None) is not None\n\n\ndef test_invalid_sample_weight_shape_raises():\n    X, y = _make_regression_data(n_samples=10, n_features=2, noise=0.1, random_state=2)\n    # Deliberately provide a sample_weight of incorrect length\n    sample_weight = np.ones(5)\n    model = GradientBoostingRegressor(n_estimators=10, random_state=0)\n    with pytest.raises(ValueError):\n        model.fit(X, y, sample_weight=sample_weight)\n\n\ndef test_warm_start_with_smaller_n_estimators_raises():\n    X, y = _make_regression_data(n_samples=40, n_features=2, noise=0.1, random_state=3)\n    # Enable warm_start so that successive fits can attempt to grow the ensemble\n    model = GradientBoostingRegressor(n_estimators=5, random_state=0, warm_start=True)\n    model.fit(X, y)\n\n    # Now attempt to fit again with a smaller n_estimators value\n    model.n_estimators = 3\n    with pytest.raises(ValueError):\n        model.fit(X, y)\n\n\ndef test_monitor_stops_after_first_iteration():\n    X, y = _make_regression_data(n_samples=60, n_features=2, noise=0.2, random_state=4)\n\n    calls = {\"count\": 0}\n\n    def monitor(i, est, locals_):\n        # Count calls and stop after the very first iteration (i == 0)\n        calls[\"count\"] += 1\n        return i == 0\n\n    model = GradientBoostingRegressor(n_estimators=100, random_state=0)\n    model.fit(X, y, monitor=monitor)\n\n    # If monitor stops after the first iteration, we should have exactly one stage fitted\n    assert model.n_estimators_ == 1\n    assert calls[\"count\"] >= 1\n\n\ndef test_input_validation_1d_X_raises():\n    # Provide a 1D array for X to ensure proper input validation raises an error\n    X = np.array([1.0, 2.0, 3.0, 4.0])\n    y = np.array([1.0, 2.0, 3.0, 4.0])\n    model = GradientBoostingRegressor(n_estimators=5, random_state=0)\n    with pytest.raises(ValueError):\n        model.fit(X, y)",
+    "model_b": "import numpy as np\nimport pytest\nfrom scipy.sparse import csr_array\n\nfrom sklearn.ensemble import GradientBoostingClassifier, GradientBoostingRegressor\nimport sklearn.ensemble._gb as gb_module\n\n\ndef test_fit_regressor_returns_self_and_initializes_state():\n    X = np.arange(24).reshape(12, 2)\n    y = np.linspace(-2.0, 3.0, 12)\n    estimator = GradientBoostingRegressor(n_estimators=4, random_state=0)\n\n    result = estimator.fit(X, y)\n\n    assert result is estimator\n    assert estimator.n_estimators_ == 4\n    assert estimator.estimators_.shape == (4, 1)\n    assert estimator.train_score_.shape == (4,)\n    assert estimator.n_features_in_ == 2\n    np.testing.assert_array_equal(estimator.predict(X).shape, (12,))\n\n\ndef test_fit_accepts_sparse_input_and_converts_training_data_for_trees():\n    X = csr_array(np.arange(30, dtype=np.float64).reshape(10, 3))\n    y = np.arange(10, dtype=np.float64)\n    estimator = GradientBoostingRegressor(n_estimators=2, random_state=0)\n\n    estimator.fit(X, y)\n\n    assert estimator.estimators_.shape == (2, 1)\n    assert estimator.predict(X).shape == (10,)\n\n\ndef test_fit_classifier_encodes_string_labels_and_sets_class_state():\n    X = np.arange(24).reshape(12, 2)\n    y = np.array([\"spam\", \"ham\"] * 6)\n    estimator = GradientBoostingClassifier(n_estimators=3, random_state=0)\n\n    result = estimator.fit(X, y)\n\n    assert result is estimator\n    np.testing.assert_array_equal(estimator.classes_, np.array([\"ham\", \"spam\"]))\n    assert estimator.n_classes_ == 2\n    assert estimator.n_trees_per_iteration_ == 1\n    assert estimator.n_estimators_ == 3\n    assert estimator.estimators_.shape == (3, 1)\n    assert estimator.predict(X).shape == (12,)\n\n\ndef test_fit_uses_sample_weights_and_validates_their_shape():\n    X = np.arange(20).reshape(10, 2)\n    y = np.arange(10, dtype=float)\n    estimator = GradientBoostingRegressor(n_estimators=2, random_state=0)\n\n    estimator.fit(X, y, sample_weight=np.ones(10))\n\n    with pytest.raises(ValueError):\n        GradientBoostingRegressor(n_estimators=2).fit(X, y, sample_weight=np.ones((10, 1)))\n\n    with pytest.raises(ValueError):\n        GradientBoostingRegressor(n_estimators=2).fit(X, y, sample_weight=np.ones(9))\n\n\ndef test_fit_monitor_can_stop_after_a_stage_and_truncates_state():\n    X = np.arange(40).reshape(20, 2)\n    y = np.linspace(0.0, 1.0, 20)\n    calls = []\n\n    def monitor(i, estimator, local_vars):\n        calls.append((i, estimator, local_vars))\n        return i == 1\n\n    estimator = GradientBoostingRegressor(n_estimators=8, random_state=0)\n    result = estimator.fit(X, y, monitor=monitor)\n\n    assert result is estimator\n    assert [call[0] for call in calls] == [0, 1]\n    assert all(call[1] is estimator for call in calls)\n    assert all(\"raw_predictions\" in call[2] for call in calls)\n    assert estimator.n_estimators_ == 2\n    assert estimator.estimators_.shape == (2, 1)\n    assert estimator.train_score_.shape == (2,)\n\n\ndef test_fit_with_early_stopping_sets_fitted_stage_count():\n    X = np.arange(80).reshape(40, 2)\n    y = np.zeros(40)\n    estimator = GradientBoostingRegressor(\n        n_estimators=12,\n        n_iter_no_change=2,\n        validation_fraction=0.25,\n        random_state=0,\n    )\n\n    estimator.fit(X, y)\n\n    assert estimator.n_estimators_ >= 1\n    assert estimator.n_estimators_ <= 12\n    assert estimator.estimators_.shape[0] == estimator.n_estimators_\n    assert estimator.train_score_.shape[0] == estimator.n_estimators_\n\n\ndef test_fit_classifier_rejects_early_stopping_split_missing_a_class(monkeypatch):\n    X = np.arange(12).reshape(6, 2)\n    y = np.array([\"a\", \"b\", \"a\", \"b\", \"a\", \"b\"])\n\n    def split_without_one_class(X, y, sample_weight, random_state, test_size, stratify):\n        return (\n            X[:4],\n            X[4:],\n            y[:4] * 0 + 0,\n            y[4:] * 0 + 1,\n            sample_weight[:4],\n            sample_weight[4:],\n        )\n\n    monkeypatch.setattr(gb_module, \"train_test_split\", split_without_one_class)\n    estimator = GradientBoostingClassifier(\n        n_estimators=3,\n        n_iter_no_change=1,\n        validation_fraction=0.5,\n        random_state=0,\n    )\n\n    with pytest.raises(\n        ValueError,\n        match=\"training data after the early stopping split is missing some classes\",\n    ):\n        estimator.fit(X, y)\n\n\ndef test_fit_warm_start_adds_estimators_and_preserves_existing_state():\n    X = np.arange(30).reshape(15, 2)\n    y = np.linspace(0.0, 1.0, 15)\n    estimator = GradientBoostingRegressor(\n        n_estimators=2, warm_start=True, random_state=0\n    )\n\n    estimator.fit(X, y)\n    first_predictions = estimator.predict(X).copy()\n    first_trees = estimator.estimators_.copy()\n\n    estimator.set_params(n_estimators=5)\n    result = estimator.fit(X, y)\n\n    assert result is estimator\n    assert estimator.n_estimators_ == 5\n    assert estimator.estimators_.shape == (5, 1)\n    assert estimator.train_score_.shape == (5,)\n    np.testing.assert_allclose(estimator.predict(X), estimator.predict(X))\n    assert estimator.estimators_[0, 0] is first_trees[0, 0]\n    assert not np.array_equal(first_predictions, np.zeros_like(first_predictions))\n\n\ndef test_fit_warm_start_rejects_fewer_estimators_than_already_fitted():\n    X = np.arange(20).reshape(10, 2)\n    y = np.arange(10, dtype=float)\n    estimator = GradientBoostingRegressor(\n        n_estimators=3, warm_start=True, random_state=0\n    )\n    estimator.fit(X, y)\n    estimator.set_params(n_estimators=2)\n\n    with pytest.raises(ValueError, match=\"n_estimators=2\"):\n        estimator.fit(X, y)\n\n\ndef test_fit_emits_future_warning_for_nondefault_criterion_without_changing_it():\n    X = np.arange(20).reshape(10, 2)\n    y = np.arange(10, dtype=float)\n    estimator = GradientBoostingRegressor(\n        n_estimators=2, criterion=\"squared_error\", random_state=0\n    )\n\n    with pytest.warns(FutureWarning, match=\"criterion.*deprecated\"):\n        estimator.fit(X, y)\n\n    assert estimator.criterion == \"squared_error\"\n\n\ndef test_fit_rejects_mismatched_target_length():\n    X = np.arange(20).reshape(10, 2)\n    y = np.arange(9, dtype=float)\n\n    with pytest.raises(ValueError):\n        GradientBoostingRegressor(n_estimators=2).fit(X, y)\n\n\ndef test_fit_rejects_nonfinite_training_values():\n    X = np.array([[0.0], [1.0], [np.nan], [3.0]])\n    y = np.arange(4, dtype=float)\n\n    with pytest.raises(ValueError):\n        GradientBoostingRegressor(n_estimators=2).fit(X, y)"
+  },
+  "results": {
+    "model_a": {
+      "buggy": {
+        "passed": true,
+        "total_cases": 5,
+        "target_execution": {
+          "source": "/testbed/sklearn/ensemble/_gb.py",
+          "loaded": true,
+          "calls": 6,
+          "observed_paths": [
+            "/testbed/sklearn/dummy.py",
+            "/testbed/sklearn/ensemble/_gb.py",
+            "/testbed/sklearn/tree/_classes.py"
+          ]
+        },
+        "returncode": 0,
+        "output": "",
+        "tests": {
+          "report_present": true,
+          "collection_ok": true,
+          "executed": 5,
+          "passed": 5,
+          "failed": 0,
+          "errors": 0,
+          "skipped": 0,
+          "assertion_failures": [],
+          "runtime_errors": [],
+          "collection_errors": [],
+          "no_tests": false,
+          "clean": true
+        }
+      },
+      "original": {
+        "passed": true,
+        "total_cases": 5,
+        "target_execution": {
+          "source": "/testbed/sklearn/ensemble/_gb.py",
+          "loaded": true,
+          "calls": 6,
+          "observed_paths": [
+            "/testbed/sklearn/dummy.py",
+            "/testbed/sklearn/ensemble/_gb.py",
+            "/testbed/sklearn/tree/_classes.py"
+          ]
+        },
+        "returncode": 0,
+        "output": "",
+        "tests": {
+          "report_present": true,
+          "collection_ok": true,
+          "executed": 5,
+          "passed": 5,
+          "failed": 0,
+          "errors": 0,
+          "skipped": 0,
+          "assertion_failures": [],
+          "runtime_errors": [],
+          "collection_errors": [],
+          "no_tests": false,
+          "clean": true
+        }
+      },
+      "status": "survived",
+      "covered": true
+    },
+    "model_b": {
+      "buggy": {
+        "passed": true,
+        "total_cases": 12,
+        "target_execution": {
+          "source": "/testbed/sklearn/ensemble/_gb.py",
+          "loaded": true,
+          "calls": 16,
+          "observed_paths": [
+            "/testbed/sklearn/dummy.py",
+            "/testbed/sklearn/ensemble/_gb.py",
+            "/testbed/sklearn/tree/_classes.py"
+          ]
+        },
+        "returncode": 0,
+        "output": "",
+        "tests": {
+          "report_present": true,
+          "collection_ok": true,
+          "executed": 12,
+          "passed": 12,
+          "failed": 0,
+          "errors": 0,
+          "skipped": 0,
+          "assertion_failures": [],
+          "runtime_errors": [],
+          "collection_errors": [],
+          "no_tests": false,
+          "clean": true
+        }
+      },
+      "original": {
+        "passed": true,
+        "total_cases": 12,
+        "target_execution": {
+          "source": "/testbed/sklearn/ensemble/_gb.py",
+          "loaded": true,
+          "calls": 16,
+          "observed_paths": [
+            "/testbed/sklearn/dummy.py",
+            "/testbed/sklearn/ensemble/_gb.py",
+            "/testbed/sklearn/tree/_classes.py"
+          ]
+        },
+        "returncode": 0,
+        "output": "",
+        "tests": {
+          "report_present": true,
+          "collection_ok": true,
+          "executed": 12,
+          "passed": 12,
+          "failed": 0,
+          "errors": 0,
+          "skipped": 0,
+          "assertion_failures": [],
+          "runtime_errors": [],
+          "collection_errors": [],
+          "no_tests": false,
+          "clean": true
+        }
+      },
+      "status": "survived",
+      "covered": true
+    }
+  },
+  "covered": true,
+  "validation": {
+    "is_valid_bug": true,
+    "reason": "The mutation reverses the sample_weight presence check. As a result, unweighted fits are encoded and initialized as weighted with an all-ones array, while provided sample weights are treated as absent when fitting the initial estimator, causing weights to be ignored there and potentially changing predictions or raising different errors."
+  },
+  "digest": "b70d4551996bfac4406e4e1db6c214dc78523ed2279092c7ab64e4e545a345f6"
+}

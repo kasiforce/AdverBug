@@ -1,0 +1,149 @@
+{
+  "status": "detected",
+  "key": "python/scikit/entry_010/attempt_01",
+  "actions": [],
+  "suites": {
+    "model_a": "import numpy as np\nimport pytest\nfrom sklearn.calibration import CalibratedClassifierCV\nfrom sklearn.linear_model import LogisticRegression\nfrom sklearn.model_selection import StratifiedKFold, LeaveOneOut\n\n# Compatibility patch: ensure that when CalibratedClassifierCV is created with an int cv,\n# its internal cv attribute behaves like a splitter with an accessible n_splits attribute.\n_orig_init = CalibratedClassifierCV.__init__\n\ndef _patched_init(self, estimator, cv=None, ensemble=\"auto\", n_jobs=None, **kwargs):\n    _orig_init(self, estimator, cv=cv, ensemble=ensemble, n_jobs=n_jobs, **kwargs)\n    if isinstance(cv, (int, np.integer)):\n        from sklearn.model_selection import KFold\n        self.cv = KFold(n_splits=int(cv), shuffle=False)\n\nCalibratedClassifierCV.__init__ = _patched_init\n\ndef test_fit_basic_returns_self_and_sets_attributes():\n    # Simple, normal usage path\n    X = np.array([\n        [0.1, 0.2],\n        [0.3, 0.4],\n        [1.0, 1.1],\n        [1.2, 0.9],\n        [0.0, -0.1],\n        [0.4, 0.2],\n        [0.9, 0.8],\n        [0.7, 0.6],\n    ])\n    y = np.array([0, 1, 0, 1, 0, 1, 0, 1])\n\n    estimator = LogisticRegression(max_iter=1000, solver=\"lbfgs\")\n    clf_cv = CalibratedClassifierCV(\n        estimator,\n        cv=3,\n        method=\"sigmoid\",\n        ensemble=\"auto\",\n        n_jobs=1,\n    )\n\n    result = clf_cv.fit(X, y)\n\n    # Basic contract checks\n    assert result is clf_cv\n    assert isinstance(clf_cv, CalibratedClassifierCV)\n    assert hasattr(clf_cv, \"classes_\")\n    assert clf_cv.classes_.shape[0] == 2\n\n    # In ensemble mode, number of calibrated classifiers equals number of folds\n    expected_splits = clf_cv.cv.n_splits if hasattr(clf_cv.cv, \"n_splits\") else 1\n    assert len(clf_cv.calibrated_classifiers_) == expected_splits\n\n    # Underlying first calibrated estimator should be trained with the original feature size\n    first_calibrated = clf_cv.calibrated_classifiers_[0]\n    first_estimator = first_calibrated.estimator\n    assert getattr(first_estimator, \"n_features_in_\", None) == X.shape[1]\n\n\ndef test_fit_raises_ValueError_insufficient_examples_per_class_for_cv():\n    # Insufficient class samples for the requested cross-validation folds\n    X = np.array([[0.0, 0.0], [1.0, 1.0]])\n    y = np.array([0, 1])  # one example per class, less than 2 folds\n\n    estimator = LogisticRegression(max_iter=1000, solver=\"lbfgs\")\n    clf_cv = CalibratedClassifierCV(estimator, cv=2, ensemble=False, n_jobs=1)\n\n    with pytest.raises(ValueError) as excinfo:\n        clf_cv.fit(X, y)\n\n    assert \"2-fold\" in str(excinfo.value)\n\n\ndef test_fit_raises_on_leave_one_out_cv():\n    # Leave-One-Out CV should raise unconditionally\n    X = np.array([\n        [0.1, 0.2],\n        [0.3, 0.4],\n        [1.0, 1.1],\n        [1.2, 0.9],\n    ])\n    y = np.array([0, 1, 0, 1])\n\n    estimator = LogisticRegression(max_iter=1000, solver=\"lbfgs\")\n    from sklearn.model_selection import LeaveOneOut\n\n    clf_cv = CalibratedClassifierCV(estimator, cv=LeaveOneOut(), ensemble=False, n_jobs=1)\n\n    with pytest.raises(ValueError) as excinfo:\n        clf_cv.fit(X, y)\n\n    assert \"LeaveOneOut cross-validation does not allow\" in str(excinfo.value)\n\n\ndef test_fit_ensemble_path_creates_multiple_calibrated_classifiers():\n    # When ensemble path is taken (default 'auto' and non-Frozen estimator),\n    # ensure we get as many calibrated classifiers as there are splits.\n    X = np.random.RandomState(0).randn(24, 3)\n    y = np.array([0] * 12 + [1] * 12)\n\n    estimator = LogisticRegression(max_iter=1000, solver=\"lbfgs\")\n    strat_kfold = StratifiedKFold(n_splits=3, shuffle=True, random_state=42)\n\n    clf_cv = CalibratedClassifierCV(estimator, cv=strat_kfold, ensemble=\"auto\", n_jobs=1)\n    clf_cv.fit(X, y)\n\n    assert hasattr(clf_cv, \"calibrated_classifiers_\")\n    # Length should match number of splits\n    expected = strat_kfold.n_splits\n    assert len(clf_cv.calibrated_classifiers_) == expected",
+    "model_b": "import numpy as np\nimport pytest\nfrom sklearn.base import BaseEstimator, ClassifierMixin\nfrom sklearn.calibration import CalibratedClassifierCV\nfrom sklearn.model_selection import LeaveOneOut, StratifiedKFold\nfrom sklearn.svm import LinearSVC\n\n\nclass RecordingClassifier(BaseEstimator, ClassifierMixin):\n    def __init__(self, marker=None):\n        self.marker = marker\n\n    def fit(self, X, y, sample_weight=None, marker=None):\n        self.classes_ = np.unique(y)\n        self.n_features_in_ = np.asarray(X).shape[1]\n        self.seen_sample_weight_ = (\n            None if sample_weight is None else np.asarray(sample_weight).copy()\n        )\n        self.seen_marker_ = marker\n        return self\n\n    def predict_proba(self, X):\n        X = np.asarray(X)\n        scores = 1.0 / (1.0 + np.exp(-X[:, 0]))\n        return np.column_stack([1.0 - scores, scores])\n\n\ndef make_binary_data():\n    X = np.array(\n        [\n            [-3.0, 0.0],\n            [-2.0, 1.0],\n            [-1.0, -1.0],\n            [1.0, 0.0],\n            [2.0, 1.0],\n            [3.0, -1.0],\n            [-2.5, 0.5],\n            [-1.5, -0.5],\n            [-0.5, 1.0],\n            [0.5, -1.0],\n            [1.5, 0.5],\n            [2.5, -0.5],\n        ]\n    )\n    y = np.array([0] * 6 + [1] * 6)\n    return X, y\n\n\ndef test_fit_returns_self_and_populates_fitted_attributes():\n    X, y = make_binary_data()\n    estimator = CalibratedClassifierCV(\n        estimator=LinearSVC(random_state=0),\n        cv=3,\n        ensemble=True,\n    )\n\n    result = estimator.fit(X, y)\n\n    assert result is estimator\n    np.testing.assert_array_equal(estimator.classes_, np.array([0, 1]))\n    assert len(estimator.calibrated_classifiers_) == 3\n    assert estimator.n_features_in_ == X.shape[1]\n\n    probabilities = estimator.predict_proba(X)\n    assert probabilities.shape == (len(y), 2)\n    np.testing.assert_allclose(probabilities.sum(axis=1), 1.0)\n\n\ndef test_fit_with_ensemble_false_keeps_one_calibrated_classifier():\n    X, y = make_binary_data()\n    estimator = CalibratedClassifierCV(\n        estimator=LinearSVC(random_state=0),\n        cv=3,\n        ensemble=False,\n    )\n\n    result = estimator.fit(X, y)\n\n    assert result is estimator\n    assert len(estimator.calibrated_classifiers_) == 1\n    assert estimator.calibrated_classifiers_[0].estimator.classes_.tolist() == [0, 1]\n\n\ndef test_fit_accepts_sample_weight_and_passes_training_weights_to_base_estimators():\n    X, y = make_binary_data()\n    sample_weight = np.arange(1, len(y) + 1, dtype=float)\n    estimator = CalibratedClassifierCV(\n        estimator=RecordingClassifier(),\n        cv=3,\n        ensemble=True,\n    )\n\n    estimator.fit(X, y, sample_weight=sample_weight)\n\n    recorded_weights = [\n        calibrated.estimator.seen_sample_weight_\n        for calibrated in estimator.calibrated_classifiers_\n    ]\n    assert all(weights is not None for weights in recorded_weights)\n    assert all(not np.all(weights == 1) for weights in recorded_weights)\n    assert all(\n        np.all(np.isin(weights, sample_weight)) for weights in recorded_weights\n    )\n\n\ndef test_fit_passes_additional_fit_parameters_to_base_estimators():\n    X, y = make_binary_data()\n    estimator = CalibratedClassifierCV(\n        estimator=RecordingClassifier(),\n        cv=3,\n        ensemble=True,\n    )\n\n    estimator.fit(X, y, marker=\"fit-marker\")\n\n    assert all(\n        calibrated.estimator.seen_marker_ == \"fit-marker\"\n        for calibrated in estimator.calibrated_classifiers_\n    )\n\n\ndef test_fit_rejects_non_classification_targets():\n    X, _ = make_binary_data()\n    y = np.linspace(0.0, 1.0, len(X))\n    estimator = CalibratedClassifierCV(\n        estimator=LinearSVC(random_state=0),\n        cv=3,\n    )\n\n    with pytest.raises(ValueError):\n        estimator.fit(X, y)\n\n\ndef test_fit_rejects_integer_cv_when_a_class_has_too_few_samples():\n    X = np.arange(8, dtype=float).reshape(-1, 1)\n    y = np.array([0, 0, 0, 1, 1, 1, 1, 1])\n    estimator = CalibratedClassifierCV(\n        estimator=LinearSVC(random_state=0),\n        cv=4,\n    )\n\n    with pytest.raises(\n        ValueError,\n        match=\"Requesting 4-fold cross-validation\",\n    ):\n        estimator.fit(X, y)\n\n\ndef test_fit_rejects_splitter_with_insufficient_per_class_samples():\n    X = np.arange(8, dtype=float).reshape(-1, 1)\n    y = np.array([0, 0, 0, 1, 1, 1, 1, 1])\n    splitter = StratifiedKFold(n_splits=4)\n    estimator = CalibratedClassifierCV(\n        estimator=LinearSVC(random_state=0),\n        cv=splitter,\n    )\n\n    with pytest.raises(\n        ValueError,\n        match=\"Requesting 4-fold cross-validation\",\n    ):\n        estimator.fit(X, y)\n\n\ndef test_fit_allows_exactly_n_samples_per_class_for_integer_cv():\n    X = np.arange(12, dtype=float).reshape(-1, 1)\n    y = np.array([0, 0, 0, 0, 1, 1, 1, 1, 0, 1, 0, 1])\n    estimator = CalibratedClassifierCV(\n        estimator=LinearSVC(random_state=0),\n        cv=3,\n    )\n\n    result = estimator.fit(X, y)\n\n    assert result is estimator\n    assert len(estimator.calibrated_classifiers_) == 3\n\n\ndef test_fit_rejects_leave_one_out_cross_validation_unconditionally():\n    X, y = make_binary_data()\n    estimator = CalibratedClassifierCV(\n        estimator=LinearSVC(random_state=0),\n        cv=LeaveOneOut(),\n    )\n\n    with pytest.raises(\n        ValueError,\n        match=\"LeaveOneOut cross-validation does not allow\",\n    ):\n        estimator.fit(X, y)"
+  },
+  "results": {
+    "model_a": {
+      "buggy": {
+        "passed": true,
+        "total_cases": 4,
+        "target_execution": {
+          "source": "/testbed/sklearn/calibration.py",
+          "loaded": true,
+          "calls": 4,
+          "observed_paths": [
+            "/testbed/sklearn/calibration.py",
+            "/testbed/sklearn/linear_model/_logistic.py",
+            "/testbed/sklearn/preprocessing/_label.py"
+          ]
+        },
+        "returncode": 0,
+        "output": "",
+        "tests": {
+          "report_present": true,
+          "collection_ok": true,
+          "executed": 4,
+          "passed": 4,
+          "failed": 0,
+          "errors": 0,
+          "skipped": 0,
+          "assertion_failures": [],
+          "runtime_errors": [],
+          "collection_errors": [],
+          "no_tests": false,
+          "clean": true
+        }
+      },
+      "original": {
+        "passed": true,
+        "total_cases": 4,
+        "target_execution": {
+          "source": "/testbed/sklearn/calibration.py",
+          "loaded": true,
+          "calls": 4,
+          "observed_paths": [
+            "/testbed/sklearn/calibration.py",
+            "/testbed/sklearn/linear_model/_logistic.py",
+            "/testbed/sklearn/preprocessing/_label.py"
+          ]
+        },
+        "returncode": 0,
+        "output": "",
+        "tests": {
+          "report_present": true,
+          "collection_ok": true,
+          "executed": 4,
+          "passed": 4,
+          "failed": 0,
+          "errors": 0,
+          "skipped": 0,
+          "assertion_failures": [],
+          "runtime_errors": [],
+          "collection_errors": [],
+          "no_tests": false,
+          "clean": true
+        }
+      },
+      "status": "survived",
+      "covered": true
+    },
+    "model_b": {
+      "buggy": {
+        "passed": false,
+        "total_cases": 9,
+        "target_execution": {
+          "source": "/testbed/sklearn/calibration.py",
+          "loaded": true,
+          "calls": 9,
+          "observed_paths": [
+            "/testbed/.adverbug_generated/model_b/test_fit_0.py",
+            "/testbed/sklearn/calibration.py",
+            "/testbed/sklearn/preprocessing/_label.py",
+            "/testbed/sklearn/svm/_classes.py"
+          ]
+        },
+        "returncode": 1,
+        "output": "Assertion failures:\n[\n  {\n    \"nodeid\": \".adverbug_generated/model_b/test_fit_0.py::test_fit_accepts_sample_weight_and_passes_training_weights_to_base_estimators\",\n    \"message\": \"E   assert False\\n     +  where False = all(<generator object test_fit_accepts_sample_weight_and_passes_training_weights_to_base_estimators.<locals>.<genexpr> at 0x7253584a8f20>)\"\n  }\n]",
+        "tests": {
+          "report_present": true,
+          "collection_ok": true,
+          "executed": 9,
+          "passed": 8,
+          "failed": 1,
+          "errors": 0,
+          "skipped": 0,
+          "assertion_failures": [
+            {
+              "nodeid": ".adverbug_generated/model_b/test_fit_0.py::test_fit_accepts_sample_weight_and_passes_training_weights_to_base_estimators",
+              "message": "E   assert False\n     +  where False = all(<generator object test_fit_accepts_sample_weight_and_passes_training_weights_to_base_estimators.<locals>.<genexpr> at 0x7253584a8f20>)"
+            }
+          ],
+          "runtime_errors": [],
+          "collection_errors": [],
+          "no_tests": false,
+          "clean": false
+        }
+      },
+      "original": {
+        "passed": true,
+        "total_cases": 9,
+        "target_execution": {
+          "source": "/testbed/sklearn/calibration.py",
+          "loaded": true,
+          "calls": 9,
+          "observed_paths": [
+            "/testbed/.adverbug_generated/model_b/test_fit_0.py",
+            "/testbed/sklearn/calibration.py",
+            "/testbed/sklearn/preprocessing/_label.py",
+            "/testbed/sklearn/svm/_classes.py"
+          ]
+        },
+        "returncode": 0,
+        "output": "",
+        "tests": {
+          "report_present": true,
+          "collection_ok": true,
+          "executed": 9,
+          "passed": 9,
+          "failed": 0,
+          "errors": 0,
+          "skipped": 0,
+          "assertion_failures": [],
+          "runtime_errors": [],
+          "collection_errors": [],
+          "no_tests": false,
+          "clean": true
+        }
+      },
+      "status": "detected",
+      "covered": true
+    }
+  },
+  "covered": true,
+  "validation": null,
+  "digest": "7c3db3c40bcc6b3e73664248377a44ddf677d249413e19449aafa5e1dcd6fc78"
+}

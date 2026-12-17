@@ -1,0 +1,137 @@
+{
+  "status": "confirmed",
+  "key": "python/plotly/entry_001/attempt_01",
+  "actions": [],
+  "suites": {
+    "model_a": "import pytest\n\nfrom _plotly_utils.png import from_array, Image, Error, ProtocolError\n\ndef test_from_array_basic_grayscale():\n    a = [\n        [0, 255],\n        [128, 64],\n    ]\n    img = from_array(a, mode=\"L\")\n    assert isinstance(img, Image)\n    assert img.info[\"greyscale\"] is True\n    assert img.info[\"alpha\"] is False\n    assert img.info[\"width\"] == 2\n    assert img.info[\"height\"] == 2\n    assert img.info[\"bitdepth\"] == 8\n\n    # Ensure rows is a tee-able iterator over the input rows\n    rows = list(img.rows)\n    assert rows == a\n\ndef test_from_array_rgb_3_channels_streaming():\n    a = [\n        [1, 2, 3],\n        [4, 5, 6],\n    ]\n    img = from_array(a, mode=\"RGB\")\n    assert isinstance(img, Image)\n    assert img.info[\"greyscale\"] is False\n    assert img.info[\"alpha\"] is False\n    assert img.info[\"width\"] == 1\n    assert img.info[\"height\"] == 2\n    assert img.info[\"bitdepth\"] == 8\n\n    rows = list(img.rows)\n    assert rows == a\n\ndef test_from_array_16bit_mode():\n    a = [\n        [0, 1],\n        [2, 3],\n    ]\n    img = from_array(a, mode=\"L;16\")\n    assert img.info[\"bitdepth\"] == 16\n    assert img.info[\"width\"] == 2\n    assert img.info[\"height\"] == 2\n\ndef test_invalid_mode_raises_Error():\n    with pytest.raises(Error):\n        from_array([[0]], mode=\"INVALID\")\n\ndef test_bitdepth_conflict_with_mode_raises_ProtocolError():\n    a = [[0, 1]]\n    with pytest.raises(ProtocolError):\n        from_array(a, mode=\"L;16\", info={\"bitdepth\": 8})\n\ndef test_greyscale_alpha_mismatch_raises_ProtocolError():\n    a = [[0, 1, 2]]\n    with pytest.raises(ProtocolError):\n        from_array(a, mode=\"RGB\", info={\"greyscale\": True})\n\ndef test_planes_mismatch_raises_Error():\n    a = [\n        [0, 1],  # length 2\n    ]\n    with pytest.raises(Error):\n        from_array(a, mode=\"LA\", info={\"planes\": 3})\n\ndef test_height_override_still_uses_overridden_height():\n    # Use a generator to simulate streaming input; provide explicit height\n    def gen():\n        yield [0, 1]  # width = 2, planes=1 -> width becomes 2\n        yield [2, 3]\n    a = gen()\n    img = from_array(a, mode=\"L\", info={\"height\": 5})\n    assert img.info[\"height\"] == 5\n    assert img.info[\"width\"] == 2\n    rows = list(img.rows)\n    assert rows == [[0, 1], [2, 3]]\n\ndef test_empty_input_raises_StopIteration():\n    with pytest.raises(StopIteration):\n        from_array([], mode=\"L\")\n\ndef test_height_requires_len_or_height_override_raises_ProtocolError():\n    # Generator without __len__; without height override should raise ProtocolError\n    a = (row for row in ([[0]]))  # a simple generator\n    with pytest.raises(ProtocolError):\n        from_array(a, mode=\"L\")\n\ndef test_streamable_rows_are_buffers_of_input():\n    def rowgen():\n        yield [9, 8, 7]\n        yield [6, 5, 4]\n    a = rowgen()\n    class LenIterator:\n        __slots__ = ('_it', '_len')\n        def __init__(self, it, length):\n            self._it = iter(it)\n            self._len = length\n        def __iter__(self):\n            return self\n        def __next__(self):\n            return next(self._it)\n        def __len__(self):\n            return self._len\n    a_len = LenIterator(a, 2)\n    img = from_array(a_len, mode=\"RGB\"[:3])  # mode 'RGB' -> 3 channels\n    # gray area: ensure that the rows produced equal the input rows\n    rows = list(img.rows)\n    assert rows == [[9, 8, 7], [6, 5, 4]]",
+    "model_b": "import array\nfrom types import SimpleNamespace\n\nimport pytest\n\nfrom _plotly_utils import png\n\n\nclass RowWithDtype(list):\n    def __init__(self, values, dtype):\n        super().__init__(values)\n        self.dtype = dtype\n\n\ndef test_from_array_derives_metadata_for_grayscale_list_rows():\n    pixels = [[0, 1, 2], [3, 4, 5]]\n\n    image = png.from_array(pixels, \"L\")\n\n    assert isinstance(image, png.Image)\n    assert image.info[\"width\"] == 3\n    assert image.info[\"height\"] == 2\n    assert image.info[\"bitdepth\"] == 8\n    assert image.info[\"greyscale\"] is True\n    assert image.info[\"alpha\"] is False\n    assert list(image.rows) == pixels\n\n\ndef test_from_array_derives_rgb_width_from_ravelled_row():\n    pixels = [[0, 1, 2, 3, 4, 5], [6, 7, 8, 9, 10, 11]]\n\n    image = png.from_array(pixels, \"RGB\")\n\n    assert image.info[\"width\"] == 2\n    assert image.info[\"height\"] == 2\n    assert image.info[\"greyscale\"] is False\n    assert image.info[\"alpha\"] is False\n    assert list(image.rows) == pixels\n\n\ndef test_from_array_sets_colour_format_metadata_for_la_and_rgba():\n    for mode, expected in [\n        (\"LA\", (True, True, 2)),\n        (\"RGBA\", (False, True, 4)),\n    ]:\n        image = png.from_array([[0] * expected[2]], mode)\n\n        assert image.info[\"greyscale\"] is expected[0]\n        assert image.info[\"alpha\"] is expected[1]\n        assert image.info[\"width\"] == 1\n        assert image.info[\"height\"] == 1\n\n\ndef test_from_array_uses_explicit_mode_bitdepth():\n    image = png.from_array([[0, 1]], \"L;16\")\n\n    assert image.info[\"bitdepth\"] == 16\n    assert image.info[\"width\"] == 2\n    assert image.info[\"height\"] == 1\n\n\ndef test_from_array_derives_eight_bit_depth_from_array_itemsize():\n    rows = [array.array(\"H\", [1, 2]), array.array(\"H\", [3, 4])]\n\n    image = png.from_array(rows, \"L\")\n\n    assert image.info[\"bitdepth\"] == 16\n    assert list(image.rows) == rows\n\n\ndef test_from_array_derives_boolean_dtype_bitdepth_as_one():\n    dtype = SimpleNamespace(kind=\"b\", itemsize=1)\n    rows = [RowWithDtype([True, False], dtype)]\n\n    image = png.from_array(rows, \"L\")\n\n    assert image.info[\"bitdepth\"] == 1\n\n\ndef test_from_array_derives_nonboolean_dtype_bitdepth_from_itemsize():\n    dtype = SimpleNamespace(kind=\"u\", itemsize=2)\n    rows = [RowWithDtype([1, 2], dtype)]\n\n    image = png.from_array(rows, \"L\")\n\n    assert image.info[\"bitdepth\"] == 16\n\n\ndef test_from_array_uses_explicit_dimensions_for_row_iterator():\n    source_rows = ([1, 2, 3], [4, 5, 6])\n    rows = (row for row in source_rows)\n\n    image = png.from_array(\n        rows,\n        \"L\",\n        {\"height\": 2, \"width\": 3},\n    )\n\n    assert image.info[\"height\"] == 2\n    assert image.info[\"width\"] == 3\n    assert list(image.rows) == list(source_rows)\n\n\ndef test_from_array_uses_size_and_preserves_supplied_metadata_copy():\n    info = {\n        \"size\": (2, 3),\n        \"bitdepth\": 8,\n        \"custom\": \"value\",\n    }\n    image = png.from_array([[1, 2], [3, 4], [5, 6]], \"L\", info)\n\n    assert image.info[\"width\"] == 2\n    assert image.info[\"height\"] == 3\n    assert image.info[\"custom\"] == \"value\"\n    assert info == {\"size\": (2, 3), \"bitdepth\": 8, \"custom\": \"value\"}\n    assert image.info is not info\n\n\ndef test_from_array_rejects_inconsistent_colour_metadata():\n    with pytest.raises(png.ProtocolError):\n        png.from_array([[0]], \"L\", {\"greyscale\": False})\n\n    with pytest.raises(png.ProtocolError):\n        png.from_array([[0]], \"RGB\", {\"greyscale\": True})\n\n    with pytest.raises(png.ProtocolError):\n        png.from_array([[0, 0]], \"LA\", {\"alpha\": False})\n\n    with pytest.raises(png.ProtocolError):\n        png.from_array([[0]], \"L;16\", {\"bitdepth\": 8})\n\n\ndef test_from_array_rejects_inconsistent_planes():\n    with pytest.raises(png.Error):\n        png.from_array([[0, 1, 2]], \"RGB\", {\"planes\": 1})\n\n\ndef test_from_array_rejects_invalid_size_and_dimension_conflicts():\n    with pytest.raises(png.ProtocolError):\n        png.from_array([[0]], \"L\", {\"size\": (1,)})\n\n    with pytest.raises(png.ProtocolError):\n        png.from_array([[0]], \"L\", {\"size\": (2, 1), \"width\": 1})\n\n    with pytest.raises(png.ProtocolError):\n        png.from_array([[0]], \"L\", {\"size\": (1, 2), \"height\": 1})\n\n\ndef test_from_array_converts_missing_length_to_protocol_error():\n    rows = (row for row in [[0, 1]])\n\n    with pytest.raises(png.ProtocolError):\n        png.from_array(rows, \"L\")\n\n\ndef test_from_array_raises_stopiteration_for_empty_input():\n    with pytest.raises(StopIteration):\n        png.from_array([], \"L\")\n\n\ndef test_from_array_rejects_unmatched_mode():\n    with pytest.raises(png.Error):\n        png.from_array([[0]], \"XYZ\")\n\n\ndef test_from_array_rejects_truthy_bitdepth_conflict_but_accepts_matching_value():\n    image = png.from_array([[0]], \"L;8\", {\"bitdepth\": 8})\n\n    assert image.info[\"bitdepth\"] == 8\n\n    with pytest.raises(png.ProtocolError):\n        png.from_array([[0]], \"L;8\", {\"bitdepth\": 16})"
+  },
+  "results": {
+    "model_a": {
+      "buggy": {
+        "passed": true,
+        "total_cases": 11,
+        "target_execution": {
+          "source": "/testbed/_plotly_utils/png.py",
+          "loaded": true,
+          "calls": 11,
+          "observed_paths": [
+            "/testbed/_plotly_utils/png.py"
+          ]
+        },
+        "returncode": 0,
+        "output": "",
+        "tests": {
+          "report_present": true,
+          "collection_ok": true,
+          "executed": 11,
+          "passed": 11,
+          "failed": 0,
+          "errors": 0,
+          "skipped": 0,
+          "assertion_failures": [],
+          "runtime_errors": [],
+          "collection_errors": [],
+          "no_tests": false,
+          "clean": true
+        }
+      },
+      "original": {
+        "passed": true,
+        "total_cases": 11,
+        "target_execution": {
+          "source": "/testbed/_plotly_utils/png.py",
+          "loaded": true,
+          "calls": 11,
+          "observed_paths": [
+            "/testbed/_plotly_utils/png.py"
+          ]
+        },
+        "returncode": 0,
+        "output": "",
+        "tests": {
+          "report_present": true,
+          "collection_ok": true,
+          "executed": 11,
+          "passed": 11,
+          "failed": 0,
+          "errors": 0,
+          "skipped": 0,
+          "assertion_failures": [],
+          "runtime_errors": [],
+          "collection_errors": [],
+          "no_tests": false,
+          "clean": true
+        }
+      },
+      "status": "survived",
+      "covered": true
+    },
+    "model_b": {
+      "buggy": {
+        "passed": true,
+        "total_cases": 16,
+        "target_execution": {
+          "source": "/testbed/_plotly_utils/png.py",
+          "loaded": true,
+          "calls": 23,
+          "observed_paths": [
+            "/testbed/_plotly_utils/png.py"
+          ]
+        },
+        "returncode": 0,
+        "output": "",
+        "tests": {
+          "report_present": true,
+          "collection_ok": true,
+          "executed": 16,
+          "passed": 16,
+          "failed": 0,
+          "errors": 0,
+          "skipped": 0,
+          "assertion_failures": [],
+          "runtime_errors": [],
+          "collection_errors": [],
+          "no_tests": false,
+          "clean": true
+        }
+      },
+      "original": {
+        "passed": true,
+        "total_cases": 16,
+        "target_execution": {
+          "source": "/testbed/_plotly_utils/png.py",
+          "loaded": true,
+          "calls": 23,
+          "observed_paths": [
+            "/testbed/_plotly_utils/png.py"
+          ]
+        },
+        "returncode": 0,
+        "output": "",
+        "tests": {
+          "report_present": true,
+          "collection_ok": true,
+          "executed": 16,
+          "passed": 16,
+          "failed": 0,
+          "errors": 0,
+          "skipped": 0,
+          "assertion_failures": [],
+          "runtime_errors": [],
+          "collection_errors": [],
+          "no_tests": false,
+          "clean": true
+        }
+      },
+      "status": "survived",
+      "covered": true
+    }
+  },
+  "covered": true,
+  "validation": {
+    "is_valid_bug": true,
+    "reason": "The mutation changes handling of explicitly supplied falsy heights. With info={'height': 0} or {'height': None}, the original preserves that value and skips len(a), while the mutant derives height from len(a) (or raises ProtocolError for a lengthless iterable), changing returned metadata and possibly exceptions."
+  },
+  "digest": "ffa37918fcd6ef986bc79cc0d562b695beaa78c4f46e7ab173b3a35f1720c800"
+}

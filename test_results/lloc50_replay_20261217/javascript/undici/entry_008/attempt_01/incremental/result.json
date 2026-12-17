@@ -1,0 +1,154 @@
+{
+  "status": "unresolved_suite",
+  "key": "javascript/undici/entry_008/attempt_01",
+  "actions": [
+    [
+      "model_a",
+      "repair",
+      "gpt-5-nano"
+    ],
+    [
+      "model_b",
+      "generate",
+      "gpt-5.6-luna"
+    ],
+    [
+      "model_b",
+      "repair",
+      "gpt-5.6-luna"
+    ]
+  ],
+  "suites": {
+    "model_a": "const { parseCacheControlHeader } = require('../../../../lib/util/cache.js');\n\ndescribe('parseCacheControlHeader', () => {\n  test('parses a simple numeric directive (max-age)', () => {\n    const result = parseCacheControlHeader('max-age=3600')\n    expect(result).toEqual({ 'max-age': 3600 })\n  })\n\n  test('parses duplicate numeric directives for min-fresh and takes the largest value', () => {\n    const result = parseCacheControlHeader('min-fresh=60, min-fresh=120')\n    expect(result).toEqual({ 'min-fresh': 120 })\n  })\n\n  test('parses public directive with no value', () => {\n    const result = parseCacheControlHeader('public')\n    expect(result).toEqual({ public: true })\n  })\n\n  test('parses no-store with a value but should still set true', () => {\n    const result = parseCacheControlHeader('no-store=5')\n    expect(result).toEqual({ 'no-store': true })\n  })\n\n  test('parses no-cache with a single header name', () => {\n    const result = parseCacheControlHeader('no-cache=header1')\n    expect(result).toEqual({ 'no-cache': ['header1'] })\n  })\n\n  test('parses no-cache with quoted header list', () => {\n    const result = parseCacheControlHeader('no-cache=\"header1, header2\"')\n    expect(result).toEqual({ 'no-cache': ['header1', 'header2'] })\n  })\n\n  test('drops malformed numeric directive with space around equals', () => {\n    const result = parseCacheControlHeader('max-age = 60')\n    expect(result).toEqual({})\n  })\n\n  test('drops malformed numeric directive with trailing space after value', () => {\n    const result = parseCacheControlHeader('max-age=60 ')\n    expect(result).toEqual({})\n  })\n\n  test('parses multiple directives from an array input', () => {\n    const result = parseCacheControlHeader(['max-age=30', 'private', 'no-store'])\n    expect(result).toEqual({\n      'max-age': 30,\n      private: true,\n      'no-store': true\n    })\n  })\n\n  test('ignores unknown directives', () => {\n    const result = parseCacheControlHeader('foo=bar')\n    expect(result).toEqual({})\n  })\n})",
+    "model_b": "const { parseCacheControlHeader } = require('../../../../lib/util/cache')\n\ndescribe('parseCacheControlHeader', () => {\n  test('parses boolean directives and ignores unknown directives', () => {\n    expect(parseCacheControlHeader(\n      'public, must-revalidate, proxy-revalidate, immutable, no-transform, must-understand, only-if-cached, no-store, unknown'\n    )).toEqual({\n      public: true,\n      'must-revalidate': true,\n      'proxy-revalidate': true,\n      immutable: true,\n      'no-transform': true,\n      'must-understand': true,\n      'only-if-cached': true,\n      'no-store': true\n    })\n  })\n\n  test('parses directives case-insensitively', () => {\n    expect(parseCacheControlHeader('PuBlIc, MAX-AGE=60, No-CaChE=ETag')).toEqual({\n      public: true,\n      'max-age': 60,\n      'no-cache': ['etag']\n    })\n  })\n\n  test('accepts an array of header values', () => {\n    expect(parseCacheControlHeader(['public, max-age=60', 'must-revalidate'])).toEqual({\n      public: true,\n      'max-age': 60,\n      'must-revalidate': true\n    })\n  })\n\n  test('parses valid numeric directives', () => {\n    expect(parseCacheControlHeader(\n      'min-fresh=10, max-stale=20, max-age=30, s-maxage=40, stale-while-revalidate=50, stale-if-error=60'\n    )).toEqual({\n      'min-fresh': 10,\n      'max-stale': 20,\n      'max-age': 30,\n      's-maxage': 40,\n      'stale-while-revalidate': 50,\n      'stale-if-error': 60\n    })\n  })\n\n  test('accepts quoted numeric values', () => {\n    expect(parseCacheControlHeader('max-age=\"120\", min-fresh=\"5\"')).toEqual({\n      'max-age': 120,\n      'min-fresh': 5\n    })\n  })\n\n  test('keeps the largest min-fresh value and smallest other numeric value', () => {\n    expect(parseCacheControlHeader(\n      'min-fresh=10, min-fresh=30, min-fresh=20, max-age=100, max-age=40, max-age=60'\n    )).toEqual({\n      'min-fresh': 30,\n      'max-age': 40\n    })\n  })\n\n  test('caps excessively large numeric values', () => {\n    const result = parseCacheControlHeader('max-age=999999999999999999999999999999')\n    expect(result['max-age']).toBe(2147483647)\n  })\n\n  test('rejects missing, whitespace-separated, and nondigit numeric values', () => {\n    expect(parseCacheControlHeader(\n      'max-age, s-maxage =60, stale-if-error= 60, max-stale=abc, min-fresh=\"not-a-number\"'\n    )).toEqual({\n      'max-age': true,\n      's-maxage': true,\n      'stale-if-error': true,\n      'max-stale': true,\n      'min-fresh': true\n    })\n  })\n\n  test('does not allow an invalid numeric occurrence to be repaired by a later valid occurrence', () => {\n    expect(parseCacheControlHeader('max-age=invalid, max-age=60, min-fresh=invalid, min-fresh=10')).toEqual({\n      'max-age': true,\n      'min-fresh': true\n    })\n  })\n\n  test('parses unqualified private and no-cache directives', () => {\n    expect(parseCacheControlHeader('private, no-cache')).toEqual({\n      private: true,\n      'no-cache': true\n    })\n  })\n\n  test('parses qualified private and no-cache directives as header lists', () => {\n    expect(parseCacheControlHeader('private=Set-Cookie, no-cache=ETag')).toEqual({\n      private: ['set-cookie'],\n      'no-cache': ['etag']\n    })\n  })\n\n  test('parses quoted comma-separated field-name lists', () => {\n    expect(parseCacheControlHeader(\n      'private=\"Set-Cookie, Authorization\", no-cache=\"ETag, Last-Modified\"'\n    )).toEqual({\n      private: ['set-cookie', 'authorization'],\n      'no-cache': ['etag', 'last-modified']\n    })\n  })\n\n  test('combines repeated valid private and no-cache field names', () => {\n    expect(parseCacheControlHeader('private=etag, private=authorization, no-cache=etag, no-cache=cache-control')).toEqual({\n      private: ['etag', 'authorization'],\n      'no-cache': ['etag', 'cache-control']\n    })\n  })\n\n  test('promotes a qualified private or no-cache directive to true when its field name is invalid', () => {\n    expect(parseCacheControlHeader('private=bad field, no-cache=\"valid, bad field\"')).toEqual({\n      private: true,\n      'no-cache': true\n    })\n  })\n\n  test('keeps private and no-cache true after an invalid qualification', () => {\n    expect(parseCacheControlHeader('private=bad field, private=etag, no-cache=bad field, no-cache=etag')).toEqual({\n      private: true,\n      'no-cache': true\n    })\n  })\n\n  test('treats an empty private or no-cache argument as unqualified', () => {\n    expect(parseCacheControlHeader('private=, no-cache=')).toEqual({\n      private: true,\n      'no-cache': true\n    })\n  })\n\n  test('ignores qualified no-argument directives and suppresses later occurrences', () => {\n    expect(parseCacheControlHeader(\n      'public=true, public, must-revalidate=false, must-revalidate, immutable=x, immutable'\n    )).toEqual({})\n  })\n\n  test('sets no-store even when it has an argument', () => {\n    expect(parseCacheControlHeader('no-store=unexpected')).toEqual({\n      'no-store': true\n    })\n  })\n\n  test('trims optional whitespace around directive names', () => {\n    expect(parseCacheControlHeader('  public  ,\\tmax-age=60\\t')).toEqual({\n      public: true,\n      'max-age': 60\n    })\n  })\n\n  test('handles a malformed quoted no-cache list as an unqualified directive', () => {\n    expect(parseCacheControlHeader('no-cache=\"etag, authorization')).toEqual({\n      'no-cache': true\n    })\n  })\n})"
+  },
+  "results": {
+    "model_a": {
+      "buggy": {
+        "returncode": 0,
+        "passed": true,
+        "total_cases": 10,
+        "target_execution": {
+          "source": "/testbed/lib/util/cache.js",
+          "reported": true,
+          "calls": 10
+        },
+        "tests": {
+          "0:parseCacheControlHeader parses a simple numeric directive (max-age)": "passed",
+          "1:parseCacheControlHeader parses duplicate numeric directives for min-fresh and takes the largest value": "passed",
+          "2:parseCacheControlHeader parses public directive with no value": "passed",
+          "3:parseCacheControlHeader parses no-store with a value but should still set true": "passed",
+          "4:parseCacheControlHeader parses no-cache with a single header name": "passed",
+          "5:parseCacheControlHeader parses no-cache with quoted header list": "passed",
+          "6:parseCacheControlHeader drops malformed numeric directive with space around equals": "passed",
+          "7:parseCacheControlHeader drops malformed numeric directive with trailing space after value": "passed",
+          "8:parseCacheControlHeader parses multiple directives from an array input": "passed",
+          "9:parseCacheControlHeader ignores unknown directives": "passed"
+        },
+        "load_error": false,
+        "output": "PASS test/lib/util/cache/parseCacheControlHeader.test.js\n  parseCacheControlHeader\n    ✓ parses a simple numeric directive (max-age) (4 ms)\n    ✓ parses duplicate numeric directives for min-fresh and takes the largest value (1 ms)\n    ✓ parses public directive with no value (1 ms)\n    ✓ parses no-store with a value but should still set true\n    ✓ parses no-cache with a single header name (1 ms)\n    ✓ parses no-cache with quoted header list\n    ✓ drops malformed numeric directive with space around equals\n    ✓ drops malformed numeric directive with trailing space after value\n    ✓ parses multiple directives from an array input\n    ✓ ignores unknown directives\n\nTest Suites: 1 passed, 1 total\nTests:       10 passed, 10 total\nSnapshots:   0 total\nTime:        0.304 s\nRan all test suites within paths \"test/lib/util/cache/parseCacheControlHeader.test.js\".\nTest results written to: ../tmp/tmpb_gmtl8o/report.json"
+      },
+      "original": {
+        "returncode": 0,
+        "passed": true,
+        "total_cases": 10,
+        "target_execution": {
+          "source": "/testbed/lib/util/cache.js",
+          "reported": true,
+          "calls": 10
+        },
+        "tests": {
+          "0:parseCacheControlHeader parses a simple numeric directive (max-age)": "passed",
+          "1:parseCacheControlHeader parses duplicate numeric directives for min-fresh and takes the largest value": "passed",
+          "2:parseCacheControlHeader parses public directive with no value": "passed",
+          "3:parseCacheControlHeader parses no-store with a value but should still set true": "passed",
+          "4:parseCacheControlHeader parses no-cache with a single header name": "passed",
+          "5:parseCacheControlHeader parses no-cache with quoted header list": "passed",
+          "6:parseCacheControlHeader drops malformed numeric directive with space around equals": "passed",
+          "7:parseCacheControlHeader drops malformed numeric directive with trailing space after value": "passed",
+          "8:parseCacheControlHeader parses multiple directives from an array input": "passed",
+          "9:parseCacheControlHeader ignores unknown directives": "passed"
+        },
+        "load_error": false,
+        "output": "PASS test/lib/util/cache/parseCacheControlHeader.test.js\n  parseCacheControlHeader\n    ✓ parses a simple numeric directive (max-age) (4 ms)\n    ✓ parses duplicate numeric directives for min-fresh and takes the largest value (1 ms)\n    ✓ parses public directive with no value (1 ms)\n    ✓ parses no-store with a value but should still set true\n    ✓ parses no-cache with a single header name (1 ms)\n    ✓ parses no-cache with quoted header list\n    ✓ drops malformed numeric directive with space around equals\n    ✓ drops malformed numeric directive with trailing space after value (1 ms)\n    ✓ parses multiple directives from an array input\n    ✓ ignores unknown directives (1 ms)\n\nTest Suites: 1 passed, 1 total\nTests:       10 passed, 10 total\nSnapshots:   0 total\nTime:        0.298 s\nRan all test suites within paths \"test/lib/util/cache/parseCacheControlHeader.test.js\".\nTest results written to: ../tmp/tmpx00biros/report.json"
+      },
+      "status": "survived",
+      "covered": true
+    },
+    "model_b": {
+      "buggy": {
+        "returncode": 1,
+        "passed": false,
+        "total_cases": 20,
+        "target_execution": {
+          "source": "/testbed/lib/util/cache.js",
+          "reported": true,
+          "calls": 20
+        },
+        "tests": {
+          "0:parseCacheControlHeader parses boolean directives and ignores unknown directives": "passed",
+          "1:parseCacheControlHeader parses directives case-insensitively": "passed",
+          "2:parseCacheControlHeader accepts an array of header values": "passed",
+          "3:parseCacheControlHeader parses valid numeric directives": "passed",
+          "4:parseCacheControlHeader accepts quoted numeric values": "passed",
+          "5:parseCacheControlHeader keeps the largest min-fresh value and smallest other numeric value": "passed",
+          "6:parseCacheControlHeader caps excessively large numeric values": "passed",
+          "7:parseCacheControlHeader rejects missing, whitespace-separated, and nondigit numeric values": "failed",
+          "8:parseCacheControlHeader does not allow an invalid numeric occurrence to be repaired by a later valid occurrence": "failed",
+          "9:parseCacheControlHeader parses unqualified private and no-cache directives": "passed",
+          "10:parseCacheControlHeader parses qualified private and no-cache directives as header lists": "passed",
+          "11:parseCacheControlHeader parses quoted comma-separated field-name lists": "passed",
+          "12:parseCacheControlHeader combines repeated valid private and no-cache field names": "passed",
+          "13:parseCacheControlHeader promotes a qualified private or no-cache directive to true when its field name is invalid": "passed",
+          "14:parseCacheControlHeader keeps private and no-cache true after an invalid qualification": "passed",
+          "15:parseCacheControlHeader treats an empty private or no-cache argument as unqualified": "passed",
+          "16:parseCacheControlHeader ignores qualified no-argument directives and suppresses later occurrences": "passed",
+          "17:parseCacheControlHeader sets no-store even when it has an argument": "passed",
+          "18:parseCacheControlHeader trims optional whitespace around directive names": "failed",
+          "19:parseCacheControlHeader handles a malformed quoted no-cache list as an unqualified directive": "passed"
+        },
+        "load_error": false,
+        "output": "rue,\n    -   \"s-maxage\": true,\n    -   \"stale-if-error\": true,\n    - }\n    + Object {}\n\n    \u001b[0m \u001b[90m 70 |\u001b[39m     expect(parseCacheControlHeader(\n     \u001b[90m 71 |\u001b[39m       \u001b[32m'max-age, s-maxage =60, stale-if-error= 60, max-stale=abc, min-fresh=\"not-a-number\"'\u001b[39m\n    \u001b[31m\u001b[1m>\u001b[22m\u001b[39m\u001b[90m 72 |\u001b[39m     ))\u001b[33m.\u001b[39mtoEqual({\n     \u001b[90m    |\u001b[39m        \u001b[31m\u001b[1m^\u001b[22m\u001b[39m\n     \u001b[90m 73 |\u001b[39m       \u001b[32m'max-age'\u001b[39m\u001b[33m:\u001b[39m \u001b[36mtrue\u001b[39m\u001b[33m,\u001b[39m\n     \u001b[90m 74 |\u001b[39m       \u001b[32m's-maxage'\u001b[39m\u001b[33m:\u001b[39m \u001b[36mtrue\u001b[39m\u001b[33m,\u001b[39m\n     \u001b[90m 75 |\u001b[39m       \u001b[32m'stale-if-error'\u001b[39m\u001b[33m:\u001b[39m \u001b[36mtrue\u001b[39m\u001b[33m,\u001b[39m\u001b[0m\n\n      at Object.<anonymous> (test/lib/util/cache/parseCacheControlHeader.test.js:72:8)\n\n  ● parseCacheControlHeader › does not allow an invalid numeric occurrence to be repaired by a later valid occurrence\n\n    expect(received).toEqual(expected) // deep equality\n\n    - Expected  - 4\n    + Received  + 1\n\n    - Object {\n    -   \"max-age\": true,\n    -   \"min-fresh\": true,\n    - }\n    + Object {}\n\n    \u001b[0m \u001b[90m 80 |\u001b[39m\n     \u001b[90m 81 |\u001b[39m   test(\u001b[32m'does not allow an invalid numeric occurrence to be repaired by a later valid occurrence'\u001b[39m\u001b[33m,\u001b[39m () \u001b[33m=>\u001b[39m {\n    \u001b[31m\u001b[1m>\u001b[22m\u001b[39m\u001b[90m 82 |\u001b[39m     expect(parseCacheControlHeader(\u001b[32m'max-age=invalid, max-age=60, min-fresh=invalid, min-fresh=10'\u001b[39m))\u001b[33m.\u001b[39mtoEqual({\n     \u001b[90m    |\u001b[39m                                                                                                     \u001b[31m\u001b[1m^\u001b[22m\u001b[39m\n     \u001b[90m 83 |\u001b[39m       \u001b[32m'max-age'\u001b[39m\u001b[33m:\u001b[39m \u001b[36mtrue\u001b[39m\u001b[33m,\u001b[39m\n     \u001b[90m 84 |\u001b[39m       \u001b[32m'min-fresh'\u001b[39m\u001b[33m:\u001b[39m \u001b[36mtrue\u001b[39m\n     \u001b[90m 85 |\u001b[39m     })\u001b[0m\n\n      at Object.<anonymous> (test/lib/util/cache/parseCacheControlHeader.test.js:82:101)\n\n  ● parseCacheControlHeader › trims optional whitespace around directive names\n\n    expect(received).toEqual(expected) // deep equality\n\n    - Expected  - 1\n    + Received  + 0\n\n      Object {\n    -   \"max-age\": 60,\n        \"public\": true,\n      }\n\n    \u001b[0m \u001b[90m 150 |\u001b[39m\n     \u001b[90m 151 |\u001b[39m   test(\u001b[32m'trims optional whitespace around directive names'\u001b[39m\u001b[33m,\u001b[39m () \u001b[33m=>\u001b[39m {\n    \u001b[31m\u001b[1m>\u001b[22m\u001b[39m\u001b[90m 152 |\u001b[39m     expect(parseCacheControlHeader(\u001b[32m'  public  ,\\tmax-age=60\\t'\u001b[39m))\u001b[33m.\u001b[39mtoEqual({\n     \u001b[90m     |\u001b[39m                                                                  \u001b[31m\u001b[1m^\u001b[22m\u001b[39m\n     \u001b[90m 153 |\u001b[39m       \u001b[36mpublic\u001b[39m\u001b[33m:\u001b[39m \u001b[36mtrue\u001b[39m\u001b[33m,\u001b[39m\n     \u001b[90m 154 |\u001b[39m       \u001b[32m'max-age'\u001b[39m\u001b[33m:\u001b[39m \u001b[35m60\u001b[39m\n     \u001b[90m 155 |\u001b[39m     })\u001b[0m\n\n      at Object.<anonymous> (test/lib/util/cache/parseCacheControlHeader.test.js:152:66)\n\nTest Suites: 1 failed, 1 total\nTests:       3 failed, 17 passed, 20 total\nSnapshots:   0 total\nTime:        0.432 s\nRan all test suites within paths \"test/lib/util/cache/parseCacheControlHeader.test.js\".\nTest results written to: ../tmp/tmpqcw6qaq7/report.json"
+      },
+      "original": {
+        "returncode": 1,
+        "passed": false,
+        "total_cases": 20,
+        "target_execution": {
+          "source": "/testbed/lib/util/cache.js",
+          "reported": true,
+          "calls": 20
+        },
+        "tests": {
+          "0:parseCacheControlHeader parses boolean directives and ignores unknown directives": "passed",
+          "1:parseCacheControlHeader parses directives case-insensitively": "passed",
+          "2:parseCacheControlHeader accepts an array of header values": "passed",
+          "3:parseCacheControlHeader parses valid numeric directives": "passed",
+          "4:parseCacheControlHeader accepts quoted numeric values": "passed",
+          "5:parseCacheControlHeader keeps the largest min-fresh value and smallest other numeric value": "passed",
+          "6:parseCacheControlHeader caps excessively large numeric values": "passed",
+          "7:parseCacheControlHeader rejects missing, whitespace-separated, and nondigit numeric values": "failed",
+          "8:parseCacheControlHeader does not allow an invalid numeric occurrence to be repaired by a later valid occurrence": "failed",
+          "9:parseCacheControlHeader parses unqualified private and no-cache directives": "passed",
+          "10:parseCacheControlHeader parses qualified private and no-cache directives as header lists": "passed",
+          "11:parseCacheControlHeader parses quoted comma-separated field-name lists": "passed",
+          "12:parseCacheControlHeader combines repeated valid private and no-cache field names": "passed",
+          "13:parseCacheControlHeader promotes a qualified private or no-cache directive to true when its field name is invalid": "passed",
+          "14:parseCacheControlHeader keeps private and no-cache true after an invalid qualification": "passed",
+          "15:parseCacheControlHeader treats an empty private or no-cache argument as unqualified": "passed",
+          "16:parseCacheControlHeader ignores qualified no-argument directives and suppresses later occurrences": "passed",
+          "17:parseCacheControlHeader sets no-store even when it has an argument": "passed",
+          "18:parseCacheControlHeader trims optional whitespace around directive names": "failed",
+          "19:parseCacheControlHeader handles a malformed quoted no-cache list as an unqualified directive": "passed"
+        },
+        "load_error": false,
+        "output": "rue,\n    -   \"s-maxage\": true,\n    -   \"stale-if-error\": true,\n    - }\n    + Object {}\n\n    \u001b[0m \u001b[90m 70 |\u001b[39m     expect(parseCacheControlHeader(\n     \u001b[90m 71 |\u001b[39m       \u001b[32m'max-age, s-maxage =60, stale-if-error= 60, max-stale=abc, min-fresh=\"not-a-number\"'\u001b[39m\n    \u001b[31m\u001b[1m>\u001b[22m\u001b[39m\u001b[90m 72 |\u001b[39m     ))\u001b[33m.\u001b[39mtoEqual({\n     \u001b[90m    |\u001b[39m        \u001b[31m\u001b[1m^\u001b[22m\u001b[39m\n     \u001b[90m 73 |\u001b[39m       \u001b[32m'max-age'\u001b[39m\u001b[33m:\u001b[39m \u001b[36mtrue\u001b[39m\u001b[33m,\u001b[39m\n     \u001b[90m 74 |\u001b[39m       \u001b[32m's-maxage'\u001b[39m\u001b[33m:\u001b[39m \u001b[36mtrue\u001b[39m\u001b[33m,\u001b[39m\n     \u001b[90m 75 |\u001b[39m       \u001b[32m'stale-if-error'\u001b[39m\u001b[33m:\u001b[39m \u001b[36mtrue\u001b[39m\u001b[33m,\u001b[39m\u001b[0m\n\n      at Object.<anonymous> (test/lib/util/cache/parseCacheControlHeader.test.js:72:8)\n\n  ● parseCacheControlHeader › does not allow an invalid numeric occurrence to be repaired by a later valid occurrence\n\n    expect(received).toEqual(expected) // deep equality\n\n    - Expected  - 4\n    + Received  + 1\n\n    - Object {\n    -   \"max-age\": true,\n    -   \"min-fresh\": true,\n    - }\n    + Object {}\n\n    \u001b[0m \u001b[90m 80 |\u001b[39m\n     \u001b[90m 81 |\u001b[39m   test(\u001b[32m'does not allow an invalid numeric occurrence to be repaired by a later valid occurrence'\u001b[39m\u001b[33m,\u001b[39m () \u001b[33m=>\u001b[39m {\n    \u001b[31m\u001b[1m>\u001b[22m\u001b[39m\u001b[90m 82 |\u001b[39m     expect(parseCacheControlHeader(\u001b[32m'max-age=invalid, max-age=60, min-fresh=invalid, min-fresh=10'\u001b[39m))\u001b[33m.\u001b[39mtoEqual({\n     \u001b[90m    |\u001b[39m                                                                                                     \u001b[31m\u001b[1m^\u001b[22m\u001b[39m\n     \u001b[90m 83 |\u001b[39m       \u001b[32m'max-age'\u001b[39m\u001b[33m:\u001b[39m \u001b[36mtrue\u001b[39m\u001b[33m,\u001b[39m\n     \u001b[90m 84 |\u001b[39m       \u001b[32m'min-fresh'\u001b[39m\u001b[33m:\u001b[39m \u001b[36mtrue\u001b[39m\n     \u001b[90m 85 |\u001b[39m     })\u001b[0m\n\n      at Object.<anonymous> (test/lib/util/cache/parseCacheControlHeader.test.js:82:101)\n\n  ● parseCacheControlHeader › trims optional whitespace around directive names\n\n    expect(received).toEqual(expected) // deep equality\n\n    - Expected  - 1\n    + Received  + 0\n\n      Object {\n    -   \"max-age\": 60,\n        \"public\": true,\n      }\n\n    \u001b[0m \u001b[90m 150 |\u001b[39m\n     \u001b[90m 151 |\u001b[39m   test(\u001b[32m'trims optional whitespace around directive names'\u001b[39m\u001b[33m,\u001b[39m () \u001b[33m=>\u001b[39m {\n    \u001b[31m\u001b[1m>\u001b[22m\u001b[39m\u001b[90m 152 |\u001b[39m     expect(parseCacheControlHeader(\u001b[32m'  public  ,\\tmax-age=60\\t'\u001b[39m))\u001b[33m.\u001b[39mtoEqual({\n     \u001b[90m     |\u001b[39m                                                                  \u001b[31m\u001b[1m^\u001b[22m\u001b[39m\n     \u001b[90m 153 |\u001b[39m       \u001b[36mpublic\u001b[39m\u001b[33m:\u001b[39m \u001b[36mtrue\u001b[39m\u001b[33m,\u001b[39m\n     \u001b[90m 154 |\u001b[39m       \u001b[32m'max-age'\u001b[39m\u001b[33m:\u001b[39m \u001b[35m60\u001b[39m\n     \u001b[90m 155 |\u001b[39m     })\u001b[0m\n\n      at Object.<anonymous> (test/lib/util/cache/parseCacheControlHeader.test.js:152:66)\n\nTest Suites: 1 failed, 1 total\nTests:       3 failed, 17 passed, 20 total\nSnapshots:   0 total\nTime:        0.413 s\nRan all test suites within paths \"test/lib/util/cache/parseCacheControlHeader.test.js\".\nTest results written to: ../tmp/tmpym09j6ei/report.json"
+      },
+      "status": "invalid_baseline",
+      "covered": true
+    }
+  },
+  "covered": true,
+  "validation": null,
+  "digest": "3b5545736324fc5e34555b1b4b872a920d7d7447de33b1c7780588000bce1388"
+}

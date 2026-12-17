@@ -1,0 +1,135 @@
+{
+  "status": "protected_test_change",
+  "key": "javascript/bitcoinjs-lib/entry_006/attempt_01",
+  "actions": [
+    [
+      "model_a",
+      "repair",
+      "gpt-5-nano"
+    ],
+    [
+      "model_b",
+      "generate",
+      "gpt-5.6-luna"
+    ],
+    [
+      "model_b",
+      "repair",
+      "gpt-5.6-luna"
+    ],
+    [
+      "model_b",
+      "repair",
+      "gpt-5.6-luna"
+    ]
+  ],
+  "suites": {
+    "model_a": "import path from 'path';\nimport { fileURLToPath } from 'url';\nimport { dirname } from 'path';\n\nconst __filename = fileURLToPath(import.meta.url);\nconst __dirname = dirname(__filename);\n\nlet p2ms;\nlet networks;\n\nbeforeAll(async () => {\n  const p2msModule = await import(path.resolve(__dirname, '../../../../src/cjs/payments/p2ms.cjs'));\n  const mod = p2msModule?.default ?? p2msModule;\n  p2ms = mod && (mod.p2ms || mod);\n\n  const netsModule = await import(path.resolve(__dirname, '../../../../src/cjs/networks.cjs'));\n  networks = netsModule?.default ?? netsModule;\n});\n\ndescribe('p2ms', () => {\n  test('throws Not enough data on empty input', () => {\n    expect(() => p2ms({})).toThrow('Not enough data');\n  });\n\n  test('basic valid input with signatures array', () => {\n    const res = p2ms({ m: 2, signatures: [] });\n    expect(res).toBeDefined();\n    expect(res.m).toBe(2);\n    expect(Array.isArray(res.signatures)).toBe(true);\n    expect(res.signatures.length).toBe(0);\n    expect(res.network).toBe(networks.bitcoin);\n  });\n});",
+    "model_b": "import { createRequire } from 'node:module';\n\nconst require = createRequire(import.meta.url);\nconst { p2ms } = require('../../../../src/cjs/payments/p2ms.cjs');\nconst script = require('../../../../src/cjs/script.cjs');\n\nconst pubkey1 = Buffer.from(\n  '0279be667ef9dcbbac55a06295ce870b07029bfcdb2dce28d959f2815b16f81798',\n  'hex',\n);\nconst pubkey2 = Buffer.from(\n  '02c6047f9441ed7d6d3045406e95c07cd85c778e4c8cef3ca7abac09b95c709ee5',\n  'hex',\n);\nconst signature1 = Buffer.from(\n  '3044022011111111111111111111111111111111111111111111111111111111111111110220111111111111111111111111111111111111111111111111111111111111111101',\n  'hex',\n);\nconst signature2 = Buffer.from(\n  '3044022022222222222222222222222222222222222222222222222222222222222222220220222222222222222222222222222222222222222222222222222222222222222201',\n  'hex',\n);\n\nconst expectedOutput = Buffer.concat([\n  Buffer.from([0x52, 0x21]),\n  pubkey1,\n  Buffer.from([0x21]),\n  pubkey2,\n  Buffer.from([0x52, 0xae]),\n]);\n\ndescribe('p2ms', () => {\n  test('constructs a multisig payment from m and pubkeys', () => {\n    const payment = p2ms({ m: 2, pubkeys: [pubkey1, pubkey2] });\n\n    expect(payment.m).toBe(2);\n    expect(payment.n).toBe(2);\n    expect(payment.pubkeys).toEqual([pubkey1, pubkey2]);\n    expect(payment.output).toEqual(expectedOutput);\n    expect(payment.input).toBeUndefined();\n    expect(payment.signatures).toBeUndefined();\n    expect(payment.witness).toBeUndefined();\n    expect(payment.name).toBe('p2ms(2 of 2)');\n  });\n\n  test('decodes m, n, and pubkeys from a valid output script', () => {\n    const payment = p2ms({ output: expectedOutput });\n\n    expect(payment.m).toBe(2);\n    expect(payment.n).toBe(2);\n    expect(payment.pubkeys).toEqual([pubkey1, pubkey2]);\n    expect(payment.output).toEqual(expectedOutput);\n    expect(payment.name).toBe('p2ms(2 of 2)');\n    expect(payment.input).toBeUndefined();\n    expect(payment.witness).toBeUndefined();\n  });\n\n  test('constructs an input and exposes signatures and witness', () => {\n    const signatures = [signature1, signature2];\n    const payment = p2ms({ m: 2, signatures });\n\n    expect(payment.signatures).toEqual(signatures);\n    expect(payment.input).toEqual(script.compile([0, signature1, signature2]));\n    expect(payment.witness).toEqual([]);\n    expect(payment.output).toBeUndefined();\n    expect(payment.name).toBeUndefined();\n  });\n\n  test('decodes signatures from a valid input script', () => {\n    const input = script.compile([0, signature1, signature2]);\n    const payment = p2ms({ input, m: 2 });\n\n    expect(payment.signatures).toEqual([signature1, signature2]);\n    expect(payment.input).toEqual(input);\n    expect(payment.witness).toEqual([]);\n  });\n\n  test('supports the maximum multisig pubkey count', () => {\n    const pubkeys = Array.from({ length: 20 }, () => pubkey1);\n    const payment = p2ms({ m: 1, pubkeys });\n\n    expect(payment.n).toBe(20);\n    expect(payment.pubkeys).toHaveLength(20);\n    expect(payment.output).toBeInstanceOf(Buffer);\n    expect(payment.name).toBe('p2ms(1 of 20)');\n  });\n\n  test('rejects missing source data', () => {\n    expect(() => p2ms({})).toThrow(\n      new TypeError('Not enough data'),\n    );\n  });\n\n  test('rejects a pubkey count that does not match n', () => {\n    expect(() =>\n      p2ms({ m: 1, n: 1, pubkeys: [pubkey1, pubkey2] }),\n    ).toThrow(new TypeError('Pubkey count mismatch'));\n  });\n\n  test('rejects fewer pubkeys than the threshold', () => {\n    expect(() =>\n      p2ms({ m: 2, pubkeys: [pubkey1] }),\n    ).toThrow(new TypeError('Pubkey count cannot be less than m'));\n  });\n\n  test('rejects too few signatures', () => {\n    expect(() =>\n      p2ms({ m: 2, signatures: [signature1] }),\n    ).toThrow(new TypeError('Not enough signatures provided'));\n  });\n\n  test('rejects too many signatures', () => {\n    expect(() =>\n      p2ms({ m: 1, signatures: [signature1, signature2] }),\n    ).toThrow(new TypeError('Too many signatures provided'));\n  });\n\n  test('rejects an output with an invalid terminal opcode', () => {\n    const invalidOutput = Buffer.from(expectedOutput);\n    invalidOutput[invalidOutput.length - 1] = 0xad;\n\n    expect(() => p2ms({ output: invalidOutput })).toThrow(\n      new TypeError('Output is invalid'),\n    );\n  });\n\n  test('rejects output metadata that disagrees with the decoded script', () => {\n    expect(() =>\n      p2ms({\n        output: expectedOutput,\n        m: 1,\n        pubkeys: [pubkey1, pubkey2],\n      }),\n    ).toThrow(new TypeError('m mismatch'));\n\n    expect(() =>\n      p2ms({\n        output: expectedOutput,\n        n: 1,\n      }),\n    ).toThrow(new TypeError('n mismatch'));\n\n    expect(() =>\n      p2ms({\n        output: expectedOutput,\n        pubkeys: [pubkey2, pubkey1],\n      }),\n    ).toThrow(new TypeError('Pubkeys mismatch'));\n  });\n\n  test('rejects an input without the required initial OP_0', () => {\n    const invalidInput = script.compile([1, signature1]);\n\n    expect(() => p2ms({ input: invalidInput })).toThrow(\n      new TypeError('Input is invalid'),\n    );\n  });\n\n  test('rejects an input with no signatures', () => {\n    expect(() => p2ms({ input: script.compile([0]) })).toThrow(\n      new TypeError('Input has invalid signature(s)'),\n    );\n  });\n\n  test('rejects a supplied signature list that differs from the input', () => {\n    const input = script.compile([0, signature1]);\n\n    expect(() =>\n      p2ms({\n        input,\n        signatures: [signature2],\n      }),\n    ).toThrow(new TypeError('Signature mismatch'));\n  });\n\n  test('skips extended validation when validate is false', () => {\n    const invalidOutput = Buffer.from(expectedOutput);\n    invalidOutput[invalidOutput.length - 1] = 0xad;\n\n    const payment = p2ms(\n      { output: invalidOutput },\n      { validate: false },\n    );\n\n    expect(payment.m).toBe(2);\n    expect(payment.n).toBe(2);\n    expect(payment.pubkeys).toEqual([pubkey1, pubkey2]);\n    expect(payment.output).toEqual(invalidOutput);\n  });\n});"
+  },
+  "results": {
+    "model_a": {
+      "buggy": {
+        "returncode": 0,
+        "passed": true,
+        "total_cases": 2,
+        "target_execution": {
+          "source": "/testbed/src/cjs/payments/p2ms.cjs",
+          "reported": true,
+          "calls": 2
+        },
+        "tests": {
+          "0:p2ms throws Not enough data on empty input": "passed",
+          "1:p2ms basic valid input with signatures array": "passed"
+        },
+        "load_error": false,
+        "output": "(node:7) ExperimentalWarning: VM Modules is an experimental feature and might change at any time\n(Use `node --trace-warnings ...` to show where the warning was created)\nPASS test/cjs/payments/p2ms/p2ms.test.js\n  p2ms\n    ✓ throws Not enough data on empty input (6 ms)\n    ✓ basic valid input with signatures array (2 ms)\n\nTest Suites: 1 passed, 1 total\nTests:       2 passed, 2 total\nSnapshots:   0 total\nTime:        0.463 s\nRan all test suites within paths \"test/cjs/payments/p2ms/p2ms.test.js\".\nTest results written to: ../tmp/tmpweddtnwb/report.json"
+      },
+      "original": {
+        "returncode": 0,
+        "passed": true,
+        "total_cases": 2,
+        "target_execution": {
+          "source": "/testbed/src/cjs/payments/p2ms.cjs",
+          "reported": true,
+          "calls": 2
+        },
+        "tests": {
+          "0:p2ms throws Not enough data on empty input": "passed",
+          "1:p2ms basic valid input with signatures array": "passed"
+        },
+        "load_error": false,
+        "output": "(node:20) ExperimentalWarning: VM Modules is an experimental feature and might change at any time\n(Use `node --trace-warnings ...` to show where the warning was created)\nPASS test/cjs/payments/p2ms/p2ms.test.js\n  p2ms\n    ✓ throws Not enough data on empty input (6 ms)\n    ✓ basic valid input with signatures array (2 ms)\n\nTest Suites: 1 passed, 1 total\nTests:       2 passed, 2 total\nSnapshots:   0 total\nTime:        0.45 s\nRan all test suites within paths \"test/cjs/payments/p2ms/p2ms.test.js\".\nTest results written to: ../tmp/tmp1zsjizgo/report.json"
+      },
+      "status": "survived",
+      "covered": true
+    },
+    "model_b": {
+      "buggy": {
+        "returncode": 1,
+        "passed": false,
+        "total_cases": 16,
+        "target_execution": {
+          "source": "/testbed/src/cjs/payments/p2ms.cjs",
+          "reported": true,
+          "calls": 16
+        },
+        "tests": {
+          "0:p2ms constructs a multisig payment from m and pubkeys": "passed",
+          "1:p2ms decodes m, n, and pubkeys from a valid output script": "passed",
+          "2:p2ms constructs an input and exposes signatures and witness": "passed",
+          "3:p2ms decodes signatures from a valid input script": "failed",
+          "4:p2ms supports the maximum multisig pubkey count": "failed",
+          "5:p2ms rejects missing source data": "passed",
+          "6:p2ms rejects a pubkey count that does not match n": "passed",
+          "7:p2ms rejects fewer pubkeys than the threshold": "passed",
+          "8:p2ms rejects too few signatures": "failed",
+          "9:p2ms rejects too many signatures": "failed",
+          "10:p2ms rejects an output with an invalid terminal opcode": "passed",
+          "11:p2ms rejects output metadata that disagrees with the decoded script": "failed",
+          "12:p2ms rejects an input without the required initial OP_0": "passed",
+          "13:p2ms rejects an input with no signatures": "passed",
+          "14:p2ms rejects a supplied signature list that differs from the input": "passed",
+          "15:p2ms skips extended validation when validate is false": "passed"
+        },
+        "load_error": false,
+        "output": "[33m;\u001b[39m\n    \u001b[31m\u001b[1m>\u001b[22m\u001b[39m\u001b[90m 84 |\u001b[39m     expect(payment\u001b[33m.\u001b[39moutput)\u001b[33m.\u001b[39mtoBeInstanceOf(\u001b[33mBuffer\u001b[39m)\u001b[33m;\u001b[39m\n     \u001b[90m    |\u001b[39m                            \u001b[31m\u001b[1m^\u001b[22m\u001b[39m\n     \u001b[90m 85 |\u001b[39m     expect(payment\u001b[33m.\u001b[39mname)\u001b[33m.\u001b[39mtoBe(\u001b[32m'p2ms(1 of 20)'\u001b[39m)\u001b[33m;\u001b[39m\n     \u001b[90m 86 |\u001b[39m   })\u001b[33m;\u001b[39m\n     \u001b[90m 87 |\u001b[39m\u001b[0m\n\n      at Object.<anonymous> (test/cjs/payments/p2ms/p2ms.test.js:84:28)\n\n  ● p2ms › rejects too few signatures\n\n    expect(received).toThrow(expected)\n\n    Expected message: \"Not enough signatures provided\"\n\n    Received function did not throw\n\n    \u001b[0m \u001b[90m 107 |\u001b[39m     expect(() \u001b[33m=>\u001b[39m\n     \u001b[90m 108 |\u001b[39m       p2ms({ m\u001b[33m:\u001b[39m \u001b[35m2\u001b[39m\u001b[33m,\u001b[39m signatures\u001b[33m:\u001b[39m [signature1] })\u001b[33m,\u001b[39m\n    \u001b[31m\u001b[1m>\u001b[22m\u001b[39m\u001b[90m 109 |\u001b[39m     )\u001b[33m.\u001b[39mtoThrow(\u001b[36mnew\u001b[39m \u001b[33mTypeError\u001b[39m(\u001b[32m'Not enough signatures provided'\u001b[39m))\u001b[33m;\u001b[39m\n     \u001b[90m     |\u001b[39m       \u001b[31m\u001b[1m^\u001b[22m\u001b[39m\n     \u001b[90m 110 |\u001b[39m   })\u001b[33m;\u001b[39m\n     \u001b[90m 111 |\u001b[39m\n     \u001b[90m 112 |\u001b[39m   test(\u001b[32m'rejects too many signatures'\u001b[39m\u001b[33m,\u001b[39m () \u001b[33m=>\u001b[39m {\u001b[0m\n\n      at Object.<anonymous> (test/cjs/payments/p2ms/p2ms.test.js:109:7)\n\n  ● p2ms › rejects too many signatures\n\n    expect(received).toThrow(expected)\n\n    Expected message: \"Too many signatures provided\"\n\n    Received function did not throw\n\n    \u001b[0m \u001b[90m 113 |\u001b[39m     expect(() \u001b[33m=>\u001b[39m\n     \u001b[90m 114 |\u001b[39m       p2ms({ m\u001b[33m:\u001b[39m \u001b[35m1\u001b[39m\u001b[33m,\u001b[39m signatures\u001b[33m:\u001b[39m [signature1\u001b[33m,\u001b[39m signature2] })\u001b[33m,\u001b[39m\n    \u001b[31m\u001b[1m>\u001b[22m\u001b[39m\u001b[90m 115 |\u001b[39m     )\u001b[33m.\u001b[39mtoThrow(\u001b[36mnew\u001b[39m \u001b[33mTypeError\u001b[39m(\u001b[32m'Too many signatures provided'\u001b[39m))\u001b[33m;\u001b[39m\n     \u001b[90m     |\u001b[39m       \u001b[31m\u001b[1m^\u001b[22m\u001b[39m\n     \u001b[90m 116 |\u001b[39m   })\u001b[33m;\u001b[39m\n     \u001b[90m 117 |\u001b[39m\n     \u001b[90m 118 |\u001b[39m   test(\u001b[32m'rejects an output with an invalid terminal opcode'\u001b[39m\u001b[33m,\u001b[39m () \u001b[33m=>\u001b[39m {\u001b[0m\n\n      at Object.<anonymous> (test/cjs/payments/p2ms/p2ms.test.js:115:7)\n\n  ● p2ms › rejects output metadata that disagrees with the decoded script\n\n    expect(received).toThrow(expected)\n\n    Expected message: \"m mismatch\"\n\n    Received function did not throw\n\n    \u001b[0m \u001b[90m 132 |\u001b[39m         pubkeys\u001b[33m:\u001b[39m [pubkey1\u001b[33m,\u001b[39m pubkey2]\u001b[33m,\u001b[39m\n     \u001b[90m 133 |\u001b[39m       })\u001b[33m,\u001b[39m\n    \u001b[31m\u001b[1m>\u001b[22m\u001b[39m\u001b[90m 134 |\u001b[39m     )\u001b[33m.\u001b[39mtoThrow(\u001b[36mnew\u001b[39m \u001b[33mTypeError\u001b[39m(\u001b[32m'm mismatch'\u001b[39m))\u001b[33m;\u001b[39m\n     \u001b[90m     |\u001b[39m       \u001b[31m\u001b[1m^\u001b[22m\u001b[39m\n     \u001b[90m 135 |\u001b[39m\n     \u001b[90m 136 |\u001b[39m     expect(() \u001b[33m=>\u001b[39m\n     \u001b[90m 137 |\u001b[39m       p2ms({\u001b[0m\n\n      at Object.<anonymous> (test/cjs/payments/p2ms/p2ms.test.js:134:7)\n\nTest Suites: 1 failed, 1 total\nTests:       5 failed, 11 passed, 16 total\nSnapshots:   0 total\nTime:        0.43 s\nRan all test suites within paths \"test/cjs/payments/p2ms/p2ms.test.js\".\nTest results written to: ../tmp/tmp2o3551fx/report.json"
+      },
+      "original": {
+        "returncode": 1,
+        "passed": false,
+        "total_cases": 16,
+        "target_execution": {
+          "source": "/testbed/src/cjs/payments/p2ms.cjs",
+          "reported": true,
+          "calls": 18
+        },
+        "tests": {
+          "0:p2ms constructs a multisig payment from m and pubkeys": "passed",
+          "1:p2ms decodes m, n, and pubkeys from a valid output script": "passed",
+          "2:p2ms constructs an input and exposes signatures and witness": "passed",
+          "3:p2ms decodes signatures from a valid input script": "failed",
+          "4:p2ms supports the maximum multisig pubkey count": "failed",
+          "5:p2ms rejects missing source data": "passed",
+          "6:p2ms rejects a pubkey count that does not match n": "passed",
+          "7:p2ms rejects fewer pubkeys than the threshold": "passed",
+          "8:p2ms rejects too few signatures": "failed",
+          "9:p2ms rejects too many signatures": "failed",
+          "10:p2ms rejects an output with an invalid terminal opcode": "passed",
+          "11:p2ms rejects output metadata that disagrees with the decoded script": "passed",
+          "12:p2ms rejects an input without the required initial OP_0": "passed",
+          "13:p2ms rejects an input with no signatures": "passed",
+          "14:p2ms rejects a supplied signature list that differs from the input": "passed",
+          "15:p2ms skips extended validation when validate is false": "passed"
+        },
+        "load_error": false,
+        "output": "1m^\u001b[22m\u001b[39m\n     \u001b[90m 216 |\u001b[39m         \u001b[36mthrow\u001b[39m \u001b[36mnew\u001b[39m \u001b[33mTypeError\u001b[39m(\u001b[32m'Signature count mismatch'\u001b[39m)\u001b[33m;\u001b[39m\n     \u001b[90m 217 |\u001b[39m     }\n     \u001b[90m 218 |\u001b[39m   }\u001b[0m\n\n      at p2ms (src/cjs/payments/p2ms.cjs:215:53)\n      at Object.<anonymous> (test/cjs/payments/p2ms/p2ms.test.js:71:21)\n\n  ● p2ms › supports the maximum multisig pubkey count\n\n    expect(received).toBeInstanceOf(expected)\n\n    Expected constructor: Buffer\n    Received constructor: Uint8Array\n\n    \u001b[0m \u001b[90m 82 |\u001b[39m     expect(payment\u001b[33m.\u001b[39mn)\u001b[33m.\u001b[39mtoBe(\u001b[35m20\u001b[39m)\u001b[33m;\u001b[39m\n     \u001b[90m 83 |\u001b[39m     expect(payment\u001b[33m.\u001b[39mpubkeys)\u001b[33m.\u001b[39mtoHaveLength(\u001b[35m20\u001b[39m)\u001b[33m;\u001b[39m\n    \u001b[31m\u001b[1m>\u001b[22m\u001b[39m\u001b[90m 84 |\u001b[39m     expect(payment\u001b[33m.\u001b[39moutput)\u001b[33m.\u001b[39mtoBeInstanceOf(\u001b[33mBuffer\u001b[39m)\u001b[33m;\u001b[39m\n     \u001b[90m    |\u001b[39m                            \u001b[31m\u001b[1m^\u001b[22m\u001b[39m\n     \u001b[90m 85 |\u001b[39m     expect(payment\u001b[33m.\u001b[39mname)\u001b[33m.\u001b[39mtoBe(\u001b[32m'p2ms(1 of 20)'\u001b[39m)\u001b[33m;\u001b[39m\n     \u001b[90m 86 |\u001b[39m   })\u001b[33m;\u001b[39m\n     \u001b[90m 87 |\u001b[39m\u001b[0m\n\n      at Object.<anonymous> (test/cjs/payments/p2ms/p2ms.test.js:84:28)\n\n  ● p2ms › rejects too few signatures\n\n    expect(received).toThrow(expected)\n\n    Expected message: \"Not enough signatures provided\"\n\n    Received function did not throw\n\n    \u001b[0m \u001b[90m 107 |\u001b[39m     expect(() \u001b[33m=>\u001b[39m\n     \u001b[90m 108 |\u001b[39m       p2ms({ m\u001b[33m:\u001b[39m \u001b[35m2\u001b[39m\u001b[33m,\u001b[39m signatures\u001b[33m:\u001b[39m [signature1] })\u001b[33m,\u001b[39m\n    \u001b[31m\u001b[1m>\u001b[22m\u001b[39m\u001b[90m 109 |\u001b[39m     )\u001b[33m.\u001b[39mtoThrow(\u001b[36mnew\u001b[39m \u001b[33mTypeError\u001b[39m(\u001b[32m'Not enough signatures provided'\u001b[39m))\u001b[33m;\u001b[39m\n     \u001b[90m     |\u001b[39m       \u001b[31m\u001b[1m^\u001b[22m\u001b[39m\n     \u001b[90m 110 |\u001b[39m   })\u001b[33m;\u001b[39m\n     \u001b[90m 111 |\u001b[39m\n     \u001b[90m 112 |\u001b[39m   test(\u001b[32m'rejects too many signatures'\u001b[39m\u001b[33m,\u001b[39m () \u001b[33m=>\u001b[39m {\u001b[0m\n\n      at Object.<anonymous> (test/cjs/payments/p2ms/p2ms.test.js:109:7)\n\n  ● p2ms › rejects too many signatures\n\n    expect(received).toThrow(expected)\n\n    Expected message: \"Too many signatures provided\"\n\n    Received function did not throw\n\n    \u001b[0m \u001b[90m 113 |\u001b[39m     expect(() \u001b[33m=>\u001b[39m\n     \u001b[90m 114 |\u001b[39m       p2ms({ m\u001b[33m:\u001b[39m \u001b[35m1\u001b[39m\u001b[33m,\u001b[39m signatures\u001b[33m:\u001b[39m [signature1\u001b[33m,\u001b[39m signature2] })\u001b[33m,\u001b[39m\n    \u001b[31m\u001b[1m>\u001b[22m\u001b[39m\u001b[90m 115 |\u001b[39m     )\u001b[33m.\u001b[39mtoThrow(\u001b[36mnew\u001b[39m \u001b[33mTypeError\u001b[39m(\u001b[32m'Too many signatures provided'\u001b[39m))\u001b[33m;\u001b[39m\n     \u001b[90m     |\u001b[39m       \u001b[31m\u001b[1m^\u001b[22m\u001b[39m\n     \u001b[90m 116 |\u001b[39m   })\u001b[33m;\u001b[39m\n     \u001b[90m 117 |\u001b[39m\n     \u001b[90m 118 |\u001b[39m   test(\u001b[32m'rejects an output with an invalid terminal opcode'\u001b[39m\u001b[33m,\u001b[39m () \u001b[33m=>\u001b[39m {\u001b[0m\n\n      at Object.<anonymous> (test/cjs/payments/p2ms/p2ms.test.js:115:7)\n\nTest Suites: 1 failed, 1 total\nTests:       4 failed, 12 passed, 16 total\nSnapshots:   0 total\nTime:        0.417 s\nRan all test suites within paths \"test/cjs/payments/p2ms/p2ms.test.js\".\nTest results written to: ../tmp/tmpbm0au5wr/report.json"
+      },
+      "status": "invalid_baseline",
+      "covered": true
+    }
+  },
+  "covered": true,
+  "validation": null,
+  "digest": "3f2faefb6f67f62578034640c31c4accbb4651f8928173a1a20d3333423f65af"
+}

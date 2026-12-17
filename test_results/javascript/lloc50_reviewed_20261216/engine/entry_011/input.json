@@ -1,0 +1,209 @@
+[
+  {
+    "name": "applyLodChanges",
+    "export_kind": null,
+    "exported_name": null,
+    "src_file": "src/scene/gsplat-unified/gsplat-octree-instance.js",
+    "test_file": "test/scene/gsplat-unified/gsplat-octree-instance/applyLodChanges.test.js",
+    "code": "applyLodChanges(params) {\n        const octree = this.octree;\n        const nodes = octree.nodes;\n        const { lodUnderfillLimit = 0 } = params;\n\n        // rebuilt below from what the nodes still want, so a file nothing wants any more stops\n        // being requested and tracked\n        this.prefetchPending.clear();\n        this._fileRequests.clear();\n\n        for (let nodeIndex = 0; nodeIndex < nodes.length; nodeIndex++) {\n            const node = nodes[nodeIndex];\n            const nodeInfo = this.nodeInfos[nodeIndex];\n\n            const optimalLodIndex = nodeInfo.optimalLod;\n            const currentLodIndex = nodeInfo.currentLod;\n\n            // Apply underfill strategy to determine desired LOD for streaming\n            const desiredLodIndex = this.selectDesiredLodIndex(nodeIndex, optimalLodIndex, lodUnderfillLimit);\n\n            // if desired LOD differs from currently displayed LOD\n            if (desiredLodIndex !== currentLodIndex) {\n\n                // Determine visibility based on the presence of a valid file index\n                const currentFileIndex = currentLodIndex >= 0 ? node.lods[currentLodIndex].fileIndex : -1;\n                const desiredFileIndex = desiredLodIndex >= 0 ? node.lods[desiredLodIndex].fileIndex : -1;\n                const wasVisible = currentFileIndex !== -1;\n                const willBeVisible = desiredFileIndex !== -1;\n\n                // if there's a pending transition, manage it without dropping the currently visible LOD\n                const pendingEntry = this.pendingDecrements.get(nodeIndex);\n                if (pendingEntry) {\n                    // if desired target changed while previous target was still loading, cancel previous target for this node\n                    if (pendingEntry.newFileIndex !== desiredFileIndex) {\n                        // remove this node's interval from the previously pending target if it still exists\n                        const prevPendingPlacement = this.filePlacements[pendingEntry.newFileIndex];\n                        if (prevPendingPlacement) {\n                            this.decrementFileRef(pendingEntry.newFileIndex, nodeIndex);\n                        }\n\n                        // update or clear pending transition\n                        if (wasVisible && willBeVisible) {\n                            this.pendingDecrements.set(nodeIndex, { oldFileIndex: pendingEntry.oldFileIndex, newFileIndex: desiredFileIndex });\n                        } else {\n                            // no longer targeting a visible LOD; clear pending and let normal logic handle hide/show\n                            this.pendingDecrements.delete(nodeIndex);\n                        }\n                    }\n                    // if target stays the same, keep pending as-is until the resource loads\n                }\n\n                if (!wasVisible && willBeVisible) {\n\n                    // becoming visible (invisible -> visible)\n\n                    // if we had a previous pending visible-add for a different file, cancel it\n                    const prevPendingFi = this.pendingVisibleAdds.get(nodeIndex);\n                    if (prevPendingFi !== undefined && prevPendingFi !== desiredFileIndex) {\n                        this.decrementFileRef(prevPendingFi, nodeIndex);\n                        this.pendingVisibleAdds.delete(nodeIndex);\n                    }\n\n                    this.incrementFileRef(desiredFileIndex, nodeIndex, desiredLodIndex);\n                    const newPlacement = this.filePlacements[desiredFileIndex];\n                    if (newPlacement?.resource) {\n                        // resource is ready now, display immediately\n                        nodeInfo.currentLod = desiredLodIndex;\n                        // clear any pending visible-add entry\n                        this.pendingVisibleAdds.delete(nodeIndex);\n                    } else {\n                        // keep displayed as invisible until resource arrives; next update will promote\n                        this.pendingVisibleAdds.set(nodeIndex, desiredFileIndex);\n                    }\n\n                } else if (wasVisible && !willBeVisible) {\n\n                    // becoming invisible (visible -> invisible)\n                    // if there was a pending target for this node, cancel it first\n                    const pendingEntry2 = this.pendingDecrements.get(nodeIndex);\n                    if (pendingEntry2) {\n                        this.decrementFileRef(pendingEntry2.newFileIndex, nodeIndex);\n                        this.pendingDecrements.delete(nodeIndex);\n                    }\n                    this.decrementFileRef(currentFileIndex, nodeIndex);\n                    nodeInfo.currentLod = -1;\n                    // clear any pending visible-add entry\n                    this.pendingVisibleAdds.delete(nodeIndex);\n\n                } else if (wasVisible && willBeVisible) {\n\n                    // switching between visible LODs (visible -> visible)\n                    this.incrementFileRef(desiredFileIndex, nodeIndex, desiredLodIndex);\n\n                    const newPlacement = this.filePlacements[desiredFileIndex];\n                    if (newPlacement?.resource) {\n                        // new LOD ready - remove old LOD immediately\n                        this.decrementFileRef(currentFileIndex, nodeIndex);\n                        // clear any pending for this node if exists\n                        this.pendingDecrements.delete(nodeIndex);\n                        // update displayed lod now that switch is complete\n                        nodeInfo.currentLod = desiredLodIndex;\n                        // clear any pending visible-add entry\n                        this.pendingVisibleAdds.delete(nodeIndex);\n                    } else {\n                        // new LOD not ready - track pending decrement for when it loads\n                        this.pendingDecrements.set(nodeIndex, { oldFileIndex: currentFileIndex, newFileIndex: desiredFileIndex });\n                        // keep displayed lod as current until pending resolves\n                        // ensure no pending visible-add entry remains\n                        this.pendingVisibleAdds.delete(nodeIndex);\n                    }\n                }\n            }\n\n            // Nearer first within a LOD level: inverse square distance mapped monotonically into\n            // [0, 1).\n            const distanceRank = 1 / (1 + Math.max(nodeInfo.worldDistanceSq, 1e-12));\n\n            // request the file the node waits for, to become visible or to switch LOD\n            const visibleAddFi = this.pendingVisibleAdds.get(nodeIndex);\n            if (visibleAddFi !== undefined) {\n                this.requestFile(visibleAddFi, LOAD_TIER_VISIBLE, distanceRank);\n            }\n            const pendingSwitch = this.pendingDecrements.get(nodeIndex);\n            if (pendingSwitch) {\n                this.requestFile(pendingSwitch.newFileIndex, LOAD_TIER_SWITCH, distanceRank);\n            }\n\n            // Prefetch loading: request only the next-better LOD toward optimal\n            this.prefetchNextLod(nodeIndex, desiredLodIndex, optimalLodIndex, distanceRank);\n        }\n\n        // Every placement still waiting for its file must stay requested, or flushRequests would\n        // withdraw it. The nodes above cover these with their own priorities, this is only a floor.\n        for (const fileIndex of this.pending) {\n            this.requestFile(fileIndex, LOAD_TIER_PREFETCH, 0);\n        }\n\n        octree.submitRequests(this, this._fileRequests);\n    }",
+    "is_async": false,
+    "is_exported": true,
+    "type": "method",
+    "complexity": 24,
+    "lloc": 65,
+    "lloc_metric_version": "1.2-ts",
+    "cc_metric_version": "inclusive-1.1-ts",
+    "structural_metric_version": "inclusive-1.1-ts",
+    "complexity_metrics_source": "tree_sitter",
+    "mnd": 5,
+    "max_bpc": 2,
+    "param_count": 1,
+    "unique_callee_count": 15,
+    "callable_start_line": 635,
+    "callable_start_byte": 24547,
+    "callable_end_byte": 32108,
+    "outgoing_degree": 15,
+    "start_line": 635,
+    "end_line": 773,
+    "imports": [
+      "import { Debug } from '../../core/debug.js';",
+      "import { math } from '../../core/math/math.js';",
+      "import { Mat4 } from '../../core/math/mat4.js';",
+      "import { Vec2 } from '../../core/math/vec2.js';",
+      "import { Vec3 } from '../../core/math/vec3.js';",
+      "import { BoundingBox } from '../../core/shape/bounding-box.js';",
+      "import { GSplatPlacement } from './gsplat-placement.js';",
+      "import { GsplatAllocId } from './gsplat-alloc-id.js';",
+      "import { getLodDebugColors, lodDebugColorIndex } from './gsplat-lod-colors.js';",
+      "import { GSPLAT_DEBUG_NODE_AABBS, PROJECTION_ORTHOGRAPHIC } from '../constants.js';"
+    ],
+    "has_variadic_params": false,
+    "class_hierarchy": [
+      "GSplatOctreeInstance"
+    ],
+    "class_name": "GSplatOctreeInstance",
+    "full_class_name": "GSplatOctreeInstance",
+    "class_constructor": [
+      "constructor(device, octree, placement) {\n        this.device = device;\n        this.octree = octree;\n        this.placement = placement;\n\n        // Initialize nodeInfos array with NodeInfo instances for all nodes\n        this.nodeInfos = new Array(octree.nodes.length);\n        for (let i = 0; i < octree.nodes.length; i++) {\n            const nodeInfo = new NodeInfo();\n            nodeInfo.inst = this;\n\n            this.nodeInfos[i] = nodeInfo;\n        }\n\n        // Initialize file placements array\n        const numFiles = octree.files.length;\n        this.filePlacements = new Array(numFiles).fill(null);\n\n        // Handle environment if configured\n        if (octree.environmentUrl) {\n            octree.incEnvironmentRefCount();\n            octree.ensureEnvironmentResource();\n        }\n\n        // Register device lost handler\n        this._deviceLostEvent = device.on('devicelost', this._onDeviceLost, this);\n    }"
+    ],
+    "class_fields": [
+      "octree",
+      "placement",
+      "activePlacements = new Set()",
+      "dirtyModifiedPlacements = false",
+      "dirtyPlacementSetChanged = false",
+      "device",
+      "nodeInfos",
+      "filePlacements",
+      "pending = new Set()",
+      "pendingDecrements = new Map()",
+      "removedCandidates = new Set()",
+      "rangeMin = 0",
+      "rangeMax = 0",
+      "lodTable = null",
+      "previousPosition = new Vec3()",
+      "needsLodUpdate = false",
+      "prefetchPending = new Set()",
+      "pendingVisibleAdds = new Map()",
+      "environmentPlacement = null"
+    ],
+    "class_is_anonymous": false,
+    "class_export_kind": "esm_named",
+    "class_exported_name": "GSplatOctreeInstance",
+    "resolved_project_callee_count": 5,
+    "loose_project_outgoing_degree": 5,
+    "broad_project_outgoing_degree": 15,
+    "unresolved_project_candidate_call_sites": 20,
+    "unresolved_supported_target_count": 0,
+    "unresolved_name_only_target_count": 10,
+    "legacy_like_project_outgoing_degree": 25,
+    "fanout_metric_version": "2.3-inclusive",
+    "project_outgoing_degree": 5,
+    "call_metrics_status": "ok",
+    "project_root": "/data/home/cjy/Adver_bug/projects/engine",
+    "cc_percentile": 0.54375,
+    "fanout_percentile": 0.59375,
+    "mnd_percentile": 0.8,
+    "max_bpc_percentile": 0.46875,
+    "complexity_score": 0.6015625,
+    "complexity_tier": "medium",
+    "direct_callers": [],
+    "dependencies": [
+      {
+        "file": "src/scene/gsplat-unified/gsplat-octree-instance.js",
+        "code": "/**\n     * Selects the LOD index to display for a node, applying the underfill strategy. When underfill\n     * is enabled it prefers the finest already-loaded level within `lodUnderfillLimit` steps\n     * coarser than the target, so a node shows something rather than nothing while its target\n     * streams in. If none are loaded it takes the coarsest level in that window.\n     *\n     * Steps are taken along the node's LOD chain rather than over raw LOD indices, so levels the\n     * node has no data for are skipped - see GSplatLodTable.\n     *\n     * @param {number} nodeIndex - The octree node index.\n     * @param {number} optimalLodIndex - LOD index the allocator chose.\n     * @param {number} lodUnderfillLimit - Allowed number of coarser chain steps.\n     * @returns {number} LOD index to display.\n     */\nselectDesiredLodIndex(nodeIndex, optimalLodIndex, lodUnderfillLimit) {\n        if (lodUnderfillLimit > 0 && optimalLodIndex >= 0) {\n            const table = this.lodTable;\n            const node = this.octree.nodes[nodeIndex];\n\n            // prefer the finest already-loaded level within the allowed window. A node's empty level\n            // (no data, no file, see GSplatLodTable) always qualifies: while its real coarsest data\n            // streams in the node draws nothing, instead of being pinned to finer data early.\n            const loaded = table.findCoarserAccepted(nodeIndex, optimalLodIndex, lodUnderfillLimit, (lod) => {\n                const fi = node.lods[lod].fileIndex;\n                return fi === -1 || !!this.octree.getFileResource(fi);\n            });\n            if (loaded >= 0) return loaded;\n\n            // fall back to the coarsest level in the window that has a file at all\n            let coarsest = -1;\n            let lod = optimalLodIndex;\n            for (let step = 0; step <= lodUnderfillLimit && lod >= 0; step++) {\n                if (node.lods[lod].fileIndex !== -1) coarsest = lod;\n                lod = table.coarserOnChain(nodeIndex, lod);\n            }\n            if (coarsest >= 0) return coarsest;\n        }\n\n        return optimalLodIndex;\n    }"
+      },
+      {
+        "file": "src/scene/gsplat-unified/gsplat-octree-instance.js",
+        "code": "/**\n     * Prefetch only the next-better LOD toward optimal. This stages loading in steps across all\n     * nodes, avoiding intermixing requests before coarse is present. Steps follow the node's LOD\n     * chain, so they skip levels the node has no data for and never overshoot the level the\n     * allocator chose.\n     *\n     * @param {number} nodeIndex - The octree node index.\n     * @param {number} desiredLodIndex - Currently selected LOD for display (may be coarser than optimal).\n     * @param {number} optimalLodIndex - Target optimal LOD.\n     * @param {number} distanceRank - The node's distance rank, see {@link GSplatOctreeInstance#requestFile}.\n     */\nprefetchNextLod(nodeIndex, desiredLodIndex, optimalLodIndex, distanceRank) {\n        if (desiredLodIndex === -1 || optimalLodIndex === -1) return;\n\n        // If we're already at optimal but it's not loaded yet, request it, otherwise step one\n        // chain entry finer toward optimal\n        const targetLod = desiredLodIndex === optimalLodIndex ?\n            optimalLodIndex :\n            this.lodTable.finerOnChain(nodeIndex, desiredLodIndex);\n        if (targetLod < 0) return;\n\n        const fi = this.octree.nodes[nodeIndex].lods[targetLod].fileIndex;\n        if (fi !== -1 && !this.requestFile(fi, LOAD_TIER_PREFETCH, distanceRank)) {\n            this.prefetchPending.add(fi);\n        }\n    }"
+      },
+      {
+        "file": "src/scene/gsplat-unified/gsplat-octree-instance.js",
+        "code": "/**\n     * Requests a file for this LOD update, unless it is already loaded. A file requested more than\n     * once keeps its highest priority.\n     *\n     * The priority is ranked by tier first. Within a tier, coarser LOD levels load first, so the\n     * whole view refines one level at a time instead of the nearest nodes refining all the way\n     * before farther ones get their first step. Within a level, nearer loads first.\n     *\n     * @param {number} fileIndex - The file index.\n     * @param {number} tier - The load tier, one of the LOAD_TIER_* values.\n     * @param {number} distanceRank - The requesting node's distance mapped monotonically into\n     * [0, 1), higher is nearer.\n     * @returns {boolean} True if the file is already loaded.\n     */\nrequestFile(fileIndex, tier, distanceRank) {\n        if (this.octree.pollFileResource(fileIndex)) {\n            return true;\n        }\n\n        const octree = this.octree;\n        const priority = tier + (octree.files[fileIndex].lodLevel + distanceRank) / octree.lodLevels;\n\n        const current = this._fileRequests.get(fileIndex);\n        if (current === undefined || priority > current) {\n            this._fileRequests.set(fileIndex, priority);\n        }\n        return false;\n    }"
+      },
+      {
+        "file": "src/scene/gsplat-unified/gsplat-octree-instance.js",
+        "code": "/**\n     * Increments reference count for a file and creates placement immediately.\n     *\n     * @param {number} fileIndex - The file index.\n     * @param {number} nodeIndex - The octree node index.\n     * @param {number} lodIndex - The LOD index for this node.\n     */\nincrementFileRef(fileIndex, nodeIndex, lodIndex) {\n\n        if (fileIndex === -1) return;\n\n        // check if this is the first reference\n        let placement = this.filePlacements[fileIndex];\n        if (!placement) {\n\n            // create placement (with null resource initially)\n            placement = new GSplatPlacement(null, this.placement.node, lodIndex, null, this.placement);\n            this.filePlacements[fileIndex] = placement;\n\n            // If we scheduled a remove for this file in this update, cancel it\n            const removeScheduled = this.removedCandidates.delete(fileIndex);\n            if (!removeScheduled) {\n                this.octree.incRefCount(fileIndex);\n            }\n\n            // if resource is already loaded, allow it to be used\n            if (!this.addFilePlacement(fileIndex)) {\n\n                // resource not loaded yet, add to pending - applyLodChanges requests the load\n                this.pending.add(fileIndex);\n            }\n        }\n\n        // Add interval for this node to the placement\n        const nodes = this.octree.nodes;\n        const node = nodes[nodeIndex];\n        const lod = node.lods[lodIndex];\n\n        // Create interval as Vec2(start, end)\n        const interval = new Vec2(lod.offset, lod.offset + lod.count - 1);\n        placement.intervals.set(nodeIndex, interval);\n\n        this.dirtyModifiedPlacements = true;\n    }"
+      },
+      {
+        "file": "src/scene/gsplat-unified/gsplat-octree-instance.js",
+        "code": "/**\n     * Decrements reference count for a file and removes placement if needed.\n     *\n     * @param {number} fileIndex - The file index.\n     * @param {number} nodeIndex - The octree node index.\n     */\ndecrementFileRef(fileIndex, nodeIndex) {\n\n        if (fileIndex === -1) return;\n\n        const placement = this.filePlacements[fileIndex];\n        if (!placement) {\n            return;\n        }\n\n        if (placement) {\n\n            // remove interval for this node from the placement\n            placement.intervals.delete(nodeIndex);\n            this.dirtyModifiedPlacements = true;\n\n            // if this was the last reference, remove placement\n            if (placement.intervals.size === 0) {\n                // Only remove if it was added (has resource)\n                if (placement.resource) {\n                    this.activePlacements.delete(placement);\n\n                    // Only signal a placement set change when the last child is removed,\n                    // since that removes the bounds group and may shift boundsBaseIndex\n                    // for other groups. Earlier removals leave the group intact.\n                    if (this.activePlacements.size === 0) {\n                        this.dirtyPlacementSetChanged = true;\n                    }\n                }\n\n                // schedule a single decRef via world state\n                this.removedCandidates.add(fileIndex);\n                this.filePlacements[fileIndex] = null;\n                this.pending.delete(fileIndex);\n            }\n        }\n    }"
+      }
+    ],
+    "related_tests": [],
+    "related_types": [],
+    "class_context": [
+      {
+        "file": "src/scene/gsplat-unified/gsplat-octree-instance.js",
+        "code": "constructor(device, octree, placement) {\n        this.device = device;\n        this.octree = octree;\n        this.placement = placement;\n\n        // Initialize nodeInfos array with NodeInfo instances for all nodes\n        this.nodeInfos = new Array(octree.nodes.length);\n        for (let i = 0; i < octree.nodes.length; i++) {\n            const nodeInfo = new NodeInfo();\n            nodeInfo.inst = this;\n\n            this.nodeInfos[i] = nodeInfo;\n        }\n\n        // Initialize file placements array\n        const numFiles = octree.files.length;\n        this.filePlacements = new Array(numFiles).fill(null);\n\n        // Handle environment if configured\n        if (octree.environmentUrl) {\n            octree.incEnvironmentRefCount();\n            octree.ensureEnvironmentResource();\n        }\n\n        // Register device lost handler\n        this._deviceLostEvent = device.on('devicelost', this._onDeviceLost, this);\n    }"
+      },
+      {
+        "file": "src/scene/gsplat-unified/gsplat-octree-instance.js",
+        "code": "octree"
+      },
+      {
+        "file": "src/scene/gsplat-unified/gsplat-octree-instance.js",
+        "code": "placement"
+      },
+      {
+        "file": "src/scene/gsplat-unified/gsplat-octree-instance.js",
+        "code": "activePlacements = new Set()"
+      },
+      {
+        "file": "src/scene/gsplat-unified/gsplat-octree-instance.js",
+        "code": "dirtyModifiedPlacements = false"
+      },
+      {
+        "file": "src/scene/gsplat-unified/gsplat-octree-instance.js",
+        "code": "dirtyPlacementSetChanged = false"
+      },
+      {
+        "file": "src/scene/gsplat-unified/gsplat-octree-instance.js",
+        "code": "device"
+      },
+      {
+        "file": "src/scene/gsplat-unified/gsplat-octree-instance.js",
+        "code": "nodeInfos"
+      },
+      {
+        "file": "src/scene/gsplat-unified/gsplat-octree-instance.js",
+        "code": "filePlacements"
+      },
+      {
+        "file": "src/scene/gsplat-unified/gsplat-octree-instance.js",
+        "code": "pending = new Set()"
+      },
+      {
+        "file": "src/scene/gsplat-unified/gsplat-octree-instance.js",
+        "code": "pendingDecrements = new Map()"
+      },
+      {
+        "file": "src/scene/gsplat-unified/gsplat-octree-instance.js",
+        "code": "removedCandidates = new Set()"
+      },
+      {
+        "file": "src/scene/gsplat-unified/gsplat-octree-instance.js",
+        "code": "rangeMin = 0"
+      },
+      {
+        "file": "src/scene/gsplat-unified/gsplat-octree-instance.js",
+        "code": "rangeMax = 0"
+      },
+      {
+        "file": "src/scene/gsplat-unified/gsplat-octree-instance.js",
+        "code": "lodTable = null"
+      },
+      {
+        "file": "src/scene/gsplat-unified/gsplat-octree-instance.js",
+        "code": "previousPosition = new Vec3()"
+      },
+      {
+        "file": "src/scene/gsplat-unified/gsplat-octree-instance.js",
+        "code": "needsLodUpdate = false"
+      },
+      {
+        "file": "src/scene/gsplat-unified/gsplat-octree-instance.js",
+        "code": "prefetchPending = new Set()"
+      },
+      {
+        "file": "src/scene/gsplat-unified/gsplat-octree-instance.js",
+        "code": "_fileRequests = new Map()"
+      },
+      {
+        "file": "src/scene/gsplat-unified/gsplat-octree-instance.js",
+        "code": "pendingVisibleAdds = new Map()"
+      },
+      {
+        "file": "src/scene/gsplat-unified/gsplat-octree-instance.js",
+        "code": "environmentPlacement = null"
+      },
+      {
+        "file": "src/scene/gsplat-unified/gsplat-octree-instance.js",
+        "code": "_deviceLostEvent = null"
+      }
+    ],
+    "context_status": "ok",
+    "specification": "Functional Description:\nFor each octree node, the method selects a desired LOD using `selectDesiredLodIndex`, compares it with the current LOD, and updates file references and pending visible-add or LOD-switch state according to visibility and resource readiness. It then requests files for pending visibility changes, pending switches, the next prefetch LOD, and any file already in `pending`, before submitting the accumulated requests to the octree.\nArgs:\n- `params` — type: object; supplies `lodUnderfillLimit`, which defaults to `0` when the property is `undefined` under destructuring. Its value is passed to `selectDesiredLodIndex` for each node. Other constraints: UNSPECIFIED.\nReturns:\nNone - The function does not return a value.\nPreconditions:\nNone\nPostconditions:\n- At the start of the method, `prefetchPending` and `_fileRequests` are cleared.\n- For each node whose desired LOD differs from its current LOD, the method updates file references and pending transition state according to whether the current and desired LODs have valid file indices and whether the desired file placement has a resource. When a desired visible file is ready, `nodeInfo.currentLod` is set to the desired LOD; when the node becomes invisible, it is set to `-1`. If a visible-to-visible switch target is not ready, the current LOD remains displayed and a pending decrement entry is set.\n- For each node, the method requests files recorded in `pendingVisibleAdds` at `LOAD_TIER_VISIBLE`, pending switch targets at `LOAD_TIER_SWITCH`, and the prefetch target selected by `prefetchNextLod`. These requests use `1 / (1 + Math.max(nodeInfo.worldDistanceSq, 1e-12))` as the distance rank.\n- Each file in `pending` is requested at `LOAD_TIER_PREFETCH` with distance rank `0`.\n- After processing the nodes and `pending` files, the method calls `octree.submitRequests(this, this._fileRequests)`.\nInvariants:\nNone\nException:\nNone",
+    "specification_status": "ok"
+  }
+]

@@ -1,0 +1,173 @@
+[
+  {
+    "name": "visit",
+    "export_kind": null,
+    "exported_name": null,
+    "src_file": "packages/imba/src/compiler/nodes.mjs",
+    "test_file": "test/packages/imba/src/compiler/nodes/visit.test.js",
+    "code": "visit() {\n    var owner;\n    let upscope = STACK.scope(1);\n    let up = STACK.up();\n\n    if (!STACK.tsc()) {\n      let refvar = new SystemVariable(upscope, null, null, {\n        type: \"let\",\n        ns: \"c\",\n        safe: true,\n      });\n      STACK.prependInBlock(\n        new Templated(\"let @name = Symbol()\", { name: refvar }),\n      );\n      this._refSym = refvar;\n    } else {\n      if (!(upscope instanceof RootScope)) {\n        this.set({ notInRoot: true });\n      }\n    }\n\n    this._body._delimiter = \"\";\n    let blk = STACK.up(Block);\n    this._decorators = blk && blk.collectDecorators();\n\n    STACK.pop(this);\n    let sup = this._superclass;\n\n    this._path = this._name;\n    this._ownName = this._name;\n    this._realName =\n      this._name instanceof Access ? this._name._right : this._name;\n\n    if (sup) {\n      sup.traverse();\n      // also visit and possibly declare the class name?\n      if (sup instanceof VarOrAccess) {\n        if (sup._variable) {\n          let val = sup._variable.value();\n          if (val instanceof ClassDeclaration) {\n            this._supernode = val;\n          }\n        } else if (sup.symbol() == \"Object\") {\n          this.set({ implicitAny: true });\n          sup = this._superclass = null;\n        }\n      }\n    }\n\n    if (this.isExtension() && this._name) {\n      this._name.traverse();\n\n      if (this._name instanceof Identifier) {\n        this._name.resolveVariable();\n      }\n\n      if (!this.isTag()) {\n        let extname;\n        this._className = this._name;\n        this._ownName = STACK.toInternalClassName(this._name);\n        this._mixinName = this.scope__().register(this._ownName, null);\n      } else {\n        this._className = LIT(this._name.toClassName());\n        this._ownName = STACK.toInternalClassName(this._name);\n        this._mixinName = this.scope__().register(this._ownName, null);\n      }\n    } else if (this._name instanceof Identifier) {\n      if (!this.isTag() || this._name.isCapitalized()) {\n        this._name.registerVariable(\"const\");\n        ((this._name._variable._value = this), this._name._variable);\n      }\n    } else if (this._name && !(this._name instanceof Access)) {\n      this._name.traverse({ declaring: this });\n    } else if (this._name) {\n      this._name.traverse();\n    }\n\n    if (STACK.tsc()) {\n      if (this.isGlobal() || this.isExtension()) {\n        this._ownName = STACK.toInternalClassName(this._name);\n      } else if (\n        this.isGlobal() &&\n        !this.isExtension() &&\n        !this.isNamespaced() &&\n        this.option(\"export\")\n      ) {\n        this._exportName = STACK.toInternalClassName(this._name);\n      }\n    }\n\n    STACK.push(this);\n    ROOT._entities.add(this.namepath(), this);\n    this.scope().visit();\n    this.set({ iife: STACK.up() instanceof Instantiation });\n\n    var separateInitChain = true;\n    var fields = [];\n    var mixins = (this._mixins = []);\n    var signature = [];\n    var params = [];\n    var declaredFields = {};\n    var restIndex = undefined;\n    var instanceMethodMap = {};\n\n    this._instanceMethodMap = instanceMethodMap;\n    this._declaredFields = declaredFields;\n\n    for (\n      let i = 0, items = iter$(this.body()), len = items.length, node;\n      i < len;\n      i++\n    ) {\n      node = items[i];\n      if (node instanceof ClassRelation) {\n        mixins.push(node.value());\n      }\n\n      if (node instanceof ClassField) {\n        if (!node.isStatic()) {\n          let name = String(node.name());\n          declaredFields[name] = node;\n          if (separateInitChain) {\n            node.set({ restIndex: 0 });\n          }\n          // if node.watchBody\n          //\tconsole.log 'has watcher??'\n        }\n      }\n      if (node instanceof MethodDeclaration) {\n        let name = node.rawName();\n        if (node.isMember()) {\n          instanceMethodMap[name] = node;\n        }\n      }\n    }\n\n    // TODO No longer used - remove\n    if (this.option(\"params\")) {\n      // find the rest param\n      let add = [];\n      for (\n        let index = 0,\n          items = iter$(this.option(\"params\")),\n          len = items.length,\n          param;\n        index < len;\n        index++\n      ) {\n        param = items[index];\n        if (param instanceof RestParam) {\n          restIndex = index;\n          continue;\n        }\n\n        let name = String(param.name());\n        let field = declaredFields[name];\n        let dtyp = param.option(\"datatype\");\n\n        if (!field) {\n          field = fields[name] = new ClassField(param.name()).set({\n            datatype: dtyp,\n            value: param._defaults,\n          });\n          // field.set(param: param)\n          add.push(field);\n          params.push(param);\n        } else {\n          if (dtyp && !field.datatype()) {\n            field.set({ datatype: dtyp });\n          }\n          if (param._defaults && !field.value()) {\n            field.set({ value: param._defaults });\n          }\n        }\n\n        if (field) {\n          field.set({ paramIndex: index, paramName: name });\n        }\n      }\n\n      for (\n        let i = 0, items = iter$(add.reverse()), len = items.length;\n        i < len;\n        i++\n      ) {\n        this.body().unshift(items[i]);\n      }\n    }\n\n    // See if we called super anywhere\n    this.body().traverse();\n    // console.log \"Called?\",option(:calledSuper)\n    var ctor = this.body().option(\"ctor\");\n\n    let tsc = STACK.tsc();\n    var inits = new InstanceInitBlock();\n    var staticInits = (this._staticInits = new ClassInitBlock());\n    var patches = new InstancePatchBlock();\n\n    if (this._mixins[0] && !tsc && !this.isExtension()) {\n      inits.add(LIT(\"this[\" + this.refSym() + \"]?.(...arguments)\"));\n    }\n\n    ctor = this.body().option(\"ctor\");\n\n    let fieldNodes = this.body().filter(function (node) {\n      return node instanceof ClassField;\n    });\n    let allDecorators = [];\n\n    for (\n      let i = 0, items = iter$(fieldNodes), len = items.length, node;\n      i < len;\n      i++\n    ) {\n      node = items[i];\n      if (node.isExcluded()) {\n        continue;\n      }\n\n      if (node.watchBody()) {\n        this.addMethod(\n          node.watcherSymbol(),\n          [],\n          [node.watchBody()],\n          {},\n          function (fn) {\n            node._watchMethod = fn;\n            return (node._watchParam = fn.params().at(0, true, \"e\"));\n          },\n        );\n      }\n\n      if (node.hasStaticInits() && !node.option(\"declareOnly\")) {\n        staticInits.add(node);\n      }\n\n      if (node.hasConstructorInits()) {\n        if (this.isExtension()) {\n          if (node.value()) {\n            node._name.warn(\n              \"field with value not supported in class extension\",\n            );\n          }\n        } else if (!node.option(\"declareOnly\")) {\n          if (!node.option(\"wrapper\") || node instanceof ClassProperty) {\n            inits.add(node);\n          }\n          patches.add(node);\n        }\n      }\n\n      if (!node.isStatic() && restIndex != null) {\n        node.set({ restIndex: restIndex });\n      }\n    }\n\n    if (tsc) {\n      if ((owner = this.fieldRegistryOwnerName())) {\n        for (\n          let i = 0, items = iter$(fieldNodes), len = items.length, node, entry;\n          i < len;\n          i++\n        ) {\n          node = items[i];\n          if ((entry = node.fieldRegistryEntry(owner))) {\n            STACK.addFieldRegistryEntry(entry);\n          }\n        }\n      }\n    }\n\n    if (!tsc && this._decorators) {\n      let op = this.util().decorate(new Arr(this._decorators), THIS);\n      staticInits.add([op, BR]);\n      allDecorators.push(this._decorators);\n    }\n\n    for (\n      let i = 0, items = iter$(this.body()), len = items.length, node;\n      i < len;\n      i++\n    ) {\n      node = items[i];\n      if (node._decorators && !node.isExcluded()) {\n        let target = node.option(\"static\") ? THIS : PROTO;\n        let desc = LIT(\"null\");\n        let op = this.util().decorate(\n          new Arr(node._decorators),\n          target,\n          node.name(),\n          desc,\n        );\n        allDecorators.push(node._decorators);\n        staticInits.add([op, BR]);\n      }\n    }\n\n    let supers = sup || this._mixins[0];\n\n    if (!inits.isEmpty() && !tsc) {\n      this._inits = inits;\n      this.instanceInit();\n      inits.set({ ctor: this.instanceInit() });\n      this.instanceInit().inject(inits);\n\n      if (this.isTag()) {\n        // tags always call init from outside the actual construction\n        true;\n      } else if (!this._superclass) {\n        let initop = OP(\".\", THIS, this.initKey());\n        if (!ctor) {\n          ctor = this.addMethod(\"constructor\", [], [], {});\n          let param = ctor.params().at(0, true, \"$$\", LIT(\"null\"));\n          let callop = CALL(initop, [param]);\n          if (!tsc) {\n            ctor.body().add([callop, BR], 0);\n          }\n        } else {\n          let supr = ctor.option(\"supr\");\n          if (supr) {\n            supr.real.set({ target: initop, args: [] });\n          } else {\n            ctor.body().add([CALL(initop, []), BR], 0);\n          }\n        }\n      } else if (!this._supernode || !this._supernode.isInitingFields()) {\n        // we don't have an explicit constructor\n        // if we cannot know on compiletime that the superclass\n        // has an initor - we do need to call it here\n        let op = OP(\n          \"||\",\n          this.initPath(),\n          CALL(OP(\".\", THIS, this.initKey()), []),\n        );\n        if (!ctor) {\n          ctor = this.addMethod(\"constructor\", [], [new Super(), BR, op], {});\n        } else {\n          let after = ctor.option(\"injectInitAfter\");\n          ctor.inject(op, after ? { after: after } : 0);\n        }\n        true;\n      }\n    }\n\n    // Not supporting patches for now\n    if (!patches.isEmpty() && !tsc && false) {\n      this.instancePatch();\n      patches.set({ ctor: this.instancePatch() });\n      this.instancePatch().inject(patches);\n    }\n\n    if (tsc && ctor && this._autosuper) {\n      ctor.body().add([LIT(\"super()\"), BR], 0);\n    }\n\n    let cflags = 0;\n\n    if (this instanceof ExtendDeclaration) {\n      cflags = cflags | ClassFlags.IsObjectExtension;\n    }\n\n    if (this.isMixin()) {\n      cflags = cflags | ClassFlags.IsMixin;\n    }\n\n    if (this.isTag()) {\n      cflags = cflags | ClassFlags.IsTag;\n    }\n\n    if (this.isExtension()) {\n      cflags = cflags | ClassFlags.IsExtension;\n    }\n\n    if (this._mixins.length) {\n      cflags = cflags | ClassFlags.HasMixins;\n    }\n\n    if (!tsc) {\n      let hasInitedHook = !!instanceMethodMap[\"#__inited__\"];\n      let hasDecorators = allDecorators.length > 0;\n\n      if (hasDecorators) {\n        cflags = cflags | ClassFlags.HasDecorators;\n        STACK.use(\"hooks\");\n        let decosym = STACK.imbaSymbol(\"__hooks__\");\n        staticInits.unshift(\n          LIT(\"this.prototype[\" + decosym + \"] = \" + this.runtime().hooks),\n          true,\n        );\n      }\n\n      if (!this.isTag() && !ctor && (hasInitedHook || hasDecorators)) {\n        // or anything else\n        let ops = sup ? [new Super(), BR] : [BR];\n        ctor = this.addMethod(\"constructor\", [], ops, {});\n      }\n\n      if (ctor && !this.isTag() && !STACK.isStdLib()) {\n        ctor.inject(CALL(STACK.corelib().inited$, [THIS, this.refSym()]));\n      }\n\n      if (ctor) {\n        cflags = cflags | ClassFlags.HasConstructor;\n      }\n\n      if (this.option(\"calledSuper\")) {\n        cflags = cflags | ClassFlags.HasSuperCalls;\n      }\n\n      let pars = [\n        THIS,\n        this.refSym(),\n        this._realName ? this._realName.toStr() : NULL,\n        LIT(String(cflags)),\n      ];\n      if (this.isExtension()) {\n        let clsname;\n        if (this.isTag()) {\n          let namevar = this._name._variable;\n          clsname =\n            namevar ||\n            CALL(this.runtime().getTagType, [\n              this._name,\n              STR(this._name.toClassName()),\n            ]);\n          // if className == 'ImbaElement' or className == 'imba.Component'\n          //\tcls = runtime:Component\n          pars.push(clsname);\n        } else {\n          pars.push((clsname = this._className));\n        }\n\n        if (this._mixins.length) {\n          for (\n            let i = 0, items = iter$(this._mixins), len = items.length;\n            i < len;\n            i++\n          ) {\n            staticInits.add(\n              CALL(STACK.corelib().augment$, [clsname, items[i]]),\n            );\n          }\n          this._mixins.length = 0;\n        }\n      }\n\n      staticInits.add(CALL(STACK.corelib().register$, pars));\n    }\n\n    if (!staticInits.isEmpty() && !tsc) {\n      this.body().add([BR, staticInits]);\n    }\n    return this;\n  }",
+    "is_async": false,
+    "is_exported": true,
+    "type": "method",
+    "complexity": 113,
+    "lloc": 229,
+    "lloc_metric_version": "1.2-ts",
+    "cc_metric_version": "inclusive-1.1-ts",
+    "structural_metric_version": "inclusive-1.1-ts",
+    "complexity_metrics_source": "tree_sitter",
+    "mnd": 4,
+    "max_bpc": 4,
+    "param_count": 0,
+    "unique_callee_count": 112,
+    "callable_start_line": 5847,
+    "callable_start_byte": 127860,
+    "callable_end_byte": 140447,
+    "outgoing_degree": 112,
+    "start_line": 5847,
+    "end_line": 6301,
+    "imports": [
+      "import { defineStyleNodes } from \"./ast/style.mjs\";",
+      "import * as helpers from \"./helpers.mjs\";",
+      "import * as constants from \"./constants.mjs\";",
+      "import * as fspath from \"path\";",
+      "import { conv } from \"../../vendor/colors.mjs\";",
+      "import { colord } from \"./colord.mjs\";",
+      "import { ImbaParseError, ImbaTraverseError } from \"./errors.mjs\";",
+      "import { Token as Token } from \"./token.mjs\";",
+      "import { SourceMap as SourceMap } from \"./sourcemap.mjs\";",
+      "import { StyleRule, StyleTheme, Color, StyleSheet, parseColorString } from \"./styler.mjs\";",
+      "import { Compilation } from \"./compilation.mjs\";",
+      "import { SourceMapper } from \"./sourcemapper.mjs\";",
+      "import { ClassFlags as ClassFlags } from \"../imba/runtime.mjs\";",
+      "import { extractGenericNames } from \"./utils.mjs\";"
+    ],
+    "has_variadic_params": false,
+    "class_hierarchy": [
+      "ClassDeclaration"
+    ],
+    "class_name": "ClassDeclaration",
+    "full_class_name": "ClassDeclaration",
+    "class_constructor": [
+      "constructor(name, superclass, body) {\n    super(...arguments);\n    // what about the namespace?\n    this._traversed = false;\n    if (name instanceof VarOrAccess) {\n      name._value._options = name._options;\n      name = name._value;\n    }\n\n    this._name = name; // or LIT('')\n    this._superclass = superclass;\n    this._scope = this.isTag() ? new TagScope(this) : new ClassScope(this);\n    this._body = AST.blk(body) || new ClassBody([]);\n    this._entities = {}; // items should register the entities as they come\n    this;\n  }"
+    ],
+    "class_fields": [],
+    "class_is_anonymous": false,
+    "class_export_kind": "esm_named",
+    "class_exported_name": "ClassDeclaration",
+    "resolved_project_callee_count": 21,
+    "loose_project_outgoing_degree": 21,
+    "broad_project_outgoing_degree": 105,
+    "unresolved_project_candidate_call_sites": 138,
+    "unresolved_supported_target_count": 0,
+    "unresolved_name_only_target_count": 84,
+    "legacy_like_project_outgoing_degree": 159,
+    "fanout_metric_version": "2.3-inclusive",
+    "project_outgoing_degree": 21,
+    "call_metrics_status": "ok",
+    "project_root": "/data/home/cjy/Adver_bug/projects/imba",
+    "cc_percentile": 0.90625,
+    "fanout_percentile": 0.96875,
+    "mnd_percentile": 0.53125,
+    "max_bpc_percentile": 0.5625,
+    "complexity_score": 0.7421875,
+    "complexity_tier": "high",
+    "direct_callers": [],
+    "dependencies": [
+      {
+        "file": "packages/imba/src/compiler/nodes.mjs",
+        "code": "function iter$(a) {\n  return a ? (a.toArray ? a.toArray() : a) : [];\n}"
+      },
+      {
+        "file": "packages/imba/src/compiler/nodes.mjs",
+        "code": "constructor(template, options, source) {\n    this._template = template;\n    this._options = options;\n    this._source = source;\n  }"
+      },
+      {
+        "file": "packages/imba/src/compiler/nodes.mjs",
+        "code": "// Helpers for operators\nfunction (op, l, r) {\n  var o = String(op);\n\n  switch (o) {\n    case \".\":\n    case \"?.\": {\n      if (l instanceof Super && !l._member) {\n        ((l._member = r), l);\n        return l;\n      }\n\n      if (typeof r == \"string\" || r instanceof String) {\n        r = new Identifier(r);\n      }\n      // r = r.value if r isa VarOrAccess\n\n      // if r.@value and r.@value.@value == 'new'\n      //\t# TODO remove support for this\n      //\treturn New.new(l).set(keyword: r)\n\n      return new Access(op, l, r);\n      break;\n    }\n    case \"=\": {\n      return new Assign(op, l, r);\n      break;\n    }\n    case \"~=\": {\n      return OP(\"&=\", l, OP(\"~\", r));\n      break;\n    }\n    case \"||=\":\n    case \"&&=\":\n    case \"??=\": {\n      return new ConditionalAssign(op, l, r);\n      break;\n    }\n    case \"+=\":\n    case \"-=\":\n    case \"*=\":\n    case \"/=\":\n    case \"^=\":\n    case \"%=\":\n    case \"**=\": {\n      return new CompoundAssign(op, l, r);\n      break;\n    }\n    case \"instanceof\":\n    case \"isa\": {\n      return new InstanceOf(op, l, r);\n      break;\n    }\n    case \"in\": {\n      return new In(op, l, r);\n      break;\n    }\n    case \"typeof\": {\n      return new TypeOf(op, l, r);\n      break;\n    }\n    case \"delete\": {\n      return new Delete(op, l, r);\n      break;\n    }\n    case \"--\":\n    case \"++\":\n    case \"!\":\n    case \"√\":\n    case \"not\":\n    case \"!!\": {\n      return new UnaryOp(op, l, r);\n      break;\n    }\n    case \">\":\n    case \"<\":\n    case \">=\":\n    case \"<=\":\n    case \"==\":\n    case \"===\":\n    case \"!=\":\n    case \"!==\": {\n      return new ComparisonOp(op, l, r);\n      break;\n    }\n    case \"..\":\n    case \"...\": {\n      return new Range(op, l, r);\n      break;\n    }\n    default:\n      return new Op(op, l, r);\n  }\n}"
+      },
+      {
+        "file": "packages/imba/src/compiler/nodes.mjs",
+        "code": "function (val, src) {\n  if (src) {\n    return new MappedString(val, src);\n  }\n  return val instanceof RawScript ? val : new RawScript(val);\n}"
+      },
+      {
+        "file": "packages/imba/src/compiler/nodes.mjs",
+        "code": "function (val) {\n  if (val instanceof Str) {\n    return val;\n  }\n  return new Str(helpers.singlequote(String(val)));\n}"
+      },
+      {
+        "file": "packages/imba/src/compiler/nodes.mjs",
+        "code": "function (callee, pars) {\n  // possibly return instead(!)\n  if (pars === undefined) pars = [];\n  return new Call(callee, pars);\n}"
+      },
+      {
+        "file": "packages/imba/src/compiler/nodes.mjs",
+        "code": "constructor(name) {\n    super(...arguments);\n\n    this._name = name;\n  }"
+      },
+      {
+        "file": "packages/imba/src/compiler/nodes.mjs",
+        "code": "namepath() {\n    return (\n      this._namepath ||\n      (this._namepath = \"\" + (this._name ? this._name.c() : \"--\"))\n    );\n  }"
+      },
+      {
+        "file": "packages/imba/src/compiler/nodes.mjs",
+        "code": "isMixin() {\n    return this.keyword() && String(this.keyword()) == \"mixin\";\n  }"
+      },
+      {
+        "file": "packages/imba/src/compiler/nodes.mjs",
+        "code": "isExtension() {\n    return this.option(\"extension\");\n  }"
+      },
+      {
+        "file": "packages/imba/src/compiler/nodes.mjs",
+        "code": "isGlobal() {\n    return this.option(\"global\");\n  }"
+      },
+      {
+        "file": "packages/imba/src/compiler/nodes.mjs",
+        "code": "isNamespaced() {\n    return this._name instanceof Access;\n  }"
+      },
+      {
+        "file": "packages/imba/src/compiler/nodes.mjs",
+        "code": "isTag() {\n    return false;\n  }"
+      },
+      {
+        "file": "packages/imba/src/compiler/nodes.mjs",
+        "code": "initKey() {\n    return (\n      this._initKey ||\n      (this._initKey = STACK.tsc()\n        ? STACK.root().symbolRef(\"#__init__\")\n        : STACK.imbaSymbol(\"__init__\"))\n    ); // SymbolIdentifier.new('#__init__')\n  }"
+      },
+      {
+        "file": "packages/imba/src/compiler/nodes.mjs",
+        "code": "refSym() {\n    return this._refSym || (this._refSym = STACK.getSymbol());\n  }"
+      },
+      {
+        "file": "packages/imba/src/compiler/nodes.mjs",
+        "code": "initPath() {\n    return (\n      this._initPath || (this._initPath = OP(\".\", LIT(\"super\"), this.initKey()))\n    );\n  }"
+      },
+      {
+        "file": "packages/imba/src/compiler/nodes.mjs",
+        "code": "fieldRegistryOwnerName() {\n    if (!STACK.tsc()) {\n      return null;\n    }\n    if (this.option(\"notInRoot\") || this.isExtension()) {\n      return null;\n    }\n    if (!(this._name instanceof Identifier)) {\n      return null;\n    }\n    if (this._name instanceof DecoratorIdentifier) {\n      return null;\n    }\n    if (this._name.option(\"generics\")) {\n      return null;\n    }\n    return String(this._name.c({ mark: false }));\n  }"
+      },
+      {
+        "file": "packages/imba/src/compiler/nodes.mjs",
+        "code": "instanceInit() {\n    if (this._instanceInit) {\n      return this._instanceInit;\n    }\n    let call = Super.callOp(this.initKey());\n    if (this._superclass || this._mixins.length) {\n      call = OP(\n        \"&&\",\n        LIT(\"deep\"),\n        OP(\"&&\", OP(\".\", LIT(\"super\"), this.initKey()), call),\n      );\n    }\n    let fn = this.addMethod(\n      this.initKey(),\n      [],\n      this.isTag() || this._superclass ? [call, BR] : \"\",\n      {},\n      function (fun) {\n        return true;\n      },\n    );\n    fn.set({ noreturn: true });\n    fn.params().at(0, true, \"$$\", LIT(\"null\"));\n    fn.params().at(1, true, \"deep\", LIT(\"true\"));\n    fn.params().at(2, true, \"fields\", LIT(\"true\"));\n    return (this._instanceInit = fn);\n  }"
+      },
+      {
+        "file": "packages/imba/src/compiler/nodes.mjs",
+        "code": "instancePatch() {\n    if (this._instancePatch) {\n      return this._instancePatch;\n    }\n\n    let body = [];\n    let fn = this.addMethod(this.patchKey(), [], body, {}, function (fun) {\n      return true;\n    });\n\n    let param = fn._params.at(0, true, \"$$\", LIT(\"{}\"));\n    let fieldparam = fn._params.at(1, true, \"fields\", LIT(\"true\"));\n\n    if (this._superclass) {\n      let call = Super.callOp(this.patchKey(), [param, fieldparam]);\n      call = OP(\"&&\", OP(\".\", LIT(\"super\"), this.patchKey()), call);\n      fn.inject(call);\n    }\n\n    fn.set({ noreturn: true });\n    return (this._instancePatch = fn);\n  }"
+      },
+      {
+        "file": "packages/imba/src/compiler/nodes.mjs",
+        "code": "addMethod(name, params, mbody, options, cb) {\n    if (typeof mbody == \"string\" || mbody instanceof String) {\n      mbody = [LIT(mbody)];\n    }\n    if (typeof name == \"string\" || name instanceof String) {\n      name = new Identifier(name);\n    }\n    let func = new MethodDeclaration(\n      params,\n      mbody || [],\n      name,\n      null,\n      options || {},\n    );\n    this.body().unshift(func, true);\n    if (cb instanceof Function) {\n      cb(func);\n    }\n    func.traverse();\n    return func;\n  }"
+      },
+      {
+        "file": "packages/imba/src/compiler/nodes.mjs",
+        "code": "constructor(keyword, member) {\n    super(...arguments);\n    this._keyword = keyword;\n    this._member = member;\n  }"
+      }
+    ],
+    "related_tests": [],
+    "related_types": [],
+    "class_context": [
+      {
+        "file": "packages/imba/src/compiler/nodes.mjs",
+        "code": "constructor(name, superclass, body) {\n    super(...arguments);\n    // what about the namespace?\n    this._traversed = false;\n    if (name instanceof VarOrAccess) {\n      name._value._options = name._options;\n      name = name._value;\n    }\n\n    this._name = name; // or LIT('')\n    this._superclass = superclass;\n    this._scope = this.isTag() ? new TagScope(this) : new ClassScope(this);\n    this._body = AST.blk(body) || new ClassBody([]);\n    this._entities = {}; // items should register the entities as they come\n    this;\n  }"
+      }
+    ],
+    "context_status": "ok",
+    "specification": "Functional Description:\n`visit()` traverses a class declaration and its superclass, name, scope, and body, then prepares class metadata and initialization structures. Depending on compiler mode and class contents, it adds generated fields, methods, decorator operations, constructor calls, and registration operations to the declaration or compiler state.\nArgs:\nNone\nReturns:\nReturns the current `ClassDeclaration` instance (`this`) after the method’s processing completes normally.\nPreconditions:\nNone\nPostconditions:\n- On normal completion, assigns the declaration’s path and own name from `_name`, and assigns `_realName` from the right side of `_name` when it is an `Access`, or from `_name` otherwise.\n- When `STACK.tsc()` is false, creates a `SystemVariable`, prepends a templated `let @name = Symbol()` operation to the current block, and assigns the variable to `_refSym`. When `STACK.tsc()` is true and `upscope` is not a `RootScope`, sets `notInRoot`.\n- Traverses the superclass when present. For a traversed `VarOrAccess` superclass with a variable whose value is a `ClassDeclaration`, assigns that value to `_supernode`. If the superclass has no variable and `symbol()` is `\"Object\"`, sets `implicitAny` and clears `_superclass`.\n- Traverses or resolves the class name according to its type and whether the declaration is an extension or tag. For non-extension `Identifier` names, registers a `\"const\"` variable and assigns this declaration as its value when the name is not a tag, or when it is a capitalized tag name.\n- Pushes this declaration onto `STACK`, adds it to `ROOT._entities` under `namepath()`, visits its scope, and sets `iife` according to whether the enclosing stack item is an `Instantiation`.\n- Builds `_mixins` from `ClassRelation` body nodes, records non-static `ClassField` nodes in `_declaredFields`, and records member `MethodDeclaration` nodes in `_instanceMethodMap`. For non-static fields, sets `restIndex` to `0` when `separateInitChain` is true.\n- If the `params` option is truthy, processes its parameters to associate them with declared fields or create fields, sets field parameter metadata, and prepends newly created fields to the body in reverse creation order.\n- Traverses the body, then processes fields to build static initialization, instance initialization, and patch structures. Excluded fields are skipped. A field with a watch body causes a watcher method to be added; static initializers are added for eligible fields; constructor initializers are added for eligible non-extension fields, with extension fields that have values producing a warning. Non-static fields receive `restIndex` when a rest parameter index was found.\n- In TSC mode, adds available field registry entries when `fieldRegistryOwnerName()` returns a value.\n- Outside TSC mode, adds decorator operations for class and non-excluded body-node decorators. For a class with instance initializers, may create or update a constructor to invoke initialization, subject to the tag, superclass, and superclass-initialization conditions in the method. When applicable, it also injects the `inited$` call into the constructor.\n- Outside TSC mode, computes class flags from the declaration type and collected state, may add hook setup and a constructor, and adds a class registration operation. For extensions with mixins, adds augmentation calls and clears `_mixins`.\n- Outside TSC mode, appends `staticInits` to the body when it is non-empty.\nInvariants:\nNone\nException:\nNone",
+    "specification_status": "ok"
+  }
+]

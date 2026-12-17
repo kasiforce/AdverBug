@@ -1,0 +1,93 @@
+[
+  {
+    "name": "run",
+    "export_kind": null,
+    "exported_name": null,
+    "src_file": "src/core/operations/AddTextToImage.mjs",
+    "test_file": "test/core/operations/AddTextToImage/run.test.js",
+    "code": "async run(input, args) {\n        const text = args[0],\n            hAlign = args[1],\n            vAlign = args[2],\n            size = args[5],\n            fontFace = args[6],\n            red = args[7],\n            green = args[8],\n            blue = args[9],\n            alpha = args[10];\n\n        let xPos = args[3],\n            yPos = args[4];\n\n        if (!isImage(input)) {\n            throw new OperationError(\"Invalid file type.\");\n        }\n\n        let image;\n        try {\n            image = await Jimp.read(input);\n        } catch (err) {\n            throw new OperationError(`Error loading image. (${err})`);\n        }\n\n        if (isWorkerEnvironment())\n            self.sendStatusMessage(\"Adding text to image...\");\n\n        const fontsMap = {};\n        try {\n            const fonts = [\n                import(\n                    /* webpackMode: \"eager\" */ \"../../web/static/fonts/bmfonts/Roboto72White.fnt\"\n                ),\n                import(\n                    /* webpackMode: \"eager\" */ \"../../web/static/fonts/bmfonts/RobotoBlack72White.fnt\"\n                ),\n                import(\n                    /* webpackMode: \"eager\" */ \"../../web/static/fonts/bmfonts/RobotoMono72White.fnt\"\n                ),\n                import(\n                    /* webpackMode: \"eager\" */ \"../../web/static/fonts/bmfonts/RobotoSlab72White.fnt\"\n                ),\n            ];\n\n            await Promise.all(fonts).then((fonts) => {\n                fontsMap.Roboto = fonts[0];\n                fontsMap[\"Roboto Black\"] = fonts[1];\n                fontsMap[\"Roboto Mono\"] = fonts[2];\n                fontsMap[\"Roboto Slab\"] = fonts[3];\n            });\n            // Make Webpack load the png font images\n            await Promise.all([\n                import(\n                    /* webpackMode: \"eager\" */ \"../../web/static/fonts/bmfonts/Roboto72White.png\"\n                ),\n                import(\n                    /* webpackMode: \"eager\" */ \"../../web/static/fonts/bmfonts/RobotoSlab72White.png\"\n                ),\n                import(\n                    /* webpackMode: \"eager\" */ \"../../web/static/fonts/bmfonts/RobotoMono72White.png\"\n                ),\n                import(\n                    /* webpackMode: \"eager\" */ \"../../web/static/fonts/bmfonts/RobotoBlack72White.png\"\n                ),\n            ]);\n        } catch (err) {\n            throw new OperationError(`Error preparing fonts. (${err})`);\n        }\n\n        let jimpFont;\n        try {\n            const font = fontsMap[fontFace];\n\n            // LoadFont needs an absolute url, so append the font name to self.docURL\n            jimpFont = await loadFont(self.docURL + \"/\" + font.default);\n\n            jimpFont.pages.forEach(function (page) {\n                if (page.bitmap) {\n                    // Adjust the RGB values of the image pages to change the font colour.\n                    const pageWidth = page.bitmap.width;\n                    const pageHeight = page.bitmap.height;\n                    for (let ix = 0; ix < pageWidth; ix++) {\n                        for (let iy = 0; iy < pageHeight; iy++) {\n                            const idx = (iy * pageWidth + ix) << 2;\n\n                            const newRed = page.bitmap.data[idx] - (255 - red);\n                            const newGreen =\n                                page.bitmap.data[idx + 1] - (255 - green);\n                            const newBlue =\n                                page.bitmap.data[idx + 2] - (255 - blue);\n                            const newAlpha =\n                                page.bitmap.data[idx + 3] - (255 - alpha);\n\n                            // Make sure the bitmap values don't go below 0 as that makes jimp very unhappy\n                            page.bitmap.data[idx] = newRed > 0 ? newRed : 0;\n                            page.bitmap.data[idx + 1] =\n                                newGreen > 0 ? newGreen : 0;\n                            page.bitmap.data[idx + 2] =\n                                newBlue > 0 ? newBlue : 0;\n                            page.bitmap.data[idx + 3] =\n                                newAlpha > 0 ? newAlpha : 0;\n                        }\n                    }\n                }\n            });\n        } catch (err) {\n            throw new OperationError(`Error loading font. (${err})`);\n        }\n\n        try {\n            // Create a temporary image to hold the rendered text\n            const textImage = new Jimp({\n                width: measureText(jimpFont, text),\n                height: measureTextHeight(jimpFont, text),\n            });\n            textImage.print({\n                font: jimpFont,\n                x: 0,\n                y: 0,\n                text,\n            });\n\n            // Scale the rendered text image to the correct size\n            const scaleFactor = size / 72;\n            if (size !== 1) {\n                // Use bicubic for decreasing size\n                if (size > 1) {\n                    textImage.scale({\n                        f: scaleFactor,\n                        mode: ResizeStrategy.BICUBIC,\n                    });\n                } else {\n                    textImage.scale({\n                        f: scaleFactor,\n                        mode: ResizeStrategy.BILINEAR,\n                    });\n                }\n            }\n\n            // If using the alignment options, calculate the pixel values AFTER the image has been scaled\n            switch (hAlign) {\n                case \"Left\":\n                    xPos = 0;\n                    break;\n                case \"Center\":\n                    xPos = image.width / 2 - textImage.width / 2;\n                    break;\n                case \"Right\":\n                    xPos = image.width - textImage.width;\n                    break;\n            }\n\n            switch (vAlign) {\n                case \"Top\":\n                    yPos = 0;\n                    break;\n                case \"Middle\":\n                    yPos = image.height / 2 - textImage.height / 2;\n                    break;\n                case \"Bottom\":\n                    yPos = image.height - textImage.height;\n                    break;\n            }\n\n            // Blit the rendered text image onto the original source image\n            image.blit({\n                src: textImage,\n                x: xPos,\n                y: yPos,\n            });\n        } catch (err) {\n            throw new OperationError(`Error adding text to image. (${err})`);\n        }\n\n        try {\n            let imageBuffer;\n            if (image.mime === \"image/gif\") {\n                imageBuffer = await image.getBuffer(JimpMime.png);\n            } else {\n                imageBuffer = await image.getBuffer(image.mime);\n            }\n            return imageBuffer.buffer;\n        } catch (err) {\n            throw new OperationError(`Error exporting image. (${err})`);\n        }\n    }",
+    "is_async": true,
+    "is_exported": true,
+    "type": "method",
+    "complexity": 24,
+    "lloc": 71,
+    "lloc_metric_version": "1.2-ts",
+    "cc_metric_version": "inclusive-1.1-ts",
+    "structural_metric_version": "inclusive-1.1-ts",
+    "complexity_metrics_source": "tree_sitter",
+    "mnd": 4,
+    "max_bpc": 1,
+    "param_count": 2,
+    "unique_callee_count": 17,
+    "callable_start_line": 112,
+    "callable_start_byte": 2932,
+    "callable_end_byte": 9831,
+    "outgoing_degree": 17,
+    "start_line": 112,
+    "end_line": 298,
+    "imports": [
+      "import Operation from \"../Operation.mjs\";",
+      "import OperationError from \"../errors/OperationError.mjs\";",
+      "import { isImage } from \"../lib/FileType.mjs\";",
+      "import { toBase64 } from \"../lib/Base64.mjs\";",
+      "import { isWorkerEnvironment } from \"../Utils.mjs\";",
+      "import {\n    Jimp,\n    JimpMime,\n    ResizeStrategy,\n    measureText,\n    measureTextHeight,\n    loadFont,\n} from \"jimp\";"
+    ],
+    "has_variadic_params": false,
+    "class_hierarchy": [
+      "AddTextToImage"
+    ],
+    "class_name": "AddTextToImage",
+    "full_class_name": "AddTextToImage",
+    "class_constructor": [
+      "constructor() {\n        super();\n\n        this.name = \"Add Text To Image\";\n        this.module = \"Image\";\n        this.description =\n            \"Adds text onto an image.<br><br>Text can be horizontally or vertically aligned, or the position can be manually specified.<br>Variants of the Roboto font face are available in any size or colour.\";\n        this.infoURL = \"\";\n        this.inputType = \"ArrayBuffer\";\n        this.outputType = \"ArrayBuffer\";\n        this.presentType = \"html\";\n        this.args = [\n            {\n                name: \"Text\",\n                type: \"string\",\n                value: \"\",\n            },\n            {\n                name: \"Horizontal align\",\n                type: \"option\",\n                value: [\"None\", \"Left\", \"Center\", \"Right\"],\n            },\n            {\n                name: \"Vertical align\",\n                type: \"option\",\n                value: [\"None\", \"Top\", \"Middle\", \"Bottom\"],\n            },\n            {\n                name: \"X position\",\n                type: \"number\",\n                value: 0,\n            },\n            {\n                name: \"Y position\",\n                type: \"number\",\n                value: 0,\n            },\n            {\n                name: \"Size\",\n                type: \"number\",\n                value: 32,\n                min: 8,\n            },\n            {\n                name: \"Font face\",\n                type: \"option\",\n                value: [\"Roboto\", \"Roboto Black\", \"Roboto Mono\", \"Roboto Slab\"],\n            },\n            {\n                name: \"Red\",\n                type: \"number\",\n                value: 255,\n                min: 0,\n                max: 255,\n            },\n            {\n                name: \"Green\",\n                type: \"number\",\n                value: 255,\n                min: 0,\n                max: 255,\n            },\n            {\n                name: \"Blue\",\n                type: \"number\",\n                value: 255,\n                min: 0,\n                max: 255,\n            },\n            {\n                name: \"Alpha\",\n                type: \"number\",\n                value: 255,\n                min: 0,\n                max: 255,\n            },\n        ];\n    }"
+    ],
+    "class_fields": [],
+    "class_is_anonymous": false,
+    "class_export_kind": "esm_default",
+    "class_exported_name": null,
+    "resolved_project_callee_count": 3,
+    "loose_project_outgoing_degree": 3,
+    "broad_project_outgoing_degree": 5,
+    "unresolved_project_candidate_call_sites": 2,
+    "unresolved_supported_target_count": 0,
+    "unresolved_name_only_target_count": 2,
+    "legacy_like_project_outgoing_degree": 5,
+    "fanout_metric_version": "2.3-inclusive",
+    "project_outgoing_degree": 3,
+    "call_metrics_status": "ok",
+    "project_root": "/data/home/cjy/Adver_bug/projects/CyberChef",
+    "cc_percentile": 0.6153846153846154,
+    "fanout_percentile": 0.48717948717948717,
+    "mnd_percentile": 0.8461538461538461,
+    "max_bpc_percentile": 0.16666666666666666,
+    "complexity_score": 0.5288461538461539,
+    "complexity_tier": "medium",
+    "direct_callers": [],
+    "dependencies": [
+      {
+        "file": "src/core/Utils.mjs",
+        "code": "/**\n * Check whether the code is running in a worker\n * @returns {boolean}\n*/\nfunction isWorkerEnvironment() {\n    return typeof importScripts === \"function\";\n}"
+      },
+      {
+        "file": "src/core/errors/OperationError.mjs",
+        "code": "/**\n     * Standard error constructor. Adds no new behaviour.\n     *\n     * @param args - Standard error args\n     */\nconstructor(...args) {\n        super(...args);\n\n        this.type = \"OperationError\";\n\n        if (Error.captureStackTrace) {\n            Error.captureStackTrace(this, OperationError);\n        }\n    }"
+      },
+      {
+        "file": "src/core/lib/FileType.mjs",
+        "code": "/**\n * Detects whether the given buffer contains an image file.\n *\n * @param {Uint8Array|ArrayBuffer} buf\n * @returns {string|false} The mime type or false if the type does not match\n */\nfunction isImage(buf) {\n    return isType(\"image\", buf);\n}"
+      }
+    ],
+    "related_tests": [],
+    "related_types": [],
+    "class_context": [
+      {
+        "file": "src/core/operations/AddTextToImage.mjs",
+        "code": "constructor() {\n        super();\n\n        this.name = \"Add Text To Image\";\n        this.module = \"Image\";\n        this.description =\n            \"Adds text onto an image.<br><br>Text can be horizontally or vertically aligned, or the position can be manually specified.<br>Variants of the Roboto font face are available in any size or colour.\";\n        this.infoURL = \"\";\n        this.inputType = \"ArrayBuffer\";\n        this.outputType = \"ArrayBuffer\";\n        this.presentType = \"html\";\n        this.args = [\n            {\n                name: \"Text\",\n                type: \"string\",\n                value: \"\",\n            },\n            {\n                name: \"Horizontal align\",\n                type: \"option\",\n                value: [\"None\", \"Left\", \"Center\", \"Right\"],\n            },\n            {\n                name: \"Vertical align\",\n                type: \"option\",\n                value: [\"None\", \"Top\", \"Middle\", \"Bottom\"],\n            },\n            {\n                name: \"X position\",\n                type: \"number\",\n                value: 0,\n            },\n            {\n                name: \"Y position\",\n                type: \"number\",\n                value: 0,\n            },\n            {\n                name: \"Size\",\n                type: \"number\",\n                value: 32,\n                min: 8,\n            },\n            {\n                name: \"Font face\",\n                type: \"option\",\n                value: [\"Roboto\", \"Roboto Black\", \"Roboto Mono\", \"Roboto Slab\"],\n            },\n            {\n                name: \"Red\",\n                type: \"number\",\n                value: 255,\n                min: 0,\n                max: 255,\n            },\n            {\n                name: \"Green\",\n                type: \"number\",\n                value: 255,\n                min: 0,\n                max: 255,\n            },\n            {\n                name: \"Blue\",\n                type: \"number\",\n                value: 255,\n                min: 0,\n                max: 255,\n            },\n            {\n                name: \"Alpha\",\n                type: \"number\",\n                value: 255,\n                min: 0,\n                max: 255,\n            },\n        ];\n    }"
+      }
+    ],
+    "context_status": "ok",
+    "specification": "Functional Description:\nThe `run` method adds specified text onto an image, allowing for customization of text alignment, position, size, font face, and color. It first validates the input image, loads necessary fonts, and then renders the text onto the image before returning the modified image as a buffer.\n\nArgs:\n- `input` (ArrayBuffer): The image data to which text will be added\n- `args` (Array): An array of parameters for text customization:\n  - `args[0]` (string): The text to be added to the image\n  - `args[1]` (string): Horizontal alignment of the text. Options: \"None\", \"Left\", \"Center\", \"Right\".\n  - `args[2]` (string): Vertical alignment of the text. Options: \"None\", \"Top\", \"Middle\", \"Bottom\".\n  - `args[3]` (number): X position for text placement. Default is 0.\n  - `args[4]` (number): Y position for text placement. Default is 0.\n  - `args[5]` (number): Size of the text\n  - `args[6]` (string): Font face for the text. Options: \"Roboto\", \"Roboto Black\", \"Roboto Mono\", \"Roboto Slab\".\n  - `args[7]` (number): Red color component (0-255). Default is 255.\n  - `args[8]` (number): Green color component (0-255). Default is 255.\n  - `args[9]` (number): Blue color component (0-255). Default is 255.\n  - `args[10]` (number): Alpha transparency component (0-255). Default is 255.\nReturns:\nArrayBuffer - The modified image buffer containing the original image with the added text. The format of the buffer corresponds to the input image's mime type.\n\nPreconditions:\n- `input` must satisfy `isImage(input)`; this is explicitly checked before loading.\nPostconditions:\n- The original image is modified to include the specified text at the calculated position and with the specified attributes.\n- The returned image buffer reflects the modifications made, including the added text.\nInvariants:\nNone\nException:\n- `OperationError`: Thrown for a non-image input. Errors from image loading, font preparation/loading, text rendering, and image export are caught and wrapped in an `OperationError` with the original error included in the message.",
+    "specification_status": "ok"
+  }
+]

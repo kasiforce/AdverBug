@@ -1,0 +1,170 @@
+{
+  "status": "protected_test_change",
+  "key": "python/jc/entry_019/attempt_01",
+  "actions": [
+    [
+      "model_a",
+      "repair",
+      "gpt-5-nano"
+    ]
+  ],
+  "suites": {
+    "model_a": "import pytest\nfrom jc.parsers import ufw as ufw_parser\n\n\ndef test_parse_raw_includes_status_logging_and_rules_key():\n    data = \"Status: on\\nLogging: on (debug)\\n\"\n    result = ufw_parser.parse(data, raw=True, quiet=True)\n    assert result == {\n        'status': ' on',\n        'logging': 'on',\n        'logging_level': 'debug',\n        'rules': []\n    }\n\n\ndef test_parse_raw_false_uses_process_monkeypatched(monkeypatch):\n    data = \"Status: on\\n\"\n    captured = {}\n\n    def fake_process(d):\n        captured['input'] = d\n        return {'processed': d}\n\n    monkeypatch.setattr(ufw_parser, \"_process\", fake_process, raising=True)\n    result = ufw_parser.parse(data, raw=False)\n    assert result == {'processed': captured['input']}\n    assert captured['input'] == {'status': ' on', 'rules': []}\n\n\ndef test_parse_empty_input_raw_true_returns_empty():\n    data = \"   \\n  \\t\"\n    result = ufw_parser.parse(data, raw=True, quiet=True)\n    assert result == {}\n\n\ndef test_parse_empty_input_raw_false_calls_process_monkeypatched(monkeypatch):\n    data = \"   \\n  \\t\"\n\n    def fake_process(d):\n        return {'processed': d}\n\n    monkeypatch.setattr(ufw_parser, \"_process\", fake_process, raising=True)\n    result = ufw_parser.parse(data, raw=False)\n    assert result == {'processed': {}}\n\n\ndef test_parse_invalid_input_type_raises_TypeError():\n    with pytest.raises(TypeError):\n        ufw_parser.parse(123)\n\n\ndef test_parse_logging_line_without_tokens_raises_IndexError():\n    data = \"Logging: \"\n    with pytest.raises(IndexError):\n        ufw_parser.parse(data)",
+    "model_b": "import pytest\n\nimport jc.parsers.ufw as ufw\n\n\ndef test_parse_empty_input_returns_empty_dict_in_raw_mode():\n    assert ufw.parse(\" \\n\\t\\r\\n\", raw=True, quiet=True) == {}\n\n\ndef test_parse_empty_input_passes_empty_dict_to_process(monkeypatch):\n    calls = []\n\n    def fake_process(value):\n        calls.append(value)\n        return {\"processed\": True}\n\n    monkeypatch.setattr(ufw, \"_process\", fake_process)\n\n    result = ufw.parse(\"\", quiet=True)\n\n    assert result == {\"processed\": True}\n    assert calls == [{}]\n\n\ndef test_parse_metadata_fields_in_raw_mode():\n    data = \"\\n\".join(\n        [\n            \"Status: active\",\n            \"Logging: on (low)\",\n            \"Default: deny (incoming), allow (outgoing)\",\n            \"New profiles: skip\",\n        ]\n    )\n\n    result = ufw.parse(data, raw=True, quiet=True)\n\n    assert result == {\n        \"status\": \" active\",\n        \"logging\": \"on\",\n        \"logging_level\": \"low\",\n        \"default\": \"deny (incoming), allow (outgoing)\",\n        \"new_profiles\": \"skip\",\n        \"rules\": [],\n    }\n\n\ndef test_parse_logging_without_level_omits_logging_level():\n    result = ufw.parse(\"Logging: off\\n\", raw=True, quiet=True)\n\n    assert result == {\"logging\": \"off\", \"rules\": []}\n    assert \"logging_level\" not in result\n\n\ndef test_parse_nonempty_input_without_rules_includes_empty_rules_list():\n    result = ufw.parse(\"Status: inactive\\n\", raw=True, quiet=True)\n\n    assert result[\"status\"] == \" inactive\"\n    assert result[\"rules\"] == []\n\n\ndef test_parse_rule_in_raw_mode_extracts_action_and_to_from_fields():\n    data = \"\\n\".join(\n        [\n            \"Status: active\",\n            \"     To                         Action      From\",\n            \"     ------                     ------      ----\",\n            \"     22/tcp                    ALLOW IN    Anywhere\",\n        ]\n    )\n\n    result = ufw.parse(data, raw=True, quiet=True)\n\n    assert len(result[\"rules\"]) == 1\n    assert result[\"rules\"][0] == {\n        \"action\": \"ALLOW\",\n        \"action_direction\": \"IN\",\n        \"index\": None,\n        \"log\": False,\n        \"network_protocol\": \"ipv4\",\n        \"to_interface\": \"any\",\n        \"to_transport\": \"tcp\",\n        \"to_ports\": [\"22\"],\n        \"to_service\": None,\n        \"to_ip\": \"0.0.0.0\",\n        \"to_ip_prefix\": \"0\",\n        \"from_interface\": \"any\",\n        \"from_transport\": \"any\",\n        \"from_ip\": \"0.0.0.0\",\n        \"from_ip_prefix\": \"0\",\n        \"from_port_ranges\": [{\"start\": \"0\", \"end\": \"65535\"}],\n        \"from_service\": None,\n        \"comment\": None,\n    }\n\n\ndef test_parse_rule_processed_mode_converts_numeric_values():\n    data = \"\\n\".join(\n        [\n            \"To                         Action      From\",\n            \"------                     ------      ----\",\n            \"22/tcp                     ALLOW IN    10.0.0.0/24\",\n        ]\n    )\n\n    result = ufw.parse(data, quiet=True)\n    rule = result[\"rules\"][0]\n\n    assert rule[\"action\"] == \"ALLOW\"\n    assert rule[\"action_direction\"] == \"IN\"\n    assert rule[\"to_ports\"] == [22]\n    assert rule[\"to_ip_prefix\"] == 0\n    assert rule[\"from_ip\"] == \"10.0.0.0\"\n    assert rule[\"from_ip_prefix\"] == 24\n    assert rule[\"from_port_ranges\"] == [{\"start\": 0, \"end\": 65535}]\n\n\ndef test_parse_rule_without_direction_sets_action_direction_to_none():\n    data = \"\\n\".join(\n        [\n            \"To Action From\",\n            \"------\",\n            \"80/tcp ALLOW Anywhere\",\n        ]\n    )\n\n    result = ufw.parse(data, raw=True, quiet=True)\n\n    assert result[\"rules\"][0][\"action\"] == \"ALLOW\"\n    assert result[\"rules\"][0][\"action_direction\"] is None\n\n\ndef test_parse_raw_truthy_value_does_not_call_process(monkeypatch):\n    def fail_process(_):\n        pytest.fail(\"_process must not be called for truthy raw values\")\n\n    monkeypatch.setattr(ufw, \"_process\", fail_process)\n\n    result = ufw.parse(\"Status: active\", raw=\"yes\", quiet=True)\n\n    assert result[\"rules\"] == []\n\n\ndef test_parse_falsy_raw_value_calls_process_and_returns_its_result(monkeypatch):\n    calls = []\n    sentinel = {\"sentinel\": True}\n\n    def fake_process(value):\n        calls.append(value)\n        return sentinel\n\n    monkeypatch.setattr(ufw, \"_process\", fake_process)\n\n    result = ufw.parse(\"Status: active\", raw=0, quiet=True)\n\n    assert result is sentinel\n    assert calls == [{\"status\": \" active\", \"rules\": []}]\n\n\ndef test_parse_passes_quiet_to_compatibility_before_type_check(monkeypatch):\n    events = []\n\n    def fake_compatibility(module_name, compatible, quiet):\n        events.append((\"compatibility\", module_name, compatible, quiet))\n\n    monkeypatch.setattr(ufw.jc.utils, \"compatibility\", fake_compatibility)\n\n    with pytest.raises(TypeError):\n        ufw.parse(None, quiet=True)\n\n    assert events == [(\"compatibility\", \"jc.parsers.ufw\", [\"linux\"], True)]\n\n\n@pytest.mark.parametrize(\"value\", [None, 1, b\"Status: active\", [], {}])\ndef test_parse_rejects_non_string_input(value):\n    with pytest.raises(TypeError):\n        ufw.parse(value, quiet=True)\n\n\ndef test_parse_empty_logging_value_raises_index_error():\n    with pytest.raises(IndexError):\n        ufw.parse(\"Logging: \", raw=True, quiet=True)\n\n\ndef test_parse_unrecognized_line_after_rule_header_raises_index_error():\n    data = \"To Action From\\n------\\nnot a firewall rule\"\n\n    with pytest.raises(IndexError):\n        ufw.parse(data, raw=True, quiet=True)"
+  },
+  "results": {
+    "model_a": {
+      "buggy": {
+        "passed": true,
+        "total_cases": 6,
+        "target_execution": {
+          "source": "/testbed/jc/parsers/ufw.py",
+          "loaded": true,
+          "calls": 6,
+          "observed_paths": [
+            "/testbed/jc/parsers/ufw.py",
+            "/usr/local/lib/python3.11/ast.py",
+            "/usr/local/lib/python3.11/re/_parser.py"
+          ]
+        },
+        "returncode": 0,
+        "output": "",
+        "tests": {
+          "report_present": true,
+          "collection_ok": true,
+          "executed": 6,
+          "passed": 6,
+          "failed": 0,
+          "errors": 0,
+          "skipped": 0,
+          "assertion_failures": [],
+          "runtime_errors": [],
+          "collection_errors": [],
+          "no_tests": false,
+          "clean": true
+        }
+      },
+      "original": {
+        "passed": false,
+        "total_cases": 6,
+        "target_execution": {
+          "source": "/testbed/jc/parsers/ufw.py",
+          "loaded": true,
+          "calls": 6,
+          "observed_paths": [
+            "/testbed/jc/parsers/ufw.py",
+            "/usr/local/lib/python3.11/ast.py",
+            "/usr/local/lib/python3.11/re/_parser.py"
+          ]
+        },
+        "returncode": 1,
+        "output": "Assertion failures:\n[\n  {\n    \"nodeid\": \".adverbug_generated/model_a/test_parse_0.py::test_parse_raw_includes_status_logging_and_rules_key\",\n    \"message\": \"E   AssertionError: assert {'status': 'o..., 'rules': []} == {'status': ' ..., 'rules': []}\\n      \\n      Omitting 3 identical items, use -vv to show\\n      Differing items:\\n      {'status': 'on'} != {'status': ' on'}\\n      Use -v to get more diff\"\n  },\n  {\n    \"nodeid\": \".adverbug_generated/model_a/test_parse_0.py::test_parse_raw_false_uses_process_monkeypatched\",\n    \"message\": \"E   AssertionError: assert {'status': 'on', 'rules': []} == {'status': ' on', 'rules': []}\\n      \\n      Omitting 1 identical items, use -vv to show\\n      Differing items:\\n      {'status': 'on'} != {'status': ' on'}\\n      Use -v to get more diff\"\n  }\n]",
+        "tests": {
+          "report_present": true,
+          "collection_ok": true,
+          "executed": 6,
+          "passed": 4,
+          "failed": 2,
+          "errors": 0,
+          "skipped": 0,
+          "assertion_failures": [
+            {
+              "nodeid": ".adverbug_generated/model_a/test_parse_0.py::test_parse_raw_includes_status_logging_and_rules_key",
+              "message": "E   AssertionError: assert {'status': 'o..., 'rules': []} == {'status': ' ..., 'rules': []}\n      \n      Omitting 3 identical items, use -vv to show\n      Differing items:\n      {'status': 'on'} != {'status': ' on'}\n      Use -v to get more diff"
+            },
+            {
+              "nodeid": ".adverbug_generated/model_a/test_parse_0.py::test_parse_raw_false_uses_process_monkeypatched",
+              "message": "E   AssertionError: assert {'status': 'on', 'rules': []} == {'status': ' on', 'rules': []}\n      \n      Omitting 1 identical items, use -vv to show\n      Differing items:\n      {'status': 'on'} != {'status': ' on'}\n      Use -v to get more diff"
+            }
+          ],
+          "runtime_errors": [],
+          "collection_errors": [],
+          "no_tests": false,
+          "clean": false
+        }
+      },
+      "status": "invalid_baseline",
+      "covered": true
+    },
+    "model_b": {
+      "buggy": {
+        "passed": true,
+        "total_cases": 18,
+        "target_execution": {
+          "source": "/testbed/jc/parsers/ufw.py",
+          "loaded": true,
+          "calls": 18,
+          "observed_paths": [
+            "/testbed/jc/parsers/ufw.py",
+            "/usr/local/lib/python3.11/ast.py",
+            "/usr/local/lib/python3.11/re/_parser.py"
+          ]
+        },
+        "returncode": 0,
+        "output": "",
+        "tests": {
+          "report_present": true,
+          "collection_ok": true,
+          "executed": 18,
+          "passed": 18,
+          "failed": 0,
+          "errors": 0,
+          "skipped": 0,
+          "assertion_failures": [],
+          "runtime_errors": [],
+          "collection_errors": [],
+          "no_tests": false,
+          "clean": true
+        }
+      },
+      "original": {
+        "passed": false,
+        "total_cases": 18,
+        "target_execution": {
+          "source": "/testbed/jc/parsers/ufw.py",
+          "loaded": true,
+          "calls": 18,
+          "observed_paths": [
+            "/testbed/jc/parsers/ufw.py",
+            "/usr/local/lib/python3.11/ast.py",
+            "/usr/local/lib/python3.11/re/_parser.py"
+          ]
+        },
+        "returncode": 1,
+        "output": "Assertion failures:\n[\n  {\n    \"nodeid\": \".adverbug_generated/model_b/test_parse_0.py::test_parse_metadata_fields_in_raw_mode\",\n    \"message\": \"E   AssertionError: assert {'status': 'a...tgoing)', ...} == {'status': ' ...tgoing)', ...}\\n      \\n      Omitting 5 identical items, use -vv to show\\n      Differing items:\\n      {'status': 'active'} != {'status': ' active'}\\n      Use -v to get more diff\"\n  },\n  {\n    \"nodeid\": \".adverbug_generated/model_b/test_parse_0.py::test_parse_nonempty_input_without_rules_includes_empty_rules_list\",\n    \"message\": \"E   AssertionError: assert 'inactive' == ' inactive'\\n      \\n      -  inactive\\n      ? -\\n      + inactive\"\n  },\n  {\n    \"nodeid\": \".adverbug_generated/model_b/test_parse_0.py::test_parse_falsy_raw_value_calls_process_and_returns_its_result\",\n    \"message\": \"E   AssertionError: assert [{'status': '... 'rules': []}] == [{'status': '... 'rules': []}]\\n      \\n      At index 0 diff: {'status': 'active', 'rules': []} != {'status': ' active', 'rules': []}\\n      Use -v to get more diff\"\n  }\n]",
+        "tests": {
+          "report_present": true,
+          "collection_ok": true,
+          "executed": 18,
+          "passed": 15,
+          "failed": 3,
+          "errors": 0,
+          "skipped": 0,
+          "assertion_failures": [
+            {
+              "nodeid": ".adverbug_generated/model_b/test_parse_0.py::test_parse_metadata_fields_in_raw_mode",
+              "message": "E   AssertionError: assert {'status': 'a...tgoing)', ...} == {'status': ' ...tgoing)', ...}\n      \n      Omitting 5 identical items, use -vv to show\n      Differing items:\n      {'status': 'active'} != {'status': ' active'}\n      Use -v to get more diff"
+            },
+            {
+              "nodeid": ".adverbug_generated/model_b/test_parse_0.py::test_parse_nonempty_input_without_rules_includes_empty_rules_list",
+              "message": "E   AssertionError: assert 'inactive' == ' inactive'\n      \n      -  inactive\n      ? -\n      + inactive"
+            },
+            {
+              "nodeid": ".adverbug_generated/model_b/test_parse_0.py::test_parse_falsy_raw_value_calls_process_and_returns_its_result",
+              "message": "E   AssertionError: assert [{'status': '... 'rules': []}] == [{'status': '... 'rules': []}]\n      \n      At index 0 diff: {'status': 'active', 'rules': []} != {'status': ' active', 'rules': []}\n      Use -v to get more diff"
+            }
+          ],
+          "runtime_errors": [],
+          "collection_errors": [],
+          "no_tests": false,
+          "clean": false
+        }
+      },
+      "status": "invalid_baseline",
+      "covered": true
+    }
+  },
+  "covered": true,
+  "validation": null,
+  "digest": "69ca56ddedbe5ae455e11f26c3f0a44855d7bb7b4884f73e6786c8410c6ab934"
+}

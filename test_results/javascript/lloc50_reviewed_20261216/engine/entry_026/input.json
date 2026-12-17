@@ -1,0 +1,344 @@
+[
+  {
+    "name": "draw",
+    "export_kind": null,
+    "exported_name": null,
+    "src_file": "src/platform/graphics/webgpu/webgpu-graphics-device.js",
+    "test_file": "test/platform/graphics/webgpu/webgpu-graphics-device/draw.test.js",
+    "code": "draw(primitive, indexBuffer, numInstances = 1, drawCommands, first = true, last = true, firstInstance = 0) {\n\n        if (this.shader.ready && !this.shader.failed) {\n\n            const passEncoder = this.passEncoder;\n            Debug.assert(passEncoder);\n\n            let pipeline = this.pipeline;\n\n            // vertex buffers\n            const vb0 = this.vertexBuffers[0];\n            const vb1 = this.vertexBuffers[1];\n\n            if (first) {\n\n                if (vb0) {\n                    const vbSlot = this.submitVertexBuffer(vb0, 0);\n                    if (vb1) {\n                        Debug.call(() => this.validateVBLocations(vb0, vb1));\n                        this.submitVertexBuffer(vb1, vbSlot);\n                    }\n                }\n\n                Debug.call(() => this.validateAttributes(this.shader, [vb0, vb1]));\n                Debug.call(() => this.validateViewBindGroup(this.shader));\n\n                // render pipeline - looked up only when one of its inputs changed since the last\n                // lookup: the device state (tracked by the setters), or the arguments of the draw.\n                // The pipeline is reset at the start of each pass.\n                const primitiveType = primitive.type;\n                const vertexHash0 = vb0 ? vb0.format.renderingHash : 0;\n                const vertexHash1 = vb1 ? vb1.format.renderingHash : 0;\n                const indexFormat = WebgpuRenderPipeline.stripIndexFormat(primitiveType, indexBuffer?.format) ?? -1;\n                if (this._pipelineDirty || !pipeline ||\n                    this._pipelinePrimitiveType !== primitiveType ||\n                    this._pipelineVertexHash0 !== vertexHash0 ||\n                    this._pipelineVertexHash1 !== vertexHash1 ||\n                    this._pipelineIndexFormat !== indexFormat) {\n\n                    this._pipelineDirty = false;\n                    this._pipelinePrimitiveType = primitiveType;\n                    this._pipelineVertexHash0 = vertexHash0;\n                    this._pipelineVertexHash1 = vertexHash1;\n                    this._pipelineIndexFormat = indexFormat;\n\n                    pipeline = this.renderPipeline.get(primitive, vb0?.format, vb1?.format, indexBuffer?.format, this.shader, this.renderTarget,\n                        this.bindGroupFormats, this.blendState, this.depthState, this.cullMode,\n                        this.stencilEnabled, this.stencilFront, this.stencilBack, this.frontFace, this.alphaToCoverage);\n                    Debug.assert(pipeline);\n\n                    if (this.pipeline !== pipeline) {\n                        this.pipeline = pipeline;\n                        passEncoder.setPipeline(pipeline);\n                    }\n                }\n\n                Debug.call(() => {\n                    // the pipeline reused without a lookup is the one a lookup would return\n                    const expected = this.renderPipeline.get(primitive, vb0?.format, vb1?.format, indexBuffer?.format, this.shader, this.renderTarget,\n                        this.bindGroupFormats, this.blendState, this.depthState, this.cullMode,\n                        this.stencilEnabled, this.stencilFront, this.stencilBack, this.frontFace, this.alphaToCoverage);\n                    Debug.assert(expected === pipeline, 'A render state change was not tracked, the draw reused a stale render pipeline.', this);\n                });\n            }\n\n            if (indexBuffer) {\n                const { buffer, format } = indexBuffer.impl;\n                if (this._boundIndexBuffer !== buffer || this._boundIndexFormat !== format) {\n                    this._boundIndexBuffer = buffer;\n                    this._boundIndexFormat = format;\n                    passEncoder.setIndexBuffer(buffer, format);\n                }\n            }\n\n            // draw\n            if (drawCommands) { // indirect draw path\n\n                const storage = drawCommands.impl?.storage ?? this.indirectDrawBuffer;\n                const indirectBuffer = storage.impl.buffer;\n                const drawsCount = drawCommands.count;\n\n                // TODO: when multiDrawIndirect is supported, we can use it here instead of a loop\n                for (let d = 0; d < drawsCount; d++) {\n                    const indirectOffset = (drawCommands.slotIndex + d) * _indirectEntryByteSize;\n                    if (indexBuffer) {\n                        passEncoder.drawIndexedIndirect(indirectBuffer, indirectOffset);\n                    } else {\n                        passEncoder.drawIndirect(indirectBuffer, indirectOffset);\n                    }\n                }\n            } else { // single draw path\n\n                if (indexBuffer) {\n                    passEncoder.drawIndexed(primitive.count, numInstances, primitive.base, primitive.baseVertex ?? 0, firstInstance);\n                } else {\n                    passEncoder.draw(primitive.count, numInstances, primitive.base, firstInstance);\n                }\n            }\n\n            // track draw calls - always count as 1 (one material setup, one API call)\n            this._drawCallsPerFrame++;\n\n            // #if _PROFILER\n            // track primitive count\n            if (drawCommands) {\n                // use pre-calculated primitive count from drawCommands\n                this._primitiveCount += drawCommands.getPrimitiveCount(primitive.type);\n            } else {\n                // single draw\n                this._primitiveCount += getPrimitiveCount(primitive.type, primitive.count) * numInstances;\n            }\n            // #endif\n        }\n\n        if (last) {\n            // Clear pending vertex buffers; encoder state remains bound until the pass ends.\n            this.clearVertexBuffer();\n        }\n    }",
+    "is_async": false,
+    "is_exported": true,
+    "type": "method",
+    "complexity": 27,
+    "lloc": 59,
+    "lloc_metric_version": "1.2-ts",
+    "cc_metric_version": "inclusive-1.1-ts",
+    "structural_metric_version": "inclusive-1.1-ts",
+    "complexity_metrics_source": "tree_sitter",
+    "mnd": 4,
+    "max_bpc": 6,
+    "param_count": 7,
+    "unique_callee_count": 17,
+    "callable_start_line": 1351,
+    "callable_start_byte": 51179,
+    "callable_end_byte": 56910,
+    "outgoing_degree": 17,
+    "start_line": 1351,
+    "end_line": 1469,
+    "imports": [
+      "import { TRACEID_RENDER_QUEUE } from '../../../core/constants.js';",
+      "import { Debug, DebugHelper } from '../../../core/debug.js';",
+      "import { warnInsecureContext } from '../../../core/secure-context-warning.js';",
+      "import {\n    PIXELFORMAT_RGBA8, PIXELFORMAT_BGRA8, DEVICETYPE_WEBGPU,\n    BUFFERUSAGE_READ, BUFFERUSAGE_COPY_DST, semanticToLocation,\n    PIXELFORMAT_SRGBA8, DISPLAYFORMAT_LDR_SRGB, PIXELFORMAT_SBGRA8, DISPLAYFORMAT_HDR,\n    PIXELFORMAT_RGBA16F, UNUSED_UNIFORM_NAME, BUFFERUSAGE_INDIRECT, BINDGROUP_VIEW\n} from '../constants.js';",
+      "import { BindGroupFormat } from '../bind-group-format.js';",
+      "import { BindGroup } from '../bind-group.js';",
+      "import { DebugGraphics } from '../debug-graphics.js';",
+      "import { GraphicsDevice } from '../graphics-device.js';",
+      "import { getPrimitiveCount } from '../primitive-utils.js';",
+      "import { RenderTarget } from '../render-target.js';",
+      "import { StencilParameters } from '../stencil-parameters.js';",
+      "import { WebgpuBindGroup } from './webgpu-bind-group.js';",
+      "import { WebgpuBindGroupFormat } from './webgpu-bind-group-format.js';",
+      "import { WebgpuIndexBuffer } from './webgpu-index-buffer.js';",
+      "import { WebgpuRenderPipeline } from './webgpu-render-pipeline.js';",
+      "import { WebgpuComputePipeline } from './webgpu-compute-pipeline.js';",
+      "import { WebgpuRenderTarget } from './webgpu-render-target.js';",
+      "import { WebgpuShader } from './webgpu-shader.js';",
+      "import { WebgpuTexture } from './webgpu-texture.js';",
+      "import { WebgpuUniformBuffer } from './webgpu-uniform-buffer.js';",
+      "import { WebgpuVertexBuffer } from './webgpu-vertex-buffer.js';",
+      "import { WebgpuClearRenderer } from './webgpu-clear-renderer.js';",
+      "import { WebgpuMipmapRenderer } from './webgpu-mipmap-renderer.js';",
+      "import { WebgpuDebug } from './webgpu-debug.js';",
+      "import { WebgpuDynamicBuffers } from './webgpu-dynamic-buffers.js';",
+      "import { WebgpuGpuProfiler } from './webgpu-gpu-profiler.js';",
+      "import { WebgpuResolver } from './webgpu-resolver.js';",
+      "import { WebgpuCompute } from './webgpu-compute.js';",
+      "import { WebgpuBuffer } from './webgpu-buffer.js';",
+      "import { StorageBuffer } from '../storage-buffer.js';",
+      "import { MeshInstanceStorage } from '../mesh-instance-storage.js';",
+      "import { WebgpuDrawCommands } from './webgpu-draw-commands.js';",
+      "import { WebgpuUploadStream } from './webgpu-upload-stream.js';",
+      "import { WebgpuXrBridge } from './webgpu-xr-bridge.js';"
+    ],
+    "has_variadic_params": false,
+    "class_hierarchy": [
+      "WebgpuGraphicsDevice"
+    ],
+    "class_name": "WebgpuGraphicsDevice",
+    "full_class_name": "WebgpuGraphicsDevice",
+    "class_constructor": [
+      "constructor(canvas, options = {}) {\n        super(canvas, options);\n        options = this.initOptions;\n\n        this.backBufferAntialias = options.antialias ?? false;\n        this.isWebGPU = true;\n        this._deviceType = DEVICETYPE_WEBGPU;\n        this.featureLevel = options.featureLevel;\n\n        this.scope.resolve(UNUSED_UNIFORM_NAME).setValue(0);\n    }"
+    ],
+    "class_fields": [
+      "gpuAdapter = null",
+      "wgpu = null",
+      "canvasConfig = null",
+      "renderPipeline = new WebgpuRenderPipeline(this)",
+      "computePipeline = new WebgpuComputePipeline(this)",
+      "clearRenderer",
+      "mipmapRenderer",
+      "pipeline = null",
+      "bindGroupFormats = []",
+      "emptyBindGroup",
+      "submitVersion = 0",
+      "xrColorTexture = null",
+      "xrColorTextureViewFormat = null",
+      "xrColorTextureViewDescriptor = null",
+      "xrSubImages = []",
+      "xrCurrentViewIndex = -1",
+      "externalBackbuffer = null",
+      "commandEncoder = null",
+      "commandBuffers = []",
+      "limits",
+      "glslang = null",
+      "twgsl = null"
+    ],
+    "class_is_anonymous": false,
+    "class_export_kind": "esm_named",
+    "class_exported_name": "WebgpuGraphicsDevice",
+    "resolved_project_callee_count": 7,
+    "loose_project_outgoing_degree": 7,
+    "broad_project_outgoing_degree": 13,
+    "unresolved_project_candidate_call_sites": 6,
+    "unresolved_supported_target_count": 0,
+    "unresolved_name_only_target_count": 6,
+    "legacy_like_project_outgoing_degree": 13,
+    "fanout_metric_version": "2.3-inclusive",
+    "project_outgoing_degree": 7,
+    "call_metrics_status": "ok",
+    "project_root": "/data/home/cjy/Adver_bug/projects/engine",
+    "cc_percentile": 0.6,
+    "fanout_percentile": 0.73125,
+    "mnd_percentile": 0.60625,
+    "max_bpc_percentile": 0.95,
+    "complexity_score": 0.7218749999999999,
+    "complexity_tier": "high",
+    "direct_callers": [],
+    "dependencies": [
+      {
+        "file": "src/core/debug.js",
+        "code": "/**\n     * Assertion error message. If the assertion is false, the error message is written to the log.\n     *\n     * @param {*} assertion - The assertion to check. Any falsy value fails.\n     * @param {...*} args - The values to be written to the log.\n     */\nstatic assert(assertion, ...args) {\n        if (!assertion) {\n            console.error('ASSERT FAILED: ', ...args);\n        }\n    }"
+      },
+      {
+        "file": "src/core/debug.js",
+        "code": "/**\n     * Executes a function in debug mode only.\n     *\n     * @param {Function} func - Function to call.\n     */\nstatic call(func) {\n        func();\n    }"
+      },
+      {
+        "file": "src/platform/graphics/primitive-utils.js",
+        "code": "/**\n * Calculate assembled primitives for one draw instance from its vertex or index count. Does not\n * inspect index data for primitive-restart markers or remove degenerate primitives.\n *\n * @param {number} type - Primitive topology.\n * @param {number} count - Number of vertices or indices.\n * @returns {number} Number of primitives.\n * @ignore\n */\n(type, count) => {\n    switch (type) {\n        case PRIMITIVE_POINTS:\n            return count;\n        case PRIMITIVE_LINES:\n            return Math.floor(count / 2);\n        case PRIMITIVE_LINELOOP:\n            return count > 1 ? count : 0;\n        case PRIMITIVE_LINESTRIP:\n            return Math.max(count - 1, 0);\n        case PRIMITIVE_TRIANGLES:\n            return Math.floor(count / 3);\n        case PRIMITIVE_TRISTRIP:\n        case PRIMITIVE_TRIFAN:\n            return Math.max(count - 2, 0);\n        default:\n            return 0;\n    }\n}"
+      },
+      {
+        "file": "src/platform/graphics/webgpu/webgpu-graphics-device.js",
+        "code": "submitVertexBuffer(vertexBuffer, slot) {\n\n        const format = vertexBuffer.format;\n        const { interleaved, elements } = format;\n        const elementCount = elements.length;\n        const vbBuffer = vertexBuffer.impl.buffer;\n\n        if (interleaved) {\n            // for interleaved buffers, we use a single vertex buffer, and attributes are specified using the layout\n            this.bindVertexBuffer(slot, vbBuffer, 0);\n            return 1;\n        }\n\n        // non-interleaved - vertex buffer per attribute\n        for (let i = 0; i < elementCount; i++) {\n            this.bindVertexBuffer(slot + i, vbBuffer, elements[i].offset);\n        }\n\n        return elementCount;\n    }"
+      },
+      {
+        "file": "src/platform/graphics/webgpu/webgpu-graphics-device.js",
+        "code": "// #if _DEBUG\n    /**\n     * Validates that the bind group at the view index holds the textures the shader reads from it,\n     * see {@link Shader#viewBindGroupFormat} - the renderer binds it per shader, and so a draw\n     * issued without the renderer setting it up would miss them.\n     *\n     * @param {Shader} shader - The shader of the draw.\n     * @private\n     */\nvalidateViewBindGroup(shader) {\n        const viewFormat = shader.viewBindGroupFormat;\n        if (viewFormat) {\n            const bound = this.bindGroupFormats[BINDGROUP_VIEW];\n            Debug.assert(bound?.key === viewFormat.impl.key,\n                `The view bind group of shader [${shader.label}] holds textures [${viewFormat.textureFormats.map(format => format.name).join(', ')}], but a bind group of a different format is bound at the view index. Draws of such shaders need Renderer#setupViewBindGroup after the shader is set.`,\n                { shader, bound: bound?.bindGroupFormat, expected: viewFormat });\n        }\n    }"
+      },
+      {
+        "file": "src/platform/graphics/webgpu/webgpu-graphics-device.js",
+        "code": "validateVBLocations(vb0, vb1) {\n\n        // in case of multiple VBs, validate all elements use unique locations\n        const validateVB = (vb) => {\n            const { elements } = vb.format;\n            for (let i = 0; i < elements.length; i++) {\n                const name = elements[i].name;\n                const location = semanticToLocation[name];\n                if (_uniqueLocations.has(location)) {\n                    Debug.errorOnce(`Vertex buffer element location ${location} used by [${name}] is already used by element [${_uniqueLocations.get(location)}], while rendering [${DebugGraphics.toString()}]`);\n                }\n                _uniqueLocations.set(location, name);\n            }\n        };\n\n        validateVB(vb0);\n        validateVB(vb1);\n        _uniqueLocations.clear();\n    }"
+      },
+      {
+        "file": "src/platform/graphics/webgpu/webgpu-render-pipeline.js",
+        "code": "/**\n     * Returns the index format a render pipeline depends on. Only a strip topology uses it, as\n     * the strip index format of the pipeline - for any other topology it takes no part, so that\n     * meshes of 16 and 32 bit indices share a pipeline.\n     *\n     * @param {number} primitiveType - The primitive type.\n     * @param {number|undefined} ibFormat - The index buffer format.\n     * @returns {number|undefined} The index format for a strip topology, undefined otherwise.\n     */\nstatic stripIndexFormat(primitiveType, ibFormat) {\n        return (primitiveType === PRIMITIVE_LINESTRIP || primitiveType === PRIMITIVE_TRISTRIP) ? ibFormat : undefined;\n    }"
+      }
+    ],
+    "related_tests": [],
+    "related_types": [],
+    "class_context": [
+      {
+        "file": "src/platform/graphics/webgpu/webgpu-graphics-device.js",
+        "code": "constructor(canvas, options = {}) {\n        super(canvas, options);\n        options = this.initOptions;\n\n        this.backBufferAntialias = options.antialias ?? false;\n        this.isWebGPU = true;\n        this._deviceType = DEVICETYPE_WEBGPU;\n        this.featureLevel = options.featureLevel;\n\n        this.scope.resolve(UNUSED_UNIFORM_NAME).setValue(0);\n    }"
+      },
+      {
+        "file": "src/platform/graphics/webgpu/webgpu-graphics-device.js",
+        "code": "_deferredDestroys = []"
+      },
+      {
+        "file": "src/platform/graphics/webgpu/webgpu-graphics-device.js",
+        "code": "gpuAdapter = null"
+      },
+      {
+        "file": "src/platform/graphics/webgpu/webgpu-graphics-device.js",
+        "code": "wgpu = null"
+      },
+      {
+        "file": "src/platform/graphics/webgpu/webgpu-graphics-device.js",
+        "code": "_ownsGpuDevice = true"
+      },
+      {
+        "file": "src/platform/graphics/webgpu/webgpu-graphics-device.js",
+        "code": "_uncapturedErrorHandler = null"
+      },
+      {
+        "file": "src/platform/graphics/webgpu/webgpu-graphics-device.js",
+        "code": "canvasConfig = null"
+      },
+      {
+        "file": "src/platform/graphics/webgpu/webgpu-graphics-device.js",
+        "code": "_bindGroups = new Set()"
+      },
+      {
+        "file": "src/platform/graphics/webgpu/webgpu-graphics-device.js",
+        "code": "_bindGroupFormats = new Set()"
+      },
+      {
+        "file": "src/platform/graphics/webgpu/webgpu-graphics-device.js",
+        "code": "_computes = new Set()"
+      },
+      {
+        "file": "src/platform/graphics/webgpu/webgpu-graphics-device.js",
+        "code": "_drawCommands = new Set()"
+      },
+      {
+        "file": "src/platform/graphics/webgpu/webgpu-graphics-device.js",
+        "code": "renderPipeline = new WebgpuRenderPipeline(this)"
+      },
+      {
+        "file": "src/platform/graphics/webgpu/webgpu-graphics-device.js",
+        "code": "computePipeline = new WebgpuComputePipeline(this)"
+      },
+      {
+        "file": "src/platform/graphics/webgpu/webgpu-graphics-device.js",
+        "code": "_indirectDrawBuffer = null"
+      },
+      {
+        "file": "src/platform/graphics/webgpu/webgpu-graphics-device.js",
+        "code": "_indirectDrawBufferCount = 0"
+      },
+      {
+        "file": "src/platform/graphics/webgpu/webgpu-graphics-device.js",
+        "code": "_indirectDrawNextIndex = 0"
+      },
+      {
+        "file": "src/platform/graphics/webgpu/webgpu-graphics-device.js",
+        "code": "_indirectDispatchBuffer = null"
+      },
+      {
+        "file": "src/platform/graphics/webgpu/webgpu-graphics-device.js",
+        "code": "_indirectDispatchBufferCount = 0"
+      },
+      {
+        "file": "src/platform/graphics/webgpu/webgpu-graphics-device.js",
+        "code": "_indirectDispatchNextIndex = 0"
+      },
+      {
+        "file": "src/platform/graphics/webgpu/webgpu-graphics-device.js",
+        "code": "clearRenderer"
+      },
+      {
+        "file": "src/platform/graphics/webgpu/webgpu-graphics-device.js",
+        "code": "mipmapRenderer"
+      },
+      {
+        "file": "src/platform/graphics/webgpu/webgpu-graphics-device.js",
+        "code": "pipeline = null"
+      },
+      {
+        "file": "src/platform/graphics/webgpu/webgpu-graphics-device.js",
+        "code": "_pipelineDirty = true"
+      },
+      {
+        "file": "src/platform/graphics/webgpu/webgpu-graphics-device.js",
+        "code": "_pipelinePrimitiveType = -1"
+      },
+      {
+        "file": "src/platform/graphics/webgpu/webgpu-graphics-device.js",
+        "code": "_pipelineVertexHash0 = -1"
+      },
+      {
+        "file": "src/platform/graphics/webgpu/webgpu-graphics-device.js",
+        "code": "_pipelineVertexHash1 = -1"
+      },
+      {
+        "file": "src/platform/graphics/webgpu/webgpu-graphics-device.js",
+        "code": "_pipelineIndexFormat = -1"
+      },
+      {
+        "file": "src/platform/graphics/webgpu/webgpu-graphics-device.js",
+        "code": "_boundVertexBuffers = []"
+      },
+      {
+        "file": "src/platform/graphics/webgpu/webgpu-graphics-device.js",
+        "code": "_boundVertexOffsets = []"
+      },
+      {
+        "file": "src/platform/graphics/webgpu/webgpu-graphics-device.js",
+        "code": "_boundIndexBuffer = null"
+      },
+      {
+        "file": "src/platform/graphics/webgpu/webgpu-graphics-device.js",
+        "code": "_boundIndexFormat = null"
+      },
+      {
+        "file": "src/platform/graphics/webgpu/webgpu-graphics-device.js",
+        "code": "bindGroupFormats = []"
+      },
+      {
+        "file": "src/platform/graphics/webgpu/webgpu-graphics-device.js",
+        "code": "emptyBindGroup"
+      },
+      {
+        "file": "src/platform/graphics/webgpu/webgpu-graphics-device.js",
+        "code": "submitVersion = 0"
+      },
+      {
+        "file": "src/platform/graphics/webgpu/webgpu-graphics-device.js",
+        "code": "_canvasBackBufferFormat"
+      },
+      {
+        "file": "src/platform/graphics/webgpu/webgpu-graphics-device.js",
+        "code": "xrColorTexture = null"
+      },
+      {
+        "file": "src/platform/graphics/webgpu/webgpu-graphics-device.js",
+        "code": "xrColorTextureViewFormat = null"
+      },
+      {
+        "file": "src/platform/graphics/webgpu/webgpu-graphics-device.js",
+        "code": "xrColorTextureViewDescriptor = null"
+      },
+      {
+        "file": "src/platform/graphics/webgpu/webgpu-graphics-device.js",
+        "code": "xrSubImages = []"
+      },
+      {
+        "file": "src/platform/graphics/webgpu/webgpu-graphics-device.js",
+        "code": "xrCurrentViewIndex = -1"
+      },
+      {
+        "file": "src/platform/graphics/webgpu/webgpu-graphics-device.js",
+        "code": "externalBackbuffer = null"
+      },
+      {
+        "file": "src/platform/graphics/webgpu/webgpu-graphics-device.js",
+        "code": "commandEncoder = null"
+      },
+      {
+        "file": "src/platform/graphics/webgpu/webgpu-graphics-device.js",
+        "code": "commandBuffers = []"
+      },
+      {
+        "file": "src/platform/graphics/webgpu/webgpu-graphics-device.js",
+        "code": "limits"
+      },
+      {
+        "file": "src/platform/graphics/webgpu/webgpu-graphics-device.js",
+        "code": "glslang = null"
+      },
+      {
+        "file": "src/platform/graphics/webgpu/webgpu-graphics-device.js",
+        "code": "twgsl = null"
+      },
+      {
+        "file": "src/platform/graphics/webgpu/webgpu-graphics-device.js",
+        "code": "_debugRestoreDelay = null"
+      }
+    ],
+    "context_status": "ok",
+    "specification": "Functional Description:\n`draw` submits a draw to the current pass encoder when the shader is ready and has not failed. On the first draw in a sequence, it submits available vertex buffers, performs debug validation, and looks up a render pipeline when its tracked inputs require it; it then binds a changed index buffer and issues either indirect draws or one direct draw. It updates draw and primitive counters after drawing, and clears pending vertex buffers when `last` is true.\nArgs:\n- `primitive` — Type: UNSPECIFIED. Supplies `type`, `count`, `base`, and optionally `baseVertex`; these values affect pipeline selection, the draw call, and direct-draw primitive counting. Constraints: UNSPECIFIED.\n- `indexBuffer` — Type: UNSPECIFIED. When truthy, supplies `impl.buffer` and `impl.format` for index-buffer binding and selects indexed draw calls; its format also participates in pipeline lookup. Constraints: UNSPECIFIED.\n- `numInstances` — Type: number, default `1`. Used as the instance count in direct draw calls and as a multiplier for direct-draw primitive counting. Constraints: UNSPECIFIED.\n- `drawCommands` — Type: UNSPECIFIED. When truthy, selects the indirect draw path, provides the count and slot index for indirect draws, and supplies the primitive count added to the counter. Constraints: UNSPECIFIED.\n- `first` — Type: boolean, default `true`. When truthy, runs vertex-buffer submission, debug validation, and the conditional pipeline lookup. Constraints: UNSPECIFIED.\n- `last` — Type: boolean, default `true`. When truthy, calls `clearVertexBuffer()` after the shader-ready block, including when that block is skipped. Constraints: UNSPECIFIED.\n- `firstInstance` — Type: number, default `0`. Passed as the first instance to direct indexed or non-indexed draw calls. Constraints: UNSPECIFIED.\nReturns:\nNone - The function does not return a value.\nPreconditions:\nNone\nPostconditions:\n- If `this.shader.ready && !this.shader.failed`, the method issues the selected draw calls and increments `this._drawCallsPerFrame` once, including when the indirect path issues zero draws.\n- In that same shader condition, when `drawCommands` is truthy, it adds `drawCommands.getPrimitiveCount(primitive.type)` to `this._primitiveCount`; otherwise it adds `getPrimitiveCount(primitive.type, primitive.count) * numInstances`.\n- If `indexBuffer` is truthy and its implementation buffer or format differs from the cached values, the method updates `_boundIndexBuffer` and `_boundIndexFormat` and calls `passEncoder.setIndexBuffer`.\n- If `first` is truthy and the shader condition holds, available vertex buffers are submitted; the render pipeline is looked up if the dirty flag is set, the cached pipeline is falsy, or a tracked primitive or vertex/index format value differs. If the resulting pipeline differs from `this.pipeline`, the method stores it and calls `passEncoder.setPipeline`.\n- If `last` is truthy, the method calls `clearVertexBuffer()`.\nInvariants:\nNone\nException:\nNone",
+    "specification_status": "ok"
+  }
+]

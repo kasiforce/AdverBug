@@ -1,0 +1,310 @@
+[
+    {
+        "name": "read",
+        "method_key": "read(ByteBuffer dst)",
+        "src_file": "core/src/main/java/io/undertow/conduits/InflatingStreamSourceConduit.java",
+        "code": "@Override\n    public int read(ByteBuffer dst) throws IOException {\n        if (isReadShutdown()) {\n            throw new ClosedChannelException();\n        }\n        if (uncompressed != null) {\n            int ret = Buffers.copy(dst, uncompressed.getBuffer());\n            if (!uncompressed.getBuffer().hasRemaining()) {\n                uncompressed.close();\n                uncompressed = null;\n            }\n            return ret;\n        }\n        for(;;) {\n            if (compressed == null && !nextDone) {\n                compressed = exchange.getConnection().getByteBufferPool().getArrayBackedPool().allocate();\n                ByteBuffer buf = compressed.getBuffer();\n                int res = next.read(buf);\n                if (res == -1) {\n                    nextDone = true;\n                    compressed.close();\n                    compressed = null;\n                } else if (res == 0) {\n                    compressed.close();\n                    compressed = null;\n                    return 0;\n                } else {\n                    buf.flip();\n                    if (!headerDone) {\n                        headerDone = readHeader(buf);\n                    }\n\n                    initializeInflater(buf);\n                    inflater.setInput(buf.array(), buf.arrayOffset() + buf.position(), buf.remaining());\n                }\n            }\n            if (nextDone && inflater.needsInput() && !inflater.finished()) {\n                throw UndertowLogger.ROOT_LOGGER.unexpectedEndOfCompressedInput();\n            } else if (nextDone && inflater.finished()) {\n                done();\n                return -1;\n            } else if (inflater.finished() && compressed != null) {\n                int rem = inflater.getRemaining();\n                ByteBuffer buf = compressed.getBuffer();\n                buf.position(buf.limit() - rem);\n                readFooter(buf);\n                int res;\n                do {\n                    buf.clear();\n                    res = next.read(buf);\n                    buf.flip();\n                    if (res == -1) {\n                        done();\n                        nextDone = true;\n                        return -1;\n                    } else if (res > 0) {\n                        readFooter(buf);\n                    }\n                } while (res != 0);\n                compressed.close();\n                compressed = null;\n                return 0;\n            } else if (compressed == null) {\n                throw new RuntimeException();\n            }\n            uncompressed = exchange.getConnection().getByteBufferPool().getArrayBackedPool().allocate();\n            try {\n                int read = inflater.inflate(uncompressed.getBuffer().array(), uncompressed.getBuffer().arrayOffset(), uncompressed.getBuffer().limit());\n                uncompressed.getBuffer().limit(read);\n                dataDeflated(uncompressed.getBuffer().array(), uncompressed.getBuffer().arrayOffset(), read);\n                if (inflater.needsInput()) {\n                    compressed.close();\n                    compressed = null;\n                }\n                int ret = Buffers.copy(dst, uncompressed.getBuffer());\n                if (!uncompressed.getBuffer().hasRemaining()) {\n                    uncompressed.close();\n                    uncompressed = null;\n                }\n                if(ret > 0) {\n                    return ret;\n                }\n            } catch (DataFormatException e) {\n                done();\n                throw new IOException(e);\n            }\n        }\n    }",
+        "is_static": false,
+        "is_abstract": false,
+        "is_simple_accessor": false,
+        "is_private": false,
+        "is_protected": false,
+        "is_public": true,
+        "lloc": 68,
+        "lloc_metric_version": "1.2-ts",
+        "complexity": 25,
+        "param_count": 1,
+        "complexity_metrics_source": "tree_sitter_inclusive",
+        "cc_metric_version": "inclusive-1.1-ts-annotation-free",
+        "structural_metric_version": "inclusive-1.1-ts-annotation-free",
+        "mnd": 4,
+        "max_bpc": 3,
+        "outgoing_degree": 36,
+        "unique_callee_count": 36,
+        "is_async": false,
+        "type": "method",
+        "class_name": "InflatingStreamSourceConduit",
+        "full_class_name": "io.undertow.conduits.InflatingStreamSourceConduit",
+        "modifiers": [
+            "public"
+        ],
+        "imports": [
+            "import java.io.IOException;",
+            "import java.nio.ByteBuffer;",
+            "import java.nio.channels.ClosedChannelException;",
+            "import java.nio.channels.FileChannel;",
+            "import java.util.zip.DataFormatException;",
+            "import java.util.zip.Inflater;",
+            "import org.xnio.Buffers;",
+            "import org.xnio.IoUtils;",
+            "import org.xnio.channels.StreamSinkChannel;",
+            "import org.xnio.conduits.AbstractStreamSourceConduit;",
+            "import org.xnio.conduits.ConduitReadableByteChannel;",
+            "import org.xnio.conduits.StreamSourceConduit;",
+            "import io.undertow.UndertowLogger;",
+            "import io.undertow.UndertowMessages;",
+            "import io.undertow.connector.PooledByteBuffer;",
+            "import io.undertow.server.ConduitWrapper;",
+            "import io.undertow.server.HttpServerExchange;",
+            "import io.undertow.util.ConduitFactory;",
+            "import io.undertow.util.NewInstanceObjectPool;",
+            "import io.undertow.util.ObjectPool;",
+            "import io.undertow.util.PooledObject;",
+            "import io.undertow.util.SimpleObjectPool;"
+        ],
+        "start_line": 121,
+        "end_line": 208,
+        "class_constructor": [
+            "public InflatingStreamSourceConduit(HttpServerExchange exchange, StreamSourceConduit next) {\n        this(exchange, next, newInstanceInflaterPool(), newInstanceWrappingInflaterPool());\n    }",
+            "public InflatingStreamSourceConduit(\n            HttpServerExchange exchange,\n            StreamSourceConduit next,\n            ObjectPool<Inflater> inflaterPool) {\n        this(exchange, next, inflaterPool, newInstanceWrappingInflaterPool());\n    }",
+            "public InflatingStreamSourceConduit(\n            HttpServerExchange exchange,\n            StreamSourceConduit next,\n            ObjectPool<Inflater> inflaterPool,\n            ObjectPool<Inflater> inflaterWrappingPool) {\n        super(next);\n        this.exchange = exchange;\n        this.objectPoolNonWrapping = inflaterPool;\n        this.objectPoolWrapping = inflaterWrappingPool;\n    }"
+        ],
+        "class_fields": [
+            "public static final ConduitWrapper<StreamSourceConduit> WRAPPER = new ConduitWrapper<StreamSourceConduit>() {\n        @Override\n        public StreamSourceConduit wrap(ConduitFactory<StreamSourceConduit> factory, HttpServerExchange exchange) {\n            return new InflatingStreamSourceConduit(exchange, factory.create());\n        }\n    };"
+        ],
+        "resolved_project_callee_count": 8,
+        "loose_project_outgoing_degree": 8,
+        "broad_project_outgoing_degree": 20,
+        "unresolved_project_candidate_call_sites": 19,
+        "unresolved_supported_target_count": 0,
+        "unresolved_name_only_target_count": 12,
+        "legacy_like_project_outgoing_degree": 27,
+        "fanout_metric_version": "2.3-inclusive",
+        "project_outgoing_degree": 8,
+        "call_metrics_status": "ok",
+        "cc_percentile": 0.4824561403508772,
+        "fanout_percentile": 0.42105263157894735,
+        "mnd_percentile": 0.32456140350877194,
+        "max_bpc_percentile": 0.8157894736842105,
+        "complexity_score": 0.5109649122807017,
+        "complexity_tier": "medium",
+        "project_root": "/data/home/cjy/Adver_bug/projects/undertow",
+        "test_file": "core/src/test/java/io/undertow/conduits/InflatingStreamSourceConduitReadTests.java",
+        "context": {
+            "target_function": {
+                "file": "core/src/main/java/io/undertow/conduits/InflatingStreamSourceConduit.java",
+                "code": "@Override\n    public int read(ByteBuffer dst) throws IOException {\n        if (isReadShutdown()) {\n            throw new ClosedChannelException();\n        }\n        if (uncompressed != null) {\n            int ret = Buffers.copy(dst, uncompressed.getBuffer());\n            if (!uncompressed.getBuffer().hasRemaining()) {\n                uncompressed.close();\n                uncompressed = null;\n            }\n            return ret;\n        }\n        for(;;) {\n            if (compressed == null && !nextDone) {\n                compressed = exchange.getConnection().getByteBufferPool().getArrayBackedPool().allocate();\n                ByteBuffer buf = compressed.getBuffer();\n                int res = next.read(buf);\n                if (res == -1) {\n                    nextDone = true;\n                    compressed.close();\n                    compressed = null;\n                } else if (res == 0) {\n                    compressed.close();\n                    compressed = null;\n                    return 0;\n                } else {\n                    buf.flip();\n                    if (!headerDone) {\n                        headerDone = readHeader(buf);\n                    }\n\n                    initializeInflater(buf);\n                    inflater.setInput(buf.array(), buf.arrayOffset() + buf.position(), buf.remaining());\n                }\n            }\n            if (nextDone && inflater.needsInput() && !inflater.finished()) {\n                throw UndertowLogger.ROOT_LOGGER.unexpectedEndOfCompressedInput();\n            } else if (nextDone && inflater.finished()) {\n                done();\n                return -1;\n            } else if (inflater.finished() && compressed != null) {\n                int rem = inflater.getRemaining();\n                ByteBuffer buf = compressed.getBuffer();\n                buf.position(buf.limit() - rem);\n                readFooter(buf);\n                int res;\n                do {\n                    buf.clear();\n                    res = next.read(buf);\n                    buf.flip();\n                    if (res == -1) {\n                        done();\n                        nextDone = true;\n                        return -1;\n                    } else if (res > 0) {\n                        readFooter(buf);\n                    }\n                } while (res != 0);\n                compressed.close();\n                compressed = null;\n                return 0;\n            } else if (compressed == null) {\n                throw new RuntimeException();\n            }\n            uncompressed = exchange.getConnection().getByteBufferPool().getArrayBackedPool().allocate();\n            try {\n                int read = inflater.inflate(uncompressed.getBuffer().array(), uncompressed.getBuffer().arrayOffset(), uncompressed.getBuffer().limit());\n                uncompressed.getBuffer().limit(read);\n                dataDeflated(uncompressed.getBuffer().array(), uncompressed.getBuffer().arrayOffset(), read);\n                if (inflater.needsInput()) {\n                    compressed.close();\n                    compressed = null;\n                }\n                int ret = Buffers.copy(dst, uncompressed.getBuffer());\n                if (!uncompressed.getBuffer().hasRemaining()) {\n                    uncompressed.close();\n                    uncompressed = null;\n                }\n                if(ret > 0) {\n                    return ret;\n                }\n            } catch (DataFormatException e) {\n                done();\n                throw new IOException(e);\n            }\n        }\n    }",
+                "imports": [
+                    "import java.io.IOException;",
+                    "import java.nio.ByteBuffer;",
+                    "import java.nio.channels.ClosedChannelException;",
+                    "import java.util.zip.DataFormatException;",
+                    "import org.xnio.Buffers;",
+                    "import io.undertow.UndertowLogger;"
+                ]
+            },
+            "related_tests": [],
+            "direct_callers": [
+                {
+                    "file": "core/src/main/java/io/undertow/conduits/InflatingStreamSourceConduit.java",
+                    "code": "@Override\n    public long read(final ByteBuffer[] dsts, final int offset, final int length) throws IOException {\n        for (int i = offset; i < length; ++i) {\n            if (dsts[i].hasRemaining()) {\n                return read(dsts[i]);\n            }\n        }\n        return 0;\n    }"
+                }
+            ],
+            "dependencies": [
+                {
+                    "file": "core/src/main/java/io/undertow/conduits/InflatingStreamSourceConduit.java",
+                    "code": "protected void initializeInflater(ByteBuffer buf) throws IOException {\n        // ensure the activePooledObject is set only once until done() is called\n        // we don't want to reset the inflater state mid-stream\n        if (activePooledObject == null) {\n            if (isZlibHeaderPresent(buf)) {\n                this.activePooledObject = this.objectPoolWrapping.allocate();\n            } else {\n                this.activePooledObject = this.objectPoolNonWrapping.allocate();\n            }\n        }\n        this.inflater = this.activePooledObject.getObject();\n    }"
+                },
+                {
+                    "file": "core/src/main/java/io/undertow/conduits/InflatingStreamSourceConduit.java",
+                    "code": "protected void readFooter(ByteBuffer buf) throws IOException {\n\n    }"
+                },
+                {
+                    "file": "core/src/main/java/io/undertow/conduits/InflatingStreamSourceConduit.java",
+                    "code": "protected boolean readHeader(ByteBuffer byteBuffer) throws IOException {\n        return true;\n    }"
+                },
+                {
+                    "file": "core/src/main/java/io/undertow/conduits/InflatingStreamSourceConduit.java",
+                    "code": "protected void dataDeflated(byte[] data, int off, int len) {\n\n    }"
+                },
+                {
+                    "file": "core/src/main/java/io/undertow/conduits/InflatingStreamSourceConduit.java",
+                    "code": "private void done() {\n        if (compressed != null) {\n            compressed.close();\n        }\n        if (uncompressed != null) {\n            uncompressed.close();\n        }\n        if (inflater != null) {\n            activePooledObject.close();\n            activePooledObject = null;\n            inflater = null;\n        }\n    }"
+                },
+                {
+                    "file": "core/src/main/java/io/undertow/connector/PooledByteBuffer.java",
+                    "code": "ByteBuffer getBuffer();"
+                },
+                {
+                    "file": "core/src/main/java/io/undertow/connector/PooledByteBuffer.java",
+                    "code": "void close();"
+                },
+                {
+                    "file": "core/src/main/java/io/undertow/server/HttpServerExchange.java",
+                    "code": "/**\n     * Get the underlying HTTP connection.\n     *\n     * @return the underlying HTTP connection\n     */\npublic ServerConnection getConnection() {\n        return connection;\n    }"
+                }
+            ],
+            "class_context": [
+                {
+                    "file": "core/src/main/java/io/undertow/conduits/InflatingStreamSourceConduit.java",
+                    "code": "public InflatingStreamSourceConduit(HttpServerExchange exchange, StreamSourceConduit next) {\n        this(exchange, next, newInstanceInflaterPool(), newInstanceWrappingInflaterPool());\n    }"
+                },
+                {
+                    "file": "core/src/main/java/io/undertow/conduits/InflatingStreamSourceConduit.java",
+                    "code": "public InflatingStreamSourceConduit(\n            HttpServerExchange exchange,\n            StreamSourceConduit next,\n            ObjectPool<Inflater> inflaterPool) {\n        this(exchange, next, inflaterPool, newInstanceWrappingInflaterPool());\n    }"
+                },
+                {
+                    "file": "core/src/main/java/io/undertow/conduits/InflatingStreamSourceConduit.java",
+                    "code": "public InflatingStreamSourceConduit(\n            HttpServerExchange exchange,\n            StreamSourceConduit next,\n            ObjectPool<Inflater> inflaterPool,\n            ObjectPool<Inflater> inflaterWrappingPool) {\n        super(next);\n        this.exchange = exchange;\n        this.objectPoolNonWrapping = inflaterPool;\n        this.objectPoolWrapping = inflaterWrappingPool;\n    }"
+                },
+                {
+                    "file": "core/src/main/java/io/undertow/conduits/InflatingStreamSourceConduit.java",
+                    "code": "public static final ConduitWrapper<StreamSourceConduit> WRAPPER = new ConduitWrapper<StreamSourceConduit>() {\n        @Override\n        public StreamSourceConduit wrap(ConduitFactory<StreamSourceConduit> factory, HttpServerExchange exchange) {\n            return new InflatingStreamSourceConduit(exchange, factory.create());\n        }\n    };"
+                },
+                {
+                    "file": "core/src/main/java/io/undertow/conduits/InflatingStreamSourceConduit.java",
+                    "code": "private volatile Inflater inflater;"
+                },
+                {
+                    "file": "core/src/main/java/io/undertow/conduits/InflatingStreamSourceConduit.java",
+                    "code": "private volatile PooledObject<Inflater> activePooledObject;"
+                },
+                {
+                    "file": "core/src/main/java/io/undertow/conduits/InflatingStreamSourceConduit.java",
+                    "code": "private final ObjectPool<Inflater> objectPoolNonWrapping;"
+                },
+                {
+                    "file": "core/src/main/java/io/undertow/conduits/InflatingStreamSourceConduit.java",
+                    "code": "private final ObjectPool<Inflater> objectPoolWrapping;"
+                },
+                {
+                    "file": "core/src/main/java/io/undertow/conduits/InflatingStreamSourceConduit.java",
+                    "code": "private final HttpServerExchange exchange;"
+                },
+                {
+                    "file": "core/src/main/java/io/undertow/conduits/InflatingStreamSourceConduit.java",
+                    "code": "private PooledByteBuffer compressed;"
+                },
+                {
+                    "file": "core/src/main/java/io/undertow/conduits/InflatingStreamSourceConduit.java",
+                    "code": "private PooledByteBuffer uncompressed;"
+                },
+                {
+                    "file": "core/src/main/java/io/undertow/conduits/InflatingStreamSourceConduit.java",
+                    "code": "private boolean nextDone = false;"
+                },
+                {
+                    "file": "core/src/main/java/io/undertow/conduits/InflatingStreamSourceConduit.java",
+                    "code": "private boolean headerDone = false;"
+                }
+            ],
+            "related_types": []
+        },
+        "direct_callers": [
+            {
+                "file": "core/src/main/java/io/undertow/conduits/InflatingStreamSourceConduit.java",
+                "code": "@Override\n    public long read(final ByteBuffer[] dsts, final int offset, final int length) throws IOException {\n        for (int i = offset; i < length; ++i) {\n            if (dsts[i].hasRemaining()) {\n                return read(dsts[i]);\n            }\n        }\n        return 0;\n    }"
+            }
+        ],
+        "dependencies": [
+            {
+                "file": "core/src/main/java/io/undertow/conduits/InflatingStreamSourceConduit.java",
+                "code": "protected void initializeInflater(ByteBuffer buf) throws IOException {\n        // ensure the activePooledObject is set only once until done() is called\n        // we don't want to reset the inflater state mid-stream\n        if (activePooledObject == null) {\n            if (isZlibHeaderPresent(buf)) {\n                this.activePooledObject = this.objectPoolWrapping.allocate();\n            } else {\n                this.activePooledObject = this.objectPoolNonWrapping.allocate();\n            }\n        }\n        this.inflater = this.activePooledObject.getObject();\n    }"
+            },
+            {
+                "file": "core/src/main/java/io/undertow/conduits/InflatingStreamSourceConduit.java",
+                "code": "protected void readFooter(ByteBuffer buf) throws IOException {\n\n    }"
+            },
+            {
+                "file": "core/src/main/java/io/undertow/conduits/InflatingStreamSourceConduit.java",
+                "code": "protected boolean readHeader(ByteBuffer byteBuffer) throws IOException {\n        return true;\n    }"
+            },
+            {
+                "file": "core/src/main/java/io/undertow/conduits/InflatingStreamSourceConduit.java",
+                "code": "protected void dataDeflated(byte[] data, int off, int len) {\n\n    }"
+            },
+            {
+                "file": "core/src/main/java/io/undertow/conduits/InflatingStreamSourceConduit.java",
+                "code": "private void done() {\n        if (compressed != null) {\n            compressed.close();\n        }\n        if (uncompressed != null) {\n            uncompressed.close();\n        }\n        if (inflater != null) {\n            activePooledObject.close();\n            activePooledObject = null;\n            inflater = null;\n        }\n    }"
+            },
+            {
+                "file": "core/src/main/java/io/undertow/connector/PooledByteBuffer.java",
+                "code": "ByteBuffer getBuffer();"
+            },
+            {
+                "file": "core/src/main/java/io/undertow/connector/PooledByteBuffer.java",
+                "code": "void close();"
+            },
+            {
+                "file": "core/src/main/java/io/undertow/server/HttpServerExchange.java",
+                "code": "/**\n     * Get the underlying HTTP connection.\n     *\n     * @return the underlying HTTP connection\n     */\npublic ServerConnection getConnection() {\n        return connection;\n    }"
+            }
+        ],
+        "related_tests": [],
+        "related_types": [],
+        "context_status": "ok",
+        "specification": "Functional Description:\n`read` supplies bytes to `dst` from an existing uncompressed buffer when one is available; otherwise it reads compressed bytes from `next`, initializes or feeds an inflater, and copies inflated bytes to `dst`. It also handles end-of-input and inflater-finished branches, invokes `readHeader`, `readFooter`, and `dataDeflated` at the corresponding points, and closes pooled buffers when the implementation’s branches require it.\nArgs:\n- `dst` (`ByteBuffer`): Destination for copied uncompressed bytes. Its remaining capacity affects how many bytes `Buffers.copy` copies. Other constraints: UNSPECIFIED.\nReturns:\n- `int`: When an uncompressed buffer exists on entry after the shutdown check, returns Buffers.copy(dst, uncompressed.getBuffer()) directly, including zero when no byte can be copied. For a newly inflated buffer, returns the copy count only when it is positive; otherwise processing continues through the loop. Returns `0` when `next.read` returns `0`, or when the inflater is finished with a compressed buffer present and the footer-reading loop reaches `next.read` returning `0`. Returns `-1` when the inflater is finished and `nextDone` is true, or when the footer-reading loop reaches `next.read` returning `-1`.\nPreconditions:\n- `isReadShutdown()` must be false to avoid the method’s explicit `ClosedChannelException` branch.\nPostconditions:\n- If `uncompressed` was non-null on entry, bytes are copied from its buffer to `dst`; if that buffer has no remaining bytes afterward, it is closed and `uncompressed` is set to `null`.\n- When `compressed` is null and `nextDone` is false, the method allocates a compressed buffer and calls `next.read`. If that call returns `-1`, it sets `nextDone` to true and closes and clears `compressed`; if it returns `0`, it closes and clears `compressed` and returns `0`.\n- When compressed input is processed, the method flips its buffer, may update `headerDone` by calling `readHeader`, initializes the inflater, and supplies the buffer’s remaining bytes as inflater input.\n- If the inflater needs input after inflation, the method closes and clears `compressed`. It calls `dataDeflated` with the produced bytes, copies from the uncompressed buffer to `dst`, and closes and clears that buffer if it is exhausted.\n- When the inflater is finished and `compressed` is non-null, the method positions the buffer using the inflater’s remaining-input count and calls `readFooter`. It reads further bytes from `next` until that call returns `0` or `-1`; on `-1`, it calls `done`, sets `nextDone` to true, and returns `-1`; on `0`, it closes and clears `compressed` and returns `0`.\n- When `nextDone` is true and the inflater is finished, the method calls `done` and returns `-1`.\nInvariants:\nNone\nException:\n- Throws `ClosedChannelException` if `isReadShutdown()` is true.\n- Throws the `IOException` produced by `UndertowLogger.ROOT_LOGGER.unexpectedEndOfCompressedInput()` if execution reaches the `nextDone && inflater.needsInput() && !inflater.finished()` branch.\n- Throws `RuntimeException` if execution reaches the `compressed == null` branch after the preceding `nextDone`/inflater-finished branches have not returned or thrown.\n- If execution reaches `inflater.inflate(...)` and it throws `DataFormatException`, the catch calls `done()` and throws an `IOException` wrapping that exception.",
+        "specification_status": "ok",
+        "buggy_code": [
+            "@Override\n    public int read(ByteBuffer dst) throws IOException {\n        if (isReadShutdown()) {\n            throw new ClosedChannelException();\n        }\n        if (uncompressed != null) {\n            int ret = Buffers.copy(dst, uncompressed.getBuffer());\n            if (!uncompressed.getBuffer().hasRemaining()) {\n                uncompressed.close();\n                uncompressed = null;\n            }\n            return ret;\n        }\n        for(;;) {\n            if (compressed == null && !nextDone) {\n                compressed = exchange.getConnection().getByteBufferPool().getArrayBackedPool().allocate();\n                ByteBuffer buf = compressed.getBuffer();\n                int res = next.read(buf);\n                if (res == -1) {\n                    nextDone = true;\n                    compressed.close();\n                    compressed = null;\n                } else if (res == 0) {\n                    compressed.close();\n                    compressed = null;\n                    return 0;\n                } else {\n                    buf.flip();\n                    if (!headerDone) {\n                        headerDone = readHeader(buf);\n                    }\n\n                    initializeInflater(buf);\n                    inflater.setInput(buf.array(), buf.arrayOffset() + buf.position(), buf.limit());\n                }\n            }\n            if (nextDone && inflater.needsInput() && !inflater.finished()) {\n                throw UndertowLogger.ROOT_LOGGER.unexpectedEndOfCompressedInput();\n            } else if (nextDone && inflater.finished()) {\n                done();\n                return -1;\n            } else if (inflater.finished() && compressed != null) {\n                int rem = inflater.getRemaining();\n                ByteBuffer buf = compressed.getBuffer();\n                buf.position(buf.limit() - rem);\n                readFooter(buf);\n                int res;\n                do {\n                    buf.clear();\n                    res = next.read(buf);\n                    buf.flip();\n                    if (res == -1) {\n                        done();\n                        nextDone = true;\n                        return -1;\n                    } else if (res > 0) {\n                        readFooter(buf);\n                    }\n                } while (res != 0);\n                compressed.close();\n                compressed = null;\n                return 0;\n            } else if (compressed == null) {\n                throw new RuntimeException();\n            }\n            uncompressed = exchange.getConnection().getByteBufferPool().getArrayBackedPool().allocate();\n            try {\n                int read = inflater.inflate(uncompressed.getBuffer().array(), uncompressed.getBuffer().arrayOffset(), uncompressed.getBuffer().limit());\n                uncompressed.getBuffer().limit(read);\n                dataDeflated(uncompressed.getBuffer().array(), uncompressed.getBuffer().arrayOffset(), read);\n                if (inflater.needsInput()) {\n                    compressed.close();\n                    compressed = null;\n                }\n                int ret = Buffers.copy(dst, uncompressed.getBuffer());\n                if (!uncompressed.getBuffer().hasRemaining()) {\n                    uncompressed.close();\n                    uncompressed = null;\n                }\n                if(ret > 0) {\n                    return ret;\n                }\n            } catch (DataFormatException e) {\n                done();\n                throw new IOException(e);\n            }\n        }\n    }"
+        ],
+        "tests": [
+            "package io.undertow.conduits;\n\nimport static org.junit.jupiter.api.Assertions.*;\n\nimport java.util.zip.Deflater;\nimport java.util.zip.DataFormatException;\nimport java.util.zip.Inflater;\nimport java.nio.charset.StandardCharsets;\n\nimport org.junit.jupiter.api.Test;\n\nimport io.undertow.util.NewInstanceObjectPool;\nimport io.undertow.util.ObjectPool;\nimport io.undertow.util.PooledObject;\n\npublic class InflatingStreamSourceConduitReadTests {\n\n    @Test\n    public void testNewInstanceInflaterPoolProducesNonWrappingInflater() throws Exception {\n        ObjectPool<Inflater> pool = InflatingStreamSourceConduit.newInstanceInflaterPool();\n        PooledObject<Inflater> pooled = pool.allocate();\n        Inflater inflater = pooled.getObject();\n        assertNotNull(inflater, \"Inflater should not be null from pool allocation\");\n\n        boolean nowrap = detectInflaterNoWrap(inflater);\n        assertTrue(nowrap, \"Expected non-wrapping (nowrap) Inflater for newInstanceInflaterPool\");\n\n        pooled.close();\n    }\n\n    @Test\n    public void testNewInstanceWrappingInflaterPoolProducesWrappingInflater() throws Exception {\n        ObjectPool<Inflater> pool = InflatingStreamSourceConduit.newInstanceWrappingInflaterPool();\n        PooledObject<Inflater> pooled = pool.allocate();\n        Inflater inflater = pooled.getObject();\n        assertNotNull(inflater, \"Inflater should not be null from pool allocation\");\n\n        boolean nowrap = detectInflaterNoWrap(inflater);\n        assertFalse(nowrap, \"Expected wrapping (nowrap=false) Inflater for newInstanceWrappingInflaterPool\");\n\n        pooled.close();\n    }\n\n    @Test\n    public void testSimpleInflaterPoolProvidesInflaterInstance() throws Exception {\n        ObjectPool<Inflater> pool = InflatingStreamSourceConduit.simpleInflaterPool(2);\n        PooledObject<Inflater> pooled = pool.allocate();\n        Inflater inflater = pooled.getObject();\n        assertNotNull(inflater, \"Inflater from simpleInflaterPool should not be null\");\n\n        // verify it's a valid Inflater instance by attempting a basic operation state\n        // (no data inflating here since this is a structural test of the pool)\n        pooled.close();\n    }\n\n    @Test\n    public void testSimpleWrappingInflaterPoolProvidesWrappingInflater() throws Exception {\n        ObjectPool<Inflater> pool = InflatingStreamSourceConduit.simpleWrappingInflaterPool(1);\n        PooledObject<Inflater> pooled = pool.allocate();\n        Inflater inflater = pooled.getObject();\n        assertNotNull(inflater, \"Inflater from simpleWrappingInflaterPool should not be null\");\n\n        boolean nowrap = detectInflaterNoWrap(inflater);\n        assertFalse(nowrap, \"Expected wrapping (nowrap=false) Inflater for simpleWrappingInflaterPool\");\n\n        pooled.close();\n    }\n\n    private boolean detectInflaterNoWrap(Inflater inflater) {\n        // create a raw deflate for \"A\" using nowrap\n        Deflater deflater = new Deflater(Deflater.BEST_COMPRESSION, true);\n        byte[] input = \"A\".getBytes(StandardCharsets.UTF_8);\n        deflater.setInput(input);\n        deflater.finish();\n        byte[] buf = new byte[64];\n        int len = deflater.deflate(buf);\n        byte[] compressed = java.util.Arrays.copyOf(buf, len);\n\n        inflater.setInput(compressed);\n        byte[] out = new byte[4];\n        try {\n            int outLen = inflater.inflate(out);\n            return outLen > 0;\n        } catch (DataFormatException e) {\n            return false;\n        }\n    }\n}",
+            "package io.undertow.conduits;\n\nimport static org.junit.jupiter.api.Assertions.assertThrows;\n\nimport java.nio.ByteBuffer;\nimport java.nio.channels.ClosedChannelException;\n\nimport org.junit.jupiter.api.Test;\nimport org.xnio.conduits.StreamSourceConduit;\n\nclass InflatingStreamSourceConduitReadTests {\n\n    @Test\n    void readRejectsReadsAfterReadShutdown() {\n        StreamSourceConduit next =\n                (StreamSourceConduit) java.lang.reflect.Proxy.newProxyInstance(\n                        StreamSourceConduit.class.getClassLoader(),\n                        new Class<?>[] {StreamSourceConduit.class},\n                        (proxy, method, args) -> null);\n\n        InflatingStreamSourceConduit conduit =\n                new InflatingStreamSourceConduit(null, next) {\n                    @Override\n                    public boolean isReadShutdown() {\n                        return true;\n                    }\n                };\n\n        assertThrows(\n                ClosedChannelException.class,\n                () -> conduit.read(ByteBuffer.allocate(8)));\n    }\n}"
+        ],
+        "bug_summary": "The compressed input length supplied to the inflater is derived from the buffer limit rather than the bytes remaining after header processing. This can cause extra bytes beyond the valid compressed payload to be treated as inflater input when header handling advances the buffer position.",
+        "flag": "dual_filter_pass",
+        "status": "accepted",
+        "filter_results": {
+            "model_a": {
+                "detected": false,
+                "total_cases": 4,
+                "note": "passed_on_buggy",
+                "auto_repairs": [],
+                "repair_history": [
+                    {
+                        "type": "runtime_false_positive",
+                        "suite": 1,
+                        "repair_attempt": 1,
+                        "original_failure_output": "[INFO] Scanning for projects...\n[INFO] Loaded 24863 auto-discovered prefixes for remote repository central (prefixes-central.txt)\n[INFO] \n[INFO] ---------------------< io.undertow:undertow-core >----------------------\n[INFO] Building Undertow Core 2.5.0.Alpha1-SNAPSHOT\n[INFO]   from pom.xml\n[INFO] --------------------------------[ jar ]---------------------------------\n[INFO] Loaded 64 auto-discovered prefixes for remote repository apache.snapshots (prefixes-apache.snapshots.txt)\n[INFO] \n[INFO] --- surefire:3.5.3:test (default-cli) @ undertow-core ---\n[INFO] Loaded 64 auto-discovered prefixes for remote repository apache.snapshots (prefixes-apache.snapshots.txt)\n[WARNING] useSystemClassLoader setting has no effect when not forking\n[WARNING] The parameter forkCount should likely not be 0. Forking a JVM for tests improves test accuracy. Ensure to have a <forkCount> >= 1.\n[INFO] Using auto detected provider org.apache.maven.surefire.junitplatform.JUnitPlatformProvider\n[INFO] Running io.undertow.conduits.InflatingStreamSourceConduitReadTests\n[ERROR] Tests run: 4, Failures: 0, Errors: 3, Skipped: 0, Time elapsed: 0.037 s <<< FAILURE! -- in io.undertow.conduits.InflatingStreamSourceConduitReadTests\n[ERROR] io.undertow.conduits.InflatingStreamSourceConduitReadTests.testNewInstanceWrappingInflaterPoolProducesWrappingInflater -- Time elapsed: 0.016 s <<< ERROR!\njava.lang.NoSuchFieldException: nowrap\n\tat java.base/java.lang.Class.getDeclaredField(Class.java:2612)\n\tat io.undertow.conduits.InflatingStreamSourceConduitReadTests.testNewInstanceWrappingInflaterPoolProducesWrappingInflater(InflatingStreamSourceConduitReadTests.java:38)\n\tat java.base/java.lang.reflect.Method.invoke(Method.java:569)\n\tat java.base/java.util.ArrayList.forEach(ArrayList.java:1511)\n\tat java.base/java.util.ArrayList.forEach(ArrayList.java:1511)\n\n[ERROR] io.undertow.conduits.InflatingStreamSourceConduitReadTests.testNewInstanceInflaterPoolProducesNonWrappingInflater -- Time elapsed: 0.001 s <<< ERROR!\njava.lang.NoSuchFieldException: nowrap\n\tat java.base/java.lang.Class.getDeclaredField(Class.java:2612)\n\tat io.undertow.conduits.InflatingStreamSourceConduitReadTests.testNewInstanceInflaterPoolProducesNonWrappingInflater(InflatingStreamSourceConduitReadTests.java:23)\n\tat java.base/java.lang.reflect.Method.invoke(Method.java:569)\n\tat java.base/java.util.ArrayList.forEach(ArrayList.java:1511)\n\tat java.base/java.util.ArrayList.forEach(ArrayList.java:1511)\n\n[ERROR] io.undertow.conduits.InflatingStreamSourceConduitReadTests.testSimpleWrappingInflaterPoolProvidesWrappingInflater -- Time elapsed: 0.002 s <<< ERROR!\njava.lang.NoSuchFieldException: nowrap\n\tat java.base/java.lang.Class.getDeclaredField(Class.java:2612)\n\tat io.undertow.conduits.InflatingStreamSourceConduitReadTests.testSimpleWrappingInflaterPoolProvidesWrappingInflater(InflatingStreamSourceConduitReadTests.java:65)\n\tat java.base/java.lang.reflect.Method.invoke(Method.java:569)\n\tat java.base/java.util.ArrayList.forEach(ArrayList.java:1511)\n\tat java.base/java.util.ArrayList.forEach(ArrayList.java:1511)\n\n[INFO] \n[INFO] Results:\n[INFO] \n[ERROR] Errors: \n[ERROR]   InflatingStreamSourceConduitReadTests.testNewInstanceInflaterPoolProducesNonWrappingInflater:23 » NoSuchField nowrap\n[ERROR]   InflatingStreamSourceConduitReadTests.testNewInstanceWrappingInflaterPoolProducesWrappingInflater:38 » NoSuchField nowrap\n[ERROR]   InflatingStreamSourceConduitReadTests.testSimpleWrappingInflaterPoolProvidesWrappingInflater:65 » NoSuchField nowrap\n[INFO] \n[ERROR] Tests run: 4, Failures: 0, Errors: 3, Skipped: 0\n[INFO] \n[INFO] ------------------------------------------------------------------------\n[ERROR] BUILD FAILURE\n[INFO] ------------------------------------------------------------------------\n[INFO] Total time:  2.847 s\n[INFO] Finished at: 2026-12-12T18:21:49Z\n[INFO] ------------------------------------------------------------------------\n[ERROR] Failed to execute goal org.apache.maven.plugins:maven-surefire-plugin:3.5.3:test (default-cli) on project undertow-core: \n[ERROR] \n[ERROR] See /testbed/core/target/surefire-reports for the individual test results.\n[ERROR] See dump files (if any exist) [date].dump, [date]-jvmRun[N].dump and [date].dumpstream.\n[ERROR] -> [Help 1]\n[ERROR] \n[ERROR] To see the full stack trace of the errors, re-run Maven with the -e switch.\n[ERROR] Re-run Maven using the -X switch to enable full debug logging.\n[ERROR] \n[ERROR] For more information about the errors and possible solutions, please read the following articles:\n[ERROR] [Help 1] http://cwiki.apache.org/confluence/display/MAVEN/MojoFailureException\n",
+                        "tests_before": "package io.undertow.conduits;\n\nimport static org.junit.jupiter.api.Assertions.*;\n\nimport java.lang.reflect.Field;\nimport java.util.zip.Inflater;\n\nimport org.junit.jupiter.api.Test;\n\nimport io.undertow.util.NewInstanceObjectPool;\nimport io.undertow.util.ObjectPool;\nimport io.undertow.util.PooledObject;\n\npublic class InflatingStreamSourceConduitReadTests {\n\n    @Test\n    public void testNewInstanceInflaterPoolProducesNonWrappingInflater() throws Exception {\n        ObjectPool<Inflater> pool = InflatingStreamSourceConduit.newInstanceInflaterPool();\n        PooledObject<Inflater> pooled = pool.allocate();\n        Inflater inflater = pooled.getObject();\n        assertNotNull(inflater, \"Inflater should not be null from pool allocation\");\n\n        Field nowrapField = Inflater.class.getDeclaredField(\"nowrap\");\n        nowrapField.setAccessible(true);\n        boolean nowrap = nowrapField.getBoolean(inflater);\n        assertTrue(nowrap, \"Expected non-wrapping (nowrap) Inflater for newInstanceInflaterPool\");\n\n        pooled.close();\n    }\n\n    @Test\n    public void testNewInstanceWrappingInflaterPoolProducesWrappingInflater() throws Exception {\n        ObjectPool<Inflater> pool = InflatingStreamSourceConduit.newInstanceWrappingInflaterPool();\n        PooledObject<Inflater> pooled = pool.allocate();\n        Inflater inflater = pooled.getObject();\n        assertNotNull(inflater, \"Inflater should not be null from pool allocation\");\n\n        Field nowrapField = Inflater.class.getDeclaredField(\"nowrap\");\n        nowrapField.setAccessible(true);\n        boolean nowrap = nowrapField.getBoolean(inflater);\n        assertFalse(nowrap, \"Expected wrapping (nowrap=false) Inflater for newInstanceWrappingInflaterPool\");\n\n        pooled.close();\n    }\n\n    @Test\n    public void testSimpleInflaterPoolProvidesInflaterInstance() throws Exception {\n        ObjectPool<Inflater> pool = InflatingStreamSourceConduit.simpleInflaterPool(2);\n        PooledObject<Inflater> pooled = pool.allocate();\n        Inflater inflater = pooled.getObject();\n        assertNotNull(inflater, \"Inflater from simpleInflaterPool should not be null\");\n\n        // verify it's a valid Inflater instance by attempting a basic operation state\n        // (no data inflating here since this is a structural test of the pool)\n        pooled.close();\n    }\n\n    @Test\n    public void testSimpleWrappingInflaterPoolProvidesWrappingInflater() throws Exception {\n        ObjectPool<Inflater> pool = InflatingStreamSourceConduit.simpleWrappingInflaterPool(1);\n        PooledObject<Inflater> pooled = pool.allocate();\n        Inflater inflater = pooled.getObject();\n        assertNotNull(inflater, \"Inflater from simpleWrappingInflaterPool should not be null\");\n\n        Field nowrapField = Inflater.class.getDeclaredField(\"nowrap\");\n        nowrapField.setAccessible(true);\n        boolean nowrap = nowrapField.getBoolean(inflater);\n        assertFalse(nowrap, \"Expected wrapping (nowrap=false) Inflater for simpleWrappingInflaterPool\");\n\n        pooled.close();\n    }\n}",
+                        "tests_after": "package io.undertow.conduits;\n\nimport static org.junit.jupiter.api.Assertions.*;\n\nimport java.util.zip.Deflater;\nimport java.util.zip.DataFormatException;\nimport java.util.zip.Inflater;\nimport java.nio.charset.StandardCharsets;\n\nimport org.junit.jupiter.api.Test;\n\nimport io.undertow.util.NewInstanceObjectPool;\nimport io.undertow.util.ObjectPool;\nimport io.undertow.util.PooledObject;\n\npublic class InflatingStreamSourceConduitReadTests {\n\n    @Test\n    public void testNewInstanceInflaterPoolProducesNonWrappingInflater() throws Exception {\n        ObjectPool<Inflater> pool = InflatingStreamSourceConduit.newInstanceInflaterPool();\n        PooledObject<Inflater> pooled = pool.allocate();\n        Inflater inflater = pooled.getObject();\n        assertNotNull(inflater, \"Inflater should not be null from pool allocation\");\n\n        boolean nowrap = detectInflaterNoWrap(inflater);\n        assertTrue(nowrap, \"Expected non-wrapping (nowrap) Inflater for newInstanceInflaterPool\");\n\n        pooled.close();\n    }\n\n    @Test\n    public void testNewInstanceWrappingInflaterPoolProducesWrappingInflater() throws Exception {\n        ObjectPool<Inflater> pool = InflatingStreamSourceConduit.newInstanceWrappingInflaterPool();\n        PooledObject<Inflater> pooled = pool.allocate();\n        Inflater inflater = pooled.getObject();\n        assertNotNull(inflater, \"Inflater should not be null from pool allocation\");\n\n        boolean nowrap = detectInflaterNoWrap(inflater);\n        assertFalse(nowrap, \"Expected wrapping (nowrap=false) Inflater for newInstanceWrappingInflaterPool\");\n\n        pooled.close();\n    }\n\n    @Test\n    public void testSimpleInflaterPoolProvidesInflaterInstance() throws Exception {\n        ObjectPool<Inflater> pool = InflatingStreamSourceConduit.simpleInflaterPool(2);\n        PooledObject<Inflater> pooled = pool.allocate();\n        Inflater inflater = pooled.getObject();\n        assertNotNull(inflater, \"Inflater from simpleInflaterPool should not be null\");\n\n        // verify it's a valid Inflater instance by attempting a basic operation state\n        // (no data inflating here since this is a structural test of the pool)\n        pooled.close();\n    }\n\n    @Test\n    public void testSimpleWrappingInflaterPoolProvidesWrappingInflater() throws Exception {\n        ObjectPool<Inflater> pool = InflatingStreamSourceConduit.simpleWrappingInflaterPool(1);\n        PooledObject<Inflater> pooled = pool.allocate();\n        Inflater inflater = pooled.getObject();\n        assertNotNull(inflater, \"Inflater from simpleWrappingInflaterPool should not be null\");\n\n        boolean nowrap = detectInflaterNoWrap(inflater);\n        assertFalse(nowrap, \"Expected wrapping (nowrap=false) Inflater for simpleWrappingInflaterPool\");\n\n        pooled.close();\n    }\n\n    private boolean detectInflaterNoWrap(Inflater inflater) {\n        // create a raw deflate for \"A\" using nowrap\n        Deflater deflater = new Deflater(Deflater.BEST_COMPRESSION, true);\n        byte[] input = \"A\".getBytes(StandardCharsets.UTF_8);\n        deflater.setInput(input);\n        deflater.finish();\n        byte[] buf = new byte[64];\n        int len = deflater.deflate(buf);\n        byte[] compressed = java.util.Arrays.copyOf(buf, len);\n\n        inflater.setInput(compressed);\n        byte[] out = new byte[4];\n        try {\n            int outLen = inflater.inflate(out);\n            return outLen > 0;\n        } catch (DataFormatException e) {\n            return false;\n        }\n    }\n}",
+                        "repair_succeeded": true
+                    }
+                ],
+                "suite": 1,
+                "repair_attempts": 1,
+                "suite_diagnostics": [
+                    {
+                        "suite": 1,
+                        "repair_attempts": 1,
+                        "reason": "passed_on_buggy"
+                    }
+                ],
+                "model": "gpt-5-nano"
+            },
+            "model_b": {
+                "detected": false,
+                "total_cases": 1,
+                "note": "passed_on_buggy",
+                "auto_repairs": [],
+                "repair_history": [
+                    {
+                        "type": "runtime_false_positive",
+                        "suite": 1,
+                        "repair_attempt": 1,
+                        "original_failure_output": "[INFO] Scanning for projects...\n[INFO] Loaded 24863 auto-discovered prefixes for remote repository central (prefixes-central.txt)\n[INFO] \n[INFO] ---------------------< io.undertow:undertow-core >----------------------\n[INFO] Building Undertow Core 2.5.0.Alpha1-SNAPSHOT\n[INFO]   from pom.xml\n[INFO] --------------------------------[ jar ]---------------------------------\n[INFO] Loaded 64 auto-discovered prefixes for remote repository apache.snapshots (prefixes-apache.snapshots.txt)\n[INFO] \n[INFO] --- surefire:3.5.3:test (default-cli) @ undertow-core ---\n[INFO] Loaded 64 auto-discovered prefixes for remote repository apache.snapshots (prefixes-apache.snapshots.txt)\n[WARNING] useSystemClassLoader setting has no effect when not forking\n[WARNING] The parameter forkCount should likely not be 0. Forking a JVM for tests improves test accuracy. Ensure to have a <forkCount> >= 1.\n[INFO] Using auto detected provider org.apache.maven.surefire.junitplatform.JUnitPlatformProvider\n[INFO] Running io.undertow.conduits.InflatingStreamSourceConduitReadTests\n[ERROR] Tests run: 1, Failures: 0, Errors: 1, Skipped: 0, Time elapsed: 0.044 s <<< FAILURE! -- in io.undertow.conduits.InflatingStreamSourceConduitReadTests\n[ERROR] io.undertow.conduits.InflatingStreamSourceConduitReadTests.readRejectsReadsAfterReadShutdown -- Time elapsed: 0.030 s <<< ERROR!\njava.lang.IllegalArgumentException: Method parameter 'next' cannot be null\n\tat org.xnio.conduits.AbstractConduit.<init>(AbstractConduit.java:44)\n\tat org.xnio.conduits.AbstractSourceConduit.<init>(AbstractSourceConduit.java:38)\n\tat org.xnio.conduits.AbstractStreamSourceConduit.<init>(AbstractStreamSourceConduit.java:39)\n\tat io.undertow.conduits.InflatingStreamSourceConduit.<init>(InflatingStreamSourceConduit.java:84)\n\tat io.undertow.conduits.InflatingStreamSourceConduit.<init>(InflatingStreamSourceConduit.java:69)\n\tat io.undertow.conduits.InflatingStreamSourceConduitReadTests$1.<init>(InflatingStreamSourceConduitReadTests.java:16)\n\tat io.undertow.conduits.InflatingStreamSourceConduitReadTests.readRejectsReadsAfterReadShutdown(InflatingStreamSourceConduitReadTests.java:15)\n\tat java.base/java.lang.reflect.Method.invoke(Method.java:569)\n\tat java.base/java.util.ArrayList.forEach(ArrayList.java:1511)\n\tat java.base/java.util.ArrayList.forEach(ArrayList.java:1511)\n\n[INFO] \n[INFO] Results:\n[INFO] \n[ERROR] Errors: \n[ERROR]   InflatingStreamSourceConduitReadTests.readRejectsReadsAfterReadShutdown:15 » IllegalArgument Method parameter 'next' cannot be null\n[INFO] \n[ERROR] Tests run: 1, Failures: 0, Errors: 1, Skipped: 0\n[INFO] \n[INFO] ------------------------------------------------------------------------\n[ERROR] BUILD FAILURE\n[INFO] ------------------------------------------------------------------------\n[INFO] Total time:  4.917 s\n[INFO] Finished at: 2026-12-12T18:23:39Z\n[INFO] ------------------------------------------------------------------------\n[ERROR] Failed to execute goal org.apache.maven.plugins:maven-surefire-plugin:3.5.3:test (default-cli) on project undertow-core: \n[ERROR] \n[ERROR] See /testbed/core/target/surefire-reports for the individual test results.\n[ERROR] See dump files (if any exist) [date].dump, [date]-jvmRun[N].dump and [date].dumpstream.\n[ERROR] -> [Help 1]\n[ERROR] \n[ERROR] To see the full stack trace of the errors, re-run Maven with the -e switch.\n[ERROR] Re-run Maven using the -X switch to enable full debug logging.\n[ERROR] \n[ERROR] For more information about the errors and possible solutions, please read the following articles:\n[ERROR] [Help 1] http://cwiki.apache.org/confluence/display/MAVEN/MojoFailureException\n",
+                        "tests_before": "package io.undertow.conduits;\n\nimport static org.junit.jupiter.api.Assertions.assertThrows;\n\nimport java.nio.ByteBuffer;\nimport java.nio.channels.ClosedChannelException;\n\nimport org.junit.jupiter.api.Test;\nimport org.xnio.conduits.StreamSourceConduit;\n\nclass InflatingStreamSourceConduitReadTests {\n\n    @Test\n    void readRejectsReadsAfterReadShutdown() {\n        InflatingStreamSourceConduit conduit =\n                new InflatingStreamSourceConduit(null, (StreamSourceConduit) null) {\n                    @Override\n                    public boolean isReadShutdown() {\n                        return true;\n                    }\n                };\n\n        assertThrows(\n                ClosedChannelException.class,\n                () -> conduit.read(ByteBuffer.allocate(8)));\n    }\n}",
+                        "tests_after": "package io.undertow.conduits;\n\nimport static org.junit.jupiter.api.Assertions.assertThrows;\n\nimport java.nio.ByteBuffer;\nimport java.nio.channels.ClosedChannelException;\n\nimport org.junit.jupiter.api.Test;\nimport org.xnio.conduits.StreamSourceConduit;\n\nclass InflatingStreamSourceConduitReadTests {\n\n    @Test\n    void readRejectsReadsAfterReadShutdown() {\n        StreamSourceConduit next =\n                (StreamSourceConduit) java.lang.reflect.Proxy.newProxyInstance(\n                        StreamSourceConduit.class.getClassLoader(),\n                        new Class<?>[] {StreamSourceConduit.class},\n                        (proxy, method, args) -> null);\n\n        InflatingStreamSourceConduit conduit =\n                new InflatingStreamSourceConduit(null, next) {\n                    @Override\n                    public boolean isReadShutdown() {\n                        return true;\n                    }\n                };\n\n        assertThrows(\n                ClosedChannelException.class,\n                () -> conduit.read(ByteBuffer.allocate(8)));\n    }\n}",
+                        "repair_succeeded": true
+                    }
+                ],
+                "suite": 1,
+                "repair_attempts": 1,
+                "suite_diagnostics": [
+                    {
+                        "suite": 1,
+                        "repair_attempts": 1,
+                        "reason": "passed_on_buggy"
+                    }
+                ],
+                "model": "gpt-5.6-luna"
+            }
+        },
+        "validation_result": {
+            "is_valid_bug": true,
+            "reason": "The buggy code passes buf.limit() as the inflater input length instead of buf.remaining(). After readHeader advances the buffer position, this includes bytes before the current position and may read beyond the valid buffer limit. This can cause incorrect decompression, consumption of stale/unrelated pooled-buffer data, or even an array bounds exception, whereas the original supplies exactly the remaining compressed input."
+        },
+        "filter_attempts": 1
+    }
+]

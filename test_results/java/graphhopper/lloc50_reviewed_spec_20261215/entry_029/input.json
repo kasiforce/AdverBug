@@ -1,0 +1,834 @@
+[
+  {
+    "name": "init",
+    "method_key": "init(GraphHopperConfig ghConfig)",
+    "src_file": "core/src/main/java/com/graphhopper/GraphHopper.java",
+    "code": "public GraphHopper init(GraphHopperConfig ghConfig) {\n        ensureNotLoaded();\n        // disabling_allowed config options were removed for GH 3.0\n        if (ghConfig.has(\"routing.ch.disabling_allowed\"))\n            throw new IllegalArgumentException(\"The 'routing.ch.disabling_allowed' configuration option is no longer supported\");\n        if (ghConfig.has(\"routing.lm.disabling_allowed\"))\n            throw new IllegalArgumentException(\"The 'routing.lm.disabling_allowed' configuration option is no longer supported\");\n        if (ghConfig.has(\"osmreader.osm\"))\n            throw new IllegalArgumentException(\"Instead of osmreader.osm use datareader.file, for other changes see CHANGELOG.md\");\n\n        String tmpOsmFile = ghConfig.getString(\"datareader.file\", \"\");\n        if (!isEmpty(tmpOsmFile))\n            osmFile = tmpOsmFile;\n\n        String graphHopperFolder = ghConfig.getString(\"graph.location\", \"\");\n        if (isEmpty(graphHopperFolder) && isEmpty(ghLocation)) {\n            if (isEmpty(osmFile))\n                throw new IllegalArgumentException(\"If no graph.location is provided you need to specify an OSM file.\");\n\n            graphHopperFolder = pruneFileEnd(osmFile) + \"-gh\";\n        }\n        ghLocation = graphHopperFolder;\n\n        customAreasDirectory = ghConfig.getString(\"custom_areas.directory\", customAreasDirectory);\n\n        defaultSegmentSize = ghConfig.getInt(\"graph.dataaccess.segment_size\", defaultSegmentSize);\n\n        String daTypeString = ghConfig.getString(\"graph.dataaccess.default_type\", ghConfig.getString(\"graph.dataaccess\", \"RAM\"));\n        dataAccessDefaultType = DAType.fromString(daTypeString);\n        readOnly = ghConfig.getBool(\"graph.read_only\", readOnly);\n        for (Map.Entry<String, Object> entry : ghConfig.asPMap().toMap().entrySet()) {\n            if (entry.getKey().startsWith(\"graph.dataaccess.type.\"))\n                dataAccessConfig.put(entry.getKey().substring(\"graph.dataaccess.type.\".length()), entry.getValue().toString());\n            if (entry.getKey().startsWith(\"graph.dataaccess.mmap.preload.\"))\n                dataAccessConfig.put(entry.getKey().substring(\"graph.dataaccess.mmap.\".length()), entry.getValue().toString());\n        }\n\n        sortGraph = ghConfig.getBool(\"graph.sort\", sortGraph);\n        if (ghConfig.getBool(\"max_speed_calculator.enabled\", false))\n            maxSpeedCalculator = new MaxSpeedCalculator(MaxSpeedCalculator.createLegalDefaultSpeeds());\n\n        removeZipped = ghConfig.getBool(\"graph.remove_zipped\", removeZipped);\n\n        if (!ghConfig.getString(\"spatial_rules.location\", \"\").isEmpty())\n            throw new IllegalArgumentException(\"spatial_rules.location has been deprecated. Please use custom_areas.directory instead and read the documentation for custom areas.\");\n        if (!ghConfig.getString(\"spatial_rules.borders_directory\", \"\").isEmpty())\n            throw new IllegalArgumentException(\"spatial_rules.borders_directory has been deprecated. Please use custom_areas.directory instead and read the documentation for custom areas.\");\n        // todo: maybe introduce custom_areas.max_bbox if this is needed later\n        if (!ghConfig.getString(\"spatial_rules.max_bbox\", \"\").isEmpty())\n            throw new IllegalArgumentException(\"spatial_rules.max_bbox has been deprecated. There is no replacement, all custom areas will be considered.\");\n\n        String customAreasDirectory = ghConfig.getString(\"custom_areas.directory\", \"\");\n        JsonFeatureCollection globalAreas = GraphHopper.resolveCustomAreas(customAreasDirectory);\n        String customModelFolder = ghConfig.getString(\"custom_models.directory\", ghConfig.getString(\"custom_model_folder\", \"\"));\n        setProfiles(GraphHopper.resolveCustomModelFiles(customModelFolder, ghConfig.getProfiles(), globalAreas));\n\n        if (ghConfig.has(\"graph.vehicles\"))\n            throw new IllegalArgumentException(\"The option graph.vehicles is no longer supported. Use the appropriate turn_costs and custom_model instead, see docs/migration/config-migration-08-09.md\");\n        if (ghConfig.has(\"graph.flag_encoders\"))\n            throw new IllegalArgumentException(\"The option graph.flag_encoders is no longer supported.\");\n\n        encodedValuesString = ghConfig.getString(\"graph.encoded_values\", encodedValuesString);\n        dateRangeParserString = ghConfig.getString(\"datareader.date_range_parser_day\", dateRangeParserString);\n\n        if (ghConfig.getString(\"graph.locktype\", \"native\").equals(\"simple\"))\n            lockFactory = new SimpleFSLockFactory();\n        else\n            lockFactory = new NativeFSLockFactory();\n\n        // elevation\n        if (ghConfig.has(\"graph.elevation.smoothing\"))\n            throw new IllegalArgumentException(\"Use 'graph.elevation.edge_smoothing: moving_average' or the new 'graph.elevation.edge_smoothing: ramer'. See #2634.\");\n        osmReaderConfig.setElevationSmoothing(ghConfig.getString(\"graph.elevation.edge_smoothing\", osmReaderConfig.getElevationSmoothing()));\n        osmReaderConfig.setSmoothElevationAverageWindowSize(ghConfig.getDouble(\"graph.elevation.edge_smoothing.moving_average.window_size\", osmReaderConfig.getSmoothElevationAverageWindowSize()));\n        osmReaderConfig.setElevationSmoothingRamerMax(ghConfig.getInt(\"graph.elevation.edge_smoothing.ramer.max_elevation\", osmReaderConfig.getElevationSmoothingRamerMax()));\n        osmReaderConfig.setLongEdgeSamplingDistance(ghConfig.getDouble(\"graph.elevation.long_edge_sampling_distance\", osmReaderConfig.getLongEdgeSamplingDistance()));\n        osmReaderConfig.setElevationMaxWayPointDistance(ghConfig.getDouble(\"graph.elevation.way_point_max_distance\", osmReaderConfig.getElevationMaxWayPointDistance()));\n        routerConfig.setElevationWayPointMaxDistance(ghConfig.getDouble(\"graph.elevation.way_point_max_distance\", routerConfig.getElevationWayPointMaxDistance()));\n        ElevationProvider elevationProvider = createElevationProvider(ghConfig);\n        setElevationProvider(elevationProvider);\n\n        if (osmReaderConfig.getLongEdgeSamplingDistance() < Double.MAX_VALUE && !elevationProvider.canInterpolate())\n            logger.warn(\"Long edge sampling enabled, but bilinear interpolation disabled. See #1953\");\n\n        // optimizable prepare\n        minNetworkSize = ghConfig.getInt(\"prepare.min_network_size\", minNetworkSize);\n        subnetworksThreads = ghConfig.getInt(\"prepare.subnetworks.threads\", subnetworksThreads);\n\n        // prepare CH&LM\n        chPreparationHandler.init(ghConfig);\n        lmPreparationHandler.init(ghConfig);\n\n        // osm import\n        // We do a few checks for import.osm.ignored_highways to prevent configuration errors when migrating from an older\n        // GH version.\n        if (!ghConfig.has(\"import.osm.ignored_highways\"))\n            throw new IllegalArgumentException(\"Missing 'import.osm.ignored_highways'. Not using this parameter can decrease performance, see config-example.yml for more details\");\n        String ignoredHighwaysString = ghConfig.getString(\"import.osm.ignored_highways\", \"\");\n        if ((ignoredHighwaysString.contains(\"footway\") || ignoredHighwaysString.contains(\"path\")) && ghConfig.getProfiles().stream().map(Profile::getName).anyMatch(p -> p.contains(\"foot\") || p.contains(\"hike\")))\n            throw new IllegalArgumentException(\"You should not use import.osm.ignored_highways=footway or =path in conjunction with pedestrian profiles. This is probably an error in your configuration.\");\n        if ((ignoredHighwaysString.contains(\"cycleway\") || ignoredHighwaysString.contains(\"path\")) && ghConfig.getProfiles().stream().map(Profile::getName).anyMatch(p -> p.contains(\"mtb\") || p.contains(\"bike\")))\n            throw new IllegalArgumentException(\"You should not use import.osm.ignored_highways=cycleway or =path in conjunction with bicycle profiles. This is probably an error in your configuration\");\n\n        osmReaderConfig.setIgnoredHighways(Arrays.stream(ghConfig.getString(\"import.osm.ignored_highways\", String.join(\",\", osmReaderConfig.getIgnoredHighways()))\n                .split(\",\")).map(String::trim).collect(Collectors.toList()));\n        osmReaderConfig.setParseWayNames(ghConfig.getBool(\"datareader.instructions\", osmReaderConfig.isParseWayNames()));\n        osmReaderConfig.setPreferredLanguage(ghConfig.getString(\"datareader.preferred_language\", osmReaderConfig.getPreferredLanguage()));\n        osmReaderConfig.setMaxWayPointDistance(ghConfig.getDouble(Routing.INIT_WAY_POINT_MAX_DISTANCE, osmReaderConfig.getMaxWayPointDistance()));\n        osmReaderConfig.setWorkerThreads(ghConfig.getInt(\"datareader.worker_threads\", osmReaderConfig.getWorkerThreads()));\n\n        // index\n        preciseIndexResolution = ghConfig.getInt(\"index.high_resolution\", preciseIndexResolution);\n        maxRegionSearch = ghConfig.getInt(\"index.max_region_search\", maxRegionSearch);\n\n        // urban density calculation\n        residentialAreaRadius = ghConfig.getDouble(\"graph.urban_density.residential_radius\", residentialAreaRadius);\n        residentialAreaSensitivity = ghConfig.getDouble(\"graph.urban_density.residential_sensitivity\", residentialAreaSensitivity);\n        cityAreaRadius = ghConfig.getDouble(\"graph.urban_density.city_radius\", cityAreaRadius);\n        cityAreaSensitivity = ghConfig.getDouble(\"graph.urban_density.city_sensitivity\", cityAreaSensitivity);\n        urbanDensityCalculationThreads = ghConfig.getInt(\"graph.urban_density.threads\", urbanDensityCalculationThreads);\n\n        // routing\n        routerConfig.setMaxVisitedNodes(ghConfig.getInt(Routing.INIT_MAX_VISITED_NODES, routerConfig.getMaxVisitedNodes()));\n        routerConfig.setTimeoutMillis(ghConfig.getLong(Routing.INIT_TIMEOUT_MS, routerConfig.getTimeoutMillis()));\n        routerConfig.setMaxRoundTripRetries(ghConfig.getInt(RoundTrip.INIT_MAX_RETRIES, routerConfig.getMaxRoundTripRetries()));\n        routerConfig.setNonChMaxWaypointDistance(ghConfig.getInt(Parameters.NON_CH.MAX_NON_CH_POINT_DISTANCE, routerConfig.getNonChMaxWaypointDistance()));\n        routerConfig.setInstructionsEnabled(ghConfig.getBool(Routing.INIT_INSTRUCTIONS, routerConfig.isInstructionsEnabled()));\n        int activeLandmarkCount = ghConfig.getInt(Landmark.ACTIVE_COUNT_DEFAULT, Math.min(8, lmPreparationHandler.getLandmarks()));\n        if (activeLandmarkCount > lmPreparationHandler.getLandmarks())\n            throw new IllegalArgumentException(\"Default value for active landmarks \" + activeLandmarkCount\n                    + \" should be less or equal to landmark count of \" + lmPreparationHandler.getLandmarks());\n        routerConfig.setActiveLandmarkCount(activeLandmarkCount);\n\n        calcChecksums = ghConfig.getBool(\"graph.calc_checksums\", false);\n        skipProfileMatchCheck = ghConfig.getBool(\"graph.skip_profile_match_check\", false);\n\n        return this;\n    }",
+    "is_static": false,
+    "is_abstract": false,
+    "is_simple_accessor": false,
+    "is_private": false,
+    "is_protected": false,
+    "is_public": true,
+    "lloc": 98,
+    "lloc_metric_version": "1.2-ts",
+    "complexity": 31,
+    "param_count": 1,
+    "complexity_metrics_source": "tree_sitter_inclusive",
+    "cc_metric_version": "inclusive-1.1-ts-annotation-free",
+    "structural_metric_version": "inclusive-1.1-ts-annotation-free",
+    "mnd": 2,
+    "max_bpc": 3,
+    "outgoing_degree": 86,
+    "unique_callee_count": 86,
+    "is_async": false,
+    "type": "method",
+    "class_name": "GraphHopper",
+    "full_class_name": "com.graphhopper.GraphHopper",
+    "modifiers": [
+      "public"
+    ],
+    "imports": [
+      "import com.bedatadriven.jackson.datatype.jts.JtsModule;",
+      "import com.carrotsearch.hppc.BitSet;",
+      "import com.carrotsearch.hppc.IntArrayList;",
+      "import com.carrotsearch.hppc.LongArrayList;",
+      "import com.carrotsearch.hppc.cursors.IntCursor;",
+      "import com.carrotsearch.hppc.sorting.IndirectSort;",
+      "import com.fasterxml.jackson.databind.ObjectMapper;",
+      "import com.graphhopper.config.CHProfile;",
+      "import com.graphhopper.config.LMProfile;",
+      "import com.graphhopper.config.Profile;",
+      "import com.graphhopper.jackson.Jackson;",
+      "import com.graphhopper.reader.dem.*;",
+      "import com.graphhopper.reader.osm.OSMReader;",
+      "import com.graphhopper.reader.osm.RestrictionTagParser;",
+      "import com.graphhopper.routing.*;",
+      "import com.graphhopper.routing.ch.CHPreparationHandler;",
+      "import com.graphhopper.routing.ch.PrepareContractionHierarchies;",
+      "import com.graphhopper.routing.ev.*;",
+      "import com.graphhopper.routing.lm.LMConfig;",
+      "import com.graphhopper.routing.lm.LMPreparationHandler;",
+      "import com.graphhopper.routing.lm.LandmarkStorage;",
+      "import com.graphhopper.routing.lm.PrepareLandmarks;",
+      "import com.graphhopper.routing.subnetwork.EdgeBasedTarjanSCC;",
+      "import com.graphhopper.routing.subnetwork.PrepareRoutingSubnetworks;",
+      "import com.graphhopper.routing.subnetwork.PrepareRoutingSubnetworks.PrepareJob;",
+      "import com.graphhopper.routing.util.*;",
+      "import com.graphhopper.routing.util.parsers.OSMBikeNetworkTagParser;",
+      "import com.graphhopper.routing.util.parsers.OSMFootNetworkTagParser;",
+      "import com.graphhopper.routing.util.parsers.TagParser;",
+      "import com.graphhopper.routing.weighting.Weighting;",
+      "import com.graphhopper.routing.weighting.custom.CustomModelParser;",
+      "import com.graphhopper.routing.weighting.custom.CustomWeighting;",
+      "import com.graphhopper.routing.weighting.custom.NameValidator;",
+      "import com.graphhopper.storage.*;",
+      "import com.graphhopper.storage.index.LocationIndex;",
+      "import com.graphhopper.storage.index.LocationIndexTree;",
+      "import com.graphhopper.util.*;",
+      "import com.graphhopper.util.Parameters.Landmark;",
+      "import com.graphhopper.util.Parameters.Routing;",
+      "import com.graphhopper.util.details.PathDetailsBuilderFactory;",
+      "import org.slf4j.Logger;",
+      "import org.slf4j.LoggerFactory;",
+      "import java.io.*;",
+      "import java.nio.charset.StandardCharsets;",
+      "import java.nio.file.DirectoryStream;",
+      "import java.nio.file.Files;",
+      "import java.nio.file.Path;",
+      "import java.nio.file.Paths;",
+      "import java.text.DateFormat;",
+      "import java.util.*;",
+      "import java.util.function.BiFunction;",
+      "import java.util.function.Function;",
+      "import java.util.stream.Collectors;",
+      "import java.util.stream.StreamSupport;",
+      "import static com.graphhopper.util.GHUtility.readCountries;",
+      "import static com.graphhopper.util.Helper.*;",
+      "import static com.graphhopper.util.Parameters.Algorithms.RoundTrip;"
+    ],
+    "start_line": 460,
+    "end_line": 597,
+    "class_constructor": [],
+    "class_fields": [
+      "boolean removeZipped = true;",
+      "boolean calcChecksums = false;",
+      "protected EncodingManager encodingManager;"
+    ],
+    "resolved_project_callee_count": 54,
+    "loose_project_outgoing_degree": 56,
+    "broad_project_outgoing_degree": 74,
+    "unresolved_project_candidate_call_sites": 36,
+    "unresolved_supported_target_count": 2,
+    "unresolved_name_only_target_count": 18,
+    "legacy_like_project_outgoing_degree": 90,
+    "fanout_metric_version": "2.3-inclusive",
+    "project_outgoing_degree": 54,
+    "call_metrics_status": "ok",
+    "cc_percentile": 0.75,
+    "fanout_percentile": 0.9722222222222222,
+    "mnd_percentile": 0.1527777777777778,
+    "max_bpc_percentile": 0.7361111111111112,
+    "complexity_score": 0.6527777777777778,
+    "complexity_tier": "high",
+    "project_root": "/data/home/cjy/Adver_bug/projects/graphhopper",
+    "test_file": "core/src/test/java/com/graphhopper/GraphHopperInitTests.java",
+    "context": {
+      "target_function": {
+        "file": "core/src/main/java/com/graphhopper/GraphHopper.java",
+        "code": "/**\n     * Reads the configuration from a {@link GraphHopperConfig} object which can be manually filled, or more typically\n     * is read from `config.yml`.\n     * <p>\n     * Important note: Calling this method overwrites the configuration done in some of the setter methods of this class,\n     * so generally it is advised to either use this method to configure GraphHopper or the different setter methods,\n     * but not both. Unfortunately, this still does not cover all cases and sometimes you have to use both, but then you\n     * should make sure there are no conflicts. If you need both it might also help to call the init before calling the\n     * setters, because this way the init method won't apply defaults to configuration options you already chose using\n     * the setters.\n     */\npublic GraphHopper init(GraphHopperConfig ghConfig) {\n        ensureNotLoaded();\n        // disabling_allowed config options were removed for GH 3.0\n        if (ghConfig.has(\"routing.ch.disabling_allowed\"))\n            throw new IllegalArgumentException(\"The 'routing.ch.disabling_allowed' configuration option is no longer supported\");\n        if (ghConfig.has(\"routing.lm.disabling_allowed\"))\n            throw new IllegalArgumentException(\"The 'routing.lm.disabling_allowed' configuration option is no longer supported\");\n        if (ghConfig.has(\"osmreader.osm\"))\n            throw new IllegalArgumentException(\"Instead of osmreader.osm use datareader.file, for other changes see CHANGELOG.md\");\n\n        String tmpOsmFile = ghConfig.getString(\"datareader.file\", \"\");\n        if (!isEmpty(tmpOsmFile))\n            osmFile = tmpOsmFile;\n\n        String graphHopperFolder = ghConfig.getString(\"graph.location\", \"\");\n        if (isEmpty(graphHopperFolder) && isEmpty(ghLocation)) {\n            if (isEmpty(osmFile))\n                throw new IllegalArgumentException(\"If no graph.location is provided you need to specify an OSM file.\");\n\n            graphHopperFolder = pruneFileEnd(osmFile) + \"-gh\";\n        }\n        ghLocation = graphHopperFolder;\n\n        customAreasDirectory = ghConfig.getString(\"custom_areas.directory\", customAreasDirectory);\n\n        defaultSegmentSize = ghConfig.getInt(\"graph.dataaccess.segment_size\", defaultSegmentSize);\n\n        String daTypeString = ghConfig.getString(\"graph.dataaccess.default_type\", ghConfig.getString(\"graph.dataaccess\", \"RAM\"));\n        dataAccessDefaultType = DAType.fromString(daTypeString);\n        readOnly = ghConfig.getBool(\"graph.read_only\", readOnly);\n        for (Map.Entry<String, Object> entry : ghConfig.asPMap().toMap().entrySet()) {\n            if (entry.getKey().startsWith(\"graph.dataaccess.type.\"))\n                dataAccessConfig.put(entry.getKey().substring(\"graph.dataaccess.type.\".length()), entry.getValue().toString());\n            if (entry.getKey().startsWith(\"graph.dataaccess.mmap.preload.\"))\n                dataAccessConfig.put(entry.getKey().substring(\"graph.dataaccess.mmap.\".length()), entry.getValue().toString());\n        }\n\n        sortGraph = ghConfig.getBool(\"graph.sort\", sortGraph);\n        if (ghConfig.getBool(\"max_speed_calculator.enabled\", false))\n            maxSpeedCalculator = new MaxSpeedCalculator(MaxSpeedCalculator.createLegalDefaultSpeeds());\n\n        removeZipped = ghConfig.getBool(\"graph.remove_zipped\", removeZipped);\n\n        if (!ghConfig.getString(\"spatial_rules.location\", \"\").isEmpty())\n            throw new IllegalArgumentException(\"spatial_rules.location has been deprecated. Please use custom_areas.directory instead and read the documentation for custom areas.\");\n        if (!ghConfig.getString(\"spatial_rules.borders_directory\", \"\").isEmpty())\n            throw new IllegalArgumentException(\"spatial_rules.borders_directory has been deprecated. Please use custom_areas.directory instead and read the documentation for custom areas.\");\n        // todo: maybe introduce custom_areas.max_bbox if this is needed later\n        if (!ghConfig.getString(\"spatial_rules.max_bbox\", \"\").isEmpty())\n            throw new IllegalArgumentException(\"spatial_rules.max_bbox has been deprecated. There is no replacement, all custom areas will be considered.\");\n\n        String customAreasDirectory = ghConfig.getString(\"custom_areas.directory\", \"\");\n        JsonFeatureCollection globalAreas = GraphHopper.resolveCustomAreas(customAreasDirectory);\n        String customModelFolder = ghConfig.getString(\"custom_models.directory\", ghConfig.getString(\"custom_model_folder\", \"\"));\n        setProfiles(GraphHopper.resolveCustomModelFiles(customModelFolder, ghConfig.getProfiles(), globalAreas));\n\n        if (ghConfig.has(\"graph.vehicles\"))\n            throw new IllegalArgumentException(\"The option graph.vehicles is no longer supported. Use the appropriate turn_costs and custom_model instead, see docs/migration/config-migration-08-09.md\");\n        if (ghConfig.has(\"graph.flag_encoders\"))\n            throw new IllegalArgumentException(\"The option graph.flag_encoders is no longer supported.\");\n\n        encodedValuesString = ghConfig.getString(\"graph.encoded_values\", encodedValuesString);\n        dateRangeParserString = ghConfig.getString(\"datareader.date_range_parser_day\", dateRangeParserString);\n\n        if (ghConfig.getString(\"graph.locktype\", \"native\").equals(\"simple\"))\n            lockFactory = new SimpleFSLockFactory();\n        else\n            lockFactory = new NativeFSLockFactory();\n\n        // elevation\n        if (ghConfig.has(\"graph.elevation.smoothing\"))\n            throw new IllegalArgumentException(\"Use 'graph.elevation.edge_smoothing: moving_average' or the new 'graph.elevation.edge_smoothing: ramer'. See #2634.\");\n        osmReaderConfig.setElevationSmoothing(ghConfig.getString(\"graph.elevation.edge_smoothing\", osmReaderConfig.getElevationSmoothing()));\n        osmReaderConfig.setSmoothElevationAverageWindowSize(ghConfig.getDouble(\"graph.elevation.edge_smoothing.moving_average.window_size\", osmReaderConfig.getSmoothElevationAverageWindowSize()));\n        osmReaderConfig.setElevationSmoothingRamerMax(ghConfig.getInt(\"graph.elevation.edge_smoothing.ramer.max_elevation\", osmReaderConfig.getElevationSmoothingRamerMax()));\n        osmReaderConfig.setLongEdgeSamplingDistance(ghConfig.getDouble(\"graph.elevation.long_edge_sampling_distance\", osmReaderConfig.getLongEdgeSamplingDistance()));\n        osmReaderConfig.setElevationMaxWayPointDistance(ghConfig.getDouble(\"graph.elevation.way_point_max_distance\", osmReaderConfig.getElevationMaxWayPointDistance()));\n        routerConfig.setElevationWayPointMaxDistance(ghConfig.getDouble(\"graph.elevation.way_point_max_distance\", routerConfig.getElevationWayPointMaxDistance()));\n        ElevationProvider elevationProvider = createElevationProvider(ghConfig);\n        setElevationProvider(elevationProvider);\n\n        if (osmReaderConfig.getLongEdgeSamplingDistance() < Double.MAX_VALUE && !elevationProvider.canInterpolate())\n            logger.warn(\"Long edge sampling enabled, but bilinear interpolation disabled. See #1953\");\n\n        // optimizable prepare\n        minNetworkSize = ghConfig.getInt(\"prepare.min_network_size\", minNetworkSize);\n        subnetworksThreads = ghConfig.getInt(\"prepare.subnetworks.threads\", subnetworksThreads);\n\n        // prepare CH&LM\n        chPreparationHandler.init(ghConfig);\n        lmPreparationHandler.init(ghConfig);\n\n        // osm import\n        // We do a few checks for import.osm.ignored_highways to prevent configuration errors when migrating from an older\n        // GH version.\n        if (!ghConfig.has(\"import.osm.ignored_highways\"))\n            throw new IllegalArgumentException(\"Missing 'import.osm.ignored_highways'. Not using this parameter can decrease performance, see config-example.yml for more details\");\n        String ignoredHighwaysString = ghConfig.getString(\"import.osm.ignored_highways\", \"\");\n        if ((ignoredHighwaysString.contains(\"footway\") || ignoredHighwaysString.contains(\"path\")) && ghConfig.getProfiles().stream().map(Profile::getName).anyMatch(p -> p.contains(\"foot\") || p.contains(\"hike\")))\n            throw new IllegalArgumentException(\"You should not use import.osm.ignored_highways=footway or =path in conjunction with pedestrian profiles. This is probably an error in your configuration.\");\n        if ((ignoredHighwaysString.contains(\"cycleway\") || ignoredHighwaysString.contains(\"path\")) && ghConfig.getProfiles().stream().map(Profile::getName).anyMatch(p -> p.contains(\"mtb\") || p.contains(\"bike\")))\n            throw new IllegalArgumentException(\"You should not use import.osm.ignored_highways=cycleway or =path in conjunction with bicycle profiles. This is probably an error in your configuration\");\n\n        osmReaderConfig.setIgnoredHighways(Arrays.stream(ghConfig.getString(\"import.osm.ignored_highways\", String.join(\",\", osmReaderConfig.getIgnoredHighways()))\n                .split(\",\")).map(String::trim).collect(Collectors.toList()));\n        osmReaderConfig.setParseWayNames(ghConfig.getBool(\"datareader.instructions\", osmReaderConfig.isParseWayNames()));\n        osmReaderConfig.setPreferredLanguage(ghConfig.getString(\"datareader.preferred_language\", osmReaderConfig.getPreferredLanguage()));\n        osmReaderConfig.setMaxWayPointDistance(ghConfig.getDouble(Routing.INIT_WAY_POINT_MAX_DISTANCE, osmReaderConfig.getMaxWayPointDistance()));\n        osmReaderConfig.setWorkerThreads(ghConfig.getInt(\"datareader.worker_threads\", osmReaderConfig.getWorkerThreads()));\n\n        // index\n        preciseIndexResolution = ghConfig.getInt(\"index.high_resolution\", preciseIndexResolution);\n        maxRegionSearch = ghConfig.getInt(\"index.max_region_search\", maxRegionSearch);\n\n        // urban density calculation\n        residentialAreaRadius = ghConfig.getDouble(\"graph.urban_density.residential_radius\", residentialAreaRadius);\n        residentialAreaSensitivity = ghConfig.getDouble(\"graph.urban_density.residential_sensitivity\", residentialAreaSensitivity);\n        cityAreaRadius = ghConfig.getDouble(\"graph.urban_density.city_radius\", cityAreaRadius);\n        cityAreaSensitivity = ghConfig.getDouble(\"graph.urban_density.city_sensitivity\", cityAreaSensitivity);\n        urbanDensityCalculationThreads = ghConfig.getInt(\"graph.urban_density.threads\", urbanDensityCalculationThreads);\n\n        // routing\n        routerConfig.setMaxVisitedNodes(ghConfig.getInt(Routing.INIT_MAX_VISITED_NODES, routerConfig.getMaxVisitedNodes()));\n        routerConfig.setTimeoutMillis(ghConfig.getLong(Routing.INIT_TIMEOUT_MS, routerConfig.getTimeoutMillis()));\n        routerConfig.setMaxRoundTripRetries(ghConfig.getInt(RoundTrip.INIT_MAX_RETRIES, routerConfig.getMaxRoundTripRetries()));\n        routerConfig.setNonChMaxWaypointDistance(ghConfig.getInt(Parameters.NON_CH.MAX_NON_CH_POINT_DISTANCE, routerConfig.getNonChMaxWaypointDistance()));\n        routerConfig.setInstructionsEnabled(ghConfig.getBool(Routing.INIT_INSTRUCTIONS, routerConfig.isInstructionsEnabled()));\n        int activeLandmarkCount = ghConfig.getInt(Landmark.ACTIVE_COUNT_DEFAULT, Math.min(8, lmPreparationHandler.getLandmarks()));\n        if (activeLandmarkCount > lmPreparationHandler.getLandmarks())\n            throw new IllegalArgumentException(\"Default value for active landmarks \" + activeLandmarkCount\n                    + \" should be less or equal to landmark count of \" + lmPreparationHandler.getLandmarks());\n        routerConfig.setActiveLandmarkCount(activeLandmarkCount);\n\n        calcChecksums = ghConfig.getBool(\"graph.calc_checksums\", false);\n        skipProfileMatchCheck = ghConfig.getBool(\"graph.skip_profile_match_check\", false);\n\n        return this;\n    }",
+        "imports": [
+          "import com.graphhopper.config.Profile;",
+          "import com.graphhopper.reader.dem.*;",
+          "import com.graphhopper.routing.*;",
+          "import com.graphhopper.routing.ev.*;",
+          "import com.graphhopper.routing.util.*;",
+          "import com.graphhopper.storage.*;",
+          "import com.graphhopper.util.*;",
+          "import com.graphhopper.util.Parameters.Landmark;",
+          "import com.graphhopper.util.Parameters.Routing;",
+          "import java.io.*;",
+          "import java.util.*;",
+          "import java.util.stream.Collectors;",
+          "import static com.graphhopper.util.Helper.*;",
+          "import static com.graphhopper.util.Parameters.Algorithms.RoundTrip;"
+        ]
+      },
+      "related_tests": [
+        {
+          "file": "core/src/test/java/com/graphhopper/reader/osm/GraphHopperOSMTest.java",
+          "code": "@Test\n    public void testFailsForWrongEVConfig() {\n        instance = new GraphHopper().init(\n                        new GraphHopperConfig().\n                                putObject(\"datareader.file\", testOsm3).\n                                putObject(\"datareader.dataaccess\", \"RAM\").\n                                putObject(\"import.osm.ignored_highways\", \"\").\n                                setProfiles(List.of(TestProfiles.constantSpeed(\"car\")))).\n                setGraphHopperLocation(ghLoc);\n        instance.importOrLoad();\n        // older versions <= 0.12 did not store this property, ensure that we fail to load it\n        instance.getProperties().remove(\"graph.encoded_values\");\n        instance.getBaseGraph().flush();\n        assertEquals(5, instance.getBaseGraph().getNodes());\n        instance.close();\n\n        // different encoded values are ignored anyway\n        instance = new GraphHopper().init(\n                        new GraphHopperConfig().\n                                putObject(\"datareader.file\", testOsm3).\n                                putObject(\"datareader.dataaccess\", \"RAM\").\n                                putObject(\"graph.location\", ghLoc).\n                                putObject(\"graph.encoded_values\", \"road_environment,road_class\").\n                                putObject(\"import.osm.ignored_highways\", \"\").\n                                setProfiles(List.of(TestProfiles.constantSpeed(\"car\")))).\n                setOSMFile(testOsm3);\n        instance.load();\n        assertEquals(5, instance.getBaseGraph().getNodes());\n        assertEquals(\"road_class,road_environment,roundabout,car_access,road_class_link,max_speed,car_subnetwork\", instance.getEncodingManager().getEncodedValues().stream().map(EncodedValue::getName).collect(Collectors.joining(\",\")));\n    }"
+        },
+        {
+          "file": "core/src/test/java/com/graphhopper/reader/osm/GraphHopperOSMTest.java",
+          "code": "@Test\n    public void testUnloadProfile() {\n        instance = new GraphHopper().init(\n                        new GraphHopperConfig().\n                                putObject(\"datareader.file\", testOsm3).\n                                putObject(\"datareader.dataaccess\", \"RAM\").\n                                putObject(\"import.osm.ignored_highways\", \"\").\n                                setProfiles(List.of(\n                                        TestProfiles.constantSpeed(\"foot\"),\n                                        TestProfiles.constantSpeed(\"car\")\n                                ))).\n                setGraphHopperLocation(ghLoc);\n        instance.importOrLoad();\n        assertEquals(5, instance.getBaseGraph().getNodes());\n        instance.close();\n\n        // we can run GH without the car profile\n        GraphHopper tmpGH = new GraphHopper().init(\n                        new GraphHopperConfig().\n                                putObject(\"datareader.file\", testOsm3).\n                                putObject(\"datareader.dataaccess\", \"RAM\").\n                                putObject(\"import.osm.ignored_highways\", \"\").\n                                setProfiles(List.of(\n                                        TestProfiles.constantSpeed(\"foot\")\n                                ))).\n                setGraphHopperLocation(ghLoc);\n        tmpGH.load();\n        assertEquals(5, instance.getBaseGraph().getNodes());\n        // close, otherwise the mmapped geometry file keeps the folder undeletable on Windows\n        tmpGH.close();\n\n        // different encoded values do not matter, since they are ignored when loading the graph anyway\n        instance = new GraphHopper().init(\n                        new GraphHopperConfig().\n                                putObject(\"datareader.file\", testOsm3).\n                                putObject(\"datareader.dataaccess\", \"RAM\").\n                                putObject(\"graph.encoded_values\", \"road_class\").\n                                putObject(\"import.osm.ignored_highways\", \"\").\n                                setProfiles(List.of(\n                                        TestProfiles.constantSpeed(\"car\")\n                                ))).\n                setGraphHopperLocation(ghLoc);\n        instance.load();\n        assertEquals(5, instance.getBaseGraph().getNodes());\n        assertEquals(\"road_class,road_environment,roundabout,car_access,road_class_link,max_speed,foot_subnetwork,car_subnetwork\",\n                instance.getEncodingManager().getEncodedValues().stream().map(EncodedValue::getName).collect(Collectors.joining(\",\")));\n    }"
+        },
+        {
+          "file": "core/src/test/java/com/graphhopper/routing/CustomizableConditionalRestrictionsTest.java",
+          "code": "@Test\n    public void testConditionalAccess() {\n        GraphHopper hopper = new GraphHopper().\n                setFileBacked(false).\n                setEncodedValuesString(FootTemporalAccess.KEY);\n\n        hopper.init(new GraphHopperConfig().\n                setProfiles(List.of(TestProfiles.accessAndSpeed(\"foot\", \"foot\"))).\n                putObject(\"graph.location\", GH_LOCATION).\n                putObject(\"graph.encoded_values\", \"foot_temporal_access, foot_access, foot_average_speed\").\n                putObject(\"datareader.file\", \"../core/files/conditional-restrictions.osm.xml\").\n                putObject(\"prepare.min_network_size\", \"0\").\n                putObject(\"import.osm.ignored_highways\", \"\").\n                putObject(\"datareader.date_range_parser_day\", \"2023-08-01\"));\n        hopper.importOrLoad();\n\n        String PD_KEY = \"access_conditional\";\n        GHResponse rsp = hopper.route(new GHRequest(50.909136, 14.213924, 50.90918, 14.213549).\n                setProfile(\"foot\").\n                setPathDetails(Arrays.asList(PD_KEY)));\n        assertFalse(rsp.hasErrors(), rsp.getErrors().toString());\n        List<PathDetail> details = rsp.getBest().getPathDetails().get(PD_KEY);\n        assertEquals(\"no@(Jan15-Aug15)\", details.get(0).getValue());\n        assertEquals(2, details.size());\n        assertEquals(32, rsp.getBest().getDistance(), 1);\n\n        rsp = hopper.route(new GHRequest(50.909136, 14.213924, 50.90918, 14.213549).\n                setProfile(\"foot\").\n                setCustomModel(new CustomModel().addToPriority(If(\"foot_temporal_access == NO\", Statement.Op.MULTIPLY, \"0\"))).\n                setPathDetails(Arrays.asList(PD_KEY)));\n        assertFalse(rsp.hasErrors(), rsp.getErrors().toString());\n        assertEquals(16, rsp.getBest().getDistance(), 1);\n        details = rsp.getBest().getPathDetails().get(PD_KEY);\n        assertEquals(1, details.size());\n    }"
+        }
+      ],
+      "direct_callers": [
+        {
+          "file": "web-bundle/src/main/java/com/graphhopper/http/GraphHopperManaged.java",
+          "code": "public GraphHopperManaged(GraphHopperConfig configuration) {\n        if (configuration.has(\"gtfs.file\")) {\n            graphHopper = new GraphHopperGtfs(configuration);\n        } else {\n            graphHopper = new GraphHopper();\n        }\n        graphHopper.init(configuration);\n    }"
+        },
+        {
+          "file": "web/src/main/java/com/graphhopper/application/cli/MatchCommand.java",
+          "code": "@Override\n    protected void run(Bootstrap<GraphHopperServerConfiguration> bootstrap, Namespace args, GraphHopperServerConfiguration configuration) {\n        GraphHopperConfig graphHopperConfiguration = configuration.getGraphHopperConfiguration();\n\n        GraphHopper hopper = new GraphHopper().init(graphHopperConfiguration);\n        hopper.importOrLoad();\n\n        PMap hints = new PMap();\n        hints.putObject(\"profile\", args.get(\"profile\"));\n        MapMatching mapMatching = MapMatching.fromGraphHopper(hopper, hints);\n        mapMatching.setTransitionProbabilityBeta(args.getDouble(\"transition_probability_beta\"));\n        mapMatching.setMeasurementErrorSigma(args.getInt(\"gps_accuracy\"));\n\n        StopWatch importSW = new StopWatch();\n        StopWatch matchSW = new StopWatch();\n\n        Translation tr = new TranslationMap().doImport().getWithFallBack(Helper.getLocale(args.getString(\"instructions\")));\n        final boolean withRoute = !args.getString(\"instructions\").isEmpty();\n        XmlMapper xmlMapper = new XmlMapper();\n\n        for (File gpxFile : args.<File>getList(\"gpx\")) {\n            try {\n                importSW.start();\n                Gpx gpx = xmlMapper.readValue(gpxFile, Gpx.class);\n                if (gpx.trk == null) {\n                    throw new IllegalArgumentException(\"No tracks found in GPX document. Are you using waypoints or routes instead?\");\n                }\n                if (gpx.trk.size() > 1) {\n                    throw new IllegalArgumentException(\"GPX documents with multiple tracks not supported yet.\");\n                }\n                List<Observation> measurements = GpxConversions.getEntries(gpx.trk.get(0));\n                importSW.stop();\n                matchSW.start();\n                MatchResult mr = mapMatching.match(measurements);\n                matchSW.stop();\n                System.out.println(gpxFile);\n                System.out.println(\"\\tmatches:\\t\" + mr.getEdgeMatches().size() + \", gps entries:\" + measurements.size());\n                System.out.println(\"\\tgpx length:\\t\" + (float) mr.getGpxEntriesLength() + \" vs \" + (float) mr.getMatchLength());\n\n                String outFile = gpxFile.getAbsolutePath() + \".res.gpx\";\n                System.out.println(\"\\texport results to:\" + outFile);\n\n                ResponsePath responsePath = new PathMerger(mr.getGraph(), mr.getWeighting()).\n                        setInstructionsBaseMode(hopper.getInstructionsBaseMode(args.getString(\"profile\"))).\n                        doWork(PointList.EMPTY, Collections.singletonList(mr.getMergedPath()), hopper.getEncodingManager(), tr);\n                if (responsePath.hasErrors()) {\n                    System.err.println(\"Problem with file \" + gpxFile + \", \" + responsePath.getErrors());\n                    continue;\n                }\n\n                try (BufferedWriter writer = new BufferedWriter(new FileWriter(outFile))) {\n                    long time = gpx.trk.get(0).getStartTime()\n                            .map(Date::getTime)\n                            .orElse(System.currentTimeMillis());\n                    writer.append(GpxConversions.createGPX(responsePath.getInstructions(), gpx.trk.get(0).name != null ? gpx.trk.get(0).name : \"\", time, hopper.hasElevation(), withRoute, true, false, Constants.VERSION, tr));\n                }\n            } catch (Exception ex) {\n                importSW.stop();\n                matchSW.stop();\n                System.err.println(\"Problem with file \" + gpxFile);\n                ex.printStackTrace(System.err);\n            }\n        }\n        System.out.println(\"gps import took:\" + importSW.getSeconds() + \"s, match took: \" + matchSW.getSeconds());\n    }"
+        }
+      ],
+      "dependencies": [
+        {
+          "file": "core/src/main/java/com/graphhopper/GraphHopper.java",
+          "code": "public GraphHopper setElevationProvider(ElevationProvider eleProvider) {\n        if (eleProvider == null || eleProvider == ElevationProvider.NOOP)\n            setElevation(false);\n        else\n            setElevation(true);\n        this.eleProvider = eleProvider;\n        return this;\n    }"
+        },
+        {
+          "file": "core/src/main/java/com/graphhopper/GraphHopper.java",
+          "code": "private static ElevationProvider createElevationProvider(GraphHopperConfig ghConfig) {\n        String eleProviderStr = toLowerCase(ghConfig.getString(\"graph.elevation.provider\", \"noop\"));\n\n        if (ghConfig.has(\"graph.elevation.calcmean\"))\n            throw new IllegalArgumentException(\"graph.elevation.calcmean is deprecated, use graph.elevation.interpolate\");\n\n        String cacheDirStr = ghConfig.getString(\"graph.elevation.cache_dir\", \"\");\n        if (cacheDirStr.isEmpty() && ghConfig.has(\"graph.elevation.cachedir\"))\n            throw new IllegalArgumentException(\"use graph.elevation.cache_dir not cachedir in configuration\");\n\n        boolean interpolate = ghConfig.has(\"graph.elevation.interpolate\")\n                ? \"bilinear\".equals(ghConfig.getString(\"graph.elevation.interpolate\", \"none\"))\n                : ghConfig.getBool(\"graph.elevation.calc_mean\", false);\n        boolean removeTempElevationFiles = ghConfig.getBool(\"graph.elevation.clear\",\n                ghConfig.getBool(\"graph.elevation.cgiar.clear\", false));\n\n        ElevationProvider elevationProvider = ElevationProvider.NOOP;\n        if (eleProviderStr.equalsIgnoreCase(\"hgt\")) {\n            elevationProvider = new HGTProvider(cacheDirStr);\n        } else if (eleProviderStr.equalsIgnoreCase(\"srtm\")) {\n            elevationProvider = new SRTMProvider(cacheDirStr);\n        } else if (eleProviderStr.equalsIgnoreCase(\"cgiar\")) {\n            elevationProvider = new CGIARProvider(cacheDirStr);\n        } else if (eleProviderStr.equalsIgnoreCase(\"gmted\")) {\n            elevationProvider = new GMTEDProvider(cacheDirStr);\n        } else if (eleProviderStr.equalsIgnoreCase(\"srtmgl1\")) {\n            elevationProvider = new SRTMGL1Provider(cacheDirStr);\n        } else if (eleProviderStr.equalsIgnoreCase(\"multi\")) {\n            elevationProvider = new MultiSourceElevationProvider(cacheDirStr);\n        } else if (eleProviderStr.equalsIgnoreCase(\"skadi\")) {\n            elevationProvider = new SkadiProvider(cacheDirStr);\n        } else if (eleProviderStr.equalsIgnoreCase(\"sonny\")) {\n            elevationProvider = new SonnyProvider(cacheDirStr);\n        } else if (eleProviderStr.equalsIgnoreCase(\"multi3\")) {\n            elevationProvider = new MultiSource3ElevationProvider(cacheDirStr);\n        } else if (eleProviderStr.equalsIgnoreCase(\"pmtiles\")) {\n            int zoom = ghConfig.getInt(\"graph.elevation.pmtiles.zoom\", -1);\n            String terrainEncoding = ghConfig.getString(\"graph.elevation.pmtiles.terrain_encoding\", \"terrarium\");\n            elevationProvider = new PMTilesElevationProvider(\n                    ghConfig.getString(\"graph.elevation.pmtiles.location\", \"/tmp/planet.pmtiles\"),\n                    PMTilesElevationProvider.TerrainEncoding.valueOf(terrainEncoding.toUpperCase(Locale.ROOT)),\n                    interpolate, zoom, cacheDirStr)\n                    .setAutoRemoveTemporaryFiles(removeTempElevationFiles);\n        } else if (!eleProviderStr.isEmpty() && !eleProviderStr.equalsIgnoreCase(\"noop\")) {\n            throw new IllegalArgumentException(\"Did not find elevation provider: \" + eleProviderStr);\n        }\n\n        if (elevationProvider instanceof TileBasedElevationProvider) {\n            TileBasedElevationProvider provider = (TileBasedElevationProvider) elevationProvider;\n\n            String baseURL = ghConfig.getString(\"graph.elevation.base_url\", \"\");\n            if (baseURL.isEmpty() && ghConfig.has(\"graph.elevation.baseurl\"))\n                throw new IllegalArgumentException(\"use graph.elevation.base_url not baseurl in configuration\");\n\n            DAType elevationDAType = DAType.fromString(ghConfig.getString(\"graph.elevation.dataaccess\", \"FOREIGN_MMAP\"));\n\n            provider\n                    .setAutoRemoveTemporaryFiles(removeTempElevationFiles)\n                    .setInterpolate(interpolate)\n                    .setDAType(elevationDAType);\n            if (!baseURL.isEmpty())\n                provider.setBaseURL(baseURL);\n        }\n        return elevationProvider;\n    }"
+        },
+        {
+          "file": "core/src/main/java/com/graphhopper/GraphHopper.java",
+          "code": "protected void ensureNotLoaded() {\n        if (fullyLoaded)\n            throw new IllegalStateException(\"No configuration changes are possible after loading the graph\");\n    }"
+        },
+        {
+          "file": "core/src/main/java/com/graphhopper/GraphHopper.java",
+          "code": "public static JsonFeatureCollection resolveCustomAreas(String customAreasDirectory) {\n        JsonFeatureCollection globalAreas = new JsonFeatureCollection();\n        if (!customAreasDirectory.isEmpty()) {\n            ObjectMapper mapper = new ObjectMapper().registerModule(new JtsModule());\n            try (DirectoryStream<Path> stream = Files.newDirectoryStream(Paths.get(customAreasDirectory), \"*.{geojson,json}\")) {\n                StreamSupport.stream(stream.spliterator(), false)\n                        .sorted(Comparator.comparing(Path::toString))\n                        .forEach(customAreaFile -> {\n                            try (BufferedReader reader = Files.newBufferedReader(customAreaFile, StandardCharsets.UTF_8)) {\n                                globalAreas.getFeatures().addAll(mapper.readValue(reader, JsonFeatureCollection.class).getFeatures());\n                            } catch (IOException e) {\n                                throw new UncheckedIOException(e);\n                            }\n                        });\n                logger.info(\"Will make \" + globalAreas.getFeatures().size() + \" areas available to all custom profiles. Found in \" + customAreasDirectory);\n            } catch (IOException e) {\n                throw new UncheckedIOException(e);\n            }\n        }\n        return globalAreas;\n    }"
+        },
+        {
+          "file": "core/src/main/java/com/graphhopper/GraphHopper.java",
+          "code": "public static List<Profile> resolveCustomModelFiles(String customModelFolder, List<Profile> profiles, JsonFeatureCollection globalAreas) {\n        ObjectMapper jsonOM = Jackson.newObjectMapper();\n        List<Profile> newProfiles = new ArrayList<>();\n        for (Profile profile : profiles) {\n            if (!CustomWeighting.NAME.equals(profile.getWeighting())) {\n                newProfiles.add(profile);\n                continue;\n            }\n            Object cm = profile.getHints().getObject(CustomModel.KEY, null);\n            CustomModel customModel;\n            if (cm != null) {\n                if (!profile.getHints().getObject(\"custom_model_files\", Collections.emptyList()).isEmpty())\n                    throw new IllegalArgumentException(\"Do not use custom_model_files and custom_model together\");\n                try {\n                    // custom_model can be an object tree (read from config) or an object (e.g. from tests)\n                    customModel = jsonOM.readValue(jsonOM.writeValueAsBytes(cm), CustomModel.class);\n                    newProfiles.add(profile.setCustomModel(customModel));\n                } catch (Exception ex) {\n                    throw new RuntimeException(\"Cannot load custom_model from \" + cm + \" for profile \" + profile.getName()\n                            + \". If you are trying to load from a file, use 'custom_model_files' instead.\", ex);\n                }\n            } else {\n                if (!profile.getHints().getString(\"custom_model_file\", \"\").isEmpty())\n                    throw new IllegalArgumentException(\"Since 8.0 you must use a custom_model_files array instead of custom_model_file string\");\n                List<String> customModelFileNames = profile.getHints().getObject(\"custom_model_files\", null);\n                if (customModelFileNames == null)\n                    throw new IllegalArgumentException(\"Missing 'custom_model' or 'custom_model_files' field in profile '\"\n                            + profile.getName() + \"'. To use default specify custom_model_files: []\");\n                if (customModelFileNames.isEmpty()) {\n                    newProfiles.add(profile.setCustomModel(customModel = new CustomModel()));\n                } else {\n                    customModel = new CustomModel();\n                    for (String file : customModelFileNames) {\n                        if (file.contains(File.separator))\n                            throw new IllegalArgumentException(\"Use custom_models.directory for the custom_model_files parent\");\n                        if (!file.endsWith(\".json\"))\n                            throw new IllegalArgumentException(\"Yaml is no longer supported, see #2672. Use JSON with optional comments //\");\n\n                        try {\n                            String string;\n                            // 1. try to load custom model from jar\n                            InputStream is = GHUtility.class.getResourceAsStream(\"/com/graphhopper/custom_models/\" + file);\n                            // dropwizard makes it very hard to find out the folder of config.yml -> use an extra parameter for the folder\n                            Path customModelFile = Paths.get(customModelFolder).resolve(file);\n                            if (is != null) {\n                                if (Files.exists(customModelFile))\n                                    throw new RuntimeException(\"Custom model file name '\" + file + \"' is already used for built-in profiles. Use another name\");\n                                string = readJSONFileWithoutComments(new InputStreamReader(is));\n                            } else {\n                                // 2. try to load custom model file from external location\n                                string = readJSONFileWithoutComments(customModelFile.toFile().getAbsolutePath());\n                            }\n                            CustomModel fileModel = jsonOM.readValue(string, CustomModel.class);\n                            for (String name : fileModel.getParameters().keySet())\n                                if (customModel.getParameters().containsKey(name))\n                                    throw new IllegalArgumentException(\"parameter '\" + name + \"' of custom model file '\" + file\n                                            + \"' is already defined in a previous custom model, profile: \" + profile.getName());\n                            customModel = CustomModel.merge(customModel, fileModel);\n                        } catch (IOException ex) {\n                            throw new RuntimeException(\"Cannot load custom_model from location \" + file + \", profile:\" + profile.getName(), ex);\n                        }\n                    }\n\n                    newProfiles.add(profile.setCustomModel(customModel));\n                }\n            }\n\n            // we can fill in all areas here as in the created template we include only the areas that are used in\n            // statements (see CustomModelParser)\n            customModel.addAreas(globalAreas);\n        }\n        return newProfiles;\n    }"
+        },
+        {
+          "file": "core/src/main/java/com/graphhopper/GraphHopperConfig.java",
+          "code": "public List<Profile> getProfiles() {\n        return profiles;\n    }"
+        },
+        {
+          "file": "core/src/main/java/com/graphhopper/GraphHopperConfig.java",
+          "code": "public boolean has(String key) {\n        return map.has(key);\n    }"
+        },
+        {
+          "file": "core/src/main/java/com/graphhopper/GraphHopperConfig.java",
+          "code": "public boolean getBool(String key, boolean _default) {\n        return map.getBool(key, _default);\n    }"
+        },
+        {
+          "file": "core/src/main/java/com/graphhopper/GraphHopperConfig.java",
+          "code": "public int getInt(String key, int _default) {\n        return map.getInt(key, _default);\n    }"
+        },
+        {
+          "file": "core/src/main/java/com/graphhopper/GraphHopperConfig.java",
+          "code": "public long getLong(String key, long _default) {\n        return map.getLong(key, _default);\n    }"
+        },
+        {
+          "file": "core/src/main/java/com/graphhopper/GraphHopperConfig.java",
+          "code": "public double getDouble(String key, double _default) {\n        return map.getDouble(key, _default);\n    }"
+        },
+        {
+          "file": "core/src/main/java/com/graphhopper/GraphHopperConfig.java",
+          "code": "public String getString(String key, String _default) {\n        return map.getString(key, _default);\n    }"
+        },
+        {
+          "file": "core/src/main/java/com/graphhopper/GraphHopperConfig.java",
+          "code": "public PMap asPMap() {\n        return map;\n    }"
+        },
+        {
+          "file": "core/src/main/java/com/graphhopper/routing/OSMReaderConfig.java",
+          "code": "public List<String> getIgnoredHighways() {\n        return ignoredHighways;\n    }"
+        },
+        {
+          "file": "core/src/main/java/com/graphhopper/routing/OSMReaderConfig.java",
+          "code": "/**\n     * Sets the values of the highway tag that shall be ignored when we read the OSM file. This can be used to speed up\n     * the import and reduce the size of the resulting routing graph. For example if one is only interested in routing\n     * for motorized vehicles the routing graph size can be reduced by excluding footways, cycleways, paths and/or\n     * tracks. This can be quite significant depending on your area. Not only are there fewer ways to be processed, but\n     * there are also fewer junctions, which means fewer nodes and edges. Another reason to exclude footways etc. for\n     * motorized vehicle routing could be preventing undesired u-turns (#1858). Similarly, one could exclude motorway,\n     * trunk or even primary highways for bicycle or pedestrian routing.\n     */\npublic OSMReaderConfig setIgnoredHighways(List<String> ignoredHighways) {\n        this.ignoredHighways = ignoredHighways;\n        return this;\n    }"
+        },
+        {
+          "file": "core/src/main/java/com/graphhopper/routing/OSMReaderConfig.java",
+          "code": "public String getPreferredLanguage() {\n        return preferredLanguage;\n    }"
+        },
+        {
+          "file": "core/src/main/java/com/graphhopper/routing/OSMReaderConfig.java",
+          "code": "/**\n     * Sets the language used to parse way names. For example if this is set to 'en' we will use the 'name:en' tag\n     * rather than the 'name' tag if it is present. The language code should be given as defined in ISO 639-1 or ISO 639-2.\n     * This setting becomes irrelevant if parseWayNames is set to false.\n     */\npublic OSMReaderConfig setPreferredLanguage(String preferredLanguage) {\n        this.preferredLanguage = preferredLanguage;\n        return this;\n    }"
+        },
+        {
+          "file": "core/src/main/java/com/graphhopper/routing/OSMReaderConfig.java",
+          "code": "public boolean isParseWayNames() {\n        return parseWayNames;\n    }"
+        },
+        {
+          "file": "core/src/main/java/com/graphhopper/routing/OSMReaderConfig.java",
+          "code": "/**\n     * Enables/disables the parsing of the name and ref tags to set the name of the graph edges\n     */\npublic OSMReaderConfig setParseWayNames(boolean parseWayNames) {\n        this.parseWayNames = parseWayNames;\n        return this;\n    }"
+        },
+        {
+          "file": "core/src/main/java/com/graphhopper/routing/OSMReaderConfig.java",
+          "code": "public double getMaxWayPointDistance() {\n        return maxWayPointDistance;\n    }"
+        },
+        {
+          "file": "core/src/main/java/com/graphhopper/routing/OSMReaderConfig.java",
+          "code": "/**\n     * This parameter affects the routine used to simplify the edge geometries (Ramer-Douglas-Peucker). Higher values mean\n     * more details are preserved. The default is 1 (meter). Simplification can be disabled by setting it to 0.\n     */\npublic OSMReaderConfig setMaxWayPointDistance(double maxWayPointDistance) {\n        this.maxWayPointDistance = maxWayPointDistance;\n        return this;\n    }"
+        },
+        {
+          "file": "core/src/main/java/com/graphhopper/routing/OSMReaderConfig.java",
+          "code": "public double getElevationMaxWayPointDistance() {\n        return elevationMaxWayPointDistance;\n    }"
+        },
+        {
+          "file": "core/src/main/java/com/graphhopper/routing/OSMReaderConfig.java",
+          "code": "/**\n     * Sets the max elevation discrepancy between way points and the simplified polyline in meters\n     */\npublic OSMReaderConfig setElevationMaxWayPointDistance(double elevationMaxWayPointDistance) {\n        this.elevationMaxWayPointDistance = elevationMaxWayPointDistance;\n        return this;\n    }"
+        },
+        {
+          "file": "core/src/main/java/com/graphhopper/routing/OSMReaderConfig.java",
+          "code": "public String getElevationSmoothing() {\n        return smoothElevation;\n    }"
+        },
+        {
+          "file": "core/src/main/java/com/graphhopper/routing/OSMReaderConfig.java",
+          "code": "/**\n     * Enables/disables elevation smoothing\n     */\npublic OSMReaderConfig setElevationSmoothing(String smoothElevation) {\n        this.smoothElevation = smoothElevation;\n        return this;\n    }"
+        },
+        {
+          "file": "core/src/main/java/com/graphhopper/routing/OSMReaderConfig.java",
+          "code": "public int getElevationSmoothingRamerMax() {\n        return ramerElevationSmoothingMax;\n    }"
+        },
+        {
+          "file": "core/src/main/java/com/graphhopper/routing/OSMReaderConfig.java",
+          "code": "public OSMReaderConfig setElevationSmoothingRamerMax(int max) {\n        this.ramerElevationSmoothingMax = max;\n        return this;\n    }"
+        },
+        {
+          "file": "core/src/main/java/com/graphhopper/routing/OSMReaderConfig.java",
+          "code": "public double getSmoothElevationAverageWindowSize() {\n        return smoothElevationAverageWindowSize;\n    }"
+        },
+        {
+          "file": "core/src/main/java/com/graphhopper/routing/OSMReaderConfig.java",
+          "code": "public void setSmoothElevationAverageWindowSize(double smoothElevationAverageWindowSize) {\n        this.smoothElevationAverageWindowSize = smoothElevationAverageWindowSize;\n    }"
+        },
+        {
+          "file": "core/src/main/java/com/graphhopper/routing/OSMReaderConfig.java",
+          "code": "public double getLongEdgeSamplingDistance() {\n        return longEdgeSamplingDistance;\n    }"
+        },
+        {
+          "file": "core/src/main/java/com/graphhopper/routing/OSMReaderConfig.java",
+          "code": "/**\n     * Sets the distance between elevation samples on long edges\n     */\npublic OSMReaderConfig setLongEdgeSamplingDistance(double longEdgeSamplingDistance) {\n        this.longEdgeSamplingDistance = longEdgeSamplingDistance;\n        return this;\n    }"
+        },
+        {
+          "file": "core/src/main/java/com/graphhopper/routing/OSMReaderConfig.java",
+          "code": "public int getWorkerThreads() {\n        return workerThreads;\n    }"
+        },
+        {
+          "file": "core/src/main/java/com/graphhopper/routing/OSMReaderConfig.java",
+          "code": "/**\n     * Sets the number of threads used for the OSM import\n     */\npublic OSMReaderConfig setWorkerThreads(int workerThreads) {\n        this.workerThreads = workerThreads;\n        return this;\n    }"
+        },
+        {
+          "file": "core/src/main/java/com/graphhopper/routing/RouterConfig.java",
+          "code": "public int getMaxVisitedNodes() {\n        return maxVisitedNodes;\n    }"
+        },
+        {
+          "file": "core/src/main/java/com/graphhopper/routing/RouterConfig.java",
+          "code": "/**\n     * This methods stops the algorithm from searching further if the resulting path would go over\n     * the specified node count, important if none-CH routing is used.\n     */\npublic void setMaxVisitedNodes(int maxVisitedNodes) {\n        this.maxVisitedNodes = maxVisitedNodes;\n    }"
+        },
+        {
+          "file": "core/src/main/java/com/graphhopper/routing/RouterConfig.java",
+          "code": "public long getTimeoutMillis() {\n        return timeoutMillis;\n    }"
+        },
+        {
+          "file": "core/src/main/java/com/graphhopper/routing/RouterConfig.java",
+          "code": "/**\n     * Limits the runtime of routing requests to the given amount of milliseconds. This only works up to a certain\n     * precision, but should be sufficient to cancel long-running requests in most cases. The exact implementation of\n     * the timeout depends on the routing algorithm.\n     */\npublic void setTimeoutMillis(long timeoutMillis) {\n        this.timeoutMillis = timeoutMillis;\n    }"
+        },
+        {
+          "file": "core/src/main/java/com/graphhopper/routing/RouterConfig.java",
+          "code": "public int getMaxRoundTripRetries() {\n        return maxRoundTripRetries;\n    }"
+        },
+        {
+          "file": "core/src/main/java/com/graphhopper/routing/RouterConfig.java",
+          "code": "public void setMaxRoundTripRetries(int maxRoundTripRetries) {\n        this.maxRoundTripRetries = maxRoundTripRetries;\n    }"
+        },
+        {
+          "file": "core/src/main/java/com/graphhopper/routing/RouterConfig.java",
+          "code": "public int getNonChMaxWaypointDistance() {\n        return nonChMaxWaypointDistance;\n    }"
+        },
+        {
+          "file": "core/src/main/java/com/graphhopper/routing/RouterConfig.java",
+          "code": "public void setNonChMaxWaypointDistance(int nonChMaxWaypointDistance) {\n        this.nonChMaxWaypointDistance = nonChMaxWaypointDistance;\n    }"
+        },
+        {
+          "file": "core/src/main/java/com/graphhopper/routing/RouterConfig.java",
+          "code": "public boolean isInstructionsEnabled() {\n        return instructionsEnabled;\n    }"
+        },
+        {
+          "file": "core/src/main/java/com/graphhopper/routing/RouterConfig.java",
+          "code": "public void setInstructionsEnabled(boolean instructionsEnabled) {\n        this.instructionsEnabled = instructionsEnabled;\n    }"
+        },
+        {
+          "file": "core/src/main/java/com/graphhopper/routing/RouterConfig.java",
+          "code": "public void setActiveLandmarkCount(int activeLandmarkCount) {\n        this.activeLandmarkCount = activeLandmarkCount;\n    }"
+        },
+        {
+          "file": "core/src/main/java/com/graphhopper/routing/RouterConfig.java",
+          "code": "public double getElevationWayPointMaxDistance() {\n        return elevationWayPointMaxDistance;\n    }"
+        },
+        {
+          "file": "core/src/main/java/com/graphhopper/routing/RouterConfig.java",
+          "code": "public void setElevationWayPointMaxDistance(double elevationWayPointMaxDistance) {\n        this.elevationWayPointMaxDistance = elevationWayPointMaxDistance;\n    }"
+        },
+        {
+          "file": "core/src/main/java/com/graphhopper/routing/ch/CHPreparationHandler.java",
+          "code": "public void init(GraphHopperConfig ghConfig) {\n        // throw explicit error for deprecated configs\n        if (ghConfig.has(\"prepare.threads\"))\n            throw new IllegalStateException(\"Use \" + CH.PREPARE + \"threads instead of prepare.threads\");\n        if (ghConfig.has(\"prepare.chWeighting\") || ghConfig.has(\"prepare.chWeightings\") || ghConfig.has(\"prepare.ch.weightings\"))\n            throw new IllegalStateException(\"Use profiles_ch instead of prepare.chWeighting, prepare.chWeightings or prepare.ch.weightings, see #1922 and docs/core/profiles.md\");\n        if (ghConfig.has(\"prepare.ch.edge_based\"))\n            throw new IllegalStateException(\"Use profiles_ch instead of prepare.ch.edge_based, see #1922 and docs/core/profiles.md\");\n\n        setPreparationThreads(ghConfig.getInt(CH.PREPARE + \"threads\", getPreparationThreads()));\n        setCHProfiles(ghConfig.getCHProfiles());\n        pMap = ghConfig.asPMap();\n    }"
+        },
+        {
+          "file": "core/src/main/java/com/graphhopper/routing/lm/LMPreparationHandler.java",
+          "code": "public void init(GraphHopperConfig ghConfig) {\n        // throw explicit error for deprecated configs\n        if (ghConfig.has(\"prepare.lm.weightings\")) {\n            throw new IllegalStateException(\"Use profiles_lm instead of prepare.lm.weightings, see #1922 and docs/core/profiles.md\");\n        }\n\n        setPreparationThreads(ghConfig.getInt(Parameters.Landmark.PREPARE + \"threads\", getPreparationThreads()));\n        setLMProfiles(ghConfig.getLMProfiles());\n\n        landmarkCount = ghConfig.getInt(Parameters.Landmark.COUNT, landmarkCount);\n        logDetails = ghConfig.getBool(Landmark.PREPARE + \"log_details\", false);\n        minNodes = ghConfig.getInt(Landmark.PREPARE + \"min_network_size\", -1);\n\n        for (String loc : ghConfig.getString(Landmark.PREPARE + \"suggestions_location\", \"\").split(\",\")) {\n            if (!loc.trim().isEmpty())\n                lmSuggestionsLocations.add(loc.trim());\n        }\n\n        if (!isEnabled())\n            return;\n\n        String splitAreaLocation = ghConfig.getString(Landmark.PREPARE + \"split_area_location\", \"\");\n        JsonFeatureCollection landmarkSplittingFeatureCollection = loadLandmarkSplittingFeatureCollection(splitAreaLocation);\n        if (landmarkSplittingFeatureCollection != null && !landmarkSplittingFeatureCollection.getFeatures().isEmpty()) {\n            List<SplitArea> splitAreas = landmarkSplittingFeatureCollection.getFeatures().stream()\n                    .map(SplitArea::fromJsonFeature)\n                    .collect(Collectors.toList());\n            areaIndex = new AreaIndex<>(splitAreas);\n        }\n    }"
+        },
+        {
+          "file": "core/src/main/java/com/graphhopper/routing/lm/LMPreparationHandler.java",
+          "code": "public int getLandmarks() {\n        return landmarkCount;\n    }"
+        },
+        {
+          "file": "core/src/main/java/com/graphhopper/routing/util/MaxSpeedCalculator.java",
+          "code": "public MaxSpeedCalculator(LegalDefaultSpeeds defaultSpeeds) {\n        this.defaultSpeeds = defaultSpeeds;\n        parser = new DefaultMaxSpeedParser(defaultSpeeds);\n    }"
+        },
+        {
+          "file": "core/src/main/java/com/graphhopper/routing/util/MaxSpeedCalculator.java",
+          "code": "public static LegalDefaultSpeeds createLegalDefaultSpeeds() {\n        SpeedLimitsJson data;\n        try {\n            data = new ObjectMapper().readValue(MaxSpeedCalculator.class.getResource(\"legal_default_speeds.json\"), SpeedLimitsJson.class);\n        } catch (IOException e) {\n            throw new RuntimeException(e);\n        }\n\n        // pre-converts kmh, mph and \"walk\" into kmh\n        convertMaxspeed(data.speedLimitsByCountryCode.entrySet());\n\n        LegalDefaultSpeeds speeds = new LegalDefaultSpeeds(data.roadTypesByName, data.speedLimitsByCountryCode);\n        return speeds;\n    }"
+        },
+        {
+          "file": "core/src/main/java/com/graphhopper/storage/DAType.java",
+          "code": "/**\n     * Returns the registered DAType for the given name, e.g. \"RAM\", \"RAM_INT_1SEG\",\n     * \"MMAP\" or \"FOREIGN_MMAP\".\n     */\npublic static DAType fromString(String dataAccess) {\n        dataAccess = toUpperCase(dataAccess);\n        if (dataAccess.contains(\"SYNC\"))\n            throw new IllegalArgumentException(\"SYNC option is no longer supported, see #982\");\n        DAType type = REGISTRY.get(dataAccess);\n        if (type == null) {\n            if (dataAccess.endsWith(\"_RO\"))\n                throw new IllegalArgumentException(\"DAType \" + dataAccess + \" no longer exists, use \"\n                        + dataAccess.substring(0, dataAccess.length() - \"_RO\".length())\n                        + \" with the system-wide read-only mode instead (graph.read_only)\");\n            throw new IllegalArgumentException(\"Unknown DAType \" + dataAccess + \", supported: \" + REGISTRY.keySet());\n        }\n        return type;\n    }"
+        },
+        {
+          "file": "core/src/main/java/com/graphhopper/storage/NativeFSLockFactory.java",
+          "code": "public NativeFSLockFactory() {\n    }"
+        },
+        {
+          "file": "core/src/main/java/com/graphhopper/storage/SimpleFSLockFactory.java",
+          "code": "public SimpleFSLockFactory() {\n    }"
+        }
+      ],
+      "class_context": [
+        {
+          "file": "core/src/main/java/com/graphhopper/GraphHopper.java",
+          "code": "private static final Logger logger = LoggerFactory.getLogger(GraphHopper.class);"
+        },
+        {
+          "file": "core/src/main/java/com/graphhopper/GraphHopper.java",
+          "code": "private MaxSpeedCalculator maxSpeedCalculator;"
+        },
+        {
+          "file": "core/src/main/java/com/graphhopper/GraphHopper.java",
+          "code": "private final Map<String, Profile> profilesByName = new LinkedHashMap<>();"
+        },
+        {
+          "file": "core/src/main/java/com/graphhopper/GraphHopper.java",
+          "code": "private final String fileLockName = \"gh.lock\";"
+        },
+        {
+          "file": "core/src/main/java/com/graphhopper/GraphHopper.java",
+          "code": "private final TranslationMap trMap = new TranslationMap().doImport();"
+        },
+        {
+          "file": "core/src/main/java/com/graphhopper/GraphHopper.java",
+          "code": "boolean removeZipped = true;"
+        },
+        {
+          "file": "core/src/main/java/com/graphhopper/GraphHopper.java",
+          "code": "boolean calcChecksums = false;"
+        },
+        {
+          "file": "core/src/main/java/com/graphhopper/GraphHopper.java",
+          "code": "private boolean skipProfileMatchCheck = false;"
+        },
+        {
+          "file": "core/src/main/java/com/graphhopper/GraphHopper.java",
+          "code": "private String customAreasDirectory = \"\";"
+        },
+        {
+          "file": "core/src/main/java/com/graphhopper/GraphHopper.java",
+          "code": "private BaseGraph baseGraph;"
+        },
+        {
+          "file": "core/src/main/java/com/graphhopper/GraphHopper.java",
+          "code": "private StorableProperties properties;"
+        },
+        {
+          "file": "core/src/main/java/com/graphhopper/GraphHopper.java",
+          "code": "protected EncodingManager encodingManager;"
+        },
+        {
+          "file": "core/src/main/java/com/graphhopper/GraphHopper.java",
+          "code": "private OSMParsers osmParsers;"
+        },
+        {
+          "file": "core/src/main/java/com/graphhopper/GraphHopper.java",
+          "code": "private int defaultSegmentSize = AbstractDataAccess.SEGMENT_SIZE_DEFAULT;"
+        },
+        {
+          "file": "core/src/main/java/com/graphhopper/GraphHopper.java",
+          "code": "private String ghLocation = \"\";"
+        },
+        {
+          "file": "core/src/main/java/com/graphhopper/GraphHopper.java",
+          "code": "private DAType dataAccessDefaultType = DAType.RAM;"
+        },
+        {
+          "file": "core/src/main/java/com/graphhopper/GraphHopper.java",
+          "code": "private boolean fileBacked = true;"
+        },
+        {
+          "file": "core/src/main/java/com/graphhopper/GraphHopper.java",
+          "code": "private final LinkedHashMap<String, String> dataAccessConfig = new LinkedHashMap<>();"
+        },
+        {
+          "file": "core/src/main/java/com/graphhopper/GraphHopper.java",
+          "code": "private boolean sortGraph = true;"
+        },
+        {
+          "file": "core/src/main/java/com/graphhopper/GraphHopper.java",
+          "code": "private boolean elevation = false;"
+        },
+        {
+          "file": "core/src/main/java/com/graphhopper/GraphHopper.java",
+          "code": "private LockFactory lockFactory = new NativeFSLockFactory();"
+        },
+        {
+          "file": "core/src/main/java/com/graphhopper/GraphHopper.java",
+          "code": "private boolean readOnly = false;"
+        },
+        {
+          "file": "core/src/main/java/com/graphhopper/GraphHopper.java",
+          "code": "private boolean fullyLoaded = false;"
+        },
+        {
+          "file": "core/src/main/java/com/graphhopper/GraphHopper.java",
+          "code": "private final OSMReaderConfig osmReaderConfig = new OSMReaderConfig();"
+        },
+        {
+          "file": "core/src/main/java/com/graphhopper/GraphHopper.java",
+          "code": "private final RouterConfig routerConfig = new RouterConfig();"
+        },
+        {
+          "file": "core/src/main/java/com/graphhopper/GraphHopper.java",
+          "code": "private LocationIndex locationIndex;"
+        },
+        {
+          "file": "core/src/main/java/com/graphhopper/GraphHopper.java",
+          "code": "private int preciseIndexResolution = 300;"
+        },
+        {
+          "file": "core/src/main/java/com/graphhopper/GraphHopper.java",
+          "code": "private int maxRegionSearch = 4;"
+        },
+        {
+          "file": "core/src/main/java/com/graphhopper/GraphHopper.java",
+          "code": "private int minNetworkSize = 200;"
+        },
+        {
+          "file": "core/src/main/java/com/graphhopper/GraphHopper.java",
+          "code": "private int subnetworksThreads = 1;"
+        },
+        {
+          "file": "core/src/main/java/com/graphhopper/GraphHopper.java",
+          "code": "private double residentialAreaRadius = 400;"
+        },
+        {
+          "file": "core/src/main/java/com/graphhopper/GraphHopper.java",
+          "code": "private double residentialAreaSensitivity = 6000;"
+        },
+        {
+          "file": "core/src/main/java/com/graphhopper/GraphHopper.java",
+          "code": "private double cityAreaRadius = 1500;"
+        },
+        {
+          "file": "core/src/main/java/com/graphhopper/GraphHopper.java",
+          "code": "private double cityAreaSensitivity = 1000;"
+        },
+        {
+          "file": "core/src/main/java/com/graphhopper/GraphHopper.java",
+          "code": "private int urbanDensityCalculationThreads = 0;"
+        },
+        {
+          "file": "core/src/main/java/com/graphhopper/GraphHopper.java",
+          "code": "private final LMPreparationHandler lmPreparationHandler = new LMPreparationHandler();"
+        },
+        {
+          "file": "core/src/main/java/com/graphhopper/GraphHopper.java",
+          "code": "private final CHPreparationHandler chPreparationHandler = new CHPreparationHandler();"
+        },
+        {
+          "file": "core/src/main/java/com/graphhopper/GraphHopper.java",
+          "code": "private Map<String, RoutingCHGraph> chGraphs = Collections.emptyMap();"
+        },
+        {
+          "file": "core/src/main/java/com/graphhopper/GraphHopper.java",
+          "code": "private Map<String, LandmarkStorage> landmarks = Collections.emptyMap();"
+        },
+        {
+          "file": "core/src/main/java/com/graphhopper/GraphHopper.java",
+          "code": "private String osmFile;"
+        },
+        {
+          "file": "core/src/main/java/com/graphhopper/GraphHopper.java",
+          "code": "private ElevationProvider eleProvider = ElevationProvider.NOOP;"
+        },
+        {
+          "file": "core/src/main/java/com/graphhopper/GraphHopper.java",
+          "code": "private ImportRegistry importRegistry = new DefaultImportRegistry();"
+        },
+        {
+          "file": "core/src/main/java/com/graphhopper/GraphHopper.java",
+          "code": "private PathDetailsBuilderFactory pathBuilderFactory = new PathDetailsBuilderFactory();"
+        },
+        {
+          "file": "core/src/main/java/com/graphhopper/GraphHopper.java",
+          "code": "private String dateRangeParserString = \"\";"
+        },
+        {
+          "file": "core/src/main/java/com/graphhopper/GraphHopper.java",
+          "code": "private String encodedValuesString = \"\";"
+        }
+      ],
+      "related_types": [
+        {
+          "name": "GraphHopperConfig",
+          "qualified_name": "GraphHopperConfig",
+          "language": "java",
+          "file": "core/src/main/java/com/graphhopper/GraphHopperConfig.java",
+          "kind": "class_declaration",
+          "start_line": 39,
+          "end_line": 170,
+          "code": "public class GraphHopperConfig {\n    private List<Profile> profiles = new ArrayList<>();\n    private List<CHProfile> chProfiles = new ArrayList<>();\n    private List<LMProfile> lmProfiles = new ArrayList<>();\n    private List<String> copyrights = new ArrayList<>();\n    private final PMap map;\n\n    public GraphHopperConfig() {\n        this(new PMap());\n        // This includes the required attribution for OpenStreetMap. Do not remove it.\n        // Do not hesitate to  mention us and link us in your about page\n        // https://www.graphhopper.com/attribution/\n        copyrights.add(\"GraphHopper\");\n        copyrights.add(\"OpenStreetMap contributors\");\n    }\n\n    public GraphHopperConfig(GraphHopperConfig otherConfig) {\n        map = new PMap(otherConfig.map);\n        otherConfig.profiles.forEach(p -> profiles.add(new Profile(p)));\n        otherConfig.chProfiles.forEach(p -> chProfiles.add(new CHProfile(p)));\n        otherConfig.lmProfiles.forEach(p -> lmProfiles.add(new LMProfile(p)));\n        copyrights.addAll(otherConfig.copyrights);\n    }\n\n    public GraphHopperConfig(PMap pMap) {\n        this.map = pMap;\n    }\n\n    public List<Profile> getProfiles() {\n        return profiles;\n    }\n\n    @JsonSetter(nulls = Nulls.AS_EMPTY)\n    public GraphHopperConfig setProfiles(List<Profile> profiles) {\n        this.profiles = profiles;\n        return this;\n    }\n\n    public List<CHProfile> getCHProfiles() {\n        return chProfiles;\n    }\n\n    @JsonSetter(value = \"profiles_ch\", nulls = Nulls.AS_EMPTY)\n    public GraphHopperConfig setCHProfiles(List<CHProfile> chProfiles) {\n        this.chProfiles = chProfiles;\n        return this;\n    }\n\n    public List<LMProfile> getLMProfiles() {\n        return lmProfiles;\n    }\n\n    @JsonSetter(value = \"profiles_lm\", nulls = Nulls.AS_EMPTY)\n    public GraphHopperConfig setLMProfiles(List<LMProfile> lmProfiles) {\n        this.lmProfiles = lmProfiles;\n        return this;\n    }\n\n    public List<String> getCopyrights() {\n        return copyrights;\n    }\n\n    public void setCopyrights(List<String> copyrights) {\n        this.copyrights = copyrights;\n    }\n\n    // We can add explicit configuration properties to GraphHopperConfig (for example to allow lists or nested objects),\n    // everything else is stored in a HashMap\n    @JsonAnySetter\n    public GraphHopperConfig putObject(String key, Object value) {\n        map.putObject(key, value);\n        return this;\n    }\n\n    public boolean has(String key) {\n        return map.has(key);\n    }\n\n    public boolean getBool(String key, boolean _default) {\n        return map.getBool(key, _default);\n    }\n\n    public int getInt(String key, int _default) {\n        return map.getInt(key, _default);\n    }\n\n    public long getLong(String key, long _default) {\n        return map.getLong(key, _default);\n    }\n\n    public float getFloat(String key, float _default) {\n        return map.getFloat(key, _default);\n    }\n\n    public double getDouble(String key, double _default) {\n        return map.getDouble(key, _default);\n    }\n\n    public String getString(String key, String _default) {\n        return map.getString(key, _default);\n    }\n\n    public PMap asPMap() {\n        return map;\n    }\n\n    @Override\n    public String toString() {\n        StringBuilder sb = new StringBuilder();\n        sb.append(\"profiles:\\n\");\n        for (Profile profile : profiles) {\n            sb.append(profile);\n            sb.append(\"\\n\");\n        }\n        sb.append(\"profiles_ch:\\n\");\n        for (CHProfile profile : chProfiles) {\n            sb.append(profile);\n            sb.append(\"\\n\");\n        }\n        sb.append(\"profiles_lm:\\n\");\n        for (LMProfile profile : lmProfiles) {\n            sb.append(profile);\n            sb.append(\"\\n\");\n        }\n        sb.append(\"properties:\\n\");\n        for (Map.Entry<String, Object> entry : map.toMap().entrySet()) {\n            sb.append(entry.getKey()).append(\": \").append(entry.getValue());\n            sb.append(\"\\n\");\n        }\n        return sb.toString();\n    }\n}",
+          "relation_evidence": "type appears explicitly in target parameter/return annotations"
+        }
+      ]
+    },
+    "direct_callers": [
+      {
+        "file": "web-bundle/src/main/java/com/graphhopper/http/GraphHopperManaged.java",
+        "code": "public GraphHopperManaged(GraphHopperConfig configuration) {\n        if (configuration.has(\"gtfs.file\")) {\n            graphHopper = new GraphHopperGtfs(configuration);\n        } else {\n            graphHopper = new GraphHopper();\n        }\n        graphHopper.init(configuration);\n    }"
+      },
+      {
+        "file": "web/src/main/java/com/graphhopper/application/cli/MatchCommand.java",
+        "code": "@Override\n    protected void run(Bootstrap<GraphHopperServerConfiguration> bootstrap, Namespace args, GraphHopperServerConfiguration configuration) {\n        GraphHopperConfig graphHopperConfiguration = configuration.getGraphHopperConfiguration();\n\n        GraphHopper hopper = new GraphHopper().init(graphHopperConfiguration);\n        hopper.importOrLoad();\n\n        PMap hints = new PMap();\n        hints.putObject(\"profile\", args.get(\"profile\"));\n        MapMatching mapMatching = MapMatching.fromGraphHopper(hopper, hints);\n        mapMatching.setTransitionProbabilityBeta(args.getDouble(\"transition_probability_beta\"));\n        mapMatching.setMeasurementErrorSigma(args.getInt(\"gps_accuracy\"));\n\n        StopWatch importSW = new StopWatch();\n        StopWatch matchSW = new StopWatch();\n\n        Translation tr = new TranslationMap().doImport().getWithFallBack(Helper.getLocale(args.getString(\"instructions\")));\n        final boolean withRoute = !args.getString(\"instructions\").isEmpty();\n        XmlMapper xmlMapper = new XmlMapper();\n\n        for (File gpxFile : args.<File>getList(\"gpx\")) {\n            try {\n                importSW.start();\n                Gpx gpx = xmlMapper.readValue(gpxFile, Gpx.class);\n                if (gpx.trk == null) {\n                    throw new IllegalArgumentException(\"No tracks found in GPX document. Are you using waypoints or routes instead?\");\n                }\n                if (gpx.trk.size() > 1) {\n                    throw new IllegalArgumentException(\"GPX documents with multiple tracks not supported yet.\");\n                }\n                List<Observation> measurements = GpxConversions.getEntries(gpx.trk.get(0));\n                importSW.stop();\n                matchSW.start();\n                MatchResult mr = mapMatching.match(measurements);\n                matchSW.stop();\n                System.out.println(gpxFile);\n                System.out.println(\"\\tmatches:\\t\" + mr.getEdgeMatches().size() + \", gps entries:\" + measurements.size());\n                System.out.println(\"\\tgpx length:\\t\" + (float) mr.getGpxEntriesLength() + \" vs \" + (float) mr.getMatchLength());\n\n                String outFile = gpxFile.getAbsolutePath() + \".res.gpx\";\n                System.out.println(\"\\texport results to:\" + outFile);\n\n                ResponsePath responsePath = new PathMerger(mr.getGraph(), mr.getWeighting()).\n                        setInstructionsBaseMode(hopper.getInstructionsBaseMode(args.getString(\"profile\"))).\n                        doWork(PointList.EMPTY, Collections.singletonList(mr.getMergedPath()), hopper.getEncodingManager(), tr);\n                if (responsePath.hasErrors()) {\n                    System.err.println(\"Problem with file \" + gpxFile + \", \" + responsePath.getErrors());\n                    continue;\n                }\n\n                try (BufferedWriter writer = new BufferedWriter(new FileWriter(outFile))) {\n                    long time = gpx.trk.get(0).getStartTime()\n                            .map(Date::getTime)\n                            .orElse(System.currentTimeMillis());\n                    writer.append(GpxConversions.createGPX(responsePath.getInstructions(), gpx.trk.get(0).name != null ? gpx.trk.get(0).name : \"\", time, hopper.hasElevation(), withRoute, true, false, Constants.VERSION, tr));\n                }\n            } catch (Exception ex) {\n                importSW.stop();\n                matchSW.stop();\n                System.err.println(\"Problem with file \" + gpxFile);\n                ex.printStackTrace(System.err);\n            }\n        }\n        System.out.println(\"gps import took:\" + importSW.getSeconds() + \"s, match took: \" + matchSW.getSeconds());\n    }"
+      }
+    ],
+    "dependencies": [
+      {
+        "file": "core/src/main/java/com/graphhopper/GraphHopper.java",
+        "code": "public GraphHopper setElevationProvider(ElevationProvider eleProvider) {\n        if (eleProvider == null || eleProvider == ElevationProvider.NOOP)\n            setElevation(false);\n        else\n            setElevation(true);\n        this.eleProvider = eleProvider;\n        return this;\n    }"
+      },
+      {
+        "file": "core/src/main/java/com/graphhopper/GraphHopper.java",
+        "code": "private static ElevationProvider createElevationProvider(GraphHopperConfig ghConfig) {\n        String eleProviderStr = toLowerCase(ghConfig.getString(\"graph.elevation.provider\", \"noop\"));\n\n        if (ghConfig.has(\"graph.elevation.calcmean\"))\n            throw new IllegalArgumentException(\"graph.elevation.calcmean is deprecated, use graph.elevation.interpolate\");\n\n        String cacheDirStr = ghConfig.getString(\"graph.elevation.cache_dir\", \"\");\n        if (cacheDirStr.isEmpty() && ghConfig.has(\"graph.elevation.cachedir\"))\n            throw new IllegalArgumentException(\"use graph.elevation.cache_dir not cachedir in configuration\");\n\n        boolean interpolate = ghConfig.has(\"graph.elevation.interpolate\")\n                ? \"bilinear\".equals(ghConfig.getString(\"graph.elevation.interpolate\", \"none\"))\n                : ghConfig.getBool(\"graph.elevation.calc_mean\", false);\n        boolean removeTempElevationFiles = ghConfig.getBool(\"graph.elevation.clear\",\n                ghConfig.getBool(\"graph.elevation.cgiar.clear\", false));\n\n        ElevationProvider elevationProvider = ElevationProvider.NOOP;\n        if (eleProviderStr.equalsIgnoreCase(\"hgt\")) {\n            elevationProvider = new HGTProvider(cacheDirStr);\n        } else if (eleProviderStr.equalsIgnoreCase(\"srtm\")) {\n            elevationProvider = new SRTMProvider(cacheDirStr);\n        } else if (eleProviderStr.equalsIgnoreCase(\"cgiar\")) {\n            elevationProvider = new CGIARProvider(cacheDirStr);\n        } else if (eleProviderStr.equalsIgnoreCase(\"gmted\")) {\n            elevationProvider = new GMTEDProvider(cacheDirStr);\n        } else if (eleProviderStr.equalsIgnoreCase(\"srtmgl1\")) {\n            elevationProvider = new SRTMGL1Provider(cacheDirStr);\n        } else if (eleProviderStr.equalsIgnoreCase(\"multi\")) {\n            elevationProvider = new MultiSourceElevationProvider(cacheDirStr);\n        } else if (eleProviderStr.equalsIgnoreCase(\"skadi\")) {\n            elevationProvider = new SkadiProvider(cacheDirStr);\n        } else if (eleProviderStr.equalsIgnoreCase(\"sonny\")) {\n            elevationProvider = new SonnyProvider(cacheDirStr);\n        } else if (eleProviderStr.equalsIgnoreCase(\"multi3\")) {\n            elevationProvider = new MultiSource3ElevationProvider(cacheDirStr);\n        } else if (eleProviderStr.equalsIgnoreCase(\"pmtiles\")) {\n            int zoom = ghConfig.getInt(\"graph.elevation.pmtiles.zoom\", -1);\n            String terrainEncoding = ghConfig.getString(\"graph.elevation.pmtiles.terrain_encoding\", \"terrarium\");\n            elevationProvider = new PMTilesElevationProvider(\n                    ghConfig.getString(\"graph.elevation.pmtiles.location\", \"/tmp/planet.pmtiles\"),\n                    PMTilesElevationProvider.TerrainEncoding.valueOf(terrainEncoding.toUpperCase(Locale.ROOT)),\n                    interpolate, zoom, cacheDirStr)\n                    .setAutoRemoveTemporaryFiles(removeTempElevationFiles);\n        } else if (!eleProviderStr.isEmpty() && !eleProviderStr.equalsIgnoreCase(\"noop\")) {\n            throw new IllegalArgumentException(\"Did not find elevation provider: \" + eleProviderStr);\n        }\n\n        if (elevationProvider instanceof TileBasedElevationProvider) {\n            TileBasedElevationProvider provider = (TileBasedElevationProvider) elevationProvider;\n\n            String baseURL = ghConfig.getString(\"graph.elevation.base_url\", \"\");\n            if (baseURL.isEmpty() && ghConfig.has(\"graph.elevation.baseurl\"))\n                throw new IllegalArgumentException(\"use graph.elevation.base_url not baseurl in configuration\");\n\n            DAType elevationDAType = DAType.fromString(ghConfig.getString(\"graph.elevation.dataaccess\", \"FOREIGN_MMAP\"));\n\n            provider\n                    .setAutoRemoveTemporaryFiles(removeTempElevationFiles)\n                    .setInterpolate(interpolate)\n                    .setDAType(elevationDAType);\n            if (!baseURL.isEmpty())\n                provider.setBaseURL(baseURL);\n        }\n        return elevationProvider;\n    }"
+      },
+      {
+        "file": "core/src/main/java/com/graphhopper/GraphHopper.java",
+        "code": "protected void ensureNotLoaded() {\n        if (fullyLoaded)\n            throw new IllegalStateException(\"No configuration changes are possible after loading the graph\");\n    }"
+      },
+      {
+        "file": "core/src/main/java/com/graphhopper/GraphHopper.java",
+        "code": "public static JsonFeatureCollection resolveCustomAreas(String customAreasDirectory) {\n        JsonFeatureCollection globalAreas = new JsonFeatureCollection();\n        if (!customAreasDirectory.isEmpty()) {\n            ObjectMapper mapper = new ObjectMapper().registerModule(new JtsModule());\n            try (DirectoryStream<Path> stream = Files.newDirectoryStream(Paths.get(customAreasDirectory), \"*.{geojson,json}\")) {\n                StreamSupport.stream(stream.spliterator(), false)\n                        .sorted(Comparator.comparing(Path::toString))\n                        .forEach(customAreaFile -> {\n                            try (BufferedReader reader = Files.newBufferedReader(customAreaFile, StandardCharsets.UTF_8)) {\n                                globalAreas.getFeatures().addAll(mapper.readValue(reader, JsonFeatureCollection.class).getFeatures());\n                            } catch (IOException e) {\n                                throw new UncheckedIOException(e);\n                            }\n                        });\n                logger.info(\"Will make \" + globalAreas.getFeatures().size() + \" areas available to all custom profiles. Found in \" + customAreasDirectory);\n            } catch (IOException e) {\n                throw new UncheckedIOException(e);\n            }\n        }\n        return globalAreas;\n    }"
+      },
+      {
+        "file": "core/src/main/java/com/graphhopper/GraphHopper.java",
+        "code": "public static List<Profile> resolveCustomModelFiles(String customModelFolder, List<Profile> profiles, JsonFeatureCollection globalAreas) {\n        ObjectMapper jsonOM = Jackson.newObjectMapper();\n        List<Profile> newProfiles = new ArrayList<>();\n        for (Profile profile : profiles) {\n            if (!CustomWeighting.NAME.equals(profile.getWeighting())) {\n                newProfiles.add(profile);\n                continue;\n            }\n            Object cm = profile.getHints().getObject(CustomModel.KEY, null);\n            CustomModel customModel;\n            if (cm != null) {\n                if (!profile.getHints().getObject(\"custom_model_files\", Collections.emptyList()).isEmpty())\n                    throw new IllegalArgumentException(\"Do not use custom_model_files and custom_model together\");\n                try {\n                    // custom_model can be an object tree (read from config) or an object (e.g. from tests)\n                    customModel = jsonOM.readValue(jsonOM.writeValueAsBytes(cm), CustomModel.class);\n                    newProfiles.add(profile.setCustomModel(customModel));\n                } catch (Exception ex) {\n                    throw new RuntimeException(\"Cannot load custom_model from \" + cm + \" for profile \" + profile.getName()\n                            + \". If you are trying to load from a file, use 'custom_model_files' instead.\", ex);\n                }\n            } else {\n                if (!profile.getHints().getString(\"custom_model_file\", \"\").isEmpty())\n                    throw new IllegalArgumentException(\"Since 8.0 you must use a custom_model_files array instead of custom_model_file string\");\n                List<String> customModelFileNames = profile.getHints().getObject(\"custom_model_files\", null);\n                if (customModelFileNames == null)\n                    throw new IllegalArgumentException(\"Missing 'custom_model' or 'custom_model_files' field in profile '\"\n                            + profile.getName() + \"'. To use default specify custom_model_files: []\");\n                if (customModelFileNames.isEmpty()) {\n                    newProfiles.add(profile.setCustomModel(customModel = new CustomModel()));\n                } else {\n                    customModel = new CustomModel();\n                    for (String file : customModelFileNames) {\n                        if (file.contains(File.separator))\n                            throw new IllegalArgumentException(\"Use custom_models.directory for the custom_model_files parent\");\n                        if (!file.endsWith(\".json\"))\n                            throw new IllegalArgumentException(\"Yaml is no longer supported, see #2672. Use JSON with optional comments //\");\n\n                        try {\n                            String string;\n                            // 1. try to load custom model from jar\n                            InputStream is = GHUtility.class.getResourceAsStream(\"/com/graphhopper/custom_models/\" + file);\n                            // dropwizard makes it very hard to find out the folder of config.yml -> use an extra parameter for the folder\n                            Path customModelFile = Paths.get(customModelFolder).resolve(file);\n                            if (is != null) {\n                                if (Files.exists(customModelFile))\n                                    throw new RuntimeException(\"Custom model file name '\" + file + \"' is already used for built-in profiles. Use another name\");\n                                string = readJSONFileWithoutComments(new InputStreamReader(is));\n                            } else {\n                                // 2. try to load custom model file from external location\n                                string = readJSONFileWithoutComments(customModelFile.toFile().getAbsolutePath());\n                            }\n                            CustomModel fileModel = jsonOM.readValue(string, CustomModel.class);\n                            for (String name : fileModel.getParameters().keySet())\n                                if (customModel.getParameters().containsKey(name))\n                                    throw new IllegalArgumentException(\"parameter '\" + name + \"' of custom model file '\" + file\n                                            + \"' is already defined in a previous custom model, profile: \" + profile.getName());\n                            customModel = CustomModel.merge(customModel, fileModel);\n                        } catch (IOException ex) {\n                            throw new RuntimeException(\"Cannot load custom_model from location \" + file + \", profile:\" + profile.getName(), ex);\n                        }\n                    }\n\n                    newProfiles.add(profile.setCustomModel(customModel));\n                }\n            }\n\n            // we can fill in all areas here as in the created template we include only the areas that are used in\n            // statements (see CustomModelParser)\n            customModel.addAreas(globalAreas);\n        }\n        return newProfiles;\n    }"
+      },
+      {
+        "file": "core/src/main/java/com/graphhopper/GraphHopperConfig.java",
+        "code": "public List<Profile> getProfiles() {\n        return profiles;\n    }"
+      },
+      {
+        "file": "core/src/main/java/com/graphhopper/GraphHopperConfig.java",
+        "code": "public boolean has(String key) {\n        return map.has(key);\n    }"
+      },
+      {
+        "file": "core/src/main/java/com/graphhopper/GraphHopperConfig.java",
+        "code": "public boolean getBool(String key, boolean _default) {\n        return map.getBool(key, _default);\n    }"
+      },
+      {
+        "file": "core/src/main/java/com/graphhopper/GraphHopperConfig.java",
+        "code": "public int getInt(String key, int _default) {\n        return map.getInt(key, _default);\n    }"
+      },
+      {
+        "file": "core/src/main/java/com/graphhopper/GraphHopperConfig.java",
+        "code": "public long getLong(String key, long _default) {\n        return map.getLong(key, _default);\n    }"
+      },
+      {
+        "file": "core/src/main/java/com/graphhopper/GraphHopperConfig.java",
+        "code": "public double getDouble(String key, double _default) {\n        return map.getDouble(key, _default);\n    }"
+      },
+      {
+        "file": "core/src/main/java/com/graphhopper/GraphHopperConfig.java",
+        "code": "public String getString(String key, String _default) {\n        return map.getString(key, _default);\n    }"
+      },
+      {
+        "file": "core/src/main/java/com/graphhopper/GraphHopperConfig.java",
+        "code": "public PMap asPMap() {\n        return map;\n    }"
+      },
+      {
+        "file": "core/src/main/java/com/graphhopper/routing/OSMReaderConfig.java",
+        "code": "public List<String> getIgnoredHighways() {\n        return ignoredHighways;\n    }"
+      },
+      {
+        "file": "core/src/main/java/com/graphhopper/routing/OSMReaderConfig.java",
+        "code": "/**\n     * Sets the values of the highway tag that shall be ignored when we read the OSM file. This can be used to speed up\n     * the import and reduce the size of the resulting routing graph. For example if one is only interested in routing\n     * for motorized vehicles the routing graph size can be reduced by excluding footways, cycleways, paths and/or\n     * tracks. This can be quite significant depending on your area. Not only are there fewer ways to be processed, but\n     * there are also fewer junctions, which means fewer nodes and edges. Another reason to exclude footways etc. for\n     * motorized vehicle routing could be preventing undesired u-turns (#1858). Similarly, one could exclude motorway,\n     * trunk or even primary highways for bicycle or pedestrian routing.\n     */\npublic OSMReaderConfig setIgnoredHighways(List<String> ignoredHighways) {\n        this.ignoredHighways = ignoredHighways;\n        return this;\n    }"
+      },
+      {
+        "file": "core/src/main/java/com/graphhopper/routing/OSMReaderConfig.java",
+        "code": "public String getPreferredLanguage() {\n        return preferredLanguage;\n    }"
+      },
+      {
+        "file": "core/src/main/java/com/graphhopper/routing/OSMReaderConfig.java",
+        "code": "/**\n     * Sets the language used to parse way names. For example if this is set to 'en' we will use the 'name:en' tag\n     * rather than the 'name' tag if it is present. The language code should be given as defined in ISO 639-1 or ISO 639-2.\n     * This setting becomes irrelevant if parseWayNames is set to false.\n     */\npublic OSMReaderConfig setPreferredLanguage(String preferredLanguage) {\n        this.preferredLanguage = preferredLanguage;\n        return this;\n    }"
+      },
+      {
+        "file": "core/src/main/java/com/graphhopper/routing/OSMReaderConfig.java",
+        "code": "public boolean isParseWayNames() {\n        return parseWayNames;\n    }"
+      },
+      {
+        "file": "core/src/main/java/com/graphhopper/routing/OSMReaderConfig.java",
+        "code": "/**\n     * Enables/disables the parsing of the name and ref tags to set the name of the graph edges\n     */\npublic OSMReaderConfig setParseWayNames(boolean parseWayNames) {\n        this.parseWayNames = parseWayNames;\n        return this;\n    }"
+      },
+      {
+        "file": "core/src/main/java/com/graphhopper/routing/OSMReaderConfig.java",
+        "code": "public double getMaxWayPointDistance() {\n        return maxWayPointDistance;\n    }"
+      },
+      {
+        "file": "core/src/main/java/com/graphhopper/routing/OSMReaderConfig.java",
+        "code": "/**\n     * This parameter affects the routine used to simplify the edge geometries (Ramer-Douglas-Peucker). Higher values mean\n     * more details are preserved. The default is 1 (meter). Simplification can be disabled by setting it to 0.\n     */\npublic OSMReaderConfig setMaxWayPointDistance(double maxWayPointDistance) {\n        this.maxWayPointDistance = maxWayPointDistance;\n        return this;\n    }"
+      },
+      {
+        "file": "core/src/main/java/com/graphhopper/routing/OSMReaderConfig.java",
+        "code": "public double getElevationMaxWayPointDistance() {\n        return elevationMaxWayPointDistance;\n    }"
+      },
+      {
+        "file": "core/src/main/java/com/graphhopper/routing/OSMReaderConfig.java",
+        "code": "/**\n     * Sets the max elevation discrepancy between way points and the simplified polyline in meters\n     */\npublic OSMReaderConfig setElevationMaxWayPointDistance(double elevationMaxWayPointDistance) {\n        this.elevationMaxWayPointDistance = elevationMaxWayPointDistance;\n        return this;\n    }"
+      },
+      {
+        "file": "core/src/main/java/com/graphhopper/routing/OSMReaderConfig.java",
+        "code": "public String getElevationSmoothing() {\n        return smoothElevation;\n    }"
+      },
+      {
+        "file": "core/src/main/java/com/graphhopper/routing/OSMReaderConfig.java",
+        "code": "/**\n     * Enables/disables elevation smoothing\n     */\npublic OSMReaderConfig setElevationSmoothing(String smoothElevation) {\n        this.smoothElevation = smoothElevation;\n        return this;\n    }"
+      },
+      {
+        "file": "core/src/main/java/com/graphhopper/routing/OSMReaderConfig.java",
+        "code": "public int getElevationSmoothingRamerMax() {\n        return ramerElevationSmoothingMax;\n    }"
+      },
+      {
+        "file": "core/src/main/java/com/graphhopper/routing/OSMReaderConfig.java",
+        "code": "public OSMReaderConfig setElevationSmoothingRamerMax(int max) {\n        this.ramerElevationSmoothingMax = max;\n        return this;\n    }"
+      },
+      {
+        "file": "core/src/main/java/com/graphhopper/routing/OSMReaderConfig.java",
+        "code": "public double getSmoothElevationAverageWindowSize() {\n        return smoothElevationAverageWindowSize;\n    }"
+      },
+      {
+        "file": "core/src/main/java/com/graphhopper/routing/OSMReaderConfig.java",
+        "code": "public void setSmoothElevationAverageWindowSize(double smoothElevationAverageWindowSize) {\n        this.smoothElevationAverageWindowSize = smoothElevationAverageWindowSize;\n    }"
+      },
+      {
+        "file": "core/src/main/java/com/graphhopper/routing/OSMReaderConfig.java",
+        "code": "public double getLongEdgeSamplingDistance() {\n        return longEdgeSamplingDistance;\n    }"
+      },
+      {
+        "file": "core/src/main/java/com/graphhopper/routing/OSMReaderConfig.java",
+        "code": "/**\n     * Sets the distance between elevation samples on long edges\n     */\npublic OSMReaderConfig setLongEdgeSamplingDistance(double longEdgeSamplingDistance) {\n        this.longEdgeSamplingDistance = longEdgeSamplingDistance;\n        return this;\n    }"
+      },
+      {
+        "file": "core/src/main/java/com/graphhopper/routing/OSMReaderConfig.java",
+        "code": "public int getWorkerThreads() {\n        return workerThreads;\n    }"
+      },
+      {
+        "file": "core/src/main/java/com/graphhopper/routing/OSMReaderConfig.java",
+        "code": "/**\n     * Sets the number of threads used for the OSM import\n     */\npublic OSMReaderConfig setWorkerThreads(int workerThreads) {\n        this.workerThreads = workerThreads;\n        return this;\n    }"
+      },
+      {
+        "file": "core/src/main/java/com/graphhopper/routing/RouterConfig.java",
+        "code": "public int getMaxVisitedNodes() {\n        return maxVisitedNodes;\n    }"
+      },
+      {
+        "file": "core/src/main/java/com/graphhopper/routing/RouterConfig.java",
+        "code": "/**\n     * This methods stops the algorithm from searching further if the resulting path would go over\n     * the specified node count, important if none-CH routing is used.\n     */\npublic void setMaxVisitedNodes(int maxVisitedNodes) {\n        this.maxVisitedNodes = maxVisitedNodes;\n    }"
+      },
+      {
+        "file": "core/src/main/java/com/graphhopper/routing/RouterConfig.java",
+        "code": "public long getTimeoutMillis() {\n        return timeoutMillis;\n    }"
+      },
+      {
+        "file": "core/src/main/java/com/graphhopper/routing/RouterConfig.java",
+        "code": "/**\n     * Limits the runtime of routing requests to the given amount of milliseconds. This only works up to a certain\n     * precision, but should be sufficient to cancel long-running requests in most cases. The exact implementation of\n     * the timeout depends on the routing algorithm.\n     */\npublic void setTimeoutMillis(long timeoutMillis) {\n        this.timeoutMillis = timeoutMillis;\n    }"
+      },
+      {
+        "file": "core/src/main/java/com/graphhopper/routing/RouterConfig.java",
+        "code": "public int getMaxRoundTripRetries() {\n        return maxRoundTripRetries;\n    }"
+      },
+      {
+        "file": "core/src/main/java/com/graphhopper/routing/RouterConfig.java",
+        "code": "public void setMaxRoundTripRetries(int maxRoundTripRetries) {\n        this.maxRoundTripRetries = maxRoundTripRetries;\n    }"
+      },
+      {
+        "file": "core/src/main/java/com/graphhopper/routing/RouterConfig.java",
+        "code": "public int getNonChMaxWaypointDistance() {\n        return nonChMaxWaypointDistance;\n    }"
+      },
+      {
+        "file": "core/src/main/java/com/graphhopper/routing/RouterConfig.java",
+        "code": "public void setNonChMaxWaypointDistance(int nonChMaxWaypointDistance) {\n        this.nonChMaxWaypointDistance = nonChMaxWaypointDistance;\n    }"
+      },
+      {
+        "file": "core/src/main/java/com/graphhopper/routing/RouterConfig.java",
+        "code": "public boolean isInstructionsEnabled() {\n        return instructionsEnabled;\n    }"
+      },
+      {
+        "file": "core/src/main/java/com/graphhopper/routing/RouterConfig.java",
+        "code": "public void setInstructionsEnabled(boolean instructionsEnabled) {\n        this.instructionsEnabled = instructionsEnabled;\n    }"
+      },
+      {
+        "file": "core/src/main/java/com/graphhopper/routing/RouterConfig.java",
+        "code": "public void setActiveLandmarkCount(int activeLandmarkCount) {\n        this.activeLandmarkCount = activeLandmarkCount;\n    }"
+      },
+      {
+        "file": "core/src/main/java/com/graphhopper/routing/RouterConfig.java",
+        "code": "public double getElevationWayPointMaxDistance() {\n        return elevationWayPointMaxDistance;\n    }"
+      },
+      {
+        "file": "core/src/main/java/com/graphhopper/routing/RouterConfig.java",
+        "code": "public void setElevationWayPointMaxDistance(double elevationWayPointMaxDistance) {\n        this.elevationWayPointMaxDistance = elevationWayPointMaxDistance;\n    }"
+      },
+      {
+        "file": "core/src/main/java/com/graphhopper/routing/ch/CHPreparationHandler.java",
+        "code": "public void init(GraphHopperConfig ghConfig) {\n        // throw explicit error for deprecated configs\n        if (ghConfig.has(\"prepare.threads\"))\n            throw new IllegalStateException(\"Use \" + CH.PREPARE + \"threads instead of prepare.threads\");\n        if (ghConfig.has(\"prepare.chWeighting\") || ghConfig.has(\"prepare.chWeightings\") || ghConfig.has(\"prepare.ch.weightings\"))\n            throw new IllegalStateException(\"Use profiles_ch instead of prepare.chWeighting, prepare.chWeightings or prepare.ch.weightings, see #1922 and docs/core/profiles.md\");\n        if (ghConfig.has(\"prepare.ch.edge_based\"))\n            throw new IllegalStateException(\"Use profiles_ch instead of prepare.ch.edge_based, see #1922 and docs/core/profiles.md\");\n\n        setPreparationThreads(ghConfig.getInt(CH.PREPARE + \"threads\", getPreparationThreads()));\n        setCHProfiles(ghConfig.getCHProfiles());\n        pMap = ghConfig.asPMap();\n    }"
+      },
+      {
+        "file": "core/src/main/java/com/graphhopper/routing/lm/LMPreparationHandler.java",
+        "code": "public void init(GraphHopperConfig ghConfig) {\n        // throw explicit error for deprecated configs\n        if (ghConfig.has(\"prepare.lm.weightings\")) {\n            throw new IllegalStateException(\"Use profiles_lm instead of prepare.lm.weightings, see #1922 and docs/core/profiles.md\");\n        }\n\n        setPreparationThreads(ghConfig.getInt(Parameters.Landmark.PREPARE + \"threads\", getPreparationThreads()));\n        setLMProfiles(ghConfig.getLMProfiles());\n\n        landmarkCount = ghConfig.getInt(Parameters.Landmark.COUNT, landmarkCount);\n        logDetails = ghConfig.getBool(Landmark.PREPARE + \"log_details\", false);\n        minNodes = ghConfig.getInt(Landmark.PREPARE + \"min_network_size\", -1);\n\n        for (String loc : ghConfig.getString(Landmark.PREPARE + \"suggestions_location\", \"\").split(\",\")) {\n            if (!loc.trim().isEmpty())\n                lmSuggestionsLocations.add(loc.trim());\n        }\n\n        if (!isEnabled())\n            return;\n\n        String splitAreaLocation = ghConfig.getString(Landmark.PREPARE + \"split_area_location\", \"\");\n        JsonFeatureCollection landmarkSplittingFeatureCollection = loadLandmarkSplittingFeatureCollection(splitAreaLocation);\n        if (landmarkSplittingFeatureCollection != null && !landmarkSplittingFeatureCollection.getFeatures().isEmpty()) {\n            List<SplitArea> splitAreas = landmarkSplittingFeatureCollection.getFeatures().stream()\n                    .map(SplitArea::fromJsonFeature)\n                    .collect(Collectors.toList());\n            areaIndex = new AreaIndex<>(splitAreas);\n        }\n    }"
+      },
+      {
+        "file": "core/src/main/java/com/graphhopper/routing/lm/LMPreparationHandler.java",
+        "code": "public int getLandmarks() {\n        return landmarkCount;\n    }"
+      },
+      {
+        "file": "core/src/main/java/com/graphhopper/routing/util/MaxSpeedCalculator.java",
+        "code": "public MaxSpeedCalculator(LegalDefaultSpeeds defaultSpeeds) {\n        this.defaultSpeeds = defaultSpeeds;\n        parser = new DefaultMaxSpeedParser(defaultSpeeds);\n    }"
+      },
+      {
+        "file": "core/src/main/java/com/graphhopper/routing/util/MaxSpeedCalculator.java",
+        "code": "public static LegalDefaultSpeeds createLegalDefaultSpeeds() {\n        SpeedLimitsJson data;\n        try {\n            data = new ObjectMapper().readValue(MaxSpeedCalculator.class.getResource(\"legal_default_speeds.json\"), SpeedLimitsJson.class);\n        } catch (IOException e) {\n            throw new RuntimeException(e);\n        }\n\n        // pre-converts kmh, mph and \"walk\" into kmh\n        convertMaxspeed(data.speedLimitsByCountryCode.entrySet());\n\n        LegalDefaultSpeeds speeds = new LegalDefaultSpeeds(data.roadTypesByName, data.speedLimitsByCountryCode);\n        return speeds;\n    }"
+      },
+      {
+        "file": "core/src/main/java/com/graphhopper/storage/DAType.java",
+        "code": "/**\n     * Returns the registered DAType for the given name, e.g. \"RAM\", \"RAM_INT_1SEG\",\n     * \"MMAP\" or \"FOREIGN_MMAP\".\n     */\npublic static DAType fromString(String dataAccess) {\n        dataAccess = toUpperCase(dataAccess);\n        if (dataAccess.contains(\"SYNC\"))\n            throw new IllegalArgumentException(\"SYNC option is no longer supported, see #982\");\n        DAType type = REGISTRY.get(dataAccess);\n        if (type == null) {\n            if (dataAccess.endsWith(\"_RO\"))\n                throw new IllegalArgumentException(\"DAType \" + dataAccess + \" no longer exists, use \"\n                        + dataAccess.substring(0, dataAccess.length() - \"_RO\".length())\n                        + \" with the system-wide read-only mode instead (graph.read_only)\");\n            throw new IllegalArgumentException(\"Unknown DAType \" + dataAccess + \", supported: \" + REGISTRY.keySet());\n        }\n        return type;\n    }"
+      },
+      {
+        "file": "core/src/main/java/com/graphhopper/storage/NativeFSLockFactory.java",
+        "code": "public NativeFSLockFactory() {\n    }"
+      },
+      {
+        "file": "core/src/main/java/com/graphhopper/storage/SimpleFSLockFactory.java",
+        "code": "public SimpleFSLockFactory() {\n    }"
+      }
+    ],
+    "related_tests": [
+      {
+        "file": "core/src/test/java/com/graphhopper/reader/osm/GraphHopperOSMTest.java",
+        "code": "@Test\n    public void testFailsForWrongEVConfig() {\n        instance = new GraphHopper().init(\n                        new GraphHopperConfig().\n                                putObject(\"datareader.file\", testOsm3).\n                                putObject(\"datareader.dataaccess\", \"RAM\").\n                                putObject(\"import.osm.ignored_highways\", \"\").\n                                setProfiles(List.of(TestProfiles.constantSpeed(\"car\")))).\n                setGraphHopperLocation(ghLoc);\n        instance.importOrLoad();\n        // older versions <= 0.12 did not store this property, ensure that we fail to load it\n        instance.getProperties().remove(\"graph.encoded_values\");\n        instance.getBaseGraph().flush();\n        assertEquals(5, instance.getBaseGraph().getNodes());\n        instance.close();\n\n        // different encoded values are ignored anyway\n        instance = new GraphHopper().init(\n                        new GraphHopperConfig().\n                                putObject(\"datareader.file\", testOsm3).\n                                putObject(\"datareader.dataaccess\", \"RAM\").\n                                putObject(\"graph.location\", ghLoc).\n                                putObject(\"graph.encoded_values\", \"road_environment,road_class\").\n                                putObject(\"import.osm.ignored_highways\", \"\").\n                                setProfiles(List.of(TestProfiles.constantSpeed(\"car\")))).\n                setOSMFile(testOsm3);\n        instance.load();\n        assertEquals(5, instance.getBaseGraph().getNodes());\n        assertEquals(\"road_class,road_environment,roundabout,car_access,road_class_link,max_speed,car_subnetwork\", instance.getEncodingManager().getEncodedValues().stream().map(EncodedValue::getName).collect(Collectors.joining(\",\")));\n    }"
+      },
+      {
+        "file": "core/src/test/java/com/graphhopper/reader/osm/GraphHopperOSMTest.java",
+        "code": "@Test\n    public void testUnloadProfile() {\n        instance = new GraphHopper().init(\n                        new GraphHopperConfig().\n                                putObject(\"datareader.file\", testOsm3).\n                                putObject(\"datareader.dataaccess\", \"RAM\").\n                                putObject(\"import.osm.ignored_highways\", \"\").\n                                setProfiles(List.of(\n                                        TestProfiles.constantSpeed(\"foot\"),\n                                        TestProfiles.constantSpeed(\"car\")\n                                ))).\n                setGraphHopperLocation(ghLoc);\n        instance.importOrLoad();\n        assertEquals(5, instance.getBaseGraph().getNodes());\n        instance.close();\n\n        // we can run GH without the car profile\n        GraphHopper tmpGH = new GraphHopper().init(\n                        new GraphHopperConfig().\n                                putObject(\"datareader.file\", testOsm3).\n                                putObject(\"datareader.dataaccess\", \"RAM\").\n                                putObject(\"import.osm.ignored_highways\", \"\").\n                                setProfiles(List.of(\n                                        TestProfiles.constantSpeed(\"foot\")\n                                ))).\n                setGraphHopperLocation(ghLoc);\n        tmpGH.load();\n        assertEquals(5, instance.getBaseGraph().getNodes());\n        // close, otherwise the mmapped geometry file keeps the folder undeletable on Windows\n        tmpGH.close();\n\n        // different encoded values do not matter, since they are ignored when loading the graph anyway\n        instance = new GraphHopper().init(\n                        new GraphHopperConfig().\n                                putObject(\"datareader.file\", testOsm3).\n                                putObject(\"datareader.dataaccess\", \"RAM\").\n                                putObject(\"graph.encoded_values\", \"road_class\").\n                                putObject(\"import.osm.ignored_highways\", \"\").\n                                setProfiles(List.of(\n                                        TestProfiles.constantSpeed(\"car\")\n                                ))).\n                setGraphHopperLocation(ghLoc);\n        instance.load();\n        assertEquals(5, instance.getBaseGraph().getNodes());\n        assertEquals(\"road_class,road_environment,roundabout,car_access,road_class_link,max_speed,foot_subnetwork,car_subnetwork\",\n                instance.getEncodingManager().getEncodedValues().stream().map(EncodedValue::getName).collect(Collectors.joining(\",\")));\n    }"
+      },
+      {
+        "file": "core/src/test/java/com/graphhopper/routing/CustomizableConditionalRestrictionsTest.java",
+        "code": "@Test\n    public void testConditionalAccess() {\n        GraphHopper hopper = new GraphHopper().\n                setFileBacked(false).\n                setEncodedValuesString(FootTemporalAccess.KEY);\n\n        hopper.init(new GraphHopperConfig().\n                setProfiles(List.of(TestProfiles.accessAndSpeed(\"foot\", \"foot\"))).\n                putObject(\"graph.location\", GH_LOCATION).\n                putObject(\"graph.encoded_values\", \"foot_temporal_access, foot_access, foot_average_speed\").\n                putObject(\"datareader.file\", \"../core/files/conditional-restrictions.osm.xml\").\n                putObject(\"prepare.min_network_size\", \"0\").\n                putObject(\"import.osm.ignored_highways\", \"\").\n                putObject(\"datareader.date_range_parser_day\", \"2023-08-01\"));\n        hopper.importOrLoad();\n\n        String PD_KEY = \"access_conditional\";\n        GHResponse rsp = hopper.route(new GHRequest(50.909136, 14.213924, 50.90918, 14.213549).\n                setProfile(\"foot\").\n                setPathDetails(Arrays.asList(PD_KEY)));\n        assertFalse(rsp.hasErrors(), rsp.getErrors().toString());\n        List<PathDetail> details = rsp.getBest().getPathDetails().get(PD_KEY);\n        assertEquals(\"no@(Jan15-Aug15)\", details.get(0).getValue());\n        assertEquals(2, details.size());\n        assertEquals(32, rsp.getBest().getDistance(), 1);\n\n        rsp = hopper.route(new GHRequest(50.909136, 14.213924, 50.90918, 14.213549).\n                setProfile(\"foot\").\n                setCustomModel(new CustomModel().addToPriority(If(\"foot_temporal_access == NO\", Statement.Op.MULTIPLY, \"0\"))).\n                setPathDetails(Arrays.asList(PD_KEY)));\n        assertFalse(rsp.hasErrors(), rsp.getErrors().toString());\n        assertEquals(16, rsp.getBest().getDistance(), 1);\n        details = rsp.getBest().getPathDetails().get(PD_KEY);\n        assertEquals(1, details.size());\n    }"
+      }
+    ],
+    "related_types": [
+      {
+        "name": "GraphHopperConfig",
+        "qualified_name": "GraphHopperConfig",
+        "language": "java",
+        "file": "core/src/main/java/com/graphhopper/GraphHopperConfig.java",
+        "kind": "class_declaration",
+        "start_line": 39,
+        "end_line": 170,
+        "code": "public class GraphHopperConfig {\n    private List<Profile> profiles = new ArrayList<>();\n    private List<CHProfile> chProfiles = new ArrayList<>();\n    private List<LMProfile> lmProfiles = new ArrayList<>();\n    private List<String> copyrights = new ArrayList<>();\n    private final PMap map;\n\n    public GraphHopperConfig() {\n        this(new PMap());\n        // This includes the required attribution for OpenStreetMap. Do not remove it.\n        // Do not hesitate to  mention us and link us in your about page\n        // https://www.graphhopper.com/attribution/\n        copyrights.add(\"GraphHopper\");\n        copyrights.add(\"OpenStreetMap contributors\");\n    }\n\n    public GraphHopperConfig(GraphHopperConfig otherConfig) {\n        map = new PMap(otherConfig.map);\n        otherConfig.profiles.forEach(p -> profiles.add(new Profile(p)));\n        otherConfig.chProfiles.forEach(p -> chProfiles.add(new CHProfile(p)));\n        otherConfig.lmProfiles.forEach(p -> lmProfiles.add(new LMProfile(p)));\n        copyrights.addAll(otherConfig.copyrights);\n    }\n\n    public GraphHopperConfig(PMap pMap) {\n        this.map = pMap;\n    }\n\n    public List<Profile> getProfiles() {\n        return profiles;\n    }\n\n    @JsonSetter(nulls = Nulls.AS_EMPTY)\n    public GraphHopperConfig setProfiles(List<Profile> profiles) {\n        this.profiles = profiles;\n        return this;\n    }\n\n    public List<CHProfile> getCHProfiles() {\n        return chProfiles;\n    }\n\n    @JsonSetter(value = \"profiles_ch\", nulls = Nulls.AS_EMPTY)\n    public GraphHopperConfig setCHProfiles(List<CHProfile> chProfiles) {\n        this.chProfiles = chProfiles;\n        return this;\n    }\n\n    public List<LMProfile> getLMProfiles() {\n        return lmProfiles;\n    }\n\n    @JsonSetter(value = \"profiles_lm\", nulls = Nulls.AS_EMPTY)\n    public GraphHopperConfig setLMProfiles(List<LMProfile> lmProfiles) {\n        this.lmProfiles = lmProfiles;\n        return this;\n    }\n\n    public List<String> getCopyrights() {\n        return copyrights;\n    }\n\n    public void setCopyrights(List<String> copyrights) {\n        this.copyrights = copyrights;\n    }\n\n    // We can add explicit configuration properties to GraphHopperConfig (for example to allow lists or nested objects),\n    // everything else is stored in a HashMap\n    @JsonAnySetter\n    public GraphHopperConfig putObject(String key, Object value) {\n        map.putObject(key, value);\n        return this;\n    }\n\n    public boolean has(String key) {\n        return map.has(key);\n    }\n\n    public boolean getBool(String key, boolean _default) {\n        return map.getBool(key, _default);\n    }\n\n    public int getInt(String key, int _default) {\n        return map.getInt(key, _default);\n    }\n\n    public long getLong(String key, long _default) {\n        return map.getLong(key, _default);\n    }\n\n    public float getFloat(String key, float _default) {\n        return map.getFloat(key, _default);\n    }\n\n    public double getDouble(String key, double _default) {\n        return map.getDouble(key, _default);\n    }\n\n    public String getString(String key, String _default) {\n        return map.getString(key, _default);\n    }\n\n    public PMap asPMap() {\n        return map;\n    }\n\n    @Override\n    public String toString() {\n        StringBuilder sb = new StringBuilder();\n        sb.append(\"profiles:\\n\");\n        for (Profile profile : profiles) {\n            sb.append(profile);\n            sb.append(\"\\n\");\n        }\n        sb.append(\"profiles_ch:\\n\");\n        for (CHProfile profile : chProfiles) {\n            sb.append(profile);\n            sb.append(\"\\n\");\n        }\n        sb.append(\"profiles_lm:\\n\");\n        for (LMProfile profile : lmProfiles) {\n            sb.append(profile);\n            sb.append(\"\\n\");\n        }\n        sb.append(\"properties:\\n\");\n        for (Map.Entry<String, Object> entry : map.toMap().entrySet()) {\n            sb.append(entry.getKey()).append(\": \").append(entry.getValue());\n            sb.append(\"\\n\");\n        }\n        return sb.toString();\n    }\n}",
+        "relation_evidence": "type appears explicitly in target parameter/return annotations"
+      }
+    ],
+    "context_status": "ok",
+    "specification": "Functional Description:\nInitializes this GraphHopper instance from configuration, updating storage, profiles, elevation, import, preparation and routing settings in sequence. Rejects removed/incompatible configuration options at their reached validation points; it does not roll back earlier changes.\nArgs:\n- ghConfig (GraphHopperConfig): Supplies configuration keys and profile list; explicit rejected/missing options are checked in the order described below. Other constraints UNSPECIFIED.\nReturns:\nGraphHopper: This same instance after successful initialization.\nPreconditions:\n- The instance must not be fullyLoaded, as explicitly checked by ensureNotLoaded.\n- At the respective reached checks, removed options must be absent; nonempty deprecated spatial_rules settings are rejected; a usable OSM filename is required only when both configured graph.location and old ghLocation are empty.\n- import.osm.ignored_highways must exist. Its raw substring checks reject footway/path with a profile name containing foot/hike, and cycleway/path with a profile name containing mtb/bike. The chosen active landmark count must not exceed the preparation landmark count.\nPostconditions:\n- Checks ensureNotLoaded before other work. A nonempty datareader.file updates osmFile. If configured graph.location and existing ghLocation are both empty, derives a folder from the OSM filename or rejects a missing file; then assigns graphHopperFolder to ghLocation even when the configured value is empty and an old location prevented that derivation branch.\n- Updates custom-area, segment-size, storage/read-only/access maps, sorting, optional max-speed calculator and zipped-data settings. Storage type defaults through graph.dataaccess.default_type, graph.dataaccess, then RAM. dataaccess mmap preload map keys retain the preload. prefix after stripping graph.dataaccess.mmap.\n- Resolves custom areas/models and sets profiles, reads encoded values and date-parser settings, chooses SimpleFSLockFactory only for exact simple, otherwise NativeFSLockFactory, and configures/installs elevation and sampling/smoothing settings.\n- Initializes subnetwork and CH/LM preparation settings, validates ignored highway/profile-name combinations, then configures OSM names/language/simplification/workers, location index, urban density and routing limits/instructions.\n- Active landmark count defaults to min(8, landmark count) and is checked only for exceeding landmark count. calcChecksums and skipProfileMatchCheck default to false on each call.\nInvariants:\nNone\nException:\n- IllegalStateException: fullyLoaded is true in the initial ensureNotLoaded call.\n- IllegalArgumentException in reached source order: presence of routing.ch.disabling_allowed, routing.lm.disabling_allowed or osmreader.osm; or, after applying a nonempty datareader.file, both graph locations and osmFile are empty.\n- IllegalArgumentException after earlier storage-setting changes: nonempty spatial_rules.location, spatial_rules.borders_directory or spatial_rules.max_bbox; subsequently, presence of graph.vehicles or graph.flag_encoders; subsequently, presence of graph.elevation.smoothing.\n- IllegalArgumentException after elevation and CH/LM initialization: missing import.osm.ignored_highways, then its pedestrian/bicycle substring conflicts with profile names; finally, after subsequent import/index/routing settings, activeLandmarkCount exceeds lmPreparationHandler.getLandmarks().",
+    "specification_status": "ok"
+  }
+]

@@ -1,0 +1,118 @@
+{
+  "status": "protected_test_change",
+  "key": "javascript/pdf.js/entry_012/attempt_02",
+  "actions": [
+    [
+      "model_b",
+      "repair",
+      "gpt-5.6-luna"
+    ]
+  ],
+  "suites": {
+    "model_a": "import { Lexer } from \"../../../src/core/parser.js\";\n\ndescribe(\"Lexer.getString\", () => {\n  // Helper to create a fake lexer-like object for testing getString\n  function runSequence(charCodes) {\n    let idx = 0;\n    const fake = {\n      strBuf: [],\n      nextChar: () => (idx < charCodes.length ? charCodes[idx++] : -1),\n      peekChar: () => (idx < charCodes.length ? charCodes[idx] : -1),\n    };\n    const result = Lexer.prototype.getString.call(fake);\n    return { result, fake };\n  }\n\n  test(\"reads a simple string without nesting\", () => {\n    const codes = [\n      \"a\".charCodeAt(0),\n      \"b\".charCodeAt(0),\n      \"c\".charCodeAt(0),\n      \")\".charCodeAt(0),\n    ];\n    const { result } = runSequence(codes);\n    expect(result).toBe(\"abc\");\n  });\n\n  test(\"handles nested parentheses inside string\", () => {\n    const codes = [\n      \"a\".charCodeAt(0),\n      \"(\".charCodeAt(0),\n      \"b\".charCodeAt(0),\n      \")\".charCodeAt(0),\n      \"c\".charCodeAt(0),\n      \")\".charCodeAt(0),\n    ];\n    const { result } = runSequence(codes);\n    expect(result).toBe(\"a(b)c\");\n  });\n\n  test(\"decodes standard escape sequence for newline\", () => {\n    const codes = [\n      \"\\\\\".charCodeAt(0),\n      \"n\".charCodeAt(0),\n      \")\".charCodeAt(0),\n    ];\n    const { result } = runSequence(codes);\n    expect(result).toBe(\"\\n\");\n  });\n\n  test(\"decodes octal escape sequence (e.g., \\\\101 -> 'A')\", () => {\n    const codes = [\n      \"\\\\\".charCodeAt(0),\n      \"1\".charCodeAt(0),\n      \"0\".charCodeAt(0),\n      \"1\".charCodeAt(0),\n      \")\".charCodeAt(0),\n    ];\n    const { result } = runSequence(codes);\n    expect(result).toBe(\"A\");\n  });\n\n  test(\"unterminated string (EOF) returns accumulated content\", () => {\n    const codes = [\n      \"a\".charCodeAt(0),\n      \"b\".charCodeAt(0),\n      \"c\".charCodeAt(0),\n      // EOF represented by end of codes; nextChar will return -1 on next call\n    ];\n    // Expect the function to terminate on EOF and return \"abc\"\n    const { result } = runSequence(codes);\n    expect(result).toBe(\"abc\");\n  });\n});",
+    "model_b": "import { Lexer } from \"../../../src/core/parser.js\";\n\nfunction createStream(value) {\n  const bytes = Uint8Array.from(value, character => character.charCodeAt(0));\n  let position = 0;\n\n  return {\n    getByte() {\n      return position < bytes.length ? bytes[position++] : -1;\n    },\n    peekByte() {\n      return position < bytes.length ? bytes[position] : -1;\n    },\n    get position() {\n      return position;\n    },\n  };\n}\n\nfunction lexerFor(value) {\n  const stream = createStream(value);\n  return { lexer: new Lexer(stream), stream };\n}\n\ndescribe(\"Lexer.getString\", () => {\n  test(\"reads ordinary characters and consumes the closing parenthesis\", () => {\n    const { lexer, stream } = lexerFor(\"(hello)X\");\n\n    expect(lexer.getString()).toBe(\"hello\");\n    expect(stream.position).toBe(7);\n    expect(lexer.currentChar).toBe(\"X\".charCodeAt(0));\n  });\n\n  test(\"includes nested parentheses in the returned string\", () => {\n    const { lexer } = lexerFor(\"(outer (inner) text)\");\n\n    expect(lexer.getString()).toBe(\"outer (inner) text\");\n  });\n\n  test(\"decodes the supported simple escape sequences\", () => {\n    const { lexer } = lexerFor(\n      \"(\\\\n\\\\r\\\\t\\\\b\\\\f\\\\\\\\\\\\(\\\\)\\\\q)\"\n    );\n\n    expect(lexer.getString()).toBe(\n      \"\\n\\r\\t\\b\\f\\\\()q\"\n    );\n  });\n\n  test(\"decodes octal escapes using up to three octal digits\", () => {\n    const { lexer } = lexerFor(\"(\\\\101\\\\0\\\\12\\\\377)\");\n\n    expect(lexer.getString()).toBe(\n      `${String.fromCharCode(0o101)}${String.fromCharCode(0)}${String.fromCharCode(0o12)}${String.fromCharCode(0o377)}`\n    );\n  });\n\n  test(\"leaves a non-octal character buffered after a one-digit octal escape\", () => {\n    const { lexer } = lexerFor(\"(\\\\7A)\");\n\n    expect(lexer.getString()).toBe(`${String.fromCharCode(7)}A`);\n  });\n\n  test(\"handles line continuations after a backslash\", () => {\n    const { lexer } = lexerFor(\"(before\\\\\\r\\nafter\\\\\\nend)\");\n\n    expect(lexer.getString()).toBe(\"beforeafterend\");\n  });\n\n  test(\"preserves an escaped carriage return when it is not followed by line feed\", () => {\n    const { lexer } = lexerFor(\"(before\\\\\\rafter)\");\n\n    expect(lexer.getString()).toBe(\"beforeafter\");\n  });\n\n  test(\"clears the reusable string buffer before parsing\", () => {\n    const { lexer } = lexerFor(\"(new)\");\n\n    lexer.strBuf.push(\"stale\", \"data\");\n\n    expect(lexer.getString()).toBe(\"new\");\n    expect(lexer.strBuf).toEqual([\"n\", \"e\", \"w\"]);\n  });\n\n  test(\"returns an empty string for an immediately closed string\", () => {\n    const { lexer } = lexerFor(\"()\");\n\n    expect(lexer.getString()).toBe(\"\");\n  });\n\n  test(\"terminates at end of input for an unterminated string\", () => {\n    const { lexer } = lexerFor(\"(unfinished\");\n\n    expect(lexer.getString()).toBe(\"unfinished\");\n    expect(lexer.currentChar).toBe(-1);\n  });\n\n  test(\"terminates at end of input after a trailing backslash\", () => {\n    const { lexer } = lexerFor(\"(unfinished\\\\\");\n\n    expect(lexer.getString()).toBe(\"unfinished\");\n    expect(lexer.currentChar).toBe(-1);\n  });\n\n  test(\"accepts an escaped closing parenthesis without ending the string\", () => {\n    const { lexer } = lexerFor(\"(left\\\\)right)\");\n\n    expect(lexer.getString()).toBe(\"left)right\");\n  });\n});"
+  },
+  "results": {
+    "model_a": {
+      "buggy": {
+        "returncode": 0,
+        "passed": true,
+        "total_cases": 5,
+        "target_execution": {
+          "source": "/testbed/src/core/parser.js",
+          "reported": true,
+          "calls": 5
+        },
+        "tests": {
+          "0:Lexer.getString reads a simple string without nesting": "passed",
+          "1:Lexer.getString handles nested parentheses inside string": "passed",
+          "2:Lexer.getString decodes standard escape sequence for newline": "passed",
+          "3:Lexer.getString decodes octal escape sequence (e.g., \\101 -> 'A')": "passed",
+          "4:Lexer.getString unterminated string (EOF) returns accumulated content": "passed"
+        },
+        "load_error": false,
+        "output": "console.warn\n    Warning: Unterminated string\n\n    \u001b[0m \u001b[90m 408 |\u001b[39m   \u001b[36mif\u001b[39m (verbosity \u001b[33m>=\u001b[39m \u001b[33mVerbosityLevel\u001b[39m\u001b[33m.\u001b[39m\u001b[33mWARNINGS\u001b[39m) {\n     \u001b[90m 409 |\u001b[39m     \u001b[90m// eslint-disable-next-line no-console\u001b[39m\n    \u001b[31m\u001b[1m>\u001b[22m\u001b[39m\u001b[90m 410 |\u001b[39m     console\u001b[33m.\u001b[39mwarn(\u001b[32m`Warning: ${msg}`\u001b[39m)\u001b[33m;\u001b[39m\n     \u001b[90m     |\u001b[39m             \u001b[31m\u001b[1m^\u001b[22m\u001b[39m\n     \u001b[90m 411 |\u001b[39m   }\n     \u001b[90m 412 |\u001b[39m }\n     \u001b[90m 413 |\u001b[39m\u001b[0m\n\n      at warn (src/shared/util.js:410:13)\n      at Object.getString (src/core/parser.js:1073:13)\n      at runSequence (test/core/parser/getString.test.js:12:46)\n      at Object.<anonymous> (test/core/parser/getString.test.js:70:24)\n\n(node:7) ExperimentalWarning: VM Modules is an experimental feature and might change at any time\n(Use `node --trace-warnings ...` to show where the warning was created)\nPASS test/core/parser/getString.test.js\n  Lexer.getString\n    ✓ reads a simple string without nesting (2 ms)\n    ✓ handles nested parentheses inside string (1 ms)\n    ✓ decodes standard escape sequence for newline\n    ✓ decodes octal escape sequence (e.g., \\101 -> 'A') (1 ms)\n    ✓ unterminated string (EOF) returns accumulated content (27 ms)\n\nTest Suites: 1 passed, 1 total\nTests:       5 passed, 5 total\nSnapshots:   0 total\nTime:        0.473 s\nRan all test suites within paths \"test/core/parser/getString.test.js\".\nTest results written to: ../tmp/tmpwp8dxv4n/report.json"
+      },
+      "original": {
+        "returncode": 0,
+        "passed": true,
+        "total_cases": 5,
+        "target_execution": {
+          "source": "/testbed/src/core/parser.js",
+          "reported": true,
+          "calls": 5
+        },
+        "tests": {
+          "0:Lexer.getString reads a simple string without nesting": "passed",
+          "1:Lexer.getString handles nested parentheses inside string": "passed",
+          "2:Lexer.getString decodes standard escape sequence for newline": "passed",
+          "3:Lexer.getString decodes octal escape sequence (e.g., \\101 -> 'A')": "passed",
+          "4:Lexer.getString unterminated string (EOF) returns accumulated content": "passed"
+        },
+        "load_error": false,
+        "output": "console.warn\n    Warning: Unterminated string\n\n    \u001b[0m \u001b[90m 408 |\u001b[39m   \u001b[36mif\u001b[39m (verbosity \u001b[33m>=\u001b[39m \u001b[33mVerbosityLevel\u001b[39m\u001b[33m.\u001b[39m\u001b[33mWARNINGS\u001b[39m) {\n     \u001b[90m 409 |\u001b[39m     \u001b[90m// eslint-disable-next-line no-console\u001b[39m\n    \u001b[31m\u001b[1m>\u001b[22m\u001b[39m\u001b[90m 410 |\u001b[39m     console\u001b[33m.\u001b[39mwarn(\u001b[32m`Warning: ${msg}`\u001b[39m)\u001b[33m;\u001b[39m\n     \u001b[90m     |\u001b[39m             \u001b[31m\u001b[1m^\u001b[22m\u001b[39m\n     \u001b[90m 411 |\u001b[39m   }\n     \u001b[90m 412 |\u001b[39m }\n     \u001b[90m 413 |\u001b[39m\u001b[0m\n\n      at warn (src/shared/util.js:410:13)\n      at Object.getString (src/core/parser.js:1072:11)\n      at runSequence (test/core/parser/getString.test.js:12:46)\n      at Object.<anonymous> (test/core/parser/getString.test.js:70:24)\n\n(node:20) ExperimentalWarning: VM Modules is an experimental feature and might change at any time\n(Use `node --trace-warnings ...` to show where the warning was created)\nPASS test/core/parser/getString.test.js\n  Lexer.getString\n    ✓ reads a simple string without nesting (3 ms)\n    ✓ handles nested parentheses inside string\n    ✓ decodes standard escape sequence for newline (1 ms)\n    ✓ decodes octal escape sequence (e.g., \\101 -> 'A')\n    ✓ unterminated string (EOF) returns accumulated content (28 ms)\n\nTest Suites: 1 passed, 1 total\nTests:       5 passed, 5 total\nSnapshots:   0 total\nTime:        0.458 s\nRan all test suites within paths \"test/core/parser/getString.test.js\".\nTest results written to: ../tmp/tmpech5k_ry/report.json"
+      },
+      "status": "survived",
+      "covered": true
+    },
+    "model_b": {
+      "buggy": {
+        "returncode": 1,
+        "passed": false,
+        "total_cases": 12,
+        "target_execution": {
+          "source": "/testbed/src/core/parser.js",
+          "reported": true,
+          "calls": 12
+        },
+        "tests": {
+          "0:Lexer.getString reads ordinary characters and consumes the closing parenthesis": "failed",
+          "1:Lexer.getString includes nested parentheses in the returned string": "passed",
+          "2:Lexer.getString decodes the supported simple escape sequences": "passed",
+          "3:Lexer.getString decodes octal escapes using up to three octal digits": "passed",
+          "4:Lexer.getString leaves a non-octal character buffered after a one-digit octal escape": "passed",
+          "5:Lexer.getString handles line continuations after a backslash": "passed",
+          "6:Lexer.getString preserves an escaped carriage return when it is not followed by line feed": "passed",
+          "7:Lexer.getString clears the reusable string buffer before parsing": "passed",
+          "8:Lexer.getString returns an empty string for an immediately closed string": "passed",
+          "9:Lexer.getString terminates at end of input for an unterminated string": "passed",
+          "10:Lexer.getString terminates at end of input after a trailing backslash": "passed",
+          "11:Lexer.getString accepts an escaped closing parenthesis without ending the string": "passed"
+        },
+        "load_error": false,
+        "output": "39m\n     \u001b[90m     |\u001b[39m             \u001b[31m\u001b[1m^\u001b[22m\u001b[39m\n     \u001b[90m 411 |\u001b[39m   }\n     \u001b[90m 412 |\u001b[39m }\n     \u001b[90m 413 |\u001b[39m\u001b[0m\n\n      at warn (src/shared/util.js:410:13)\n      at Lexer.getString (src/core/parser.js:1073:13)\n      at Object.<anonymous> (test/core/parser/getString.test.js:94:18)\n\n  console.warn\n    Warning: Unterminated string\n\n    \u001b[0m \u001b[90m 408 |\u001b[39m   \u001b[36mif\u001b[39m (verbosity \u001b[33m>=\u001b[39m \u001b[33mVerbosityLevel\u001b[39m\u001b[33m.\u001b[39m\u001b[33mWARNINGS\u001b[39m) {\n     \u001b[90m 409 |\u001b[39m     \u001b[90m// eslint-disable-next-line no-console\u001b[39m\n    \u001b[31m\u001b[1m>\u001b[22m\u001b[39m\u001b[90m 410 |\u001b[39m     console\u001b[33m.\u001b[39mwarn(\u001b[32m`Warning: ${msg}`\u001b[39m)\u001b[33m;\u001b[39m\n     \u001b[90m     |\u001b[39m             \u001b[31m\u001b[1m^\u001b[22m\u001b[39m\n     \u001b[90m 411 |\u001b[39m   }\n     \u001b[90m 412 |\u001b[39m }\n     \u001b[90m 413 |\u001b[39m\u001b[0m\n\n      at warn (src/shared/util.js:410:13)\n      at Lexer.getString (src/core/parser.js:1093:15)\n      at Object.<anonymous> (test/core/parser/getString.test.js:101:18)\n\n(node:33) ExperimentalWarning: VM Modules is an experimental feature and might change at any time\n(Use `node --trace-warnings ...` to show where the warning was created)\nFAIL test/core/parser/getString.test.js\n  Lexer.getString\n    ✕ reads ordinary characters and consumes the closing parenthesis (6 ms)\n    ✓ includes nested parentheses in the returned string (1 ms)\n    ✓ decodes the supported simple escape sequences (1 ms)\n    ✓ decodes octal escapes using up to three octal digits\n    ✓ leaves a non-octal character buffered after a one-digit octal escape (1 ms)\n    ✓ handles line continuations after a backslash\n    ✓ preserves an escaped carriage return when it is not followed by line feed (1 ms)\n    ✓ clears the reusable string buffer before parsing\n    ✓ returns an empty string for an immediately closed string\n    ✓ terminates at end of input for an unterminated string (34 ms)\n    ✓ terminates at end of input after a trailing backslash (16 ms)\n    ✓ accepts an escaped closing parenthesis without ending the string\n\n  ● Lexer.getString › reads ordinary characters and consumes the closing parenthesis\n\n    expect(received).toBe(expected) // Object.is equality\n\n    Expected: 7\n    Received: 8\n\n    \u001b[0m \u001b[90m 28 |\u001b[39m\n     \u001b[90m 29 |\u001b[39m     expect(lexer\u001b[33m.\u001b[39mgetString())\u001b[33m.\u001b[39mtoBe(\u001b[32m\"hello\"\u001b[39m)\u001b[33m;\u001b[39m\n    \u001b[31m\u001b[1m>\u001b[22m\u001b[39m\u001b[90m 30 |\u001b[39m     expect(stream\u001b[33m.\u001b[39mposition)\u001b[33m.\u001b[39mtoBe(\u001b[35m7\u001b[39m)\u001b[33m;\u001b[39m\n     \u001b[90m    |\u001b[39m                             \u001b[31m\u001b[1m^\u001b[22m\u001b[39m\n     \u001b[90m 31 |\u001b[39m     expect(lexer\u001b[33m.\u001b[39mcurrentChar)\u001b[33m.\u001b[39mtoBe(\u001b[32m\"X\"\u001b[39m\u001b[33m.\u001b[39mcharCodeAt(\u001b[35m0\u001b[39m))\u001b[33m;\u001b[39m\n     \u001b[90m 32 |\u001b[39m   })\u001b[33m;\u001b[39m\n     \u001b[90m 33 |\u001b[39m\u001b[0m\n\n      at Object.<anonymous> (test/core/parser/getString.test.js:30:29)\n\nTest Suites: 1 failed, 1 total\nTests:       1 failed, 11 passed, 12 total\nSnapshots:   0 total\nTime:        0.575 s\nRan all test suites within paths \"test/core/parser/getString.test.js\".\nTest results written to: ../tmp/tmpca23ekcy/report.json"
+      },
+      "original": {
+        "returncode": 1,
+        "passed": false,
+        "total_cases": 12,
+        "target_execution": {
+          "source": "/testbed/src/core/parser.js",
+          "reported": true,
+          "calls": 12
+        },
+        "tests": {
+          "0:Lexer.getString reads ordinary characters and consumes the closing parenthesis": "failed",
+          "1:Lexer.getString includes nested parentheses in the returned string": "passed",
+          "2:Lexer.getString decodes the supported simple escape sequences": "passed",
+          "3:Lexer.getString decodes octal escapes using up to three octal digits": "passed",
+          "4:Lexer.getString leaves a non-octal character buffered after a one-digit octal escape": "passed",
+          "5:Lexer.getString handles line continuations after a backslash": "passed",
+          "6:Lexer.getString preserves an escaped carriage return when it is not followed by line feed": "passed",
+          "7:Lexer.getString clears the reusable string buffer before parsing": "passed",
+          "8:Lexer.getString returns an empty string for an immediately closed string": "passed",
+          "9:Lexer.getString terminates at end of input for an unterminated string": "passed",
+          "10:Lexer.getString terminates at end of input after a trailing backslash": "passed",
+          "11:Lexer.getString accepts an escaped closing parenthesis without ending the string": "passed"
+        },
+        "load_error": false,
+        "output": "39m\n     \u001b[90m     |\u001b[39m             \u001b[31m\u001b[1m^\u001b[22m\u001b[39m\n     \u001b[90m 411 |\u001b[39m   }\n     \u001b[90m 412 |\u001b[39m }\n     \u001b[90m 413 |\u001b[39m\u001b[0m\n\n      at warn (src/shared/util.js:410:13)\n      at Lexer.getString (src/core/parser.js:1072:11)\n      at Object.<anonymous> (test/core/parser/getString.test.js:94:18)\n\n  console.warn\n    Warning: Unterminated string\n\n    \u001b[0m \u001b[90m 408 |\u001b[39m   \u001b[36mif\u001b[39m (verbosity \u001b[33m>=\u001b[39m \u001b[33mVerbosityLevel\u001b[39m\u001b[33m.\u001b[39m\u001b[33mWARNINGS\u001b[39m) {\n     \u001b[90m 409 |\u001b[39m     \u001b[90m// eslint-disable-next-line no-console\u001b[39m\n    \u001b[31m\u001b[1m>\u001b[22m\u001b[39m\u001b[90m 410 |\u001b[39m     console\u001b[33m.\u001b[39mwarn(\u001b[32m`Warning: ${msg}`\u001b[39m)\u001b[33m;\u001b[39m\n     \u001b[90m     |\u001b[39m             \u001b[31m\u001b[1m^\u001b[22m\u001b[39m\n     \u001b[90m 411 |\u001b[39m   }\n     \u001b[90m 412 |\u001b[39m }\n     \u001b[90m 413 |\u001b[39m\u001b[0m\n\n      at warn (src/shared/util.js:410:13)\n      at Lexer.getString (src/core/parser.js:1091:15)\n      at Object.<anonymous> (test/core/parser/getString.test.js:101:18)\n\n(node:46) ExperimentalWarning: VM Modules is an experimental feature and might change at any time\n(Use `node --trace-warnings ...` to show where the warning was created)\nFAIL test/core/parser/getString.test.js\n  Lexer.getString\n    ✕ reads ordinary characters and consumes the closing parenthesis (4 ms)\n    ✓ includes nested parentheses in the returned string\n    ✓ decodes the supported simple escape sequences\n    ✓ decodes octal escapes using up to three octal digits\n    ✓ leaves a non-octal character buffered after a one-digit octal escape (1 ms)\n    ✓ handles line continuations after a backslash\n    ✓ preserves an escaped carriage return when it is not followed by line feed (1 ms)\n    ✓ clears the reusable string buffer before parsing\n    ✓ returns an empty string for an immediately closed string (1 ms)\n    ✓ terminates at end of input for an unterminated string (28 ms)\n    ✓ terminates at end of input after a trailing backslash (11 ms)\n    ✓ accepts an escaped closing parenthesis without ending the string (2 ms)\n\n  ● Lexer.getString › reads ordinary characters and consumes the closing parenthesis\n\n    expect(received).toBe(expected) // Object.is equality\n\n    Expected: 7\n    Received: 8\n\n    \u001b[0m \u001b[90m 28 |\u001b[39m\n     \u001b[90m 29 |\u001b[39m     expect(lexer\u001b[33m.\u001b[39mgetString())\u001b[33m.\u001b[39mtoBe(\u001b[32m\"hello\"\u001b[39m)\u001b[33m;\u001b[39m\n    \u001b[31m\u001b[1m>\u001b[22m\u001b[39m\u001b[90m 30 |\u001b[39m     expect(stream\u001b[33m.\u001b[39mposition)\u001b[33m.\u001b[39mtoBe(\u001b[35m7\u001b[39m)\u001b[33m;\u001b[39m\n     \u001b[90m    |\u001b[39m                             \u001b[31m\u001b[1m^\u001b[22m\u001b[39m\n     \u001b[90m 31 |\u001b[39m     expect(lexer\u001b[33m.\u001b[39mcurrentChar)\u001b[33m.\u001b[39mtoBe(\u001b[32m\"X\"\u001b[39m\u001b[33m.\u001b[39mcharCodeAt(\u001b[35m0\u001b[39m))\u001b[33m;\u001b[39m\n     \u001b[90m 32 |\u001b[39m   })\u001b[33m;\u001b[39m\n     \u001b[90m 33 |\u001b[39m\u001b[0m\n\n      at Object.<anonymous> (test/core/parser/getString.test.js:30:29)\n\nTest Suites: 1 failed, 1 total\nTests:       1 failed, 11 passed, 12 total\nSnapshots:   0 total\nTime:        0.482 s\nRan all test suites within paths \"test/core/parser/getString.test.js\".\nTest results written to: ../tmp/tmp46fwb7xa/report.json"
+      },
+      "status": "invalid_baseline",
+      "covered": true
+    }
+  },
+  "covered": true,
+  "validation": null,
+  "digest": "a1ef4173def850dd7ea18cd1c2d5d820ea62bd1ac65d459954694b5017a709f3"
+}

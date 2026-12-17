@@ -1,0 +1,116 @@
+[
+  {
+    "name": "getString",
+    "export_kind": null,
+    "exported_name": null,
+    "src_file": "src/core/parser.js",
+    "test_file": "test/core/parser/getString.test.js",
+    "code": "getString() {\n    let numParen = 1;\n    let done = false;\n    const strBuf = this.strBuf;\n    strBuf.length = 0;\n\n    let ch = this.nextChar();\n    while (true) {\n      let charBuffered = false;\n      switch (ch | 0) {\n        case -1:\n          warn(\"Unterminated string\");\n          done = true;\n          break;\n        case 0x28: // '('\n          ++numParen;\n          strBuf.push(\"(\");\n          break;\n        case 0x29: // ')'\n          if (--numParen === 0) {\n            this.nextChar(); // consume strings ')'\n            done = true;\n          } else {\n            strBuf.push(\")\");\n          }\n          break;\n        case 0x5c: // '\\\\'\n          ch = this.nextChar();\n          switch (ch) {\n            case -1:\n              warn(\"Unterminated string\");\n              done = true;\n              break;\n            case 0x6e: // 'n'\n              strBuf.push(\"\\n\");\n              break;\n            case 0x72: // 'r'\n              strBuf.push(\"\\r\");\n              break;\n            case 0x74: // 't'\n              strBuf.push(\"\\t\");\n              break;\n            case 0x62: // 'b'\n              strBuf.push(\"\\b\");\n              break;\n            case 0x66: // 'f'\n              strBuf.push(\"\\f\");\n              break;\n            case 0x5c: // '\\'\n            case 0x28: // '('\n            case 0x29: // ')'\n              strBuf.push(String.fromCharCode(ch));\n              break;\n            case 0x30: // '0'\n            case 0x31: // '1'\n            case 0x32: // '2'\n            case 0x33: // '3'\n            case 0x34: // '4'\n            case 0x35: // '5'\n            case 0x36: // '6'\n            case 0x37: // '7'\n              let x = ch & 0x0f;\n              ch = this.nextChar();\n              charBuffered = true;\n              if (ch >= /* '0' = */ 0x30 && ch <= /* '7' = */ 0x37) {\n                x = (x << 3) + (ch & 0x0f);\n                ch = this.nextChar();\n                if (ch >= /* '0' = */ 0x30 && ch /* '7' = */ <= 0x37) {\n                  charBuffered = false;\n                  x = (x << 3) + (ch & 0x0f);\n                }\n              }\n              strBuf.push(String.fromCharCode(x));\n              break;\n            case 0x0d: // CR\n              if (this.peekChar() === /* LF = */ 0x0a) {\n                this.nextChar();\n              }\n              break;\n            case 0x0a: // LF\n              break;\n            default:\n              strBuf.push(String.fromCharCode(ch));\n              break;\n          }\n          break;\n        default:\n          strBuf.push(String.fromCharCode(ch));\n          break;\n      }\n      if (done) {\n        break;\n      }\n      if (!charBuffered) {\n        ch = this.nextChar();\n      }\n    }\n    return strBuf.join(\"\");\n  }",
+    "is_async": false,
+    "is_exported": true,
+    "type": "method",
+    "complexity": 33,
+    "lloc": 61,
+    "lloc_metric_version": "1.2-ts",
+    "cc_metric_version": "inclusive-1.1-ts",
+    "structural_metric_version": "inclusive-1.1-ts",
+    "complexity_metrics_source": "tree_sitter",
+    "mnd": 5,
+    "max_bpc": 2,
+    "param_count": 0,
+    "unique_callee_count": 6,
+    "callable_start_line": 1061,
+    "callable_start_byte": 33083,
+    "callable_end_byte": 35806,
+    "outgoing_degree": 6,
+    "start_line": 1061,
+    "end_line": 1159,
+    "imports": [
+      "import {\n  assert,\n  bytesToString,\n  FormatError,\n  info,\n  warn,\n} from \"../shared/util.js\";",
+      "import { Cmd, Dict, EOF, isCmd, isName, Name, Ref } from \"./primitives.js\";",
+      "import {\n  isWhiteSpace,\n  MissingDataException,\n  ParserEOFException,\n} from \"./core_utils.js\";",
+      "import { NullStream, Stream } from \"./stream.js\";",
+      "import { Ascii85Stream } from \"./ascii_85_stream.js\";",
+      "import { AsciiHexStream } from \"./ascii_hex_stream.js\";",
+      "import { BrotliStream } from \"./brotli_stream.js\";",
+      "import { CCITTFaxStream } from \"./ccitt_stream.js\";",
+      "import { FlateStream } from \"./flate_stream.js\";",
+      "import { Jbig2Stream } from \"./jbig2_stream.js\";",
+      "import { JpegStream } from \"./jpeg_stream.js\";",
+      "import { JpxStream } from \"./jpx_stream.js\";",
+      "import { LZWStream } from \"./lzw_stream.js\";",
+      "import { PredictorStream } from \"./predictor_stream.js\";",
+      "import { RunLengthStream } from \"./run_length_stream.js\";"
+    ],
+    "has_variadic_params": false,
+    "class_hierarchy": [
+      "Lexer"
+    ],
+    "class_name": "Lexer",
+    "full_class_name": "Lexer",
+    "class_constructor": [
+      "constructor(stream, knownCommands = null) {\n    this.stream = stream;\n    this.nextChar();\n\n    // While lexing, we build up many strings one char at a time. Using += for\n    // this can result in lots of garbage strings. It's better to build an\n    // array of single-char strings and then join() them together at the end.\n    // And reusing a single array (i.e. |this.strBuf|) over and over for this\n    // purpose uses less memory than using a new array for each string.\n    this.strBuf = [];\n\n    // The PDFs might have \"glued\" commands with other commands, operands or\n    // literals, e.g. \"q1\". The knownCommands is a dictionary of the valid\n    // commands and their prefixes. The prefixes are built the following way:\n    // if there a command that is a prefix of the other valid command or\n    // literal (e.g. 'f' and 'false') the following prefixes must be included,\n    // 'fa', 'fal', 'fals'. The prefixes are not needed, if the command has no\n    // other commands or literals as a prefix. The knowCommands is optional.\n    this.knownCommands = knownCommands;\n\n    this._hexStringNumWarn = 0;\n    this.beginInlineImagePos = -1;\n  }"
+    ],
+    "class_fields": [],
+    "class_is_anonymous": false,
+    "class_export_kind": "esm_named",
+    "class_exported_name": "Lexer",
+    "resolved_project_callee_count": 3,
+    "loose_project_outgoing_degree": 3,
+    "broad_project_outgoing_degree": 4,
+    "unresolved_project_candidate_call_sites": 11,
+    "unresolved_supported_target_count": 0,
+    "unresolved_name_only_target_count": 1,
+    "legacy_like_project_outgoing_degree": 14,
+    "fanout_metric_version": "2.3-inclusive",
+    "project_outgoing_degree": 3,
+    "call_metrics_status": "ok",
+    "project_root": "/data/home/cjy/Adver_bug/projects/pdf.js",
+    "cc_percentile": 0.6397849462365591,
+    "fanout_percentile": 0.3387096774193548,
+    "mnd_percentile": 0.8225806451612904,
+    "max_bpc_percentile": 0.3010752688172043,
+    "complexity_score": 0.5255376344086021,
+    "complexity_tier": "medium",
+    "direct_callers": [
+      {
+        "file": "src/core/parser.js",
+        "code": "getObj() {\n    // Skip whitespace and comments.\n    let comment = false;\n    let ch = this.currentChar;\n    while (true) {\n      if (ch < 0) {\n        return EOF;\n      }\n      if (comment) {\n        if (ch === /* LF = */ 0x0a || ch === /* CR = */ 0x0d) {\n          comment = false;\n        }\n      } else if (ch === /* '%' = */ 0x25) {\n        comment = true;\n      } else if (specialChars[ch] !== 1) {\n        break;\n      }\n      ch = this.nextChar();\n    }\n\n    // Start reading a token.\n    switch (ch | 0) {\n      case 0x30: // '0'\n      case 0x31: // '1'\n      case 0x32: // '2'\n      case 0x33: // '3'\n      case 0x34: // '4'\n      case 0x35: // '5'\n      case 0x36: // '6'\n      case 0x37: // '7'\n      case 0x38: // '8'\n      case 0x39: // '9'\n      case 0x2b: // '+'\n      case 0x2d: // '-'\n      case 0x2e: // '.'\n        return this.getNumber();\n      case 0x28: // '('\n        return this.getString();\n      case 0x2f: // '/'\n        return this.getName();\n      // array punctuation\n      case 0x5b: // '['\n        this.nextChar();\n        return Cmd.get(\"[\");\n      case 0x5d: // ']'\n        this.nextChar();\n        return Cmd.get(\"]\");\n      // hex string or dict punctuation\n      case 0x3c: // '<'\n        ch = this.nextChar();\n        if (ch === 0x3c) {\n          // dict punctuation\n          this.nextChar();\n          return Cmd.get(\"<<\");\n        }\n        return this.getHexString();\n      // dict punctuation\n      case 0x3e: // '>'\n        ch = this.nextChar();\n        if (ch === 0x3e) {\n          this.nextChar();\n          return Cmd.get(\">>\");\n        }\n        return Cmd.get(\">\");\n      case 0x7b: // '{'\n        this.nextChar();\n        return Cmd.get(\"{\");\n      case 0x7d: // '}'\n        this.nextChar();\n        return Cmd.get(\"}\");\n      case 0x29: // ')'\n        // Consume the current character in order to avoid permanently hanging\n        // the worker thread if `Lexer.getObj` is called from within a loop\n        // containing try-catch statements, since we would otherwise attempt\n        // to parse the *same* character over and over (fixes issue8061.pdf).\n        this.nextChar();\n        throw new FormatError(`Illegal character: ${ch}`);\n    }\n\n    // Start reading a command.\n    let str = String.fromCharCode(ch);\n    // A valid command cannot start with a non-visible ASCII character,\n    // and the next character may be (the start of) a valid command.\n    if (ch < 0x20 || ch > 0x7f) {\n      const nextCh = this.peekChar();\n      if (nextCh >= 0x20 && nextCh <= 0x7f) {\n        this.nextChar();\n        return Cmd.get(str);\n      }\n    }\n    const knownCommands = this.knownCommands;\n    let knownCommandFound = knownCommands?.[str] !== undefined;\n    while ((ch = this.nextChar()) >= 0 && !specialChars[ch]) {\n      // Stop if a known command is found and next character does not make\n      // the string a command.\n      const possibleCommand = str + String.fromCharCode(ch);\n      if (knownCommandFound && knownCommands[possibleCommand] === undefined) {\n        break;\n      }\n      if (str.length === 128) {\n        throw new FormatError(`Command token too long: ${str.length}`);\n      }\n      str = possibleCommand;\n      knownCommandFound = knownCommands?.[str] !== undefined;\n    }\n    if (str === \"true\") {\n      return true;\n    }\n    if (str === \"false\") {\n      return false;\n    }\n    if (str === \"null\") {\n      return null;\n    }\n\n    if (str === \"BI\") {\n      // Keep track of the current stream position, since it's needed in order\n      // to correctly cache inline images; see `Parser.makeInlineImage`.\n      this.beginInlineImagePos = this.stream.pos;\n    }\n\n    return Cmd.get(str);\n  }"
+      }
+    ],
+    "dependencies": [
+      {
+        "file": "src/core/parser.js",
+        "code": "nextChar() {\n    return (this.currentChar = this.stream.getByte());\n  }"
+      },
+      {
+        "file": "src/core/parser.js",
+        "code": "peekChar() {\n    return this.stream.peekByte();\n  }"
+      },
+      {
+        "file": "src/shared/util.js",
+        "code": "// Non-fatal warnings.\nfunction warn(msg) {\n  if (verbosity >= VerbosityLevel.WARNINGS) {\n    // eslint-disable-next-line no-console\n    console.warn(`Warning: ${msg}`);\n  }\n}"
+      }
+    ],
+    "related_tests": [
+      {
+        "file": "test/unit/parser_spec.js",
+        "code": "function () {\n        // '(\\101\\<CR><LF>\\102)' should be parsed as 'AB'.\n        const input = new StringStream(\"(\\\\101\\\\\\r\\n\\\\102\\\\\\r\\\\103\\\\\\n\\\\104)\");\n        const lexer = new Lexer(input);\n        expect(lexer.getString()).toEqual(\"ABCD\");\n      }"
+      },
+      {
+        "file": "test/unit/parser_spec.js",
+        "code": "function () {\n        const input = new StringStream(\"(1$4)\");\n        input.getByte = function (super_getByte) {\n          // Simulating end of file using null (see issue 2766).\n          const ch = super_getByte.call(input);\n          return ch === 0x24 /* '$' */ ? -1 : ch;\n        }.bind(input, input.getByte);\n        const lexer = new Lexer(input);\n        expect(lexer.getString()).toEqual(\"1\");\n      }"
+      }
+    ],
+    "related_types": [],
+    "class_context": [
+      {
+        "file": "src/core/parser.js",
+        "code": "constructor(stream, knownCommands = null) {\n    this.stream = stream;\n    this.nextChar();\n\n    // While lexing, we build up many strings one char at a time. Using += for\n    // this can result in lots of garbage strings. It's better to build an\n    // array of single-char strings and then join() them together at the end.\n    // And reusing a single array (i.e. |this.strBuf|) over and over for this\n    // purpose uses less memory than using a new array for each string.\n    this.strBuf = [];\n\n    // The PDFs might have \"glued\" commands with other commands, operands or\n    // literals, e.g. \"q1\". The knownCommands is a dictionary of the valid\n    // commands and their prefixes. The prefixes are built the following way:\n    // if there a command that is a prefix of the other valid command or\n    // literal (e.g. 'f' and 'false') the following prefixes must be included,\n    // 'fa', 'fal', 'fals'. The prefixes are not needed, if the command has no\n    // other commands or literals as a prefix. The knowCommands is optional.\n    this.knownCommands = knownCommands;\n\n    this._hexStringNumWarn = 0;\n    this.beginInlineImagePos = -1;\n  }"
+      }
+    ],
+    "context_status": "ok",
+    "specification": "Functional Description:\n`getString` reads characters from the lexer using `nextChar()` and collects them in the reusable `strBuf` array. It tracks nested parentheses, decodes the escape sequences handled by its switch, and returns the collected characters joined into a string.\nArgs:\nNone\nReturns:\n`string` - The contents accumulated in `strBuf`, joined without a separator. Parentheses that enclose the string are omitted; nested parentheses are included. Recognized escapes are decoded as implemented, and an end-of-input marker terminates parsing after a warning.\nPreconditions:\nNone\nPostconditions:\n- The method sets `this.strBuf.length` to `0` before reading, appends parsed characters to that array, and returns the array contents joined as a string.\n- When a closing parenthesis reduces the nesting count to zero, the method consumes one additional character with `nextChar()` before returning.\n- When `nextChar()` returns `-1` while reading ordinary content or immediately after a backslash, the method calls `warn(\"Unterminated string\")` and terminates the loop.\n- The method decodes `\\n`, `\\r`, `\\t`, `\\b`, and `\\f` to their corresponding control characters; `\\\\`, `\\(`, and `\\)` to the escaped character; and octal escapes beginning with `0` through `7` using up to two following octal digits.\n- A backslash followed by CR consumes an immediately following LF if `peekChar()` returns LF; a backslash followed by LF contributes no character. Other escaped characters are appended as that character.\nInvariants:\nNone\nException:\nNone",
+    "specification_status": "ok"
+  }
+]

@@ -1,0 +1,208 @@
+[
+  {
+    "name": "fillGaps",
+    "method_key": "fillGaps(byte[] data, int w, int tileX, int tileY, int n)",
+    "src_file": "core/src/main/java/com/graphhopper/reader/dem/PMTilesElevationProvider.java",
+    "code": "static void fillGaps(byte[] data, int w, int tileX, int tileY, int n) {\n        ShortBuffer shorts = ByteBuffer.wrap(data).order(ByteOrder.LITTLE_ENDIAN).asShortBuffer();\n        int total = shorts.capacity();\n        int h = total / w;\n        int[] DX = {-1, 1, 0, 0};\n        int[] DY = {0, 0, -1, 1};\n\n        // Log one line per connected gap area with its lat/lon centroid\n        boolean[] visited = new boolean[total];\n        for (int i = 0; i < total; i++) {\n            if (shorts.get(i) != Short.MIN_VALUE || visited[i]) continue;\n            ArrayDeque<Integer> comp = new ArrayDeque<>();\n            comp.add(i);\n            visited[i] = true;\n            int count = 0;\n            long sumPx = 0, sumPy = 0;\n            while (!comp.isEmpty()) {\n                int ci = comp.poll();\n                count++;\n                sumPx += ci % w;\n                sumPy += ci / w;\n                int cx = ci % w, cy = ci / w;\n                for (int d = 0; d < 4; d++) {\n                    int nx = cx + DX[d], ny = cy + DY[d];\n                    if (nx >= 0 && nx < w && ny >= 0 && ny < h) {\n                        int ni = ny * w + nx;\n                        if (shorts.get(ni) == Short.MIN_VALUE && !visited[ni]) {\n                            visited[ni] = true;\n                            comp.add(ni);\n                        }\n                    }\n                }\n            }\n            double cx = (double) sumPx / count;\n            double cy = (double) sumPy / count;\n            double lon = ((tileX + cx / w) / n) * 360.0 - 180.0;\n            double yNorm = (tileY + cy / h) / n;\n            double lat = Math.toDegrees(Math.atan(Math.sinh(Math.PI * (1 - 2 * yNorm))));\n            LoggerFactory.getLogger(PMTilesElevationProvider.class)\n                    .warn(\"fillGaps: {} pixels at lat={}, lon={}\", count,\n                            String.format(\"%.5f\", lat), String.format(\"%.5f\", lon));\n        }\n\n        // Seed: gap pixels bordering valid data\n        boolean[] queued = new boolean[total];\n        ArrayDeque<Integer> queue = new ArrayDeque<>();\n        for (int i = 0; i < total; i++) {\n            if (shorts.get(i) != Short.MIN_VALUE) continue;\n            int x = i % w, y = i / w;\n            for (int d = 0; d < 4; d++) {\n                int nx = x + DX[d], ny = y + DY[d];\n                if (nx >= 0 && nx < w && ny >= 0 && ny < h\n                        && shorts.get(ny * w + nx) != Short.MIN_VALUE) {\n                    queue.add(i);\n                    queued[i] = true;\n                    break;\n                }\n            }\n        }\n\n        // BFS: fill each gap pixel with average of valid neighbors\n        while (!queue.isEmpty()) {\n            int i = queue.poll();\n            if (shorts.get(i) != Short.MIN_VALUE) continue;\n            int x = i % w, y = i / w;\n            int sum = 0, cnt = 0;\n            for (int d = 0; d < 4; d++) {\n                int nx = x + DX[d], ny = y + DY[d];\n                if (nx >= 0 && nx < w && ny >= 0 && ny < h) {\n                    short v = shorts.get(ny * w + nx);\n                    if (v != Short.MIN_VALUE) {\n                        sum += v;\n                        cnt++;\n                    }\n                }\n            }\n            if (cnt == 0) continue;\n            shorts.put(i, (short) Math.round((double) sum / cnt));\n            for (int d = 0; d < 4; d++) {\n                int nx = x + DX[d], ny = y + DY[d];\n                if (nx >= 0 && nx < w && ny >= 0 && ny < h) {\n                    int ni = ny * w + nx;\n                    if (shorts.get(ni) == Short.MIN_VALUE && !queued[ni]) {\n                        queue.add(ni);\n                        queued[ni] = true;\n                    }\n                }\n            }\n        }\n    }",
+    "is_static": true,
+    "is_abstract": false,
+    "is_simple_accessor": false,
+    "is_private": false,
+    "is_protected": false,
+    "is_public": false,
+    "lloc": 68,
+    "lloc_metric_version": "1.2-ts",
+    "complexity": 36,
+    "param_count": 5,
+    "complexity_metrics_source": "tree_sitter_inclusive",
+    "cc_metric_version": "inclusive-1.1-ts-annotation-free",
+    "structural_metric_version": "inclusive-1.1-ts-annotation-free",
+    "mnd": 5,
+    "max_bpc": 5,
+    "outgoing_degree": 20,
+    "unique_callee_count": 20,
+    "is_async": false,
+    "type": "method",
+    "class_name": "PMTilesElevationProvider",
+    "full_class_name": "com.graphhopper.reader.dem.PMTilesElevationProvider",
+    "modifiers": [
+      "static"
+    ],
+    "imports": [
+      "import com.graphhopper.storage.MMapDataAccess;",
+      "import org.slf4j.LoggerFactory;",
+      "import javax.imageio.ImageIO;",
+      "import java.awt.image.BufferedImage;",
+      "import java.io.ByteArrayInputStream;",
+      "import java.io.File;",
+      "import java.io.IOException;",
+      "import java.nio.ByteBuffer;",
+      "import java.nio.ByteOrder;",
+      "import java.nio.ShortBuffer;",
+      "import java.nio.channels.FileChannel;",
+      "import java.nio.file.Files;",
+      "import java.nio.file.StandardOpenOption;",
+      "import java.util.ArrayDeque;",
+      "import java.util.HashMap;",
+      "import java.util.Map;"
+    ],
+    "start_line": 352,
+    "end_line": 441,
+    "class_constructor": [
+      "public PMTilesElevationProvider(String pmFile, TerrainEncoding encoding,\n                                    boolean interpolate, int preferredZoom, String tileDir) {\n        this.encoding = encoding;\n        this.interpolate = interpolate;\n        this.preferredZoom = preferredZoom;\n        this.pmFileStr = pmFile;\n        this.tileDirStr = tileDir;\n    }"
+    ],
+    "class_fields": [],
+    "resolved_project_callee_count": 0,
+    "loose_project_outgoing_degree": 0,
+    "broad_project_outgoing_degree": 10,
+    "unresolved_project_candidate_call_sites": 18,
+    "unresolved_supported_target_count": 0,
+    "unresolved_name_only_target_count": 10,
+    "legacy_like_project_outgoing_degree": 18,
+    "fanout_metric_version": "2.3-inclusive",
+    "project_outgoing_degree": 0,
+    "call_metrics_status": "ok",
+    "cc_percentile": 0.8333333333333334,
+    "fanout_percentile": 0.0,
+    "mnd_percentile": 0.875,
+    "max_bpc_percentile": 0.9444444444444444,
+    "complexity_score": 0.6631944444444444,
+    "complexity_tier": "high",
+    "project_root": "/data/home/cjy/Adver_bug/projects/graphhopper",
+    "test_file": "core/src/test/java/com/graphhopper/reader/dem/PMTilesElevationProviderFillGapsTests.java",
+    "context": {
+      "target_function": {
+        "file": "core/src/main/java/com/graphhopper/reader/dem/PMTilesElevationProvider.java",
+        "code": "/**\n     * BFS wavefront fill: replaces Short.MIN_VALUE gap pixels with the average of their\n     * valid 4-connected neighbors, propagating inward. Only gap pixels reachable from valid\n     * data are filled; isolated gaps remain as Short.MIN_VALUE.\n     * See <a href=\"ttps://github.com/mapterhorn/mapterhorn/discussions/217\">discussion</a>\n     */\nstatic void fillGaps(byte[] data, int w, int tileX, int tileY, int n) {\n        ShortBuffer shorts = ByteBuffer.wrap(data).order(ByteOrder.LITTLE_ENDIAN).asShortBuffer();\n        int total = shorts.capacity();\n        int h = total / w;\n        int[] DX = {-1, 1, 0, 0};\n        int[] DY = {0, 0, -1, 1};\n\n        // Log one line per connected gap area with its lat/lon centroid\n        boolean[] visited = new boolean[total];\n        for (int i = 0; i < total; i++) {\n            if (shorts.get(i) != Short.MIN_VALUE || visited[i]) continue;\n            ArrayDeque<Integer> comp = new ArrayDeque<>();\n            comp.add(i);\n            visited[i] = true;\n            int count = 0;\n            long sumPx = 0, sumPy = 0;\n            while (!comp.isEmpty()) {\n                int ci = comp.poll();\n                count++;\n                sumPx += ci % w;\n                sumPy += ci / w;\n                int cx = ci % w, cy = ci / w;\n                for (int d = 0; d < 4; d++) {\n                    int nx = cx + DX[d], ny = cy + DY[d];\n                    if (nx >= 0 && nx < w && ny >= 0 && ny < h) {\n                        int ni = ny * w + nx;\n                        if (shorts.get(ni) == Short.MIN_VALUE && !visited[ni]) {\n                            visited[ni] = true;\n                            comp.add(ni);\n                        }\n                    }\n                }\n            }\n            double cx = (double) sumPx / count;\n            double cy = (double) sumPy / count;\n            double lon = ((tileX + cx / w) / n) * 360.0 - 180.0;\n            double yNorm = (tileY + cy / h) / n;\n            double lat = Math.toDegrees(Math.atan(Math.sinh(Math.PI * (1 - 2 * yNorm))));\n            LoggerFactory.getLogger(PMTilesElevationProvider.class)\n                    .warn(\"fillGaps: {} pixels at lat={}, lon={}\", count,\n                            String.format(\"%.5f\", lat), String.format(\"%.5f\", lon));\n        }\n\n        // Seed: gap pixels bordering valid data\n        boolean[] queued = new boolean[total];\n        ArrayDeque<Integer> queue = new ArrayDeque<>();\n        for (int i = 0; i < total; i++) {\n            if (shorts.get(i) != Short.MIN_VALUE) continue;\n            int x = i % w, y = i / w;\n            for (int d = 0; d < 4; d++) {\n                int nx = x + DX[d], ny = y + DY[d];\n                if (nx >= 0 && nx < w && ny >= 0 && ny < h\n                        && shorts.get(ny * w + nx) != Short.MIN_VALUE) {\n                    queue.add(i);\n                    queued[i] = true;\n                    break;\n                }\n            }\n        }\n\n        // BFS: fill each gap pixel with average of valid neighbors\n        while (!queue.isEmpty()) {\n            int i = queue.poll();\n            if (shorts.get(i) != Short.MIN_VALUE) continue;\n            int x = i % w, y = i / w;\n            int sum = 0, cnt = 0;\n            for (int d = 0; d < 4; d++) {\n                int nx = x + DX[d], ny = y + DY[d];\n                if (nx >= 0 && nx < w && ny >= 0 && ny < h) {\n                    short v = shorts.get(ny * w + nx);\n                    if (v != Short.MIN_VALUE) {\n                        sum += v;\n                        cnt++;\n                    }\n                }\n            }\n            if (cnt == 0) continue;\n            shorts.put(i, (short) Math.round((double) sum / cnt));\n            for (int d = 0; d < 4; d++) {\n                int nx = x + DX[d], ny = y + DY[d];\n                if (nx >= 0 && nx < w && ny >= 0 && ny < h) {\n                    int ni = ny * w + nx;\n                    if (shorts.get(ni) == Short.MIN_VALUE && !queued[ni]) {\n                        queue.add(ni);\n                        queued[ni] = true;\n                    }\n                }\n            }\n        }\n    }",
+        "imports": [
+          "import org.slf4j.LoggerFactory;",
+          "import java.nio.ByteBuffer;",
+          "import java.nio.ByteOrder;",
+          "import java.nio.ShortBuffer;",
+          "import java.util.ArrayDeque;"
+        ]
+      },
+      "related_tests": [
+        {
+          "file": "core/src/test/java/com/graphhopper/reader/dem/PMTilesElevationProviderTest.java",
+          "code": "@Test\n    public void testFillGaps() {\n        // 4x4 grid of shorts, with two gap pixels\n        //   100  100  MIN  100\n        //   100  MIN  100  100\n        //   100  100  100  100\n        //   100  100  100  100\n        int w = 4, h = 4;\n        short[][] grid = {\n                {100, 100, Short.MIN_VALUE, 100},\n                {100, Short.MIN_VALUE, 100, 100},\n                {100, 100, 100, 100},\n                {100, 100, 100, 100},\n        };\n        byte[] data = new byte[w * h * 2];\n        ByteBuffer bb = ByteBuffer.wrap(data).order(ByteOrder.LITTLE_ENDIAN);\n        for (int y = 0; y < h; y++)\n            for (int x = 0; x < w; x++)\n                bb.putShort((y * w + x) * 2, grid[y][x]);\n\n        PMTilesElevationProvider.fillGaps(data, w, 0, 0, 1);\n\n        ShortBuffer shorts = ByteBuffer.wrap(data).order(ByteOrder.LITTLE_ENDIAN).asShortBuffer();\n        // Both gap pixels should now be 100 (average of all-100 neighbors)\n        assertEquals(100, shorts.get(0 * w + 2), \"gap at (2,0) should be filled\");\n        assertEquals(100, shorts.get(1 * w + 1), \"gap at (1,1) should be filled\");\n        // All other pixels unchanged\n        for (int y = 0; y < h; y++)\n            for (int x = 0; x < w; x++)\n                if (!((x == 2 && y == 0) || (x == 1 && y == 1)))\n                    assertEquals(100, shorts.get(y * w + x), \"pixel (\" + x + \",\" + y + \") should be unchanged\");\n    }"
+        },
+        {
+          "file": "core/src/test/java/com/graphhopper/reader/dem/PMTilesElevationProviderTest.java",
+          "code": "@Test\n    public void testFillGapsIsolatedGapUnchanged() {\n        // 3x3 grid, all MIN_VALUE — no valid data to propagate from\n        int w = 3;\n        byte[] data = new byte[w * w * 2];\n        ByteBuffer bb = ByteBuffer.wrap(data).order(ByteOrder.LITTLE_ENDIAN);\n        for (int i = 0; i < w * w; i++)\n            bb.putShort(i * 2, Short.MIN_VALUE);\n\n        PMTilesElevationProvider.fillGaps(data, w, 0, 0, 1);\n\n        ShortBuffer shorts = ByteBuffer.wrap(data).order(ByteOrder.LITTLE_ENDIAN).asShortBuffer();\n        for (int i = 0; i < w * w; i++)\n            assertEquals(Short.MIN_VALUE, shorts.get(i), \"isolated gap at index \" + i + \" should remain MIN_VALUE\");\n    }"
+        },
+        {
+          "file": "core/src/test/java/com/graphhopper/reader/dem/PMTilesElevationProviderTest.java",
+          "code": "@Test\n    public void testFillGapsPropagatesToInterior() {\n        // 5x1 strip: 200 MIN MIN MIN 200\n        // After fill: 200 200 200 200 200\n        int w = 5;\n        byte[] data = new byte[w * 2];\n        ByteBuffer bb = ByteBuffer.wrap(data).order(ByteOrder.LITTLE_ENDIAN);\n        bb.putShort(0, (short) 200);\n        bb.putShort(2, Short.MIN_VALUE);\n        bb.putShort(4, Short.MIN_VALUE);\n        bb.putShort(6, Short.MIN_VALUE);\n        bb.putShort(8, (short) 200);\n\n        PMTilesElevationProvider.fillGaps(data, w, 0, 0, 1);\n\n        ShortBuffer shorts = ByteBuffer.wrap(data).order(ByteOrder.LITTLE_ENDIAN).asShortBuffer();\n        assertEquals(200, shorts.get(0));\n        assertEquals(200, shorts.get(1)); // filled from left neighbor\n        assertEquals(200, shorts.get(2)); // filled from both propagated neighbors\n        assertEquals(200, shorts.get(3)); // filled from right neighbor\n        assertEquals(200, shorts.get(4));\n    }"
+        }
+      ],
+      "direct_callers": [
+        {
+          "file": "core/src/main/java/com/graphhopper/reader/dem/PMTilesElevationProvider.java",
+          "code": "private PackedTileData getTileBuffer(long tileId, int tileX, int tileY) throws IOException {\n        if (tileId == lastTileId) return lastTileBuf;\n\n        PackedTileData existing = tileBuffers.get(tileId);\n        if (existing != null) {\n            lastTileId = tileId;\n            lastTileBuf = existing;\n            return existing;\n        }\n\n        // Try pre-decoded .tile file first\n        PackedTileData buf = tryMmapTileFile(tileId);\n        if (buf == null) {\n            // Decode from PMTiles\n            byte[] raw = reader.getTileBytes(tileId);\n            if (raw == null) {\n                buf = MISSING_TILE;\n            } else {\n                byte[] elevBytes = decodeTerrain(raw);\n                if (elevBytes == null) {\n                    buf = MISSING_TILE;\n                } else if (elevBytes.length == 0) {\n                    buf = SEA_LEVEL_TILE;\n                } else {\n                    fillGaps(elevBytes, tileSize, tileX, tileY, n);\n                    buf = persistAndLoad(tileId, elevBytes);\n                }\n            }\n        }\n\n        tileBuffers.put(tileId, buf);\n        lastTileId = tileId;\n        lastTileBuf = buf;\n        return buf;\n    }"
+        }
+      ],
+      "dependencies": [],
+      "class_context": [
+        {
+          "file": "core/src/main/java/com/graphhopper/reader/dem/PMTilesElevationProvider.java",
+          "code": "public PMTilesElevationProvider(String pmFile, TerrainEncoding encoding,\n                                    boolean interpolate, int preferredZoom, String tileDir) {\n        this.encoding = encoding;\n        this.interpolate = interpolate;\n        this.preferredZoom = preferredZoom;\n        this.pmFileStr = pmFile;\n        this.tileDirStr = tileDir;\n    }"
+        },
+        {
+          "file": "core/src/main/java/com/graphhopper/reader/dem/PMTilesElevationProvider.java",
+          "code": "private static final PackedTileData MISSING_TILE = new PackedTileData(null, 1, 1, new int[]{0, 0}, 0) {\n        @Override\n        public short get(int x, int y) {\n            return Short.MIN_VALUE;\n        }\n    };"
+        },
+        {
+          "file": "core/src/main/java/com/graphhopper/reader/dem/PMTilesElevationProvider.java",
+          "code": "private static final PackedTileData SEA_LEVEL_TILE = new PackedTileData(null, 1, 1, new int[]{0, 0}, 0) {\n        @Override\n        public short get(int x, int y) {\n            return 0;\n        }\n    };"
+        },
+        {
+          "file": "core/src/main/java/com/graphhopper/reader/dem/PMTilesElevationProvider.java",
+          "code": "private final TerrainEncoding encoding;"
+        },
+        {
+          "file": "core/src/main/java/com/graphhopper/reader/dem/PMTilesElevationProvider.java",
+          "code": "private final boolean interpolate;"
+        },
+        {
+          "file": "core/src/main/java/com/graphhopper/reader/dem/PMTilesElevationProvider.java",
+          "code": "private final int preferredZoom;"
+        },
+        {
+          "file": "core/src/main/java/com/graphhopper/reader/dem/PMTilesElevationProvider.java",
+          "code": "private int zoom;"
+        },
+        {
+          "file": "core/src/main/java/com/graphhopper/reader/dem/PMTilesElevationProvider.java",
+          "code": "private long hilbertBase;"
+        },
+        {
+          "file": "core/src/main/java/com/graphhopper/reader/dem/PMTilesElevationProvider.java",
+          "code": "private int n;"
+        },
+        {
+          "file": "core/src/main/java/com/graphhopper/reader/dem/PMTilesElevationProvider.java",
+          "code": "private final PMTilesReader reader = new PMTilesReader();"
+        },
+        {
+          "file": "core/src/main/java/com/graphhopper/reader/dem/PMTilesElevationProvider.java",
+          "code": "private final Map<Long, PackedTileData> tileBuffers = new HashMap<>();"
+        },
+        {
+          "file": "core/src/main/java/com/graphhopper/reader/dem/PMTilesElevationProvider.java",
+          "code": "private long lastTileId = -1;"
+        },
+        {
+          "file": "core/src/main/java/com/graphhopper/reader/dem/PMTilesElevationProvider.java",
+          "code": "private PackedTileData lastTileBuf;"
+        },
+        {
+          "file": "core/src/main/java/com/graphhopper/reader/dem/PMTilesElevationProvider.java",
+          "code": "private int tileSize;"
+        },
+        {
+          "file": "core/src/main/java/com/graphhopper/reader/dem/PMTilesElevationProvider.java",
+          "code": "private File tileDir;"
+        },
+        {
+          "file": "core/src/main/java/com/graphhopper/reader/dem/PMTilesElevationProvider.java",
+          "code": "private final String tileDirStr;"
+        },
+        {
+          "file": "core/src/main/java/com/graphhopper/reader/dem/PMTilesElevationProvider.java",
+          "code": "private boolean clearTileFiles = true;"
+        },
+        {
+          "file": "core/src/main/java/com/graphhopper/reader/dem/PMTilesElevationProvider.java",
+          "code": "private final String pmFileStr;"
+        }
+      ],
+      "related_types": []
+    },
+    "direct_callers": [
+      {
+        "file": "core/src/main/java/com/graphhopper/reader/dem/PMTilesElevationProvider.java",
+        "code": "private PackedTileData getTileBuffer(long tileId, int tileX, int tileY) throws IOException {\n        if (tileId == lastTileId) return lastTileBuf;\n\n        PackedTileData existing = tileBuffers.get(tileId);\n        if (existing != null) {\n            lastTileId = tileId;\n            lastTileBuf = existing;\n            return existing;\n        }\n\n        // Try pre-decoded .tile file first\n        PackedTileData buf = tryMmapTileFile(tileId);\n        if (buf == null) {\n            // Decode from PMTiles\n            byte[] raw = reader.getTileBytes(tileId);\n            if (raw == null) {\n                buf = MISSING_TILE;\n            } else {\n                byte[] elevBytes = decodeTerrain(raw);\n                if (elevBytes == null) {\n                    buf = MISSING_TILE;\n                } else if (elevBytes.length == 0) {\n                    buf = SEA_LEVEL_TILE;\n                } else {\n                    fillGaps(elevBytes, tileSize, tileX, tileY, n);\n                    buf = persistAndLoad(tileId, elevBytes);\n                }\n            }\n        }\n\n        tileBuffers.put(tileId, buf);\n        lastTileId = tileId;\n        lastTileBuf = buf;\n        return buf;\n    }"
+      }
+    ],
+    "dependencies": [],
+    "related_tests": [
+      {
+        "file": "core/src/test/java/com/graphhopper/reader/dem/PMTilesElevationProviderTest.java",
+        "code": "@Test\n    public void testFillGaps() {\n        // 4x4 grid of shorts, with two gap pixels\n        //   100  100  MIN  100\n        //   100  MIN  100  100\n        //   100  100  100  100\n        //   100  100  100  100\n        int w = 4, h = 4;\n        short[][] grid = {\n                {100, 100, Short.MIN_VALUE, 100},\n                {100, Short.MIN_VALUE, 100, 100},\n                {100, 100, 100, 100},\n                {100, 100, 100, 100},\n        };\n        byte[] data = new byte[w * h * 2];\n        ByteBuffer bb = ByteBuffer.wrap(data).order(ByteOrder.LITTLE_ENDIAN);\n        for (int y = 0; y < h; y++)\n            for (int x = 0; x < w; x++)\n                bb.putShort((y * w + x) * 2, grid[y][x]);\n\n        PMTilesElevationProvider.fillGaps(data, w, 0, 0, 1);\n\n        ShortBuffer shorts = ByteBuffer.wrap(data).order(ByteOrder.LITTLE_ENDIAN).asShortBuffer();\n        // Both gap pixels should now be 100 (average of all-100 neighbors)\n        assertEquals(100, shorts.get(0 * w + 2), \"gap at (2,0) should be filled\");\n        assertEquals(100, shorts.get(1 * w + 1), \"gap at (1,1) should be filled\");\n        // All other pixels unchanged\n        for (int y = 0; y < h; y++)\n            for (int x = 0; x < w; x++)\n                if (!((x == 2 && y == 0) || (x == 1 && y == 1)))\n                    assertEquals(100, shorts.get(y * w + x), \"pixel (\" + x + \",\" + y + \") should be unchanged\");\n    }"
+      },
+      {
+        "file": "core/src/test/java/com/graphhopper/reader/dem/PMTilesElevationProviderTest.java",
+        "code": "@Test\n    public void testFillGapsIsolatedGapUnchanged() {\n        // 3x3 grid, all MIN_VALUE — no valid data to propagate from\n        int w = 3;\n        byte[] data = new byte[w * w * 2];\n        ByteBuffer bb = ByteBuffer.wrap(data).order(ByteOrder.LITTLE_ENDIAN);\n        for (int i = 0; i < w * w; i++)\n            bb.putShort(i * 2, Short.MIN_VALUE);\n\n        PMTilesElevationProvider.fillGaps(data, w, 0, 0, 1);\n\n        ShortBuffer shorts = ByteBuffer.wrap(data).order(ByteOrder.LITTLE_ENDIAN).asShortBuffer();\n        for (int i = 0; i < w * w; i++)\n            assertEquals(Short.MIN_VALUE, shorts.get(i), \"isolated gap at index \" + i + \" should remain MIN_VALUE\");\n    }"
+      },
+      {
+        "file": "core/src/test/java/com/graphhopper/reader/dem/PMTilesElevationProviderTest.java",
+        "code": "@Test\n    public void testFillGapsPropagatesToInterior() {\n        // 5x1 strip: 200 MIN MIN MIN 200\n        // After fill: 200 200 200 200 200\n        int w = 5;\n        byte[] data = new byte[w * 2];\n        ByteBuffer bb = ByteBuffer.wrap(data).order(ByteOrder.LITTLE_ENDIAN);\n        bb.putShort(0, (short) 200);\n        bb.putShort(2, Short.MIN_VALUE);\n        bb.putShort(4, Short.MIN_VALUE);\n        bb.putShort(6, Short.MIN_VALUE);\n        bb.putShort(8, (short) 200);\n\n        PMTilesElevationProvider.fillGaps(data, w, 0, 0, 1);\n\n        ShortBuffer shorts = ByteBuffer.wrap(data).order(ByteOrder.LITTLE_ENDIAN).asShortBuffer();\n        assertEquals(200, shorts.get(0));\n        assertEquals(200, shorts.get(1)); // filled from left neighbor\n        assertEquals(200, shorts.get(2)); // filled from both propagated neighbors\n        assertEquals(200, shorts.get(3)); // filled from right neighbor\n        assertEquals(200, shorts.get(4));\n    }"
+      }
+    ],
+    "related_types": [],
+    "context_status": "ok",
+    "specification": "Functional Description:\nFills missing little-endian signed-short elevation samples in the supplied byte array using a four-neighbor breadth-first propagation. Logs each original connected gap component with its size and tile-derived geographic centroid before changing samples.\nArgs:\n- data (byte[]): Shared backing bytes read/written through a little-endian ShortBuffer; Short.MIN_VALUE marks a gap. Other constraints UNSPECIFIED.\n- w (int): Row width; inferred height is short-buffer capacity divided by w. No explicit width/dimension validation is performed.\n- tileX (int): Tile x coordinate used only for logged centroid longitude.\n- tileY (int): Tile y coordinate used only for logged centroid latitude.\n- n (int): Tile-coordinate normalization factor used only for centroid logging; no explicit positivity validation is performed.\nReturns:\nNone - The function does not return a value.\nPreconditions:\nNone\nPostconditions:\n- Discovers/logs gap components with left/right/up/down adjacency. Seeds the fill queue in array order with missing samples bordering valid data.\n- For each still-missing queued sample, averages currently valid four-neighbor values, including earlier filled values, rounds with Math.round and narrows to short, then queues unqueued missing neighbors. This is order-sensitive propagation rather than a simultaneous interpolation update.\n- A queued sample with no valid neighbor is skipped. A completely missing tile has no seeds and remains missing; only successfully queued/reachable gaps are filled.\nInvariants:\n- Every short sample initially different from Short.MIN_VALUE is preserved; the target writes only samples still equal to the missing-value marker.\nException:\nNone",
+    "specification_status": "ok"
+  }
+]

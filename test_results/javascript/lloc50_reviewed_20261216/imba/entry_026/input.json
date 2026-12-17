@@ -1,0 +1,126 @@
+[
+  {
+    "name": "js",
+    "export_kind": null,
+    "exported_name": null,
+    "src_file": "packages/imba/src/compiler/nodes.mjs",
+    "test_file": "test/packages/imba/src/compiler/nodes/js.test.js",
+    "code": "js(stack, co) {\n    var self = this;\n    if (co === undefined) co = {};\n    var o = self._options;\n    var tsc = STACK.tsc();\n\n    if (self.option(\"declareOnly\") && !tsc) {\n      return \"\";\n    }\n\n    if (self.isExcluded()) {\n      return \"\";\n    }\n\n    // need to have collected them already?\n    // if isConstructor and !option(:supr) and @class and @class.@mixins:length and !tsc\n    // \t# Must happen above the potential first reference to this\n    // \tbody.add(LIT('super(...arguments)'),0)\n\n    // FIXME Do this in the grammar - remnants of old implementation\n    if (\n      !(\n        self.type() == \"constructor\" ||\n        self.option(\"noreturn\") ||\n        self.isSetter()\n      )\n    ) {\n      if (self.option(\"chainable\")) {\n        self.body().add(new ImplicitReturn(self.scope().context()));\n      } else if (self.option(\"greedy\")) {\n        // haaack\n        self.body().consume(new GreedyReturn());\n      } else {\n        self.body().consume(new ImplicitReturn());\n      }\n    }\n\n    var code = self.scope().c({ indent: true, braces: true });\n    var name =\n      typeof self._name == \"string\"\n        ? self._name\n        : self._name.c({ as: \"field\" });\n    var star = self.option(\"yield\") ? \"*\" : \"\";\n    var out = \"\";\n\n    var tpl = tsc && {\n      kind: self.option(\"keyword\"),\n      static: self.option(\"static\"),\n      export: self.option(\"export\"),\n      declare: self.option(\"declareOnly\"),\n      default: self.option(\"default\"),\n      protected: self.option(\"protected\"),\n      async: self.option(\"async\"),\n      code: code, // with braces\n      key: M(name, null, { as: \"field\" }), // should not be precompiled\n      name: self._name,\n      get: self.isGetter() ? self.option(\"keyword\") : null,\n      set: self.isSetter() ? self.option(\"keyword\") : null,\n      returnType: self.returnType(),\n      yield: self.option(\"yield\") && LIT(\"*\"),\n      params: self.params(),\n      generics: self._name && self._name.option(\"generics\"),\n      function: !self.option(\"inClassBody\") && !self.option(\"inObject\"),\n      decorators: self._decorators,\n    };\n\n    if (tsc) {\n      if (self._class && self._class.isInterface()) {\n        tpl.code = \";\";\n      } else if (tpl.declare) {\n        if (SourceMapper.strip(tpl.code).replace(/[\\s\\n\\t]/g, \"\") == \"{}\") {\n          tpl.code = \"{ return }\";\n        }\n      }\n\n      let generics = {};\n      let ret = self.returnType();\n      let paramtypes = self.params().map(function (_0) {\n        return _0.datatype();\n      });\n\n      let all = [ret].concat(paramtypes.reverse());\n\n      for (\n        let i = 0, items = iter$(self.params()), len = items.length;\n        i < len;\n        i++\n      ) {\n        let typ = items[i].datatype();\n        if (typ) {\n          typ.visit();\n          if (typ._genericWrap) {\n            let key = \"$\" + (i + 1);\n            generics[key] = typ.makeGeneric(key);\n          }\n        }\n      }\n\n      for (\n        let i = 0, items = iter$(all), len = items.length, typ;\n        i < len;\n        i++\n      ) {\n        typ = items[i];\n        if (!(typ instanceof TypeAnnotation)) {\n          continue;\n        }\n        typ.visit();\n\n        if (typ._generics) {\n          typ._generics.forEach(function (_0) {\n            let key = _0;\n            let param = _0.match(/^\\$\\d+$/)\n              ? self.params().at(parseInt(_0.slice(1)) - 1)\n              : null;\n            // dont push multiple times\n            try {\n              if (!param.datatype()) {\n                param.setDatatype(new TypeAnnotation(key, LIT(\"\")));\n              }\n              // if there is no data-type?\n              return (generics[key] = param.datatype().makeGeneric(key));\n            } catch (e) {\n              return console.log(\"error\", e);\n            }\n          });\n        }\n      }\n\n      let vals = Object.values(generics);\n      if (vals.length) {\n        tpl.generics || (tpl.generics = \"<\" + AST.cary(vals).join(\",\") + \">\");\n      }\n\n      if (self._decorators) {\n        tpl.decorators = AST.cary(self._decorators).join(\"\\n\");\n      }\n\n      let str =\n        \"@export @default @protected @static @async @get @set @function @yield@key@generics(@params)@{:@returnType} @code\";\n\n      if (\n        tpl.static &&\n        self.returnType() &&\n        self.returnType().hasSelfReference()\n      ) {\n        tpl.returnType = self.returnType().withReplacedThis(\"self\");\n        str =\n          \"// @ts-ignore\\n@protected @static @async @function @yield@key<self extends abstract new (...args: any) => any>(this:self@{, @params})@{:@returnType};\\n@protected @static @async @get @set @function @yield@key(@params) @code\";\n      }\n\n      if (self._decorators) {\n        tpl.decorators = AST.cary(self._decorators).join(\"\\n\");\n        str = \"@decorators\\n\" + str;\n      }\n\n      if (self.isGlobal()) {\n        tpl.localName = new InternalName(self._name);\n        str +=\n          \"\\ntype @localName = typeof @name;\\ndeclare global { var @name : @localName }\";\n      }\n\n      return TPL(tpl, str);\n    }\n\n    if (\n      (self.option(\"inClassBody\") || self.option(\"inObject\")) &&\n      co.as != \"descriptor\"\n    ) {\n      let prefix = \"\";\n      if (self.isGetter()) {\n        prefix = M(\"get\", self.option(\"keyword\")) + \" \";\n      } else if (self.isSetter()) {\n        prefix = M(\"set\", self.option(\"keyword\")) + \" \";\n      }\n\n      if (self.option(\"async\")) {\n        prefix = \"async \" + prefix;\n      }\n      if (self.option(\"static\")) {\n        prefix = \"\" + M(\"static\", self.option(\"static\")) + \" \" + prefix;\n      }\n      out =\n        \"\" +\n        prefix +\n        star +\n        M(name, null, { as: \"field\" }) +\n        \"(\" +\n        self.params().c() +\n        \")\";\n\n      out += code;\n      return out;\n    }\n\n    var func = \"(\" + self.params().c() + \")\" + code;\n    var ctx = self.context();\n\n    var fname = helpers.toValidIdentifier(AST.sym(self.name()));\n    tpl = {\n      localName: fname,\n      declareName: fname,\n    };\n\n    if (self.target()) {\n      // TODO make this work with SymbolIdentifier\n      if (fname[0] == \"[\") {\n        fname = fname.slice(1, -1);\n      } else {\n        fname = \"'\" + fname + \"'\";\n      }\n\n      if (self.isGetter()) {\n        out =\n          \"Object.defineProperty(\" +\n          self.target().c() +\n          \",\" +\n          fname +\n          \",\\{get: \" +\n          self.funcKeyword() +\n          func +\n          \", configurable: true\\})\";\n        return out;\n      } else if (self.isSetter()) {\n        out =\n          \"Object.defineProperty(\" +\n          self.target().c() +\n          \",\" +\n          fname +\n          \",\\{set: \" +\n          self.funcKeyword() +\n          func +\n          \", configurable: true\\})\";\n        return out;\n      } else {\n        let k = OP(\".\", self.target(), self._name);\n        out = \"\" + k.c() + \" = \" + self.funcKeyword() + \" \" + func;\n      }\n\n      // should never use non es syntax anymore?\n      if (o.export) {\n        out = \"exports.\" + (o.default ? \"default\" : fname) + \" = \" + out;\n      }\n    } else {\n      // Should really use TPL for this too\n\n      out =\n        \"\" +\n        M(self.funcKeyword(), self.keyword()) +\n        star +\n        \" \" +\n        M(fname, self._name) +\n        func;\n      if (o.export) {\n        out =\n          \"\" +\n          M(\"export\", o.export) +\n          \" \" +\n          (o.default ? M(\"default \", o.default) : \"\") +\n          out;\n      }\n    }\n\n    if (o.global) {\n      out =\n        \"\" +\n        out +\n        \"; \" +\n        self.scope__().root().globalRef() +\n        \".\" +\n        fname +\n        \" = \" +\n        fname +\n        \";\";\n    }\n\n    if (self.option(\"return\")) {\n      out = \"return \" + out;\n    }\n\n    out = self.jsdoc() + out;\n\n    if (self.option(\"declareOnly\") && !STACK.tsc()) {\n      return \"\";\n    }\n\n    return out;\n  }",
+    "is_async": false,
+    "is_exported": true,
+    "type": "method",
+    "complexity": 59,
+    "lloc": 110,
+    "lloc_metric_version": "1.2-ts",
+    "cc_metric_version": "inclusive-1.1-ts",
+    "structural_metric_version": "inclusive-1.1-ts",
+    "complexity_metrics_source": "tree_sitter",
+    "mnd": 4,
+    "max_bpc": 3,
+    "param_count": 2,
+    "unique_callee_count": 66,
+    "callable_start_line": 7640,
+    "callable_start_byte": 175473,
+    "callable_end_byte": 183236,
+    "outgoing_degree": 66,
+    "start_line": 7640,
+    "end_line": 7927,
+    "imports": [
+      "import { defineStyleNodes } from \"./ast/style.mjs\";",
+      "import * as helpers from \"./helpers.mjs\";",
+      "import * as constants from \"./constants.mjs\";",
+      "import * as fspath from \"path\";",
+      "import { conv } from \"../../vendor/colors.mjs\";",
+      "import { colord } from \"./colord.mjs\";",
+      "import { ImbaParseError, ImbaTraverseError } from \"./errors.mjs\";",
+      "import { Token as Token } from \"./token.mjs\";",
+      "import { SourceMap as SourceMap } from \"./sourcemap.mjs\";",
+      "import { StyleRule, StyleTheme, Color, StyleSheet, parseColorString } from \"./styler.mjs\";",
+      "import { Compilation } from \"./compilation.mjs\";",
+      "import { SourceMapper } from \"./sourcemapper.mjs\";",
+      "import { ClassFlags as ClassFlags } from \"../imba/runtime.mjs\";",
+      "import { extractGenericNames } from \"./utils.mjs\";"
+    ],
+    "has_variadic_params": false,
+    "class_hierarchy": [
+      "MethodDeclaration"
+    ],
+    "class_name": "MethodDeclaration",
+    "full_class_name": "MethodDeclaration",
+    "class_constructor": [],
+    "class_fields": [],
+    "class_is_anonymous": false,
+    "class_export_kind": "esm_named",
+    "class_exported_name": "MethodDeclaration",
+    "resolved_project_callee_count": 11,
+    "loose_project_outgoing_degree": 11,
+    "broad_project_outgoing_degree": 60,
+    "unresolved_project_candidate_call_sites": 98,
+    "unresolved_supported_target_count": 0,
+    "unresolved_name_only_target_count": 49,
+    "legacy_like_project_outgoing_degree": 109,
+    "fanout_metric_version": "2.3-inclusive",
+    "project_outgoing_degree": 11,
+    "call_metrics_status": "ok",
+    "project_root": "/data/home/cjy/Adver_bug/projects/imba",
+    "cc_percentile": 0.703125,
+    "fanout_percentile": 0.78125,
+    "mnd_percentile": 0.53125,
+    "max_bpc_percentile": 0.265625,
+    "complexity_score": 0.5703125,
+    "complexity_tier": "high",
+    "direct_callers": [],
+    "dependencies": [
+      {
+        "file": "packages/imba/src/compiler/nodes.mjs",
+        "code": "function iter$(a) {\n  return a ? (a.toArray ? a.toArray() : a) : [];\n}"
+      },
+      {
+        "file": "packages/imba/src/compiler/nodes.mjs",
+        "code": "constructor(value, source) {\n    this._source = source || value;\n    if (value.toClassName) {\n      value = value.toClassName();\n    }\n\n    if (value.c instanceof Function) {\n      value = value.c({ mark: false });\n    }\n\n    value = \"Ω\" + SourceMapper.strip(value).split(\".\").join(\"__\");\n    let nr = STACK.incr(value);\n    if (nr > 1) {\n      value += \"Ω\" + nr;\n    }\n    this._value = value;\n  }"
+      },
+      {
+        "file": "packages/imba/src/compiler/nodes.mjs",
+        "code": "function (vars, string, o, d) {\n  if (o === undefined) o = {};\n  if (d === undefined) d = 0;\n  return STACK.call({ template: string }, function () {\n    string = string.replace(/\\%/g, \"@\");\n\n    // lazy to use regex but it works for these simple templates\n    string = string.replace(NESTED_TPL_REGEX, function (m, g, cond, subtpl) {\n      if (cond) {\n        if (cond[0] == \"!\") {\n          if (vars[cond.slice(1)]) {\n            return \"εε\";\n          }\n        } else {\n          if (!vars[cond]) {\n            return \"εε\";\n          }\n        }\n      }\n\n      let o = {};\n      let sub = TPL(vars, subtpl, o, d + 1);\n      return o.replaced || cond ? sub : \"εε\";\n    });\n\n    string = string.replace(/\\@([\\w\\-]+)\\|?/g, function (m, k) {\n      if (k == \"ts-ignore\") {\n        return \"@ts-ignore\";\n      }\n\n      let v = vars[k];\n\n      if (v === true) {\n        o.replaced = true;\n        return k;\n      }\n\n      if (v) {\n        v = M(v);\n      }\n      if (v) {\n        o.replaced = true;\n      }\n\n      return v || \"εε\";\n    });\n\n    string = string.replace(/(\\n\\s*)(εε)\\s*(?=\\n)/g, \"\"); // .replace(/εε/g,'')\n    string = string.replace(/(^|\\s)(εε[ ]?)*/gm, \"$1\").replace(/εε/g, \"\");\n    string = string.replace(/(^[ ]+)/gm, \"\");\n    if (d == 0) {\n      string = string.trim();\n    }\n    return string;\n  });\n}"
+      },
+      {
+        "file": "packages/imba/src/compiler/nodes.mjs",
+        "code": "// Helpers for operators\nfunction (op, l, r) {\n  var o = String(op);\n\n  switch (o) {\n    case \".\":\n    case \"?.\": {\n      if (l instanceof Super && !l._member) {\n        ((l._member = r), l);\n        return l;\n      }\n\n      if (typeof r == \"string\" || r instanceof String) {\n        r = new Identifier(r);\n      }\n      // r = r.value if r isa VarOrAccess\n\n      // if r.@value and r.@value.@value == 'new'\n      //\t# TODO remove support for this\n      //\treturn New.new(l).set(keyword: r)\n\n      return new Access(op, l, r);\n      break;\n    }\n    case \"=\": {\n      return new Assign(op, l, r);\n      break;\n    }\n    case \"~=\": {\n      return OP(\"&=\", l, OP(\"~\", r));\n      break;\n    }\n    case \"||=\":\n    case \"&&=\":\n    case \"??=\": {\n      return new ConditionalAssign(op, l, r);\n      break;\n    }\n    case \"+=\":\n    case \"-=\":\n    case \"*=\":\n    case \"/=\":\n    case \"^=\":\n    case \"%=\":\n    case \"**=\": {\n      return new CompoundAssign(op, l, r);\n      break;\n    }\n    case \"instanceof\":\n    case \"isa\": {\n      return new InstanceOf(op, l, r);\n      break;\n    }\n    case \"in\": {\n      return new In(op, l, r);\n      break;\n    }\n    case \"typeof\": {\n      return new TypeOf(op, l, r);\n      break;\n    }\n    case \"delete\": {\n      return new Delete(op, l, r);\n      break;\n    }\n    case \"--\":\n    case \"++\":\n    case \"!\":\n    case \"√\":\n    case \"not\":\n    case \"!!\": {\n      return new UnaryOp(op, l, r);\n      break;\n    }\n    case \">\":\n    case \"<\":\n    case \">=\":\n    case \"<=\":\n    case \"==\":\n    case \"===\":\n    case \"!=\":\n    case \"!==\": {\n      return new ComparisonOp(op, l, r);\n      break;\n    }\n    case \"..\":\n    case \"...\": {\n      return new Range(op, l, r);\n      break;\n    }\n    default:\n      return new Op(op, l, r);\n  }\n}"
+      },
+      {
+        "file": "packages/imba/src/compiler/nodes.mjs",
+        "code": "function (val, mark, o) {\n  if (mark == undefined) {\n    mark = val;\n    o || (o = { mark: false });\n  }\n\n  if (mark && mark.startLoc) {\n    val = C(val, o);\n    if (!MARK_SOURCE) {\n      return val;\n    }\n\n    // what if the value itself creates a location?\n    let ref = STACK.incr(\"sourcePair\");\n    let start = mark.startLoc();\n    let end = mark.endLoc();\n\n    let m0 = \"\";\n    let m1 = \"\";\n\n    if (\n      start === MPREV[0] &&\n      end === MPREV[1] &&\n      ref == MPREV[2] + 1 &&\n      val.startsWith(\"/*%\")\n    ) {\n      if (true) {\n        // val.indexOf(\"/*%{start}|{MPREV[2]}\") >= 0 and false\n        STACK.decr(\"sourcePair\");\n        // only if the value contains this, no?\n        return val;\n      }\n    }\n\n    if (start == 0 || start > 0) {\n      m0 =\n        end >= start\n          ? \"/*%\" + start + \"|\" + ref + \"$*/\"\n          : \"/*%\" + start + \"$*/\";\n    }\n\n    if (end == 0 || end > 0) {\n      m1 = start >= 0 ? \"/*%\" + end + \"|\" + ref + \"$*/\" : \"/*%\" + end + \"$*/\";\n    }\n\n    MPREV = [start, end, ref];\n    return m0 + val + m1;\n  }\n\n  return C(val, o);\n}"
+      },
+      {
+        "file": "packages/imba/src/compiler/nodes.mjs",
+        "code": "function (val, src) {\n  if (src) {\n    return new MappedString(val, src);\n  }\n  return val instanceof RawScript ? val : new RawScript(val);\n}"
+      },
+      {
+        "file": "packages/imba/src/compiler/nodes.mjs",
+        "code": "isExcluded() {\n    if (STACK.tsc()) {\n      return (\n        (this._envs &&\n          this._envs.find(function (_0) {\n            return _0._key == \"JS\";\n          })) ||\n        false\n      );\n    }\n\n    if (this._envs) {\n      return !this._envs.find(function (_0) {\n        return _0.isTruthy();\n      });\n    }\n    return false;\n  }"
+      },
+      {
+        "file": "packages/imba/src/compiler/nodes.mjs",
+        "code": "isGetter() {\n    return this._type == \"get\";\n  }"
+      },
+      {
+        "file": "packages/imba/src/compiler/nodes.mjs",
+        "code": "isSetter() {\n    return this._type == \"set\";\n  }"
+      },
+      {
+        "file": "packages/imba/src/compiler/nodes.mjs",
+        "code": "constructor(value, source) {\n    super(...arguments);\n    this._value = value;\n    this._source = source;\n    this._optional = false;\n    this._replaced = null;\n    this;\n  }"
+      },
+      {
+        "file": "packages/imba/src/compiler/sourcemapper.mjs",
+        "code": "static strip(input) {\n    if (input.indexOf(\"/*%\") < 0) {\n      return input;\n    }\n    return input.replace(/\\/\\*\\%([\\w\\|]*)\\$\\*\\//g, \"\");\n  }"
+      }
+    ],
+    "related_tests": [],
+    "related_types": [],
+    "class_context": [],
+    "context_status": "ok",
+    "specification": "Functional Description:\n`js(stack, co)` emits a JavaScript or TypeScript representation of the method using its options, scope, parameters, body, and related method metadata. It can return early for declaration-only or excluded methods; otherwise it adjusts the body’s implicit return handling, then builds either a TypeScript template, a class or object method, a target property definition or assignment, or a standalone function declaration.\nArgs:\n- `stack` — UNSPECIFIED type and role; the method does not read it.\n- `co` — UNSPECIFIED type; controls whether a method in a class body or object is emitted as a method expression: when omitted (`undefined`), it is set to `{}`, and that form is used unless `co.as == \"descriptor\"`.\nReturns:\n- Returns a string.\n- Returns `\"\"` if `self.option(\"declareOnly\")` is truthy and `STACK.tsc()` is false, or if `self.isExcluded()` is truthy.\n- In TypeScript mode, returns the result of `TPL(tpl, str)` after constructing the template and applying the TypeScript-specific branches.\n- Outside TypeScript mode, returns the assembled method or function text. For getter or setter methods with a target, it returns the `Object.defineProperty` text immediately; otherwise it may include export, global registration, return-prefix, and JSDoc text according to the applicable branches and options.\n- A non-TypeScript `declareOnly` check at the end returns `\"\"` if `STACK.tsc()` is false when reached.\nPreconditions:\nNone\nPostconditions:\n- If neither early return is taken, the method may modify `self.body()` before emitting code: it adds an `ImplicitReturn` when `chainable` is truthy; otherwise it consumes a `GreedyReturn` when `greedy` is truthy, or consumes an `ImplicitReturn`. This adjustment is skipped for constructors, methods with `noreturn`, and setters.\n- In the TypeScript branch, `tpl.code` is set to `\";\"` when `self._class` exists and `self._class.isInterface()` is truthy. Otherwise, if `tpl.declare` is truthy and the stripped code reduces to `\"{}\"` after whitespace removal, `tpl.code` is set to `\"{ return }\"`.\n- In the TypeScript branch, generic type entries may be added to the template based on parameter and return type annotations. For each generic name matching `/^\\$\\d+$/`, the method attempts to obtain the corresponding parameter and, if it has no datatype, assigns it a `TypeAnnotation`; errors in that attempt are caught and sent to `console.log(\"error\", e)`.\n- In the TypeScript branch, decorators are joined with newline separators when present. If the method is global, the template string is extended with a type alias and a `declare global` variable declaration.\n- Outside TypeScript mode, when `inClassBody` or `inObject` is truthy and `co.as != \"descriptor\"`, the method returns a method expression assembled with applicable getter, setter, async, static, yield, parameter, and body text.\n- Outside TypeScript mode, when a target exists and the method is a getter or setter, the method returns an `Object.defineProperty` expression with the corresponding accessor and `configurable: true`.\n- Outside TypeScript mode, when a target exists and the method is neither a getter nor setter, the method assembles a property assignment. If `o.export` is truthy, it wraps that assignment in an `exports` assignment, using `\"default\"` when `o.default` is truthy and otherwise the computed name.\n- Outside TypeScript mode, when there is no target, the method assembles a function declaration; if `o.export` is truthy, it prefixes export text and optionally a default marker.\n- Outside TypeScript mode, after the target/no-target assembly, a truthy `o.global` appends an assignment through the root global reference; a truthy `self.option(\"return\")` prefixes `return `; and the method prepends `self.jsdoc()`.\n- If the final non-TypeScript `declareOnly` check is reached and `STACK.tsc()` is false, the method returns `\"\"` instead of the assembled text.\nInvariants:\nNone\nException:\n- An exception from `console.log(\"error\", e)` is not caught by this method and can escape only in the TypeScript branch, while processing a generic name in `typ._generics`, if the corresponding parameter lookup or datatype operations inside that `try` throw and the logging call itself throws. The caught exception from those operations is otherwise converted to a logging call and does not escape.",
+    "specification_status": "ok"
+  }
+]

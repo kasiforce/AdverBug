@@ -1,0 +1,137 @@
+{
+  "status": "confirmed",
+  "key": "python/dowhy/entry_001/attempt_01",
+  "actions": [],
+  "suites": {
+    "model_a": "import pandas as pd\nimport numpy as np\nimport pytest\n\n# Import the target function and related private helper for deeper testing\nimport dowhy.causal_refuters.add_unobserved_common_cause as auc\n\n\ndef test_include_simulated_confounder_type_error_on_concatenation():\n    \"\"\"\n    Normal behavior per specification: with observed_variables as a list and treatment_name/outcome_name as strings,\n    the function should raise a TypeError at the line performing observed_variables + treatment_name + outcome_name.\n    This test ensures that such a TypeError is indeed raised in this environment.\n    \"\"\"\n    # Minimal dataframe; content is irrelevant because the error is raised during string/list concatenation\n    data = pd.DataFrame({\"TO\": [0, 1], \"O\": [0, 1], \"T\": [0, 1]})\n    with pytest.raises(TypeError) as excinfo:\n        auc.include_simulated_confounder(\n            data=data,\n            treatment_name=\"T\",\n            outcome_name=\"O\",\n            kappa_t=None,\n            kappa_y=None,\n            variables_of_interest=[],\n            convergence_threshold=0.1,\n            c_star_max=1000,\n            random_state=None,\n        )\n    # Ensure the error mentions concatenation of list and str (typical Python message)\n    assert \"concatenate\" in str(excinfo.value) or \"can only concatenate\" in str(excinfo.value)\n\n\ndef test_generate_confounder_from_residuals_returns_series_with_dummy_ols(monkeypatch):\n    \"\"\"\n    Validate the helper _generate_confounder_from_residuals returns a pandas Series of correct length\n    when OLS is mocked to avoid heavy numerical optimization.\n    This exercises the final return path without requiring full data plumbing of include_simulated_confounder.\n    \"\"\"\n    # Prepare dummy data\n    d_y = [0.1, -0.2, 0.3]\n    d_t = [0.2, 0.0, -0.1]\n    X = np.array([[1.0, 2.0], [3.0, 4.0], [5.0, 6.0]])  # design matrix (shape 3x2)\n\n    # Define a dummy OLS that returns zero fitted values\n    class DummyResult:\n        def __init__(self, n):\n            self.fittedvalues = pd.Series(np.zeros(n))\n\n    class DummyModel:\n        def __init__(self, y, X_):\n            self.y = y\n            self.X = X_\n\n        def fit(self):\n            return DummyResult(len(self.y))\n\n    class DummyOLSModule:\n        OLS = DummyModel\n\n    # Patch the statsmodels OLS used inside the module\n    monkeypatch.setattr(auc, \"sm\", DummyOLSModule())\n\n    # Call the helper with a fixed random_state for determinism\n    final_U = auc._generate_confounder_from_residuals(\n        c1=0.5,\n        c2=0.3,\n        d_y=d_y,\n        d_t=d_t,\n        X=X,\n        random_state=np.random.RandomState(123),\n    )\n\n    # Validate the return type and length\n    assert isinstance(final_U, pd.Series)\n    assert len(final_U) == len(d_t)\n    # Values are derived from U in the function; since OLS is mocked to return zeros,\n    # final_U should equal the generated U values (not easily predictable), but length and type are ensured.\n\n\ndef test_generate_confounder_from_residuals_basic_type_and_length(monkeypatch):\n    \"\"\"\n    Additional sanity check for the helper with deterministic patching of OLS.\n    Ensures that the function returns a numeric pandas Series of expected length\n    when OLS returns zeros for fitted values.\n    \"\"\"\n    d_y = [0.5, -0.1, 0.2, 0.0]\n    d_t = [0.0, 0.2, -0.3, 0.1]\n    X = np.array([[1, 0], [0, 1], [1, 1], [2, -1]])\n\n    class DummyResult:\n        def __init__(self, n):\n            self.fittedvalues = pd.Series(np.zeros(n))\n\n    class DummyModel:\n        def __init__(self, y, X_):\n            self.y = y\n            self.X = X_\n\n        def fit(self):\n            return DummyResult(len(self.y))\n\n    class DummyOLSModule:\n        OLS = DummyModel\n\n    # Patch OLS in the module\n    monkeypatch.setattr(auc, \"sm\", DummyOLSModule())\n\n    final_U = auc._generate_confounder_from_residuals(\n        c1=1.0,\n        c2=1.0,\n        d_y=d_y,\n        d_t=d_t,\n        X=X,\n        random_state=None,\n    )\n\n    assert isinstance(final_U, pd.Series)\n    assert len(final_U) == len(d_t)\n    assert pd.api.types.is_float_dtype(final_U.dtype) or pd.api.types.is_numeric_dtype(final_U.dtype)",
+    "model_b": "import numpy as np\nimport pandas as pd\nimport pytest\n\nimport dowhy.causal_refuters.add_unobserved_common_cause as target\n\n\ndef _make_data():\n    x = np.arange(1, 13, dtype=float)\n    treatment = np.array([0, 1] * 6, dtype=int)\n    outcome = 2.0 * x + 3.0 * treatment + np.linspace(-1.0, 1.0, len(x))\n    return pd.DataFrame(\n        {\n            \"x\": x,\n            \"treatment\": treatment,\n            \"outcome\": outcome,\n            \"unused\": np.arange(len(x), dtype=float),\n        }\n    )\n\n\ndef _run_with_recording(monkeypatch, random_state):\n    data = _make_data()\n    calls = []\n\n    monkeypatch.setattr(target, \"choose_variables\", lambda required, variables: [\"x\"])\n\n    def fake_generate(c1, c2, d_y, d_t, X, random_state=None):\n        result = pd.Series(\n            np.linspace(-1.0, 1.0, len(d_t)),\n            name=f\"generated_{len(calls)}\",\n        )\n        calls.append(\n            {\n                \"c1\": c1,\n                \"c2\": c2,\n                \"d_y\": d_y,\n                \"d_t\": d_t,\n                \"X\": X.copy(),\n                \"random_state\": random_state,\n                \"result\": result,\n            }\n        )\n        return result\n\n    monkeypatch.setattr(\n        target,\n        \"_generate_confounder_from_residuals\",\n        fake_generate,\n    )\n\n    result = target.include_simulated_confounder(\n        data=data,\n        treatment_name=[\"treatment\"],\n        outcome_name=[\"outcome\"],\n        kappa_t=1.0,\n        kappa_y=1.0,\n        variables_of_interest=[\"x\"],\n        c_star_max=10,\n        convergence_threshold=0.1,\n        random_state=random_state,\n    )\n    return result, calls\n\n\ndef test_include_simulated_confounder_returns_result_from_final_helper_call(\n    monkeypatch,\n):\n    result, calls = _run_with_recording(monkeypatch, random_state=17)\n\n    assert isinstance(result, pd.Series)\n    assert result is calls[-1][\"result\"]\n    assert len(calls) > 10\n    assert calls[-1][\"c1\"] > 0\n    assert calls[-1][\"c2\"] > 0\n    assert calls[-1][\"X\"].columns.tolist() == [\"x\"]\n    assert all(call[\"X\"].columns.tolist() == [\"x\"] for call in calls)\n\n\ndef test_include_simulated_confounder_converts_integer_random_state_once(\n    monkeypatch,\n):\n    result, calls = _run_with_recording(monkeypatch, random_state=123)\n\n    assert isinstance(result, pd.Series)\n    assert all(isinstance(call[\"random_state\"], np.random.RandomState) for call in calls)\n    assert len({id(call[\"random_state\"]) for call in calls}) == 1\n\n\ndef test_include_simulated_confounder_passes_none_random_state_to_helper(\n    monkeypatch,\n):\n    result, calls = _run_with_recording(monkeypatch, random_state=None)\n\n    assert isinstance(result, pd.Series)\n    assert all(call[\"random_state\"] is None for call in calls)\n\n\ndef test_include_simulated_confounder_requires_list_compatible_names(\n    monkeypatch,\n):\n    monkeypatch.setattr(target, \"choose_variables\", lambda required, variables: [\"x\"])\n\n    with pytest.raises(TypeError):\n        target.include_simulated_confounder(\n            data=_make_data(),\n            treatment_name=\"treatment\",\n            outcome_name=\"outcome\",\n            kappa_t=1.0,\n            kappa_y=1.0,\n            variables_of_interest=[\"x\"],\n            c_star_max=10,\n            random_state=0,\n        )\n\n\ndef test_include_simulated_confounder_rejects_c_star_max_with_zero_step(\n    monkeypatch,\n):\n    monkeypatch.setattr(target, \"choose_variables\", lambda required, variables: [\"x\"])\n\n    with pytest.raises(ValueError):\n        target.include_simulated_confounder(\n            data=_make_data(),\n            treatment_name=[\"treatment\"],\n            outcome_name=[\"outcome\"],\n            kappa_t=1.0,\n            kappa_y=1.0,\n            variables_of_interest=[\"x\"],\n            c_star_max=9,\n            random_state=0,\n        )\n\n\ndef test_include_simulated_confounder_raises_when_no_convergence_pair_is_found(\n    monkeypatch,\n):\n    data = _make_data()\n    calls = []\n\n    monkeypatch.setattr(target, \"choose_variables\", lambda required, variables: [\"x\"])\n\n    def fake_generate(c1, c2, d_y, d_t, X, random_state=None):\n        values = pd.Series(np.linspace(-1.0, 1.0, len(d_t)))\n        calls.append((c1, c2))\n        return values\n\n    monkeypatch.setattr(\n        target,\n        \"_generate_confounder_from_residuals\",\n        fake_generate,\n    )\n\n    with pytest.raises(UnboundLocalError):\n        target.include_simulated_confounder(\n            data=data,\n            treatment_name=[\"treatment\"],\n            outcome_name=[\"outcome\"],\n            kappa_t=1.0,\n            kappa_y=1.0,\n            variables_of_interest=[\"x\"],\n            c_star_max=10,\n            convergence_threshold=-3.0,\n            random_state=0,\n        )\n\n    assert len(calls) == 10\n\n\ndef test_include_simulated_confounder_uses_selected_variables_for_model_data(\n    monkeypatch,\n):\n    result, calls = _run_with_recording(monkeypatch, random_state=0)\n\n    assert isinstance(result, pd.Series)\n    assert calls[0][\"X\"].columns.tolist() == [\"x\"]\n    assert \"unused\" not in calls[0][\"X\"].columns\n    assert len(calls[0][\"d_y\"]) == len(_make_data())\n    assert len(calls[0][\"d_t\"]) == len(_make_data())"
+  },
+  "results": {
+    "model_a": {
+      "buggy": {
+        "passed": true,
+        "total_cases": 3,
+        "target_execution": {
+          "source": "/testbed/dowhy/causal_refuters/add_unobserved_common_cause.py",
+          "loaded": true,
+          "calls": 1,
+          "observed_paths": [
+            "/testbed/dowhy/causal_refuters/add_unobserved_common_cause.py"
+          ]
+        },
+        "returncode": 0,
+        "output": "",
+        "tests": {
+          "report_present": true,
+          "collection_ok": true,
+          "executed": 3,
+          "passed": 3,
+          "failed": 0,
+          "errors": 0,
+          "skipped": 0,
+          "assertion_failures": [],
+          "runtime_errors": [],
+          "collection_errors": [],
+          "no_tests": false,
+          "clean": true
+        }
+      },
+      "original": {
+        "passed": true,
+        "total_cases": 3,
+        "target_execution": {
+          "source": "/testbed/dowhy/causal_refuters/add_unobserved_common_cause.py",
+          "loaded": true,
+          "calls": 1,
+          "observed_paths": [
+            "/testbed/dowhy/causal_refuters/add_unobserved_common_cause.py"
+          ]
+        },
+        "returncode": 0,
+        "output": "",
+        "tests": {
+          "report_present": true,
+          "collection_ok": true,
+          "executed": 3,
+          "passed": 3,
+          "failed": 0,
+          "errors": 0,
+          "skipped": 0,
+          "assertion_failures": [],
+          "runtime_errors": [],
+          "collection_errors": [],
+          "no_tests": false,
+          "clean": true
+        }
+      },
+      "status": "survived",
+      "covered": true
+    },
+    "model_b": {
+      "buggy": {
+        "passed": true,
+        "total_cases": 7,
+        "target_execution": {
+          "source": "/testbed/dowhy/causal_refuters/add_unobserved_common_cause.py",
+          "loaded": true,
+          "calls": 7,
+          "observed_paths": [
+            "/testbed/dowhy/causal_refuters/add_unobserved_common_cause.py"
+          ]
+        },
+        "returncode": 0,
+        "output": "",
+        "tests": {
+          "report_present": true,
+          "collection_ok": true,
+          "executed": 7,
+          "passed": 7,
+          "failed": 0,
+          "errors": 0,
+          "skipped": 0,
+          "assertion_failures": [],
+          "runtime_errors": [],
+          "collection_errors": [],
+          "no_tests": false,
+          "clean": true
+        }
+      },
+      "original": {
+        "passed": true,
+        "total_cases": 7,
+        "target_execution": {
+          "source": "/testbed/dowhy/causal_refuters/add_unobserved_common_cause.py",
+          "loaded": true,
+          "calls": 7,
+          "observed_paths": [
+            "/testbed/dowhy/causal_refuters/add_unobserved_common_cause.py"
+          ]
+        },
+        "returncode": 0,
+        "output": "",
+        "tests": {
+          "report_present": true,
+          "collection_ok": true,
+          "executed": 7,
+          "passed": 7,
+          "failed": 0,
+          "errors": 0,
+          "skipped": 0,
+          "assertion_failures": [],
+          "runtime_errors": [],
+          "collection_errors": [],
+          "no_tests": false,
+          "clean": true
+        }
+      },
+      "status": "survived",
+      "covered": true
+    }
+  },
+  "covered": true,
+  "validation": {
+    "is_valid_bug": true,
+    "reason": "Changing <= to < changes behavior when the adjacent correlation difference exactly equals convergence_threshold. The original selects c_star, while the mutant skips that pair and may select a later value or raise UnboundLocalError, producing a real observable difference."
+  },
+  "digest": "dca28f2e81792a9f2e3aa9a0c2a8a9d840f49b79cbee1ea558427350d27342d2"
+}

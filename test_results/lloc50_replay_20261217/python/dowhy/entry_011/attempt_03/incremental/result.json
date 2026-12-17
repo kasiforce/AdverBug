@@ -1,0 +1,137 @@
+{
+  "status": "confirmed",
+  "key": "python/dowhy/entry_011/attempt_03",
+  "actions": [],
+  "suites": {
+    "model_a": "import pytest\nimport networkx as nx\nimport numpy as np\nfrom dowhy.datasets import linear_dataset_from_graph, CONTINUOUS\n\n\ndef test_basic_continuous_ate_matches():\n    # Normalize randomness for reproducibility\n    np.random.seed(0)\n\n    # Build a simple chain A -> B -> C\n    G = nx.DiGraph()\n    G.add_node(\"A\")\n    G.add_node(\"B\")\n    G.add_node(\"C\")\n    G.add_edge(\"A\", \"B\")\n    G.add_edge(\"B\", \"C\")\n\n    res = linear_dataset_from_graph(G, treatments=[\"A\"], outcome=\"C\", num_samples=50)\n    df = res[\"df\"]\n    ate = res[\"ate\"]\n    ate_est = res[\"ate_estimate\"]\n    gml = res[\"gml_graph\"]\n\n    # Basic structural checks\n    assert df.shape == (50, 3)\n    assert set([\"A\", \"B\", \"C\"]).issubset(set(df.columns))\n    assert isinstance(gml, str)\n    assert len(gml) > 0\n\n    # ATE consistency check\n    assert np.isfinite(ate)\n    assert np.isfinite(ate_est)\n    assert pytest.approx(ate, rel=1e-6) == ate_est\n\n\ndef test_invalid_variable_type_mapping_raises():\n    # Build a simple chain A -> B -> C\n    G = nx.DiGraph()\n    G.add_node(\"A\")\n    G.add_node(\"B\")\n    G.add_node(\"C\")\n    G.add_edge(\"A\", \"B\")\n    G.add_edge(\"B\", \"C\")\n\n    # Provide an invalid type for one of the nodes\n    invalid_mapping = {\n        \"A\": CONTINUOUS,\n        \"B\": CONTINUOUS,\n        \"C\": \"INVALID_TYPE\"  # should trigger ValueError via validation\n    }\n\n    with pytest.raises(ValueError):\n        linear_dataset_from_graph(G, treatments=[\"A\"], outcome=\"C\", variable_type_dict=invalid_mapping)\n\n\ndef test_boundary_num_samples_one():\n    # Build a simple chain A -> B\n    G = nx.DiGraph()\n    G.add_node(\"A\")\n    G.add_node(\"B\")\n    G.add_edge(\"A\", \"B\")\n\n    res = linear_dataset_from_graph(G, treatments=[\"A\"], outcome=\"B\", num_samples=1)\n    df = res[\"df\"]\n\n    # Only 1 sample, 2 columns expected\n    assert df.shape == (1, 2)\n    assert \"A\" in df.columns and \"B\" in df.columns\n\n\ndef test_binary_treatment_generation():\n    # Build a simple chain A -> B\n    G = nx.DiGraph()\n    G.add_node(\"A\")\n    G.add_node(\"B\")\n    G.add_edge(\"A\", \"B\")\n\n    res = linear_dataset_from_graph(G, treatments=[\"A\"], outcome=\"B\", treatments_are_binary=True, num_samples=100)\n    df = res[\"df\"]\n\n    # A should be a binary column (0/1 after conversion)\n    unique_vals = set(df[\"A\"].round(0).astype(int).unique())\n    assert unique_vals.issubset({0, 1})\n\n    # The function should report A as a binary column\n    assert \"A\" in res[\"binary_columns\"]",
+    "model_b": "import numpy as np\nimport networkx as nx\nimport pytest\n\nimport dowhy.datasets as datasets\nfrom dowhy.datasets import (\n    BINARY,\n    CONTINUOUS,\n    DISCRETE,\n    linear_dataset_from_graph,\n)\n\n\ndef test_linear_dataset_from_graph_generates_expected_continuous_dataset():\n    graph = nx.DiGraph([(0, 1), (1, 2)])\n\n    result = linear_dataset_from_graph(\n        graph,\n        treatments=[0],\n        outcome=2,\n        num_samples=25,\n    )\n\n    assert set(result) == {\n        \"df\",\n        \"outcome_name\",\n        \"treatment_name\",\n        \"gml_graph\",\n        \"discrete_columns\",\n        \"continuous_columns\",\n        \"binary_columns\",\n        \"ate_estimate\",\n        \"ate\",\n    }\n    assert result[\"df\"].shape == (25, 3)\n    assert list(result[\"df\"].columns) == [0, 1, 2]\n    assert result[\"outcome_name\"] == 2\n    assert result[\"treatment_name\"] == [0]\n    assert result[\"discrete_columns\"] == []\n    assert result[\"binary_columns\"] == []\n    assert result[\"continuous_columns\"] == [0, 1, 2]\n    assert result[\"ate\"] == result[\"ate_estimate\"]\n    assert np.isfinite(result[\"ate\"])\n    assert isinstance(result[\"gml_graph\"], str)\n    assert result[\"gml_graph\"]\n    assert all(0 <= graph[u][v][\"weight\"] <= 1 for u, v in graph.edges())\n\n\ndef test_linear_dataset_from_graph_uses_exact_ate_for_continuous_non_treatments(\n    monkeypatch,\n):\n    graph = nx.DiGraph([(0, 1), (1, 2)])\n    calls = []\n\n    def fake_exact_ate(graph_arg, treatments_arg, outcome_arg):\n        calls.append((graph_arg, treatments_arg, outcome_arg))\n        return 12.5\n\n    monkeypatch.setattr(datasets, \"exact_ate_of_linear_graph\", fake_exact_ate)\n\n    result = linear_dataset_from_graph(\n        graph,\n        treatments=[0],\n        outcome=2,\n        num_samples=4,\n    )\n\n    assert result[\"ate\"] == 12.5\n    assert result[\"ate_estimate\"] == 12.5\n    assert calls == [(graph, [0], 2)]\n\n\ndef test_linear_dataset_from_graph_assigns_random_edge_weights():\n    graph = nx.DiGraph([(0, 1), (1, 2), (0, 2)])\n\n    def fixed_uniform(low, high):\n        assert (low, high) == (0, 1)\n        return 0.375\n\n    original_uniform = datasets.np.random.uniform\n    datasets.np.random.uniform = fixed_uniform\n    try:\n        linear_dataset_from_graph(\n            graph,\n            treatments=[0],\n            outcome=2,\n            num_samples=3,\n        )\n    finally:\n        datasets.np.random.uniform = original_uniform\n\n    assert all(graph[u][v][\"weight\"] == 0.375 for u, v in graph.edges())\n\n\ndef test_linear_dataset_from_graph_marks_binary_treatments_and_generates_binary_values():\n    graph = nx.DiGraph([(0, 1)])\n\n    result = linear_dataset_from_graph(\n        graph,\n        treatments=[0],\n        outcome=1,\n        treatments_are_binary=True,\n        num_samples=40,\n    )\n\n    assert set(result[\"df\"][0].unique()).issubset({0, 1})\n    assert 0 in result[\"discrete_columns\"]\n    assert 0 in result[\"binary_columns\"]\n    assert 1 in result[\"continuous_columns\"]\n    assert result[\"ate\"] == result[\"ate_estimate\"]\n\n\ndef test_linear_dataset_from_graph_generates_binary_outcome_and_empirical_ate():\n    graph = nx.DiGraph([(0, 1), (1, 2)])\n\n    result = linear_dataset_from_graph(\n        graph,\n        treatments=[1],\n        outcome=2,\n        outcome_is_binary=True,\n        num_samples=30,\n    )\n\n    assert set(result[\"df\"][2].unique()).issubset({0, 1})\n    assert 2 in result[\"discrete_columns\"]\n    assert 2 in result[\"binary_columns\"]\n    assert np.isfinite(result[\"ate\"])\n    assert result[\"ate\"] == result[\"ate_estimate\"]\n\n\ndef test_linear_dataset_from_graph_honors_explicit_variable_types():\n    graph = nx.DiGraph([(0, 1), (1, 2)])\n    variable_types = {0: CONTINUOUS, 1: BINARY, 2: DISCRETE}\n\n    result = linear_dataset_from_graph(\n        graph,\n        treatments=[1],\n        outcome=2,\n        variable_type_dict=variable_types,\n        num_samples=35,\n    )\n\n    assert result[\"df\"].shape == (35, 3)\n    assert result[\"continuous_columns\"] == [0]\n    assert result[\"discrete_columns\"] == [1, 2]\n    assert result[\"binary_columns\"] == [1]\n    assert set(result[\"df\"][1].unique()).issubset({0, 1})\n    assert np.issubdtype(result[\"df\"][2].dtype, np.integer)\n    assert result[\"ate\"] == result[\"ate_estimate\"]\n\n\ndef test_linear_dataset_from_graph_falsey_type_mapping_is_bypassed():\n    graph = nx.DiGraph([(0, 1)])\n\n    result = linear_dataset_from_graph(\n        graph,\n        treatments=[0],\n        outcome=1,\n        variable_type_dict={},\n        treatments_are_binary=True,\n        num_samples=12,\n    )\n\n    assert result[\"df\"].shape == (12, 2)\n    assert 0 in result[\"binary_columns\"]\n    assert 0 in result[\"discrete_columns\"]\n\n\ndef test_linear_dataset_from_graph_rejects_missing_node_type():\n    graph = nx.DiGraph([(0, 1)])\n\n    with pytest.raises(ValueError):\n        linear_dataset_from_graph(\n            graph,\n            treatments=[0],\n            outcome=1,\n            variable_type_dict={0: CONTINUOUS},\n        )\n\n\ndef test_linear_dataset_from_graph_rejects_invalid_node_type():\n    graph = nx.DiGraph([(0, 1)])\n\n    with pytest.raises(ValueError):\n        linear_dataset_from_graph(\n            graph,\n            treatments=[0],\n            outcome=1,\n            variable_type_dict={0: CONTINUOUS, 1: \"ordinal\"},\n        )\n\n\ndef test_linear_dataset_from_graph_supports_zero_samples():\n    graph = nx.DiGraph([(0, 1)])\n\n    result = linear_dataset_from_graph(\n        graph,\n        treatments=[0],\n        outcome=1,\n        num_samples=0,\n    )\n\n    assert result[\"df\"].shape == (0, 2)\n    assert list(result[\"df\"].columns) == [0, 1]\n    assert result[\"continuous_columns\"] == [0, 1]\n    assert result[\"discrete_columns\"] == []\n    assert result[\"binary_columns\"] == []\n    assert result[\"ate\"] == result[\"ate_estimate\"]\n\n\ndef test_linear_dataset_from_graph_handles_single_node_without_edges():\n    graph = nx.DiGraph()\n    graph.add_node(0)\n\n    result = linear_dataset_from_graph(\n        graph,\n        treatments=[],\n        outcome=0,\n        num_samples=7,\n    )\n\n    assert result[\"df\"].shape == (7, 1)\n    assert list(result[\"df\"].columns) == [0]\n    assert result[\"continuous_columns\"] == [0]\n    assert result[\"discrete_columns\"] == []\n    assert result[\"binary_columns\"] == []\n    assert result[\"ate\"] == 0\n    assert result[\"ate_estimate\"] == 0\n    assert isinstance(result[\"gml_graph\"], str) and result[\"gml_graph\"]\n\n\ndef test_linear_dataset_from_graph_preserves_supplied_treatment_iterable():\n    graph = nx.DiGraph([(0, 1)])\n    treatments = (0,)\n\n    result = linear_dataset_from_graph(\n        graph,\n        treatments=treatments,\n        outcome=1,\n        num_samples=5,\n    )\n\n    assert result[\"treatment_name\"] is treatments\n    assert result[\"df\"].shape == (5, 2)"
+  },
+  "results": {
+    "model_a": {
+      "buggy": {
+        "passed": true,
+        "total_cases": 4,
+        "target_execution": {
+          "source": "/testbed/dowhy/datasets.py",
+          "loaded": true,
+          "calls": 4,
+          "observed_paths": [
+            "/testbed/dowhy/datasets.py"
+          ]
+        },
+        "returncode": 0,
+        "output": "",
+        "tests": {
+          "report_present": true,
+          "collection_ok": true,
+          "executed": 4,
+          "passed": 4,
+          "failed": 0,
+          "errors": 0,
+          "skipped": 0,
+          "assertion_failures": [],
+          "runtime_errors": [],
+          "collection_errors": [],
+          "no_tests": false,
+          "clean": true
+        }
+      },
+      "original": {
+        "passed": true,
+        "total_cases": 4,
+        "target_execution": {
+          "source": "/testbed/dowhy/datasets.py",
+          "loaded": true,
+          "calls": 4,
+          "observed_paths": [
+            "/testbed/dowhy/datasets.py"
+          ]
+        },
+        "returncode": 0,
+        "output": "",
+        "tests": {
+          "report_present": true,
+          "collection_ok": true,
+          "executed": 4,
+          "passed": 4,
+          "failed": 0,
+          "errors": 0,
+          "skipped": 0,
+          "assertion_failures": [],
+          "runtime_errors": [],
+          "collection_errors": [],
+          "no_tests": false,
+          "clean": true
+        }
+      },
+      "status": "survived",
+      "covered": true
+    },
+    "model_b": {
+      "buggy": {
+        "passed": true,
+        "total_cases": 12,
+        "target_execution": {
+          "source": "/testbed/dowhy/datasets.py",
+          "loaded": true,
+          "calls": 12,
+          "observed_paths": [
+            "/testbed/dowhy/datasets.py"
+          ]
+        },
+        "returncode": 0,
+        "output": "",
+        "tests": {
+          "report_present": true,
+          "collection_ok": true,
+          "executed": 12,
+          "passed": 12,
+          "failed": 0,
+          "errors": 0,
+          "skipped": 0,
+          "assertion_failures": [],
+          "runtime_errors": [],
+          "collection_errors": [],
+          "no_tests": false,
+          "clean": true
+        }
+      },
+      "original": {
+        "passed": true,
+        "total_cases": 12,
+        "target_execution": {
+          "source": "/testbed/dowhy/datasets.py",
+          "loaded": true,
+          "calls": 12,
+          "observed_paths": [
+            "/testbed/dowhy/datasets.py"
+          ]
+        },
+        "returncode": 0,
+        "output": "",
+        "tests": {
+          "report_present": true,
+          "collection_ok": true,
+          "executed": 12,
+          "passed": 12,
+          "failed": 0,
+          "errors": 0,
+          "skipped": 0,
+          "assertion_failures": [],
+          "runtime_errors": [],
+          "collection_errors": [],
+          "no_tests": false,
+          "clean": true
+        }
+      },
+      "status": "survived",
+      "covered": true
+    }
+  },
+  "covered": true,
+  "validation": {
+    "is_valid_bug": true,
+    "reason": "The mutation reverses the edge-weight coefficient array while leaving the parent data columns in their original predecessor order. For nodes with multiple parents, weights are applied to the wrong parents, changing generated data and potentially the ATE."
+  },
+  "digest": "3665713de24e58c03ea1291236299082a2df57c6f4c768f658454e753d0b5ed0"
+}

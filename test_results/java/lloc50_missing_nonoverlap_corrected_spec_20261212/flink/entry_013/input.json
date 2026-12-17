@@ -1,0 +1,198 @@
+[
+  {
+    "name": "callWithNextKey",
+    "method_key": "callWithNextKey(\n            final FlatJoinFunction<T1, T2, O> joinFunction, final Collector<O> collector)",
+    "src_file": "flink-runtime/src/main/java/org/apache/flink/runtime/operators/sort/AbstractMergeOuterJoinIterator.java",
+    "code": "@Override\n    public boolean callWithNextKey(\n            final FlatJoinFunction<T1, T2, O> joinFunction, final Collector<O> collector)\n            throws Exception {\n        if (!initialized) {\n            // first run, set iterators to first elements\n            it1Empty = !this.iterator1.nextKey();\n            it2Empty = !this.iterator2.nextKey();\n            initialized = true;\n        }\n\n        if (it1Empty && it2Empty) {\n            return false;\n        } else if (it2Empty) {\n            if (outerJoinType == OuterJoinType.LEFT || outerJoinType == OuterJoinType.FULL) {\n                joinLeftKeyValuesWithNull(iterator1.getValues(), joinFunction, collector);\n                it1Empty = !iterator1.nextKey();\n                return true;\n            } else {\n                // consume rest of left side\n                while (iterator1.nextKey()) {}\n                it1Empty = true;\n                return false;\n            }\n        } else if (it1Empty) {\n            if (outerJoinType == OuterJoinType.RIGHT || outerJoinType == OuterJoinType.FULL) {\n                joinRightKeyValuesWithNull(iterator2.getValues(), joinFunction, collector);\n                it2Empty = !iterator2.nextKey();\n                return true;\n            } else {\n                // consume rest of right side\n                while (iterator2.nextKey()) {}\n                it2Empty = true;\n                return false;\n            }\n        } else {\n            final TypePairComparator<T1, T2> comparator = super.pairComparator;\n            comparator.setReference(this.iterator1.getCurrent());\n            T2 current2 = this.iterator2.getCurrent();\n\n            // zig zag\n            while (true) {\n                // determine the relation between the (possibly composite) keys\n                final int comp = comparator.compareToReference(current2);\n\n                if (comp == 0) {\n                    break;\n                }\n\n                if (comp < 0) {\n                    // right key < left key\n                    if (outerJoinType == OuterJoinType.RIGHT\n                            || outerJoinType == OuterJoinType.FULL) {\n                        // join right key values with null in case of right or full outer join\n                        joinRightKeyValuesWithNull(iterator2.getValues(), joinFunction, collector);\n                        it2Empty = !iterator2.nextKey();\n                        return true;\n                    } else {\n                        // skip this right key if it is a left outer join\n                        if (!this.iterator2.nextKey()) {\n                            // if right side is empty, join current left key values with null\n                            joinLeftKeyValuesWithNull(\n                                    iterator1.getValues(), joinFunction, collector);\n                            it1Empty = !iterator1.nextKey();\n                            it2Empty = true;\n                            return true;\n                        }\n                        current2 = this.iterator2.getCurrent();\n                    }\n                } else {\n                    // right key > left key\n                    if (outerJoinType == OuterJoinType.LEFT\n                            || outerJoinType == OuterJoinType.FULL) {\n                        // join left key values with null in case of left or full outer join\n                        joinLeftKeyValuesWithNull(iterator1.getValues(), joinFunction, collector);\n                        it1Empty = !iterator1.nextKey();\n                        return true;\n                    } else {\n                        // skip this left key if it is a right outer join\n                        if (!this.iterator1.nextKey()) {\n                            // if right side is empty, join current right key values with null\n                            joinRightKeyValuesWithNull(\n                                    iterator2.getValues(), joinFunction, collector);\n                            it1Empty = true;\n                            it2Empty = !iterator2.nextKey();\n                            return true;\n                        }\n                        comparator.setReference(this.iterator1.getCurrent());\n                    }\n                }\n            }\n\n            // here, we have a common key! call the join function with the cross product of the\n            // values\n            final Iterator<T1> values1 = this.iterator1.getValues();\n            final Iterator<T2> values2 = this.iterator2.getValues();\n\n            crossMatchingGroup(values1, values2, joinFunction, collector);\n            it1Empty = !iterator1.nextKey();\n            it2Empty = !iterator2.nextKey();\n            return true;\n        }\n    }",
+    "is_static": false,
+    "is_abstract": false,
+    "is_simple_accessor": false,
+    "is_private": false,
+    "is_protected": false,
+    "is_public": true,
+    "lloc": 56,
+    "lloc_metric_version": "1.2-ts",
+    "complexity": 21,
+    "param_count": 2,
+    "complexity_metrics_source": "tree_sitter_inclusive",
+    "cc_metric_version": "inclusive-1.1-ts-annotation-free",
+    "structural_metric_version": "inclusive-1.1-ts-annotation-free",
+    "mnd": 5,
+    "max_bpc": 2,
+    "outgoing_degree": 15,
+    "unique_callee_count": 15,
+    "is_async": false,
+    "type": "method",
+    "class_name": "AbstractMergeOuterJoinIterator",
+    "full_class_name": "org.apache.flink.runtime.operators.sort.AbstractMergeOuterJoinIterator",
+    "modifiers": [
+      "public"
+    ],
+    "imports": [
+      "import org.apache.flink.api.common.functions.FlatJoinFunction;",
+      "import org.apache.flink.api.common.operators.base.OuterJoinOperatorBase.OuterJoinType;",
+      "import org.apache.flink.api.common.typeutils.TypeComparator;",
+      "import org.apache.flink.api.common.typeutils.TypePairComparator;",
+      "import org.apache.flink.api.common.typeutils.TypeSerializer;",
+      "import org.apache.flink.runtime.io.disk.iomanager.IOManager;",
+      "import org.apache.flink.runtime.jobgraph.tasks.AbstractInvokable;",
+      "import org.apache.flink.runtime.memory.MemoryAllocationException;",
+      "import org.apache.flink.runtime.memory.MemoryManager;",
+      "import org.apache.flink.util.Collector;",
+      "import org.apache.flink.util.MutableObjectIterator;",
+      "import java.util.Iterator;"
+    ],
+    "start_line": 89,
+    "end_line": 191,
+    "class_constructor": [
+      "public AbstractMergeOuterJoinIterator(\n            OuterJoinType outerJoinType,\n            MutableObjectIterator<T1> input1,\n            MutableObjectIterator<T2> input2,\n            TypeSerializer<T1> serializer1,\n            TypeComparator<T1> comparator1,\n            TypeSerializer<T2> serializer2,\n            TypeComparator<T2> comparator2,\n            TypePairComparator<T1, T2> pairComparator,\n            MemoryManager memoryManager,\n            IOManager ioManager,\n            int numMemoryPages,\n            AbstractInvokable parentTask)\n            throws MemoryAllocationException {\n        super(\n                input1,\n                input2,\n                serializer1,\n                comparator1,\n                serializer2,\n                comparator2,\n                pairComparator,\n                memoryManager,\n                ioManager,\n                numMemoryPages,\n                parentTask);\n\n        this.outerJoinType = outerJoinType;\n    }"
+    ],
+    "class_fields": [],
+    "resolved_project_callee_count": 7,
+    "loose_project_outgoing_degree": 7,
+    "broad_project_outgoing_degree": 8,
+    "unresolved_project_candidate_call_sites": 1,
+    "unresolved_supported_target_count": 0,
+    "unresolved_name_only_target_count": 1,
+    "legacy_like_project_outgoing_degree": 8,
+    "fanout_metric_version": "2.3-inclusive",
+    "project_outgoing_degree": 7,
+    "call_metrics_status": "ok",
+    "cc_percentile": 0.47596153846153844,
+    "fanout_percentile": 0.3076923076923077,
+    "mnd_percentile": 0.8461538461538461,
+    "max_bpc_percentile": 0.6730769230769231,
+    "complexity_score": 0.5757211538461539,
+    "complexity_tier": "high",
+    "project_root": "/data/home/cjy/Adver_bug/projects/flink",
+    "test_file": "flink-runtime/src/test/java/org/apache/flink/runtime/operators/sort/AbstractMergeOuterJoinIteratorCallWithNextKeyTests.java",
+    "context": {
+      "target_function": {
+        "file": "flink-runtime/src/main/java/org/apache/flink/runtime/operators/sort/AbstractMergeOuterJoinIterator.java",
+        "code": "/**\n     * Calls the <code>JoinFunction#join()</code> method for all two key-value pairs that share the\n     * same key and come from different inputs. Furthermore, depending on the outer join type (LEFT,\n     * RIGHT, FULL), all key-value pairs where no matching partner from the other input exists are\n     * joined with null. The output of the <code>join()</code> method is forwarded.\n     *\n     * @throws Exception Forwards all exceptions from the user code and the I/O system.\n     * @see\n     *     org.apache.flink.runtime.operators.util.JoinTaskIterator#callWithNextKey(org.apache.flink.api.common.functions.FlatJoinFunction,\n     *     org.apache.flink.util.Collector)\n     */\n@Override\n    public boolean callWithNextKey(\n            final FlatJoinFunction<T1, T2, O> joinFunction, final Collector<O> collector)\n            throws Exception {\n        if (!initialized) {\n            // first run, set iterators to first elements\n            it1Empty = !this.iterator1.nextKey();\n            it2Empty = !this.iterator2.nextKey();\n            initialized = true;\n        }\n\n        if (it1Empty && it2Empty) {\n            return false;\n        } else if (it2Empty) {\n            if (outerJoinType == OuterJoinType.LEFT || outerJoinType == OuterJoinType.FULL) {\n                joinLeftKeyValuesWithNull(iterator1.getValues(), joinFunction, collector);\n                it1Empty = !iterator1.nextKey();\n                return true;\n            } else {\n                // consume rest of left side\n                while (iterator1.nextKey()) {}\n                it1Empty = true;\n                return false;\n            }\n        } else if (it1Empty) {\n            if (outerJoinType == OuterJoinType.RIGHT || outerJoinType == OuterJoinType.FULL) {\n                joinRightKeyValuesWithNull(iterator2.getValues(), joinFunction, collector);\n                it2Empty = !iterator2.nextKey();\n                return true;\n            } else {\n                // consume rest of right side\n                while (iterator2.nextKey()) {}\n                it2Empty = true;\n                return false;\n            }\n        } else {\n            final TypePairComparator<T1, T2> comparator = super.pairComparator;\n            comparator.setReference(this.iterator1.getCurrent());\n            T2 current2 = this.iterator2.getCurrent();\n\n            // zig zag\n            while (true) {\n                // determine the relation between the (possibly composite) keys\n                final int comp = comparator.compareToReference(current2);\n\n                if (comp == 0) {\n                    break;\n                }\n\n                if (comp < 0) {\n                    // right key < left key\n                    if (outerJoinType == OuterJoinType.RIGHT\n                            || outerJoinType == OuterJoinType.FULL) {\n                        // join right key values with null in case of right or full outer join\n                        joinRightKeyValuesWithNull(iterator2.getValues(), joinFunction, collector);\n                        it2Empty = !iterator2.nextKey();\n                        return true;\n                    } else {\n                        // skip this right key if it is a left outer join\n                        if (!this.iterator2.nextKey()) {\n                            // if right side is empty, join current left key values with null\n                            joinLeftKeyValuesWithNull(\n                                    iterator1.getValues(), joinFunction, collector);\n                            it1Empty = !iterator1.nextKey();\n                            it2Empty = true;\n                            return true;\n                        }\n                        current2 = this.iterator2.getCurrent();\n                    }\n                } else {\n                    // right key > left key\n                    if (outerJoinType == OuterJoinType.LEFT\n                            || outerJoinType == OuterJoinType.FULL) {\n                        // join left key values with null in case of left or full outer join\n                        joinLeftKeyValuesWithNull(iterator1.getValues(), joinFunction, collector);\n                        it1Empty = !iterator1.nextKey();\n                        return true;\n                    } else {\n                        // skip this left key if it is a right outer join\n                        if (!this.iterator1.nextKey()) {\n                            // if right side is empty, join current right key values with null\n                            joinRightKeyValuesWithNull(\n                                    iterator2.getValues(), joinFunction, collector);\n                            it1Empty = true;\n                            it2Empty = !iterator2.nextKey();\n                            return true;\n                        }\n                        comparator.setReference(this.iterator1.getCurrent());\n                    }\n                }\n            }\n\n            // here, we have a common key! call the join function with the cross product of the\n            // values\n            final Iterator<T1> values1 = this.iterator1.getValues();\n            final Iterator<T2> values2 = this.iterator2.getValues();\n\n            crossMatchingGroup(values1, values2, joinFunction, collector);\n            it1Empty = !iterator1.nextKey();\n            it2Empty = !iterator2.nextKey();\n            return true;\n        }\n    }",
+        "imports": [
+          "import org.apache.flink.api.common.functions.FlatJoinFunction;",
+          "import org.apache.flink.api.common.operators.base.OuterJoinOperatorBase.OuterJoinType;",
+          "import org.apache.flink.api.common.typeutils.TypePairComparator;",
+          "import org.apache.flink.util.Collector;",
+          "import java.util.Iterator;"
+        ]
+      },
+      "related_tests": [],
+      "direct_callers": [],
+      "dependencies": [
+        {
+          "file": "flink-core/src/main/java/org/apache/flink/api/common/typeutils/TypePairComparator.java",
+          "code": "/**\n     * Sets the reference for comparisons.\n     *\n     * @param reference The reference instance.\n     */\npublic abstract void setReference(T1 reference);"
+        },
+        {
+          "file": "flink-core/src/main/java/org/apache/flink/api/common/typeutils/TypePairComparator.java",
+          "code": "public abstract int compareToReference(T2 candidate);"
+        },
+        {
+          "file": "flink-runtime/src/main/java/org/apache/flink/runtime/operators/sort/AbstractMergeOuterJoinIterator.java",
+          "code": "private void joinLeftKeyValuesWithNull(\n            Iterator<T1> values, FlatJoinFunction<T1, T2, O> joinFunction, Collector<O> collector)\n            throws Exception {\n        while (values.hasNext()) {\n            T1 next = values.next();\n            this.copy1 = createCopy(serializer1, next, copy1);\n            joinFunction.join(copy1, null, collector);\n        }\n    }"
+        },
+        {
+          "file": "flink-runtime/src/main/java/org/apache/flink/runtime/operators/sort/AbstractMergeOuterJoinIterator.java",
+          "code": "private void joinRightKeyValuesWithNull(\n            Iterator<T2> values, FlatJoinFunction<T1, T2, O> joinFunction, Collector<O> collector)\n            throws Exception {\n        while (values.hasNext()) {\n            T2 next = values.next();\n            this.copy2 = createCopy(serializer2, next, copy2);\n            joinFunction.join(null, copy2, collector);\n        }\n    }"
+        },
+        {
+          "file": "flink-runtime/src/main/java/org/apache/flink/runtime/util/KeyGroupedIterator.java",
+          "code": "boolean nextKey() throws IOException;"
+        },
+        {
+          "file": "flink-runtime/src/main/java/org/apache/flink/runtime/util/KeyGroupedIterator.java",
+          "code": "E getCurrent();"
+        },
+        {
+          "file": "flink-runtime/src/main/java/org/apache/flink/runtime/util/KeyGroupedIterator.java",
+          "code": "Iterator<E> getValues();"
+        }
+      ],
+      "class_context": [
+        {
+          "file": "flink-runtime/src/main/java/org/apache/flink/runtime/operators/sort/AbstractMergeOuterJoinIterator.java",
+          "code": "public AbstractMergeOuterJoinIterator(\n            OuterJoinType outerJoinType,\n            MutableObjectIterator<T1> input1,\n            MutableObjectIterator<T2> input2,\n            TypeSerializer<T1> serializer1,\n            TypeComparator<T1> comparator1,\n            TypeSerializer<T2> serializer2,\n            TypeComparator<T2> comparator2,\n            TypePairComparator<T1, T2> pairComparator,\n            MemoryManager memoryManager,\n            IOManager ioManager,\n            int numMemoryPages,\n            AbstractInvokable parentTask)\n            throws MemoryAllocationException {\n        super(\n                input1,\n                input2,\n                serializer1,\n                comparator1,\n                serializer2,\n                comparator2,\n                pairComparator,\n                memoryManager,\n                ioManager,\n                numMemoryPages,\n                parentTask);\n\n        this.outerJoinType = outerJoinType;\n    }"
+        },
+        {
+          "file": "flink-runtime/src/main/java/org/apache/flink/runtime/operators/sort/AbstractMergeOuterJoinIterator.java",
+          "code": "private final OuterJoinType outerJoinType;"
+        },
+        {
+          "file": "flink-runtime/src/main/java/org/apache/flink/runtime/operators/sort/AbstractMergeOuterJoinIterator.java",
+          "code": "private boolean initialized = false;"
+        },
+        {
+          "file": "flink-runtime/src/main/java/org/apache/flink/runtime/operators/sort/AbstractMergeOuterJoinIterator.java",
+          "code": "private boolean it1Empty = false;"
+        },
+        {
+          "file": "flink-runtime/src/main/java/org/apache/flink/runtime/operators/sort/AbstractMergeOuterJoinIterator.java",
+          "code": "private boolean it2Empty = false;"
+        }
+      ],
+      "related_types": [
+        {
+          "name": "FlatJoinFunction",
+          "qualified_name": "FlatJoinFunction",
+          "language": "java",
+          "file": "flink-core/src/main/java/org/apache/flink/api/common/functions/FlatJoinFunction.java",
+          "kind": "interface_declaration",
+          "start_line": 58,
+          "end_line": 72,
+          "code": "@Public\n@FunctionalInterface\npublic interface FlatJoinFunction<IN1, IN2, OUT> extends Function, Serializable {\n\n    /**\n     * The join method, called once per joined pair of elements.\n     *\n     * @param first The element from first input.\n     * @param second The element from second input.\n     * @param out The collector used to return zero, one, or more elements.\n     * @throws Exception This method may throw exceptions. Throwing an exception will cause the\n     *     operation to fail and may trigger recovery.\n     */\n    void join(IN1 first, IN2 second, Collector<OUT> out) throws Exception;\n}",
+          "relation_evidence": "type appears explicitly in target parameter/return annotations"
+        }
+      ]
+    },
+    "direct_callers": [],
+    "dependencies": [
+      {
+        "file": "flink-core/src/main/java/org/apache/flink/api/common/typeutils/TypePairComparator.java",
+        "code": "/**\n     * Sets the reference for comparisons.\n     *\n     * @param reference The reference instance.\n     */\npublic abstract void setReference(T1 reference);"
+      },
+      {
+        "file": "flink-core/src/main/java/org/apache/flink/api/common/typeutils/TypePairComparator.java",
+        "code": "public abstract int compareToReference(T2 candidate);"
+      },
+      {
+        "file": "flink-runtime/src/main/java/org/apache/flink/runtime/operators/sort/AbstractMergeOuterJoinIterator.java",
+        "code": "private void joinLeftKeyValuesWithNull(\n            Iterator<T1> values, FlatJoinFunction<T1, T2, O> joinFunction, Collector<O> collector)\n            throws Exception {\n        while (values.hasNext()) {\n            T1 next = values.next();\n            this.copy1 = createCopy(serializer1, next, copy1);\n            joinFunction.join(copy1, null, collector);\n        }\n    }"
+      },
+      {
+        "file": "flink-runtime/src/main/java/org/apache/flink/runtime/operators/sort/AbstractMergeOuterJoinIterator.java",
+        "code": "private void joinRightKeyValuesWithNull(\n            Iterator<T2> values, FlatJoinFunction<T1, T2, O> joinFunction, Collector<O> collector)\n            throws Exception {\n        while (values.hasNext()) {\n            T2 next = values.next();\n            this.copy2 = createCopy(serializer2, next, copy2);\n            joinFunction.join(null, copy2, collector);\n        }\n    }"
+      },
+      {
+        "file": "flink-runtime/src/main/java/org/apache/flink/runtime/util/KeyGroupedIterator.java",
+        "code": "boolean nextKey() throws IOException;"
+      },
+      {
+        "file": "flink-runtime/src/main/java/org/apache/flink/runtime/util/KeyGroupedIterator.java",
+        "code": "E getCurrent();"
+      },
+      {
+        "file": "flink-runtime/src/main/java/org/apache/flink/runtime/util/KeyGroupedIterator.java",
+        "code": "Iterator<E> getValues();"
+      }
+    ],
+    "related_tests": [],
+    "related_types": [
+      {
+        "name": "FlatJoinFunction",
+        "qualified_name": "FlatJoinFunction",
+        "language": "java",
+        "file": "flink-core/src/main/java/org/apache/flink/api/common/functions/FlatJoinFunction.java",
+        "kind": "interface_declaration",
+        "start_line": 58,
+        "end_line": 72,
+        "code": "@Public\n@FunctionalInterface\npublic interface FlatJoinFunction<IN1, IN2, OUT> extends Function, Serializable {\n\n    /**\n     * The join method, called once per joined pair of elements.\n     *\n     * @param first The element from first input.\n     * @param second The element from second input.\n     * @param out The collector used to return zero, one, or more elements.\n     * @throws Exception This method may throw exceptions. Throwing an exception will cause the\n     *     operation to fail and may trigger recovery.\n     */\n    void join(IN1 first, IN2 second, Collector<OUT> out) throws Exception;\n}",
+        "relation_evidence": "type appears explicitly in target parameter/return annotations"
+      }
+    ],
+    "context_status": "ok",
+    "specification": "Functional Description:\nThe method lazily initializes its two key iterators, then compares their current keys to decide whether to process an unmatched key, skip keys on one side, or process a matching-key group. Unmatched keys are passed to the left- or right-with-null helper when the `outerJoinType` branch selects it; matching keys are passed to `crossMatchingGroup`.\nArgs:\n- `joinFunction` — `FlatJoinFunction<T1, T2, O>`; receives values processed by the invoked join helpers or matching-group method. Constraints: UNSPECIFIED.\n- `collector` — `Collector<O>`; passed to the invoked join helpers or matching-group method. Constraints: UNSPECIFIED.\nReturns:\n- `boolean` — `false` if both sides are empty, or if the method consumes the remaining keys on one side without joining them because of the `outerJoinType` branch. `true` if it invokes an unmatched-key helper or `crossMatchingGroup` and reaches the subsequent return. A callback or other operation that throws prevents a normal return.\nPreconditions:\nNone\nPostconditions:\n- If `initialized` is false on entry and initialization completes normally, the method sets it to true and sets `it1Empty` and `it2Empty` according to the respective `nextKey()` results.\n- When both sides are empty, it returns false without further key processing.\n- If one side is empty, the method either invokes the applicable with-null helper and advances the nonempty iterator once, returning true, or consumes that iterator’s remaining keys, marks its empty flag true, and returns false, according to the corresponding `outerJoinType` branch.\n- When both sides are nonempty, the method compares the current keys. Depending on their ordering and `outerJoinType`, it may skip keys on one side, invoke a with-null helper for an unmatched key, or invoke `crossMatchingGroup` for equal keys. After a helper or matching-group call that reaches its following statements, it advances the relevant iterator or iterators and updates their empty flags.\n- The with-null helpers call `joinFunction.join` for each value yielded by their values iterator, passing null for the opposite-side argument and `collector` as the output collector.\nInvariants:\nNone\nException:\n- An `IOException` thrown by `iterator1.nextKey()` or `iterator2.nextKey()` escapes uncaught if that call is reached. Calls occur during initialization when `initialized` is false (the second call is reached only if the first completes normally), in the branches that advance an iterator after processing a key, in loops that consume remaining keys, and in the zig-zag comparison loop when skipping keys or checking whether the skipped side has more keys.\n- An exception thrown by `joinFunction.join` escapes uncaught if the method reaches a with-null helper and that helper’s values iterator yields an element. The left helper is reached when `it2Empty` and the type is `LEFT` or `FULL`, when both sides are nonempty with `comp > 0` and the type is `LEFT` or `FULL`, or when `comp < 0`, the type is neither `RIGHT` nor `FULL`, and advancing the right iterator returns false. The right helper is reached when `it1Empty` and the type is `RIGHT` or `FULL`, when both sides are nonempty with `comp < 0` and the type is `RIGHT` or `FULL`, or when `comp > 0`, the type is neither `LEFT` nor `FULL`, and advancing the left iterator returns false.",
+    "specification_status": "ok"
+  }
+]

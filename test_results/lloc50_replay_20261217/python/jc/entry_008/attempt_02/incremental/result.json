@@ -1,0 +1,153 @@
+{
+  "status": "unresolved_suite",
+  "key": "python/jc/entry_008/attempt_02",
+  "actions": [
+    [
+      "model_b",
+      "repair",
+      "gpt-5.6-luna"
+    ]
+  ],
+  "suites": {
+    "model_a": "import pytest\nimport jc.utils as jc_utils\nimport jc.parsers.proc_zoneinfo as proc_zoneinfo\n\n\ndef test_parse_empty_input_raw_true(monkeypatch):\n    # Compatibility is a no-op; data is empty so has_data should be False\n    monkeypatch.setattr(jc_utils, \"compatibility\", lambda name, compatible, quiet: None)\n    monkeypatch.setattr(jc_utils, \"has_data\", lambda data: False)\n\n    result = proc_zoneinfo.parse(\"\", raw=True)\n    assert result == []\n\n\ndef test_parse_empty_input_raw_false_uses_process(monkeypatch):\n    # Compatibility is a no-op; ensure _process is used to produce the final result\n    monkeypatch.setattr(jc_utils, \"compatibility\", lambda name, compatible, quiet: None)\n    monkeypatch.setattr(jc_utils, \"has_data\", lambda data: False)\n\n    sentinel = [{\"sentinel\": True}]\n    monkeypatch.setattr(proc_zoneinfo, \"_process\", lambda x: sentinel, raising=True)\n\n    result = proc_zoneinfo.parse(\"\", raw=False)\n    assert result == sentinel\n\n\ndef test_parse_invalid_input_type_raises_TypeError(monkeypatch):\n    # Compatibility is a no-op; passing a non-string should raise TypeError via input_type_check\n    monkeypatch.setattr(jc_utils, \"compatibility\", lambda name, compatible, quiet: None)\n\n    with pytest.raises(TypeError):\n        proc_zoneinfo.parse(None)\n\n\ndef test_parse_compatibility_warning_when_incompatible(monkeypatch, capsys):\n    # Simulate an incompatible platform emitting a warning when quiet is False\n    def fake_compat(name, compatible, quiet):\n        # Ensure a compatibility warning is emitted when quiet is False\n        if not quiet:\n            import sys\n            print(\"Incompatible platform\", file=sys.stderr)\n            print(\"Incompatible platform\")\n\n    monkeypatch.setattr(jc_utils, \"compatibility\", fake_compat)\n    # Ensure no data path is taken, so only compatibility message is tested\n    monkeypatch.setattr(jc_utils, \"has_data\", lambda data: False)\n\n    # Patch any alternative import paths that might be used by the module under test\n    monkeypatch.setattr(proc_zoneinfo, \"compatibility\", fake_compat, raising=False)\n\n    _ = proc_zoneinfo.parse(\"Node 0 DMA\", raw=True, quiet=False)\n\n    captured = capsys.readouterr()\n    assert \"Incompatible platform\" in captured.err\n\n\ndef test_parse_skips_per_node_stats_line(monkeypatch):\n    # Ensure that the exact line \"  per-node stats\" is ignored without errors\n    def fake_compat(name, compatible, quiet):\n        return None\n\n    monkeypatch.setattr(jc_utils, \"compatibility\", fake_compat)\n    monkeypatch.setattr(jc_utils, \"has_data\", lambda data: True)\n\n    # No need to validate full parsing; ensure no exception occurs and result is sane\n    # Patch _process to identity so raw=False returns the raw list\n    monkeypatch.setattr(proc_zoneinfo, \"_process\", lambda x: x, raising=True)\n\n    data = \"  per-node stats\"\n    result = proc_zoneinfo.parse(data, raw=True)\n    assert result == []",
+    "model_b": "import pytest\n\nfrom jc.parsers.proc_zoneinfo import parse\nimport jc.parsers.proc_zoneinfo as proc_zoneinfo\n\n\ndef test_parse_complete_node_zone_pages_and_pagesets():\n    data = \"\"\"Node 0, zone DMA\n  nr_active_anon 7\n  pages free 10\n  min 1\n  low 2\n  high 3\n  spanned 100\n  present 90\n  managed 80\n        protection: (0, 1, 2)\n  pagesets\n    cpu: 0\n      count: 4\n      high: 5\n      batch: 6\n      vm stats threshold: 7\n    cpu: 1\n      count: 8\nNode 0, zone Normal\n  pages free 20\n  min 2\n        protection: (3, 4)\nNode 1, zone DMA\n  nr_active_anon 9\n  pages free 30\n\"\"\"\n    assert parse(data, raw=True, quiet=True) == [\n        {\n            \"node\": 0,\n            \"DMA\": {\n                \"pages\": {\n                    \"free\": 10,\n                    \"min\": 1,\n                    \"low\": 2,\n                    \"high\": 3,\n                    \"spanned\": 100,\n                    \"present\": 90,\n                    \"managed\": 80,\n                    \"protection\": [2, 1, 0],\n                },\n                \"pagesets\": [\n                    {\n                        \"cpu\": 0,\n                        \"count\": 4,\n                        \"high\": 5,\n                        \"batch\": 6,\n                        \"vm stats threshold\": 7,\n                    },\n                    {\"cpu\": 1, \"count\": 8},\n                ],\n            },\n            \"nr_active_anon\": 7,\n            \"Normal\": {\n                \"pages\": {\n                    \"free\": 20,\n                    \"min\": 2,\n                    \"protection\": [4, 3],\n                }\n            },\n        },\n        {\n            \"node\": 1,\n            \"DMA\": {\"pages\": {\"free\": 30}},\n            \"nr_active_anon\": 9,\n        },\n    ]\n\n\ndef test_parse_skips_exact_per_node_stats_line_and_empty_lines():\n    data = \"\\n\\nNode 2, zone DMA\\n  per-node stats\\n\\n  pages free 0\\n\"\n    assert parse(data, raw=True, quiet=True) == [\n        {\"node\": 2, \"DMA\": {\"pages\": {\"free\": 0}}}\n    ]\n\n\ndef test_parse_empty_and_whitespace_only_data_returns_empty_list():\n    assert parse(\"\", raw=True, quiet=True) == []\n    assert parse(\" \\n\\t\\r\\n\", raw=True, quiet=True) == []\n\n\ndef test_parse_processed_output_passes_parsed_data_to_process(monkeypatch):\n    data = \"Node 0, zone DMA\\n  pages free 12\\n\"\n    calls = []\n\n    def fake_process(value):\n        calls.append(value)\n        return {\"processed\": value}\n\n    monkeypatch.setattr(proc_zoneinfo, \"_process\", fake_process)\n\n    result = parse(data, quiet=True)\n\n    expected = [{\"node\": 0, \"DMA\": {\"pages\": {\"free\": 12}}}]\n    assert calls == [expected]\n    assert result == {\"processed\": expected}\n\n\ndef test_parse_raw_output_does_not_call_process(monkeypatch):\n    def fail_process(_value):\n        pytest.fail(\"_process must not be called for raw output\")\n\n    monkeypatch.setattr(proc_zoneinfo, \"_process\", fail_process)\n\n    assert parse(\"Node 0, zone DMA\\n  pages free 1\\n\", raw=True, quiet=True) == [\n        {\"node\": 0, \"DMA\": {\"pages\": {\"free\": 1}}}\n    ]\n\n\ndef test_parse_non_string_raises_type_error_after_compatibility_check(monkeypatch):\n    calls = []\n\n    def fake_compatibility(module_name, compatible, quiet):\n        calls.append((\"compatibility\", module_name, compatible, quiet))\n\n    monkeypatch.setattr(\n        proc_zoneinfo.jc.utils, \"compatibility\", fake_compatibility\n    )\n\n    with pytest.raises(TypeError):\n        parse(None, quiet=True)\n\n    assert calls == [\n        (\"compatibility\", \"jc.parsers.proc_zoneinfo\", [\"linux\"], True)\n    ]\n\n\ndef test_parse_passes_quiet_false_to_compatibility(monkeypatch):\n    calls = []\n\n    def fake_compatibility(module_name, compatible, quiet):\n        calls.append((module_name, compatible, quiet))\n\n    monkeypatch.setattr(\n        proc_zoneinfo.jc.utils, \"compatibility\", fake_compatibility\n    )\n\n    parse(\"\", quiet=False)\n\n    assert calls == [(\"jc.parsers.proc_zoneinfo\", [\"linux\"], False)]\n\n\ndef test_parse_passes_quiet_true_to_compatibility(monkeypatch):\n    calls = []\n\n    def fake_compatibility(module_name, compatible, quiet):\n        calls.append((module_name, compatible, quiet))\n\n    monkeypatch.setattr(\n        proc_zoneinfo.jc.utils, \"compatibility\", fake_compatibility\n    )\n\n    parse(\"\", quiet=True)\n\n    assert calls == [(\"jc.parsers.proc_zoneinfo\", [\"linux\"], True)]\n\n\ndef test_parse_compatibility_warning_is_emitted_when_incompatible_and_not_quiet(\n    monkeypatch,\n):\n    warnings = []\n\n    monkeypatch.setattr(proc_zoneinfo.jc.utils, \"is_compatible\", lambda _: False)\n    monkeypatch.setattr(\n        proc_zoneinfo.jc.utils, \"warning_message\", warnings.append\n    )\n\n    parse(\"\", quiet=False)\n\n    assert len(warnings) == 1\n    assert \"proc_zoneinfo\" in \"\\n\".join(warnings[0])\n\n\ndef test_parse_compatibility_warning_is_suppressed_when_quiet(\n    monkeypatch,\n):\n    warnings = []\n\n    monkeypatch.setattr(proc_zoneinfo.jc.utils, \"is_compatible\", lambda _: False)\n    monkeypatch.setattr(\n        proc_zoneinfo.jc.utils, \"warning_message\", warnings.append\n    )\n\n    parse(\"\", quiet=True)\n\n    assert warnings == []\n\n\ndef test_parse_preserves_zero_values_and_pending_pageset_at_end():\n    data = \"\"\"Node 3, zone DMA\n  pages free 0\n  min 0\n        protection: (0, 0, 0)\n  pagesets\n    cpu: 0\n      count: 0\n      high: 0\n\"\"\"\n    assert parse(data, raw=True, quiet=True) == [\n        {\n            \"node\": 3,\n            \"DMA\": {\n                \"pages\": {\n                    \"free\": 0,\n                    \"min\": 0,\n                    \"protection\": [0, 0, 0],\n                },\n                \"pagesets\": [\n                    {\"cpu\": 0, \"count\": 0, \"high\": 0},\n                ],\n            },\n        }\n    ]"
+  },
+  "results": {
+    "model_a": {
+      "buggy": {
+        "passed": true,
+        "total_cases": 5,
+        "target_execution": {
+          "source": "/testbed/jc/parsers/proc_zoneinfo.py",
+          "loaded": true,
+          "calls": 5,
+          "observed_paths": [
+            "/testbed/jc/parsers/proc_zoneinfo.py",
+            "/usr/local/lib/python3.11/ast.py",
+            "/usr/local/lib/python3.11/re/_parser.py"
+          ]
+        },
+        "returncode": 0,
+        "output": "",
+        "tests": {
+          "report_present": true,
+          "collection_ok": true,
+          "executed": 5,
+          "passed": 5,
+          "failed": 0,
+          "errors": 0,
+          "skipped": 0,
+          "assertion_failures": [],
+          "runtime_errors": [],
+          "collection_errors": [],
+          "no_tests": false,
+          "clean": true
+        }
+      },
+      "original": {
+        "passed": true,
+        "total_cases": 5,
+        "target_execution": {
+          "source": "/testbed/jc/parsers/proc_zoneinfo.py",
+          "loaded": true,
+          "calls": 5,
+          "observed_paths": [
+            "/testbed/jc/parsers/proc_zoneinfo.py",
+            "/usr/local/lib/python3.11/ast.py",
+            "/usr/local/lib/python3.11/re/_parser.py"
+          ]
+        },
+        "returncode": 0,
+        "output": "",
+        "tests": {
+          "report_present": true,
+          "collection_ok": true,
+          "executed": 5,
+          "passed": 5,
+          "failed": 0,
+          "errors": 0,
+          "skipped": 0,
+          "assertion_failures": [],
+          "runtime_errors": [],
+          "collection_errors": [],
+          "no_tests": false,
+          "clean": true
+        }
+      },
+      "status": "survived",
+      "covered": true
+    },
+    "model_b": {
+      "buggy": {
+        "passed": true,
+        "total_cases": 11,
+        "target_execution": {
+          "source": "/testbed/jc/parsers/proc_zoneinfo.py",
+          "loaded": true,
+          "calls": 12,
+          "observed_paths": [
+            "/testbed/jc/parsers/proc_zoneinfo.py",
+            "/usr/local/lib/python3.11/ast.py",
+            "/usr/local/lib/python3.11/re/_parser.py"
+          ]
+        },
+        "returncode": 0,
+        "output": "",
+        "tests": {
+          "report_present": true,
+          "collection_ok": true,
+          "executed": 11,
+          "passed": 11,
+          "failed": 0,
+          "errors": 0,
+          "skipped": 0,
+          "assertion_failures": [],
+          "runtime_errors": [],
+          "collection_errors": [],
+          "no_tests": false,
+          "clean": true
+        }
+      },
+      "original": {
+        "passed": false,
+        "total_cases": 11,
+        "target_execution": {
+          "source": "/testbed/jc/parsers/proc_zoneinfo.py",
+          "loaded": true,
+          "calls": 12,
+          "observed_paths": [
+            "/testbed/jc/parsers/proc_zoneinfo.py",
+            "/usr/local/lib/python3.11/ast.py",
+            "/usr/local/lib/python3.11/re/_parser.py"
+          ]
+        },
+        "returncode": 1,
+        "output": "Assertion failures:\n[\n  {\n    \"nodeid\": \".adverbug_generated/model_b/test_parse_0.py::test_parse_complete_node_zone_pages_and_pagesets\",\n    \"message\": \"E   AssertionError: assert [{'node': 0, ...ive_anon': 9}] == [{'node': 0, ...ive_anon': 9}]\\n      \\n      At index 0 diff: {'node': 0, 'DMA': {'pages': {'free': 10, 'min': 1, 'low': 2, 'high': 3, 'spanned': 100, 'present': 90, 'managed': 80, 'protection': [0, 1, 2]}, 'pagesets': [{'cpu': 0, 'count': 4, 'high': 5, 'batch': 6, 'vm stats threshold': 7}, {'cpu': 1, 'count': 8}]}, 'nr_active_anon': 7, 'Normal': {'pages': {'free': 20, 'min': 2, 'protection': [3, 4]}}} != {'node': 0, 'DMA': {'pages': {'free': 10, 'min': 1, 'low': 2, 'high': 3, 'spanned': 100, 'present': 90, 'managed': 80, 'protection': [2, 1, 0]}, 'pagesets': [{'cpu': 0, 'count': 4, 'high': 5, 'batch': 6, 'vm stat...\\n      \\n      ...Full output truncated (2 lines hidden), use '-vv' to show\"\n  }\n]",
+        "tests": {
+          "report_present": true,
+          "collection_ok": true,
+          "executed": 11,
+          "passed": 10,
+          "failed": 1,
+          "errors": 0,
+          "skipped": 0,
+          "assertion_failures": [
+            {
+              "nodeid": ".adverbug_generated/model_b/test_parse_0.py::test_parse_complete_node_zone_pages_and_pagesets",
+              "message": "E   AssertionError: assert [{'node': 0, ...ive_anon': 9}] == [{'node': 0, ...ive_anon': 9}]\n      \n      At index 0 diff: {'node': 0, 'DMA': {'pages': {'free': 10, 'min': 1, 'low': 2, 'high': 3, 'spanned': 100, 'present': 90, 'managed': 80, 'protection': [0, 1, 2]}, 'pagesets': [{'cpu': 0, 'count': 4, 'high': 5, 'batch': 6, 'vm stats threshold': 7}, {'cpu': 1, 'count': 8}]}, 'nr_active_anon': 7, 'Normal': {'pages': {'free': 20, 'min': 2, 'protection': [3, 4]}}} != {'node': 0, 'DMA': {'pages': {'free': 10, 'min': 1, 'low': 2, 'high': 3, 'spanned': 100, 'present': 90, 'managed': 80, 'protection': [2, 1, 0]}, 'pagesets': [{'cpu': 0, 'count': 4, 'high': 5, 'batch': 6, 'vm stat...\n      \n      ...Full output truncated (2 lines hidden), use '-vv' to show"
+            }
+          ],
+          "runtime_errors": [],
+          "collection_errors": [],
+          "no_tests": false,
+          "clean": false
+        }
+      },
+      "status": "invalid_baseline",
+      "covered": true
+    }
+  },
+  "covered": true,
+  "validation": null,
+  "digest": "4752afa582c8f94cff3b2ad79173d76ff121d1facba46c841a14188736bab368"
+}

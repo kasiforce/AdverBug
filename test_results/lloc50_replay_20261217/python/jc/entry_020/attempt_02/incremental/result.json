@@ -1,0 +1,145 @@
+{
+  "status": "confirmed",
+  "key": "python/jc/entry_020/attempt_02",
+  "actions": [],
+  "suites": {
+    "model_a": "import pytest\n\nfrom jc.parsers.ss import parse\n\n\ndef test_parse_empty_string_returns_empty_raw_and_processed():\n    assert parse(\"\", raw=True) == []\n    assert parse(\"\", raw=False) == []\n\n\ndef test_parse_whitespace_only_returns_empty_raw_and_processed():\n    data = \"   \\n\\t\\n  \"\n    assert parse(data, raw=True) == []\n    assert parse(data, raw=False) == []\n\n\ndef test_parse_non_string_input_raises_TypeError():\n    with pytest.raises(TypeError):\n        parse(123)\n\n\ndef test_parse_header_only_returns_empty_raw_and_processed():\n    data = \"recv-q netid local_address local_port\"\n    assert parse(data, raw=True) == []\n    assert parse(data, raw=False) == []\n\n\ndef test_parse_whitespace_prefixed_row_raises_UnboundLocalError():\n    data = \"recv-q netid local_address local_port\\n nl 127.0.0.1:80\"\n    with pytest.raises(UnboundLocalError):\n        parse(data, raw=True)",
+    "model_b": "import pytest\n\nimport jc.parsers.ss as ss\n\n\nHEADER = \"Netid State Recv-Q Send-Q Local Address:Port Peer Address:Port\"\n\n\ndef test_parse_empty_and_blank_input_returns_empty_list():\n    assert ss.parse(\"\") == []\n    assert ss.parse(\"\\n \\n\\t\\n\") == []\n\n\ndef test_parse_rejects_non_string_input():\n    with pytest.raises(TypeError):\n        ss.parse(None)\n\n    with pytest.raises(TypeError):\n        ss.parse(b\"Netid State Recv-Q Send-Q Local Address:Port Peer Address:Port\")\n\n\ndef test_parse_calls_compatibility_with_module_metadata_and_quiet(monkeypatch):\n    calls = []\n\n    def fake_compatibility(*args):\n        calls.append(args)\n\n    monkeypatch.setattr(ss.jc.utils, \"compatibility\", fake_compatibility)\n\n    assert ss.parse(\"\", quiet=True) == []\n    assert calls == [(ss.__name__, ss.info.compatible, True)]\n\n\ndef test_parse_raw_tcp_row_preserves_strings_and_splits_addresses_and_ports():\n    data = (\n        f\"{HEADER}\\n\"\n        \"tcp   LISTEN  0  128  127.0.0.1:22  0.0.0.0:*\\n\"\n    )\n\n    assert ss.parse(data, raw=True) == [\n        {\n            \"netid\": \"tcp\",\n            \"state\": \"LISTEN\",\n            \"recv_q\": \"0\",\n            \"send_q\": \"128\",\n            \"local_address\": \"127.0.0.1\",\n            \"local_port\": \"22\",\n            \"peer_address\": \"0.0.0.0\",\n            \"peer_port\": \"*\",\n        }\n    ]\n\n\ndef test_parse_processed_row_converts_queues_and_adds_numeric_port_fields():\n    data = (\n        f\"{HEADER}\\n\"\n        \"tcp   ESTAB  3  17  192.0.2.1:443  198.51.100.2:8080\\n\"\n    )\n\n    assert ss.parse(data) == [\n        {\n            \"netid\": \"tcp\",\n            \"state\": \"ESTAB\",\n            \"recv_q\": 3,\n            \"send_q\": 17,\n            \"local_address\": \"192.0.2.1\",\n            \"local_port\": \"443\",\n            \"local_port_num\": 443,\n            \"peer_address\": \"198.51.100.2\",\n            \"peer_port\": \"8080\",\n            \"peer_port_num\": 8080,\n        }\n    ]\n\n\ndef test_parse_extracts_interface_from_percent_suffixed_local_address():\n    data = (\n        f\"{HEADER}\\n\"\n        \"udp   UNCONN  0  0  192.0.2.10%eth7:5353  0.0.0.0:*\\n\"\n    )\n\n    assert ss.parse(data, raw=True) == [\n        {\n            \"netid\": \"udp\",\n            \"state\": \"UNCONN\",\n            \"recv_q\": \"0\",\n            \"send_q\": \"0\",\n            \"local_address\": \"192.0.2.10\",\n            \"local_port\": \"5353\",\n            \"peer_address\": \"0.0.0.0\",\n            \"peer_port\": \"*\",\n            \"interface\": \"eth7\",\n        }\n    ]\n\n\ndef test_parse_reshapes_netlink_channel_and_converts_pid():\n    data = (\n        f\"{HEADER}\\n\"\n        \"nl    UNCONN  0  0  rtnl:kernel/42  *:*\\n\"\n    )\n\n    assert ss.parse(data) == [\n        {\n            \"netid\": \"nl\",\n            \"state\": \"UNCONN\",\n            \"recv_q\": 0,\n            \"send_q\": 0,\n            \"peer_address\": \"*\",\n            \"peer_port\": \"*\",\n            \"pid\": 42,\n            \"channel\": \"rtnl:kernel\",\n        }\n    ]\n\n\ndef test_parse_reshapes_packet_raw_link_layer_and_interface():\n    data = (\n        f\"{HEADER}\\n\"\n        \"p_raw UNCONN  0  0  EN10MB:eth0  *:*\\n\"\n    )\n\n    assert ss.parse(data, raw=True) == [\n        {\n            \"netid\": \"p_raw\",\n            \"state\": \"UNCONN\",\n            \"recv_q\": \"0\",\n            \"send_q\": \"0\",\n            \"peer_address\": \"*\",\n            \"peer_port\": \"*\",\n            \"link_layer\": \"EN10MB\",\n            \"interface\": \"eth0\",\n        }\n    ]\n\n\ndef test_parse_moves_local_address_to_path_for_non_address_netid():\n    data = (\n        f\"{HEADER}\\n\"\n        \"u_str LISTEN  0  0  /run/example.sock  *  *\\n\"\n    )\n\n    result = ss.parse(data, raw=True)\n\n    assert result == [\n        {\n            \"netid\": \"u_str\",\n            \"state\": \"LISTEN\",\n            \"recv_q\": \"0\",\n            \"send_q\": \"0\",\n            \"local_port\": \"*\",\n            \"peer_address\": \"*\",\n            \"path\": \"/run/example.sock\",\n        }\n    ]\n\n\ndef test_parse_parses_users_option_with_spaces_and_adds_opts_field():\n    data = (\n        f\"{HEADER}\\n\"\n        'tcp   LISTEN  0  128  127.0.0.1:80  0.0.0.0:* '\n        'users:((\"web server\",pid=12,fd=7))\\n'\n    )\n\n    result = ss.parse(data, raw=True)\n\n    assert result[0][\"opts\"] == {\n        \"process_id\": {\n            \"12\": {\n                \"user\": \"web server\",\n                \"file_descriptor\": \"7\",\n            }\n        }\n    }\n    assert result[0][\"local_address\"] == \"127.0.0.1\"\n    assert result[0][\"local_port\"] == \"80\"\n\n\ndef test_parse_does_not_add_numeric_port_fields_for_non_numeric_ports():\n    data = (\n        f\"{HEADER}\\n\"\n        \"tcp   LISTEN  0  0  127.0.0.1:ssh  0.0.0.0:*\\n\"\n    )\n\n    result = ss.parse(data)\n\n    assert result[0][\"local_port\"] == \"ssh\"\n    assert result[0][\"peer_port\"] == \"*\"\n    assert \"local_port_num\" not in result[0]\n    assert \"peer_port_num\" not in result[0]\n\n\ndef test_parse_ignores_blank_lines_between_header_and_rows():\n    data = (\n        \"\\n\"\n        f\"{HEADER}\\n\"\n        \"\\n\"\n        \"tcp   LISTEN  0  1  127.0.0.1:8080  0.0.0.0:*\\n\"\n        \"\\n\"\n    )\n\n    result = ss.parse(data, raw=True)\n\n    assert len(result) == 1\n    assert result[0][\"local_port\"] == \"8080\"\n\n\ndef test_parse_raises_unbound_local_error_when_first_row_starts_with_whitespace():\n    data = (\n        f\"{HEADER}\\n\"\n        \"  tcp   LISTEN  0  0  127.0.0.1:80  0.0.0.0:*\\n\"\n    )\n\n    with pytest.raises(UnboundLocalError):\n        ss.parse(data, raw=True)"
+  },
+  "results": {
+    "model_a": {
+      "buggy": {
+        "passed": true,
+        "total_cases": 5,
+        "target_execution": {
+          "source": "/testbed/jc/parsers/ss.py",
+          "loaded": true,
+          "calls": 8,
+          "observed_paths": [
+            "/testbed/jc/parsers/ss.py",
+            "/usr/local/lib/python3.11/ast.py",
+            "/usr/local/lib/python3.11/re/_parser.py"
+          ]
+        },
+        "returncode": 0,
+        "output": "",
+        "tests": {
+          "report_present": true,
+          "collection_ok": true,
+          "executed": 5,
+          "passed": 5,
+          "failed": 0,
+          "errors": 0,
+          "skipped": 0,
+          "assertion_failures": [],
+          "runtime_errors": [],
+          "collection_errors": [],
+          "no_tests": false,
+          "clean": true
+        }
+      },
+      "original": {
+        "passed": true,
+        "total_cases": 5,
+        "target_execution": {
+          "source": "/testbed/jc/parsers/ss.py",
+          "loaded": true,
+          "calls": 8,
+          "observed_paths": [
+            "/testbed/jc/parsers/ss.py",
+            "/usr/local/lib/python3.11/ast.py",
+            "/usr/local/lib/python3.11/re/_parser.py"
+          ]
+        },
+        "returncode": 0,
+        "output": "",
+        "tests": {
+          "report_present": true,
+          "collection_ok": true,
+          "executed": 5,
+          "passed": 5,
+          "failed": 0,
+          "errors": 0,
+          "skipped": 0,
+          "assertion_failures": [],
+          "runtime_errors": [],
+          "collection_errors": [],
+          "no_tests": false,
+          "clean": true
+        }
+      },
+      "status": "survived",
+      "covered": true
+    },
+    "model_b": {
+      "buggy": {
+        "passed": true,
+        "total_cases": 13,
+        "target_execution": {
+          "source": "/testbed/jc/parsers/ss.py",
+          "loaded": true,
+          "calls": 15,
+          "observed_paths": [
+            "/testbed/jc/parsers/ss.py",
+            "/usr/local/lib/python3.11/ast.py",
+            "/usr/local/lib/python3.11/re/_parser.py"
+          ]
+        },
+        "returncode": 0,
+        "output": "",
+        "tests": {
+          "report_present": true,
+          "collection_ok": true,
+          "executed": 13,
+          "passed": 13,
+          "failed": 0,
+          "errors": 0,
+          "skipped": 0,
+          "assertion_failures": [],
+          "runtime_errors": [],
+          "collection_errors": [],
+          "no_tests": false,
+          "clean": true
+        }
+      },
+      "original": {
+        "passed": true,
+        "total_cases": 13,
+        "target_execution": {
+          "source": "/testbed/jc/parsers/ss.py",
+          "loaded": true,
+          "calls": 15,
+          "observed_paths": [
+            "/testbed/jc/parsers/ss.py",
+            "/usr/local/lib/python3.11/ast.py",
+            "/usr/local/lib/python3.11/re/_parser.py"
+          ]
+        },
+        "returncode": 0,
+        "output": "",
+        "tests": {
+          "report_present": true,
+          "collection_ok": true,
+          "executed": 13,
+          "passed": 13,
+          "failed": 0,
+          "errors": 0,
+          "skipped": 0,
+          "assertion_failures": [],
+          "runtime_errors": [],
+          "collection_errors": [],
+          "no_tests": false,
+          "clean": true
+        }
+      },
+      "status": "survived",
+      "covered": true
+    }
+  },
+  "covered": true,
+  "validation": {
+    "is_valid_bug": true,
+    "reason": "Replacing rsplit(':', 1) with split(':', 1) misparses IPv6 addresses containing colons, treating the first colon as the address/port separator instead of the final colon. This changes local_address/local_port and peer_address/peer_port outputs."
+  },
+  "digest": "6b5f761c6729030b0f378c9abe11068f20a2fcef60bae2d2bce18e059b022f76"
+}

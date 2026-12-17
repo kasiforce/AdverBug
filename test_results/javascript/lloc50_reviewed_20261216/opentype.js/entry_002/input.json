@@ -1,0 +1,101 @@
+[
+  {
+    "name": "makeCmapTable",
+    "export_kind": "esm_default",
+    "exported_name": null,
+    "src_file": "src/tables/cmap.mjs",
+    "test_file": "test/tables/cmap/makeCmapTable.test.js",
+    "code": "function makeCmapTable(glyphs) {\n    // Plan 0 is the base Unicode Plan but emojis, for example are on another plan, and needs cmap 12 format (with 32bit)\n    let isPlan0Only = true;\n    let i;\n\n    // Check if we need to add cmap format 12 or if format 4 only is fine\n    for (i = glyphs.length - 1; i > 0; i -= 1) {\n        const g = glyphs.get(i);\n        if (g.unicode > 65535) {\n            isPlan0Only = false;\n            break;\n        }\n    }\n\n    // Create the CMAP table with some values that still need calculation missing.\n    let cmapTable = [\n        {name: 'version', type: 'USHORT', value: 0},\n        {name: 'numTables', type: 'USHORT', value: null},\n\n        // CMAP 4 header\n        {name: 'platformID', type: 'USHORT', value: 3},\n        {name: 'encodingID', type: 'USHORT', value: 1},\n        {name: 'offset', type: 'ULONG', value: null}\n    ];\n\n    // Build and merge segments up front so we can measure the true segment count\n    // before committing to a table layout.\n    const allSegments = [];\n    for (i = 0; i < glyphs.length; i += 1) {\n        const glyph = glyphs.get(i);\n        for (let j = 0; j < glyph.unicodes.length; j += 1) {\n            addSegment(allSegments, glyph.unicodes[j], i);\n        }\n    }\n    allSegments.sort(function(a, b) { return a.start - b.start; });\n    const mergedSegments = mergeSegments(allSegments);\n\n    // Count BMP segments (those that fit in Format 4).  If after merging the\n    // count still exceeds what a USHORT length field can encode, Format 4 cannot\n    // represent the full mapping without silent truncation.  In that case we fall\n    // back to emitting Format 12 for all glyphs, keeping a minimal Format 4\n    // subtable (terminator only) for parsers that require its presence.\n    let bmpSegmentCount = 0;\n    for (let i = 0; i < mergedSegments.length; i++)\n        if(mergedSegments[i].start <= 0xFFFF)\n            bmpSegmentCount++;\n    const cmap4Overflows = bmpSegmentCount > CMAP4_MAX_SEGMENTS;\n    isPlan0Only = isPlan0Only && !cmap4Overflows;\n\n    // Fill in missing values in CMAP table\n    cmapTable[1].value = isPlan0Only ? 1 : 2;\n    cmapTable[4].value = isPlan0Only ? 12 : 20;\n\n    if (!isPlan0Only)\n        cmapTable.push(...[\n            // CMAP 12 header\n            {name: 'cmap12PlatformID', type: 'USHORT', value: 3}, // We encode only for PlatformID = 3 (Windows) because it is supported everywhere\n            {name: 'cmap12EncodingID', type: 'USHORT', value: 10},\n            {name: 'cmap12Offset', type: 'ULONG', value: 0}\n        ]);\n\n    cmapTable.push(...[\n        // CMAP 4 Subtable\n        {name: 'format', type: 'USHORT', value: 4},\n        {name: 'cmap4Length', type: 'USHORT', value: 0},\n        {name: 'language', type: 'USHORT', value: 0},\n        {name: 'segCountX2', type: 'USHORT', value: 0},\n        {name: 'searchRange', type: 'USHORT', value: 0},\n        {name: 'entrySelector', type: 'USHORT', value: 0},\n        {name: 'rangeShift', type: 'USHORT', value: 0}\n    ]);\n\n    const t = new table.Table('cmap', cmapTable);\n\n    t.segments = mergedSegments;\n\n    addTerminatorSegment(t);\n\n    const segCount = t.segments.length;\n    let segCountToRemove = 0;\n\n    // CMAP 4\n    // Set up parallel segment arrays.\n    let endCounts = [];\n    let startCounts = [];\n    let idDeltas = [];\n    let idRangeOffsets = [];\n    let glyphIds = [];\n\n    // CMAP 12\n    let cmap12Groups = [];\n\n    for (i = 0; i < segCount; i += 1) {\n        const segment = t.segments[i];\n\n        // CMAP 4: when the table would overflow, emit only the terminator segment\n        // so that Format 4 remains structurally valid. All actual mappings are\n        // carried by the Format 12 subtable in that case.\n        if (segment.end <= 65535 && segment.start <= 65535 && !cmap4Overflows ||\n            (cmap4Overflows && segment.end === 0xFFFF && segment.start === 0xFFFF)) {\n            endCounts.push({name: 'end_' + i, type: 'USHORT', value: segment.end});\n            startCounts.push({name: 'start_' + i, type: 'USHORT', value: segment.start});\n            idDeltas.push({name: 'idDelta_' + i, type: 'SHORT', value: segment.delta});\n            idRangeOffsets.push({name: 'idRangeOffset_' + i, type: 'USHORT', value: segment.offset});\n            if (segment.glyphId !== undefined) {\n                glyphIds.push({name: 'glyph_' + i, type: 'USHORT', value: segment.glyphId});\n            }\n        } else {\n            // Skip Unicode > 65535 (16bit unsigned max) for CMAP 4, will be added in CMAP 12\n            segCountToRemove += 1;\n        }\n\n        // CMAP 12\n        // Skip Terminator Segment\n        if (!isPlan0Only && segment.glyphIndex !== undefined) {\n            cmap12Groups.push({name: 'cmap12Start_' + i, type: 'ULONG', value: segment.start});\n            cmap12Groups.push({name: 'cmap12End_' + i, type: 'ULONG', value: segment.end});\n            cmap12Groups.push({name: 'cmap12Glyph_' + i, type: 'ULONG', value: segment.glyphIndex});\n        }\n    }\n\n    // CMAP 4 Subtable\n    t.segCountX2 = (segCount - segCountToRemove) * 2;\n    t.searchRange = Math.pow(2, Math.floor(Math.log((segCount - segCountToRemove)) / Math.log(2))) * 2;\n    t.entrySelector = Math.log(t.searchRange / 2) / Math.log(2);\n    t.rangeShift = t.segCountX2 - t.searchRange;\n\n    for (let i = 0; i < endCounts.length; i++) {\n        t.fields.push(endCounts[i]);\n    }\n    t.fields.push({name: 'reservedPad', type: 'USHORT', value: 0});\n    for (let i = 0; i < startCounts.length; i++) {\n        t.fields.push(startCounts[i]);\n    }\n    for (let i = 0; i < idDeltas.length; i++) {\n        t.fields.push(idDeltas[i]);\n    }\n    for (let i = 0; i < idRangeOffsets.length; i++) {\n        t.fields.push(idRangeOffsets[i]);\n    }\n    for (let i = 0; i < glyphIds.length; i++) {\n        t.fields.push(glyphIds[i]);\n    }\n\n    t.cmap4Length = 14 + // Subtable header\n        endCounts.length * 2 +\n        2 + // reservedPad\n        startCounts.length * 2 +\n        idDeltas.length * 2 +\n        idRangeOffsets.length * 2 +\n        glyphIds.length * 2;\n\n    if (!isPlan0Only) {\n        // CMAP 12 Subtable\n        const cmap12Length = 16 + // Subtable header\n            cmap12Groups.length * 4;\n\n        t.cmap12Offset = 12 + (2 * 2) + 4 + t.cmap4Length;\n        t.fields.push(...[\n            {name: 'cmap12Format', type: 'USHORT', value: 12},\n            {name: 'cmap12Reserved', type: 'USHORT', value: 0},\n            {name: 'cmap12Length', type: 'ULONG', value: cmap12Length},\n            {name: 'cmap12Language', type: 'ULONG', value: 0},\n            {name: 'cmap12nGroups', type: 'ULONG', value: cmap12Groups.length / 3}\n        ]);\n\n        for (let i = 0; i < cmap12Groups.length; i++) {\n            t.fields.push(cmap12Groups[i]);\n        }\n        \n    }\n\n    return t;\n}",
+    "is_async": false,
+    "is_exported": true,
+    "type": "function",
+    "complexity": 28,
+    "lloc": 75,
+    "lloc_metric_version": "1.2-ts",
+    "cc_metric_version": "inclusive-1.1-ts",
+    "structural_metric_version": "inclusive-1.1-ts",
+    "complexity_metrics_source": "tree_sitter",
+    "mnd": 3,
+    "max_bpc": 6,
+    "param_count": 1,
+    "unique_callee_count": 17,
+    "callable_start_line": 279,
+    "callable_start_byte": 10101,
+    "callable_end_byte": 16861,
+    "outgoing_degree": 17,
+    "start_line": 279,
+    "end_line": 452,
+    "imports": [
+      "import check from '../check.mjs';",
+      "import parse from '../parse.mjs';",
+      "import table from '../table.mjs';",
+      "import { eightBitMacEncodings } from '../types.mjs';",
+      "import { getEncoding } from '../tables/name.mjs';"
+    ],
+    "has_variadic_params": false,
+    "member_name": "make",
+    "resolved_project_callee_count": 3,
+    "loose_project_outgoing_degree": 3,
+    "broad_project_outgoing_degree": 4,
+    "unresolved_project_candidate_call_sites": 2,
+    "unresolved_supported_target_count": 0,
+    "unresolved_name_only_target_count": 1,
+    "legacy_like_project_outgoing_degree": 5,
+    "fanout_metric_version": "2.3-inclusive",
+    "project_outgoing_degree": 3,
+    "call_metrics_status": "ok",
+    "project_root": "/data/home/cjy/Adver_bug/projects/opentype.js",
+    "cc_percentile": 0.16666666666666666,
+    "fanout_percentile": 0.0,
+    "mnd_percentile": 0.4166666666666667,
+    "max_bpc_percentile": 1.0,
+    "complexity_score": 0.3958333333333333,
+    "complexity_tier": "low",
+    "direct_callers": [],
+    "dependencies": [
+      {
+        "file": "src/tables/cmap.mjs",
+        "code": "function addSegment(segments, code, glyphIndex) {\n    segments.push({\n        end: code,\n        start: code,\n        delta: -(code - glyphIndex),\n        offset: 0,\n        glyphIndex: glyphIndex\n    });\n}"
+      },
+      {
+        "file": "src/tables/cmap.mjs",
+        "code": "function addTerminatorSegment(t) {\n    t.segments.push({\n        end: 0xFFFF,\n        start: 0xFFFF,\n        delta: 1,\n        offset: 0\n    });\n}"
+      },
+      {
+        "file": "src/tables/cmap.mjs",
+        "code": "function mergeSegments(segments) {\n    if (segments.length === 0) return segments;\n    const merged = [segments[0]];\n    for (let i = 1; i < segments.length; i++) {\n        const prev = merged[merged.length - 1];\n        const curr = segments[i];\n        if (\n            prev.end + 1 === curr.start &&\n            prev.delta === curr.delta &&\n            curr.end !== 0xFFFF\n        ) {\n            prev.end = curr.end;\n        } else {\n            merged.push(curr);\n        }\n    }\n    return merged;\n}"
+      }
+    ],
+    "related_tests": [
+      {
+        "file": "test/tables/cmap.spec.mjs",
+        "code": "function() {\n            // 0xFFFD (index 1) and 0xFFFE (index 2) — contiguous with same delta\n            // But merging would make end=0xFFFE which is < 0xFFFF, so it SHOULD merge\n            // Only end === 0xFFFF is reserved for the terminator\n            const glyphs = mockGlyphs([\n                { unicodes: [] },\n                { unicodes: [0xFFFD] },     // glyph 1\n                { unicodes: [0xFFFE] },     // glyph 2\n            ]);\n\n            const t = makeCmapTable(glyphs);\n            // Should merge: end=0xFFFE < 0xFFFF → 1 merged segment + terminator = 2\n            assert.equal(t.segments.length, 2);\n            assert.equal(t.segments[0].start, 0xFFFD);\n            assert.equal(t.segments[0].end, 0xFFFE);\n        }"
+      },
+      {
+        "file": "test/tables/cmap.spec.mjs",
+        "code": "function() {\n            // A=65 (index 1), B=66 (index 3) — contiguous codepoints but non-contiguous glyph indices\n            const glyphs = mockGlyphs([\n                { unicodes: [] },\n                { unicodes: [65] },     // A → glyph 1, delta = -(65-1) = -64\n                { unicodes: [] },       // glyph 2 (no unicode)\n                { unicodes: [66] },     // B → glyph 3, delta = -(66-3) = -63\n            ]);\n\n            const t = makeCmapTable(glyphs);\n            // Different deltas → 2 separate segments + terminator = 3\n            assert.equal(t.segments.length, 3);\n        }"
+      },
+      {
+        "file": "test/tables/cmap.spec.mjs",
+        "code": "function() {\n            // A=65 (index 1), C=67 (index 2) — gap in codepoints\n            const glyphs = mockGlyphs([\n                { unicodes: [] },\n                { unicodes: [65] },     // A → glyph 1\n                { unicodes: [67] },     // C → glyph 2 (skips B=66)\n            ]);\n\n            const t = makeCmapTable(glyphs);\n            // 2 separate segments + terminator = 3\n            assert.equal(t.segments.length, 3);\n        }"
+      },
+      {
+        "file": "test/tables/cmap.spec.mjs",
+        "code": "function() {\n            // Glyph 1 has two unicodes: 65 (A) and 100 (d)\n            const glyphs = mockGlyphs([\n                { unicodes: [] },\n                { unicodes: [65, 100] },\n            ]);\n\n            const t = makeCmapTable(glyphs);\n            // Two non-contiguous codepoints → 2 segments + terminator = 3\n            assert.equal(t.segments.length, 3);\n        }"
+      },
+      {
+        "file": "test/tables/cmap.spec.mjs",
+        "code": "function() {\n            // Glyphs: .notdef (index 0), A=65 (index 1), B=66 (index 2), C=67 (index 3)\n            // All have contiguous unicodes and contiguous glyph indices → same delta\n            const glyphs = mockGlyphs([\n                { unicodes: [] },       // .notdef\n                { unicodes: [65] },     // A → glyph 1\n                { unicodes: [66] },     // B → glyph 2\n                { unicodes: [67] },     // C → glyph 3\n            ]);\n\n            const t = makeCmapTable(glyphs);\n            // Should be 1 merged segment (65-67) + terminator = 2 segments\n            assert.equal(t.segments.length, 2, `Expected 2 segments (1 merged + terminator), got ${t.segments.length}`);\n            // Verify the merged segment covers the full range\n            assert.equal(t.segments[0].start, 65);\n            assert.equal(t.segments[0].end, 67);\n        }"
+      },
+      {
+        "file": "test/tables/cmap.spec.mjs",
+        "code": "function() {\n            // Three contiguous emoji codepoints: U+1F600, U+1F601, U+1F602\n            const glyphs = mockGlyphs([\n                { unicodes: [] },\n                { unicodes: [0x1F600] },    // glyph 1\n                { unicodes: [0x1F601] },    // glyph 2\n                { unicodes: [0x1F602] },    // glyph 3\n            ]);\n\n            const t = makeCmapTable(glyphs);\n            assert.equal(t.numTables, 2); // Format 4 + Format 12\n            // Non-BMP: segments above 0xFFFF are not subject to 0xFFFF guard\n            // Should merge into 1 segment + terminator = 2\n            assert.equal(t.segments.length, 2);\n            assert.equal(t.segments[0].start, 0x1F600);\n            assert.equal(t.segments[0].end, 0x1F602);\n        }"
+      }
+    ],
+    "related_types": [],
+    "class_context": [],
+    "context_status": "ok",
+    "specification": "Functional Description:\nThe `makeCmapTable` function generates a character mapping (CMAP) table for a given set of glyphs, determining whether to use a format 4 or format 12 based on the Unicode values of the glyphs. It processes the glyphs to create segments, merges them as necessary, and constructs the CMAP table with the appropriate headers and segment data.\n\nArgs:\n- `glyphs` (Object): A collection of glyph objects, each containing a list of Unicode values. It is expected to have a method `get(index)` that retrieves a glyph by its index. The length of `glyphs`\nReturns:\n- Object - The function returns a table object representing the CMAP table, which includes the segments and various fields populated based on the provided glyphs.\n\nPreconditions:\nNone\nPostconditions:\n- The returned table object contains a `segments` property, which is an array of segment objects created from the glyphs. The `numTables` field in the table indicates the number of CMAP formats included (1 or 2). The `cmap4Length` and `cmap12Offset` fields are calculated based on the segments.\nInvariants:\nNone\nException:\nNone",
+    "specification_status": "ok"
+  }
+]

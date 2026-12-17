@@ -1,0 +1,145 @@
+{
+  "status": "confirmed",
+  "key": "python/jc/entry_001/attempt_02",
+  "actions": [],
+  "suites": {
+    "model_a": "import pytest\nimport jc.parsers.ldd as ldd\n\ndef test_parse_raw_output_structure_with_monkeypatched_dummy_regex(monkeypatch):\n    # Prepare a minimal fake regex infrastructure to drive parse without relying on actual parser patterns\n    class _HeaderMatch:\n        def __init__(self, file_value):\n            self._file_value = file_value\n        def group(self, key):\n            if key == 'file':\n                return self._file_value\n            raise KeyError\n\n    class _HeaderMatcher:\n        def __init__(self, trigger_line, file_value):\n            self.trigger_line = trigger_line\n            self.file_value = file_value\n        def match(self, s):\n            if s == self.trigger_line:\n                return _HeaderMatch(self.file_value)\n            return None\n\n    class _ArrowMatch:\n        def __init__(self, name, rest):\n            self._name = name\n            self._rest = rest\n        def group(self, key):\n            if key == 'name':\n                return self._name\n            if key == 'rest':\n                return self._rest\n            raise KeyError\n\n    class _ArrowLineMatcher:\n        def match(self, s):\n            if '=>' in s:\n                return _ArrowMatch('depA', '/path')\n            return None\n\n    class _PathMatch:\n        def __init__(self, path, address):\n            self._path = path\n            self._address = address\n        def group(self, key):\n            if key == 'path':\n                return self._path\n            if key == 'address':\n                return self._address\n            raise KeyError\n\n    class _PathAndAddressMatcher:\n        def match(self, s):\n            if s == '/path':\n                return _PathMatch('/path', '0x123')\n            return None\n\n    # Patch the internal regex helpers used by parse\n    # Header should trigger on the first line exactly\n    header = _HeaderMatcher(trigger_line='header', file_value='header_file')\n    monkeypatch.setattr(ldd, '_FILE_HEADER', header, raising=True)\n    monkeypatch.setattr(ldd, '_ARROW_LINE', _ArrowLineMatcher(), raising=True)\n    monkeypatch.setattr(ldd, '_PATH_AND_ADDRESS', _PathAndAddressMatcher(), raising=True)\n\n    # Ensure compatibility check is a no-op to avoid side effects during tests\n    monkeypatch.setattr(ldd.jc.utils, 'compatibility', lambda *args, **kwargs: None, raising=True)\n\n    data = \"header\\ndepA => /path\\n\"\n    result_raw = ldd.parse(data, raw=True, quiet=True)\n\n    assert isinstance(result_raw, list)\n    assert len(result_raw) == 1\n    file_record = result_raw[0]\n    assert file_record['file'] == 'header_file'\n    assert isinstance(file_record['dependencies'], list)\n    assert len(file_record['dependencies']) == 1\n    dep = file_record['dependencies'][0]\n    assert dep['name'] == 'depA'\n    assert dep['path'] == '/path'\n    assert dep['address'] == '0x123'\n    # No version_info entries in this minimal test\n    assert file_record['version_info'] == []\n\ndef test_parse_calls_process_when_raw_false(monkeypatch):\n    # Reuse the same minimal dummy regex setup to ensure a stable raw_output\n    class _HeaderMatch:\n        def __init__(self, file_value):\n            self._file_value = file_value\n        def group(self, key):\n            if key == 'file':\n                return self._file_value\n            raise KeyError\n\n    class _HeaderMatcher:\n        def __init__(self, trigger_line, file_value):\n            self.trigger_line = trigger_line\n            self.file_value = file_value\n        def match(self, s):\n            if s == self.trigger_line:\n                return _HeaderMatch(self.file_value)\n            return None\n\n    class _ArrowMatch:\n        def __init__(self, name, rest):\n            self._name = name\n            self._rest = rest\n        def group(self, key):\n            if key == 'name':\n                return self._name\n            if key == 'rest':\n                return self._rest\n            raise KeyError\n\n    class _ArrowLineMatcher:\n        def match(self, s):\n            if '=>' in s:\n                return _ArrowMatch('depA', '/path')\n            return None\n\n    class _PathMatch:\n        def __init__(self, path, address):\n            self._path = path\n            self._address = address\n        def group(self, key):\n            if key == 'path':\n                return self._path\n            if key == 'address':\n                return self._address\n            raise KeyError\n\n    class _PathAndAddressMatcher:\n        def match(self, s):\n            if s == '/path':\n                return _PathMatch('/path', '0x123')\n            return None\n\n    header = _HeaderMatcher(trigger_line='header', file_value='header_file')\n    monkeypatch.setattr(ldd, '_FILE_HEADER', header, raising=True)\n    monkeypatch.setattr(ldd, '_ARROW_LINE', _ArrowLineMatcher(), raising=True)\n    monkeypatch.setattr(ldd, '_PATH_AND_ADDRESS', _PathAndAddressMatcher(), raising=True)\n\n    # Patch _process to verify it's called with the raw output\n    captured = {}\n    def fake_process(arg):\n        captured['arg'] = arg\n        return {'processed': True}\n    monkeypatch.setattr(ldd, '_process', fake_process, raising=True)\n\n    # Compatibility no-op to avoid side effects\n    monkeypatch.setattr(ldd.jc.utils, 'compatibility', lambda *args, **kwargs: None, raising=True)\n\n    data = \"header\\ndepA => /path\\n\"\n    result = ldd.parse(data, raw=False, quiet=True)\n\n    assert result == {'processed': True}\n    # The arg passed to _process should be the raw assembled output\n    assert isinstance(captured.get('arg'), list)\n    assert len(captured['arg']) == 1\n    assert captured['arg'][0]['file'] == 'header_file'\n    assert captured['arg'][0]['dependencies'][0]['name'] == 'depA'\n    assert captured['arg'][0]['dependencies'][0]['path'] == '/path'\n    assert captured['arg'][0]['dependencies'][0]['address'] == '0x123'\n\ndef test_empty_input_returns_empty_list(raw=True):\n    # Boundary: blank input should yield empty results\n    # Ensure compatibility check is a no-op\n    import jc.parsers.ldd as ldd_module\n    # Patch compatibility to avoid noise\n    from types import SimpleNamespace\n    monkeypatch = pytest.MonkeyPatch()\n    monkeypatch.setattr(ldd_module.jc.utils, 'compatibility', lambda *args, **kwargs: None, raising=True)\n\n    data = \"   \\n\\t  \\n\"\n    result = ldd_module.parse(data, raw=True, quiet=True)\n    assert result == []\n    monkeypatch.undo()\n\ndef test_invalid_input_type_raises_TypeError(monkeypatch):\n    # Non-string input should raise TypeError via input_type_check\n    monkeypatch.setattr(ldd.jc.utils, 'compatibility', lambda *args, **kwargs: None, raising=True)\n    with pytest.raises(TypeError):\n        ldd.parse(123, raw=True, quiet=True)",
+    "model_b": "import pytest\n\nfrom jc.parsers import ldd\n\n\ndef test_parse_empty_and_whitespace_input_returns_empty_list():\n    assert ldd.parse(\"\") == []\n    assert ldd.parse(\" \\n\\t\\r\\n  \") == []\n\n\ndef test_parse_single_file_dependencies():\n    data = \"\"\"\\\nlinux-vdso.so.1 (0x00007ffc12345678)\nlibselinux.so.1 => /lib64/libselinux.so.1 (0x00007f0012340000)\nlibc.so.6 => /lib64/libc.so.6 (0x00007f0012300000)\nlibmissing.so.1 => not found\n\"\"\"\n\n    assert ldd.parse(data) == [\n        {\n            \"file\": None,\n            \"dependencies\": [\n                {\n                    \"name\": \"linux-vdso.so.1\",\n                    \"path\": None,\n                    \"address\": \"0x00007ffc12345678\",\n                },\n                {\n                    \"name\": \"libselinux.so.1\",\n                    \"path\": \"/lib64/libselinux.so.1\",\n                    \"address\": \"0x00007f0012340000\",\n                },\n                {\n                    \"name\": \"libc.so.6\",\n                    \"path\": \"/lib64/libc.so.6\",\n                    \"address\": \"0x00007f0012300000\",\n                },\n                {\n                    \"name\": \"libmissing.so.1\",\n                    \"path\": None,\n                    \"address\": None,\n                },\n            ],\n            \"version_info\": [],\n        }\n    ]\n\n\ndef test_parse_multiple_files_keeps_dependencies_in_their_file_records():\n    data = \"\"\"\\\n/bin/ls:\n        linux-vdso.so.1 (0x00007f0010000000)\n        libc.so.6 => /lib64/libc.so.6 (0x00007f0011000000)\n/bin/cat:\n        libm.so.6 => /lib64/libm.so.6 (0x00007f0012000000)\n        libmissing.so.1 => not found\n\"\"\"\n\n    assert ldd.parse(data) == [\n        {\n            \"file\": \"/bin/ls\",\n            \"dependencies\": [\n                {\n                    \"name\": \"linux-vdso.so.1\",\n                    \"path\": None,\n                    \"address\": \"0x00007f0010000000\",\n                },\n                {\n                    \"name\": \"libc.so.6\",\n                    \"path\": \"/lib64/libc.so.6\",\n                    \"address\": \"0x00007f0011000000\",\n                },\n            ],\n            \"version_info\": [],\n        },\n        {\n            \"file\": \"/bin/cat\",\n            \"dependencies\": [\n                {\n                    \"name\": \"libm.so.6\",\n                    \"path\": \"/lib64/libm.so.6\",\n                    \"address\": \"0x00007f0012000000\",\n                },\n                {\n                    \"name\": \"libmissing.so.1\",\n                    \"path\": None,\n                    \"address\": None,\n                },\n            ],\n            \"version_info\": [],\n        },\n    ]\n\n\ndef test_parse_version_information_and_requirements():\n    data = \"\"\"\\\n/bin/ls:\n        libc.so.6 => /lib64/libc.so.6 (0x00007f0011000000)\n\n        Version information:\n        /bin/ls:\n                libc.so.6 (GLIBC_2.34) => /lib64/libc.so.6\n                libselinux.so.1 (LIBSELINUX_1.0) => /lib64/libselinux.so.1\n        linux-vdso.so.1:\n                libc.so.6 (GLIBC_2.2.5) => /lib64/libc.so.6\n\"\"\"\n\n    assert ldd.parse(data) == [\n        {\n            \"file\": \"/bin/ls\",\n            \"dependencies\": [\n                {\n                    \"name\": \"libc.so.6\",\n                    \"path\": \"/lib64/libc.so.6\",\n                    \"address\": \"0x00007f0011000000\",\n                }\n            ],\n            \"version_info\": [\n                {\n                    \"for\": \"/bin/ls\",\n                    \"requires\": [\n                        {\n                            \"name\": \"libc.so.6\",\n                            \"version\": \"GLIBC_2.34\",\n                            \"path\": \"/lib64/libc.so.6\",\n                        },\n                        {\n                            \"name\": \"libselinux.so.1\",\n                            \"version\": \"LIBSELINUX_1.0\",\n                            \"path\": \"/lib64/libselinux.so.1\",\n                        },\n                    ],\n                },\n                {\n                    \"for\": \"linux-vdso.so.1\",\n                    \"requires\": [\n                        {\n                            \"name\": \"libc.so.6\",\n                            \"version\": \"GLIBC_2.2.5\",\n                            \"path\": \"/lib64/libc.so.6\",\n                        }\n                    ],\n                },\n            ],\n        }\n    ]\n\n\ndef test_parse_skips_blank_and_unrecognized_lines():\n    data = \"\"\"\\\nnot a dynamic executable\n\n        libgood.so.1 => /lib/libgood.so.1 (0xABCDEF)\nthis line is not a dependency\n        libalso-good.so.1 (0x1)\n\"\"\"\n\n    assert ldd.parse(data) == [\n        {\n            \"file\": None,\n            \"dependencies\": [\n                {\n                    \"name\": \"libgood.so.1\",\n                    \"path\": \"/lib/libgood.so.1\",\n                    \"address\": \"0xABCDEF\",\n                },\n                {\n                    \"name\": \"libalso-good.so.1\",\n                    \"path\": None,\n                    \"address\": \"0x1\",\n                },\n            ],\n            \"version_info\": [],\n        }\n    ]\n\n\ndef test_parse_raw_truthy_returns_assembled_records():\n    data = \"libc.so.6 => /lib64/libc.so.6 (0x10)\\n\"\n\n    result = ldd.parse(data, raw=True)\n\n    assert result == [\n        {\n            \"file\": None,\n            \"dependencies\": [\n                {\n                    \"name\": \"libc.so.6\",\n                    \"path\": \"/lib64/libc.so.6\",\n                    \"address\": \"0x10\",\n                }\n            ],\n            \"version_info\": [],\n        }\n    ]\n\n\ndef test_parse_falsey_raw_uses_process_result(monkeypatch):\n    processed = [{\"processed\": True}]\n\n    def fake_process(value):\n        assert value == [\n            {\n                \"file\": None,\n                \"dependencies\": [\n                    {\"name\": \"libc.so.6\", \"path\": None, \"address\": \"0x10\"}\n                ],\n                \"version_info\": [],\n            }\n        ]\n        return processed\n\n    monkeypatch.setattr(ldd, \"_process\", fake_process)\n\n    assert ldd.parse(\"libc.so.6 (0x10)\\n\", raw=False) is processed\n\n\ndef test_parse_non_string_data_raises_type_error(monkeypatch):\n    monkeypatch.setattr(ldd.jc.utils, \"compatibility\", lambda *args: None)\n\n    for value in (None, b\"libc.so.6 (0x10)\", 123, [\"text\"], {\"text\": True}):\n        with pytest.raises(TypeError):\n            ldd.parse(value)\n\n\ndef test_parse_calls_compatibility_with_quiet_argument(monkeypatch):\n    calls = []\n\n    def fake_compatibility(*args):\n        calls.append(args)\n\n    monkeypatch.setattr(ldd.jc.utils, \"compatibility\", fake_compatibility)\n\n    ldd.parse(\"\", quiet=True)\n\n    assert calls == [(\"jc.parsers.ldd\", ldd.info.compatible, True)]\n\n\ndef test_parse_incompatible_platform_warns_when_not_quiet(monkeypatch, capsys):\n    monkeypatch.setattr(ldd.jc.utils, \"is_compatible\", lambda compatible: False)\n\n    ldd.parse(\"\", quiet=False)\n\n    assert capsys.readouterr().err\n\n\ndef test_parse_incompatible_platform_warning_is_suppressed_when_quiet(\n    monkeypatch, capsys\n):\n    monkeypatch.setattr(ldd.jc.utils, \"is_compatible\", lambda compatible: False)\n\n    ldd.parse(\"\", quiet=True)\n\n    assert capsys.readouterr().err == \"\"\n\n\ndef test_parse_compatibility_is_checked_before_input_validation(monkeypatch):\n    calls = []\n\n    def fake_compatibility(*args):\n        calls.append(\"compatibility\")\n\n    def fake_input_type_check(value):\n        calls.append(\"input_type_check\")\n        raise TypeError(\"invalid input\")\n\n    monkeypatch.setattr(ldd.jc.utils, \"compatibility\", fake_compatibility)\n    monkeypatch.setattr(ldd.jc.utils, \"input_type_check\", fake_input_type_check)\n\n    with pytest.raises(TypeError):\n        ldd.parse(None)\n\n    assert calls == [\"compatibility\", \"input_type_check\"]\n\n\ndef test_parse_truthiness_of_raw_selects_return_path(monkeypatch):\n    sentinel = object()\n    calls = []\n\n    def fake_process(value):\n        calls.append(value)\n        return sentinel\n\n    monkeypatch.setattr(ldd, \"_process\", fake_process)\n\n    assert ldd.parse(\"\", raw=0) is sentinel\n    assert calls == [[]]\n\n    calls.clear()\n    assert ldd.parse(\"\", raw=\"yes\") == []\n    assert calls == []\n\n\ndef test_parse_accepts_string_subclass():\n    class Text(str):\n        pass\n\n    assert ldd.parse(Text(\"libc.so.6 (0x10)\\n\")) == [\n        {\n            \"file\": None,\n            \"dependencies\": [\n                {\"name\": \"libc.so.6\", \"path\": None, \"address\": \"0x10\"}\n            ],\n            \"version_info\": [],\n        }\n    ]"
+  },
+  "results": {
+    "model_a": {
+      "buggy": {
+        "passed": true,
+        "total_cases": 4,
+        "target_execution": {
+          "source": "/testbed/jc/parsers/ldd.py",
+          "loaded": true,
+          "calls": 4,
+          "observed_paths": [
+            "/testbed/jc/parsers/ldd.py",
+            "/usr/local/lib/python3.11/ast.py",
+            "/usr/local/lib/python3.11/re/_parser.py"
+          ]
+        },
+        "returncode": 0,
+        "output": "",
+        "tests": {
+          "report_present": true,
+          "collection_ok": true,
+          "executed": 4,
+          "passed": 4,
+          "failed": 0,
+          "errors": 0,
+          "skipped": 0,
+          "assertion_failures": [],
+          "runtime_errors": [],
+          "collection_errors": [],
+          "no_tests": false,
+          "clean": true
+        }
+      },
+      "original": {
+        "passed": true,
+        "total_cases": 4,
+        "target_execution": {
+          "source": "/testbed/jc/parsers/ldd.py",
+          "loaded": true,
+          "calls": 4,
+          "observed_paths": [
+            "/testbed/jc/parsers/ldd.py",
+            "/usr/local/lib/python3.11/ast.py",
+            "/usr/local/lib/python3.11/re/_parser.py"
+          ]
+        },
+        "returncode": 0,
+        "output": "",
+        "tests": {
+          "report_present": true,
+          "collection_ok": true,
+          "executed": 4,
+          "passed": 4,
+          "failed": 0,
+          "errors": 0,
+          "skipped": 0,
+          "assertion_failures": [],
+          "runtime_errors": [],
+          "collection_errors": [],
+          "no_tests": false,
+          "clean": true
+        }
+      },
+      "status": "survived",
+      "covered": true
+    },
+    "model_b": {
+      "buggy": {
+        "passed": true,
+        "total_cases": 14,
+        "target_execution": {
+          "source": "/testbed/jc/parsers/ldd.py",
+          "loaded": true,
+          "calls": 20,
+          "observed_paths": [
+            "/testbed/jc/parsers/ldd.py",
+            "/usr/local/lib/python3.11/ast.py",
+            "/usr/local/lib/python3.11/re/_parser.py"
+          ]
+        },
+        "returncode": 0,
+        "output": "",
+        "tests": {
+          "report_present": true,
+          "collection_ok": true,
+          "executed": 14,
+          "passed": 14,
+          "failed": 0,
+          "errors": 0,
+          "skipped": 0,
+          "assertion_failures": [],
+          "runtime_errors": [],
+          "collection_errors": [],
+          "no_tests": false,
+          "clean": true
+        }
+      },
+      "original": {
+        "passed": true,
+        "total_cases": 14,
+        "target_execution": {
+          "source": "/testbed/jc/parsers/ldd.py",
+          "loaded": true,
+          "calls": 20,
+          "observed_paths": [
+            "/testbed/jc/parsers/ldd.py",
+            "/usr/local/lib/python3.11/ast.py",
+            "/usr/local/lib/python3.11/re/_parser.py"
+          ]
+        },
+        "returncode": 0,
+        "output": "",
+        "tests": {
+          "report_present": true,
+          "collection_ok": true,
+          "executed": 14,
+          "passed": 14,
+          "failed": 0,
+          "errors": 0,
+          "skipped": 0,
+          "assertion_failures": [],
+          "runtime_errors": [],
+          "collection_errors": [],
+          "no_tests": false,
+          "clean": true
+        }
+      },
+      "status": "survived",
+      "covered": true
+    }
+  },
+  "covered": true,
+  "validation": {
+    "is_valid_bug": true,
+    "reason": "The mutation stops recognizing tab-indented lines as indented. A tab-prefixed line matching the file-header pattern (for example, '\\t/bin/foo:') is ignored as non-header by the original but incorrectly creates a new file record in the mutant, changing parsed output."
+  },
+  "digest": "a6e24b6ad9b7ec69f20171a69a039f007dcb24143d38866f83236e8d7e393578"
+}

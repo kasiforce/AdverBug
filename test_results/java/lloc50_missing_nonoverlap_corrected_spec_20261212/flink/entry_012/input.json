@@ -1,0 +1,389 @@
+[
+  {
+    "name": "translateToPlanInternal",
+    "method_key": "translateToPlanInternal(\n            PlannerBase planner, ExecNodeConfig config)",
+    "src_file": "flink-table/flink-table-planner/src/main/java/org/apache/flink/table/planner/plan/nodes/exec/common/CommonExecTableSourceScan.java",
+    "code": "@Override\n    protected Transformation<RowData> translateToPlanInternal(\n            PlannerBase planner, ExecNodeConfig config) {\n        final Transformation<RowData> sourceTransform;\n        final StreamExecutionEnvironment env = planner.getExecEnv();\n        final TransformationMetadata metadata =\n                createTransformationMeta(SOURCE_TRANSFORMATION, config);\n        final InternalTypeInfo<RowData> outputTypeInfo =\n                InternalTypeInfo.of((RowType) getOutputType());\n        final ScanTableSource tableSource =\n                tableSourceSpec.getScanTableSource(\n                        planner.getFlinkContext(), ShortcutUtils.unwrapTypeFactory(planner));\n        ScanTableSource.ScanRuntimeProvider provider =\n                tableSource.getScanRuntimeProvider(ScanRuntimeProviderContext.INSTANCE);\n        final int sourceParallelism = deriveSourceParallelism(provider);\n        final boolean sourceParallelismConfigured = isParallelismConfigured(provider);\n        Optional<LineageVertex> lineageVertex = Optional.empty();\n        if (provider instanceof SourceFunctionProvider) {\n            final SourceFunctionProvider sourceFunctionProvider = (SourceFunctionProvider) provider;\n            final SourceFunction<RowData> function = sourceFunctionProvider.createSourceFunction();\n            lineageVertex = TableLineageUtils.extractLineageDataset(function);\n            sourceTransform =\n                    createSourceFunctionTransformation(\n                            env,\n                            function,\n                            sourceFunctionProvider.isBounded(),\n                            metadata.getName(),\n                            outputTypeInfo,\n                            sourceParallelism,\n                            sourceParallelismConfigured);\n\n            LineageDataset tableLineageDataset =\n                    TableLineageUtils.createTableLineageDataset(\n                            tableSourceSpec.getContextResolvedTable(), lineageVertex);\n\n            TableSourceLineageVertex sourceLineageVertex =\n                    new TableSourceLineageVertexImpl(\n                            Arrays.asList(tableLineageDataset),\n                            provider.isBounded()\n                                    ? Boundedness.BOUNDED\n                                    : Boundedness.CONTINUOUS_UNBOUNDED);\n\n            ((TransformationWithLineage<RowData>) sourceTransform)\n                    .setLineageVertex(sourceLineageVertex);\n            if (function instanceof ParallelSourceFunction && sourceParallelismConfigured) {\n                metadata.fill(sourceTransform);\n                return new SourceTransformationWrapper<>(sourceTransform);\n            } else {\n                return metadata.fill(sourceTransform);\n            }\n        } else if (provider instanceof InputFormatProvider) {\n            final InputFormat<RowData, ?> inputFormat =\n                    ((InputFormatProvider) provider).createInputFormat();\n            lineageVertex = TableLineageUtils.extractLineageDataset(inputFormat);\n            sourceTransform =\n                    createInputFormatTransformation(\n                            env, inputFormat, outputTypeInfo, metadata.getName());\n            metadata.fill(sourceTransform);\n        } else if (provider instanceof SourceProvider) {\n            final Source<RowData, ?, ?> source = ((SourceProvider) provider).createSource();\n            lineageVertex = TableLineageUtils.extractLineageDataset(source);\n            // TODO: Push down watermark strategy to source scan\n            sourceTransform =\n                    env.fromSource(\n                                    source,\n                                    WatermarkStrategy.noWatermarks(),\n                                    metadata.getName(),\n                                    outputTypeInfo)\n                            .getTransformation();\n            metadata.fill(sourceTransform);\n        } else if (provider instanceof DataStreamScanProvider) {\n            sourceTransform =\n                    ((DataStreamScanProvider) provider)\n                            .produceDataStream(createProviderContext(metadata, config), env)\n                            .getTransformation();\n            if (legacyUidsEnabled()) {\n                metadata.fill(sourceTransform);\n            }\n            sourceTransform.setOutputType(outputTypeInfo);\n        } else if (provider instanceof TransformationScanProvider) {\n            sourceTransform =\n                    ((TransformationScanProvider) provider)\n                            .createTransformation(createProviderContext(metadata, config));\n            if (legacyUidsEnabled()) {\n                metadata.fill(sourceTransform);\n            }\n            sourceTransform.setOutputType(outputTypeInfo);\n        } else {\n            throw new UnsupportedOperationException(\n                    provider.getClass().getSimpleName() + \" is unsupported now.\");\n        }\n\n        LineageDataset tableLineageDataset =\n                TableLineageUtils.createTableLineageDataset(\n                        tableSourceSpec.getContextResolvedTable(), lineageVertex);\n\n        TableSourceLineageVertex sourceLineageVertex =\n                new TableSourceLineageVertexImpl(\n                        Arrays.asList(tableLineageDataset),\n                        provider.isBounded()\n                                ? Boundedness.BOUNDED\n                                : Boundedness.CONTINUOUS_UNBOUNDED);\n\n        if (sourceTransform instanceof TransformationWithLineage) {\n            ((TransformationWithLineage<RowData>) sourceTransform)\n                    .setLineageVertex(sourceLineageVertex);\n        }\n\n        if (sourceParallelismConfigured) {\n            Transformation<RowData> sourceTransformationWrapper =\n                    applySourceTransformationWrapper(\n                            sourceTransform,\n                            planner.getFlinkContext().getClassLoader(),\n                            outputTypeInfo,\n                            config,\n                            tableSource.getChangelogMode(),\n                            sourceParallelism);\n            return sourceTransformationWrapper;\n        }\n\n        return sourceTransform;\n    }",
+    "is_static": false,
+    "is_abstract": false,
+    "is_simple_accessor": false,
+    "is_private": false,
+    "is_protected": true,
+    "is_public": false,
+    "lloc": 50,
+    "lloc_metric_version": "1.2-ts",
+    "complexity": 14,
+    "param_count": 2,
+    "complexity_metrics_source": "tree_sitter_inclusive",
+    "cc_metric_version": "inclusive-1.1-ts-annotation-free",
+    "structural_metric_version": "inclusive-1.1-ts-annotation-free",
+    "mnd": 2,
+    "max_bpc": 2,
+    "outgoing_degree": 42,
+    "unique_callee_count": 42,
+    "is_async": false,
+    "type": "method",
+    "class_name": "CommonExecTableSourceScan",
+    "full_class_name": "org.apache.flink.table.planner.plan.nodes.exec.common.CommonExecTableSourceScan",
+    "modifiers": [
+      "protected"
+    ],
+    "imports": [
+      "import org.apache.flink.api.common.ExecutionConfig;",
+      "import org.apache.flink.api.common.eventtime.WatermarkStrategy;",
+      "import org.apache.flink.api.common.io.InputFormat;",
+      "import org.apache.flink.api.common.typeinfo.TypeInformation;",
+      "import org.apache.flink.api.connector.source.Boundedness;",
+      "import org.apache.flink.api.connector.source.Source;",
+      "import org.apache.flink.api.dag.Transformation;",
+      "import org.apache.flink.configuration.ReadableConfig;",
+      "import org.apache.flink.legacy.table.connector.source.SourceFunctionProvider;",
+      "import org.apache.flink.streaming.api.environment.StreamExecutionEnvironment;",
+      "import org.apache.flink.streaming.api.functions.source.legacy.ParallelSourceFunction;",
+      "import org.apache.flink.streaming.api.functions.source.legacy.SourceFunction;",
+      "import org.apache.flink.streaming.api.lineage.LineageDataset;",
+      "import org.apache.flink.streaming.api.lineage.LineageVertex;",
+      "import org.apache.flink.streaming.api.operators.ChainingStrategy;",
+      "import org.apache.flink.streaming.api.operators.StreamSource;",
+      "import org.apache.flink.streaming.api.transformations.LegacySourceTransformation;",
+      "import org.apache.flink.streaming.api.transformations.PartitionTransformation;",
+      "import org.apache.flink.streaming.api.transformations.SourceTransformationWrapper;",
+      "import org.apache.flink.streaming.api.transformations.TransformationWithLineage;",
+      "import org.apache.flink.streaming.runtime.partitioner.KeyGroupStreamPartitioner;",
+      "import org.apache.flink.table.api.TableException;",
+      "import org.apache.flink.table.catalog.ResolvedSchema;",
+      "import org.apache.flink.table.connector.ChangelogMode;",
+      "import org.apache.flink.table.connector.ParallelismProvider;",
+      "import org.apache.flink.table.connector.source.DataStreamScanProvider;",
+      "import org.apache.flink.table.connector.source.InputFormatProvider;",
+      "import org.apache.flink.table.connector.source.ScanTableSource;",
+      "import org.apache.flink.table.connector.source.SourceProvider;",
+      "import org.apache.flink.table.connector.source.TransformationScanProvider;",
+      "import org.apache.flink.table.data.RowData;",
+      "import org.apache.flink.table.planner.delegation.PlannerBase;",
+      "import org.apache.flink.table.planner.lineage.TableLineageUtils;",
+      "import org.apache.flink.table.planner.lineage.TableSourceLineageVertex;",
+      "import org.apache.flink.table.planner.lineage.TableSourceLineageVertexImpl;",
+      "import org.apache.flink.table.planner.plan.nodes.exec.ExecNode;",
+      "import org.apache.flink.table.planner.plan.nodes.exec.ExecNodeBase;",
+      "import org.apache.flink.table.planner.plan.nodes.exec.ExecNodeConfig;",
+      "import org.apache.flink.table.planner.plan.nodes.exec.ExecNodeContext;",
+      "import org.apache.flink.table.planner.plan.nodes.exec.InputProperty;",
+      "import org.apache.flink.table.planner.plan.nodes.exec.MultipleTransformationTranslator;",
+      "import org.apache.flink.table.planner.plan.nodes.exec.spec.DynamicTableSourceSpec;",
+      "import org.apache.flink.table.planner.plan.nodes.exec.utils.TransformationMetadata;",
+      "import org.apache.flink.table.planner.plan.utils.KeySelectorUtil;",
+      "import org.apache.flink.table.planner.utils.ShortcutUtils;",
+      "import org.apache.flink.table.runtime.connector.source.ScanRuntimeProviderContext;",
+      "import org.apache.flink.table.runtime.keyselector.RowDataKeySelector;",
+      "import org.apache.flink.table.runtime.typeutils.InternalTypeInfo;",
+      "import org.apache.flink.table.types.logical.LogicalType;",
+      "import org.apache.flink.table.types.logical.RowType;",
+      "import org.apache.flink.types.RowKind;",
+      "import org.apache.flink.shaded.jackson2.com.fasterxml.jackson.annotation.JsonProperty;",
+      "import java.util.Arrays;",
+      "import java.util.List;",
+      "import java.util.Optional;",
+      "import static org.apache.flink.runtime.state.KeyGroupRangeAssignment.DEFAULT_LOWER_BOUND_MAX_PARALLELISM;"
+    ],
+    "start_line": 115,
+    "end_line": 236,
+    "class_constructor": [
+      "protected CommonExecTableSourceScan(\n            int id,\n            ExecNodeContext context,\n            ReadableConfig persistedConfig,\n            DynamicTableSourceSpec tableSourceSpec,\n            List<InputProperty> inputProperties,\n            LogicalType outputType,\n            String description) {\n        super(id, context, persistedConfig, inputProperties, outputType, description);\n        this.tableSourceSpec = tableSourceSpec;\n    }"
+    ],
+    "class_fields": [
+      "public static final String SOURCE_TRANSFORMATION = \"source\";",
+      "public static final String FIELD_NAME_SCAN_TABLE_SOURCE = \"scanTableSource\";"
+    ],
+    "resolved_project_callee_count": 21,
+    "loose_project_outgoing_degree": 24,
+    "broad_project_outgoing_degree": 40,
+    "unresolved_project_candidate_call_sites": 23,
+    "unresolved_supported_target_count": 3,
+    "unresolved_name_only_target_count": 16,
+    "legacy_like_project_outgoing_degree": 44,
+    "fanout_metric_version": "2.3-inclusive",
+    "project_outgoing_degree": 21,
+    "call_metrics_status": "ok",
+    "cc_percentile": 0.17307692307692307,
+    "fanout_percentile": 0.6923076923076923,
+    "mnd_percentile": 0.17307692307692307,
+    "max_bpc_percentile": 0.6730769230769231,
+    "complexity_score": 0.4278846153846154,
+    "complexity_tier": "medium",
+    "project_root": "/data/home/cjy/Adver_bug/projects/flink",
+    "test_file": "flink-table/flink-table-planner/src/test/java/org/apache/flink/table/planner/plan/nodes/exec/common/CommonExecTableSourceScanTranslateToPlanInternalTests.java",
+    "context": {
+      "target_function": {
+        "file": "flink-table/flink-table-planner/src/main/java/org/apache/flink/table/planner/plan/nodes/exec/common/CommonExecTableSourceScan.java",
+        "code": "@Override\n    protected Transformation<RowData> translateToPlanInternal(\n            PlannerBase planner, ExecNodeConfig config) {\n        final Transformation<RowData> sourceTransform;\n        final StreamExecutionEnvironment env = planner.getExecEnv();\n        final TransformationMetadata metadata =\n                createTransformationMeta(SOURCE_TRANSFORMATION, config);\n        final InternalTypeInfo<RowData> outputTypeInfo =\n                InternalTypeInfo.of((RowType) getOutputType());\n        final ScanTableSource tableSource =\n                tableSourceSpec.getScanTableSource(\n                        planner.getFlinkContext(), ShortcutUtils.unwrapTypeFactory(planner));\n        ScanTableSource.ScanRuntimeProvider provider =\n                tableSource.getScanRuntimeProvider(ScanRuntimeProviderContext.INSTANCE);\n        final int sourceParallelism = deriveSourceParallelism(provider);\n        final boolean sourceParallelismConfigured = isParallelismConfigured(provider);\n        Optional<LineageVertex> lineageVertex = Optional.empty();\n        if (provider instanceof SourceFunctionProvider) {\n            final SourceFunctionProvider sourceFunctionProvider = (SourceFunctionProvider) provider;\n            final SourceFunction<RowData> function = sourceFunctionProvider.createSourceFunction();\n            lineageVertex = TableLineageUtils.extractLineageDataset(function);\n            sourceTransform =\n                    createSourceFunctionTransformation(\n                            env,\n                            function,\n                            sourceFunctionProvider.isBounded(),\n                            metadata.getName(),\n                            outputTypeInfo,\n                            sourceParallelism,\n                            sourceParallelismConfigured);\n\n            LineageDataset tableLineageDataset =\n                    TableLineageUtils.createTableLineageDataset(\n                            tableSourceSpec.getContextResolvedTable(), lineageVertex);\n\n            TableSourceLineageVertex sourceLineageVertex =\n                    new TableSourceLineageVertexImpl(\n                            Arrays.asList(tableLineageDataset),\n                            provider.isBounded()\n                                    ? Boundedness.BOUNDED\n                                    : Boundedness.CONTINUOUS_UNBOUNDED);\n\n            ((TransformationWithLineage<RowData>) sourceTransform)\n                    .setLineageVertex(sourceLineageVertex);\n            if (function instanceof ParallelSourceFunction && sourceParallelismConfigured) {\n                metadata.fill(sourceTransform);\n                return new SourceTransformationWrapper<>(sourceTransform);\n            } else {\n                return metadata.fill(sourceTransform);\n            }\n        } else if (provider instanceof InputFormatProvider) {\n            final InputFormat<RowData, ?> inputFormat =\n                    ((InputFormatProvider) provider).createInputFormat();\n            lineageVertex = TableLineageUtils.extractLineageDataset(inputFormat);\n            sourceTransform =\n                    createInputFormatTransformation(\n                            env, inputFormat, outputTypeInfo, metadata.getName());\n            metadata.fill(sourceTransform);\n        } else if (provider instanceof SourceProvider) {\n            final Source<RowData, ?, ?> source = ((SourceProvider) provider).createSource();\n            lineageVertex = TableLineageUtils.extractLineageDataset(source);\n            // TODO: Push down watermark strategy to source scan\n            sourceTransform =\n                    env.fromSource(\n                                    source,\n                                    WatermarkStrategy.noWatermarks(),\n                                    metadata.getName(),\n                                    outputTypeInfo)\n                            .getTransformation();\n            metadata.fill(sourceTransform);\n        } else if (provider instanceof DataStreamScanProvider) {\n            sourceTransform =\n                    ((DataStreamScanProvider) provider)\n                            .produceDataStream(createProviderContext(metadata, config), env)\n                            .getTransformation();\n            if (legacyUidsEnabled()) {\n                metadata.fill(sourceTransform);\n            }\n            sourceTransform.setOutputType(outputTypeInfo);\n        } else if (provider instanceof TransformationScanProvider) {\n            sourceTransform =\n                    ((TransformationScanProvider) provider)\n                            .createTransformation(createProviderContext(metadata, config));\n            if (legacyUidsEnabled()) {\n                metadata.fill(sourceTransform);\n            }\n            sourceTransform.setOutputType(outputTypeInfo);\n        } else {\n            throw new UnsupportedOperationException(\n                    provider.getClass().getSimpleName() + \" is unsupported now.\");\n        }\n\n        LineageDataset tableLineageDataset =\n                TableLineageUtils.createTableLineageDataset(\n                        tableSourceSpec.getContextResolvedTable(), lineageVertex);\n\n        TableSourceLineageVertex sourceLineageVertex =\n                new TableSourceLineageVertexImpl(\n                        Arrays.asList(tableLineageDataset),\n                        provider.isBounded()\n                                ? Boundedness.BOUNDED\n                                : Boundedness.CONTINUOUS_UNBOUNDED);\n\n        if (sourceTransform instanceof TransformationWithLineage) {\n            ((TransformationWithLineage<RowData>) sourceTransform)\n                    .setLineageVertex(sourceLineageVertex);\n        }\n\n        if (sourceParallelismConfigured) {\n            Transformation<RowData> sourceTransformationWrapper =\n                    applySourceTransformationWrapper(\n                            sourceTransform,\n                            planner.getFlinkContext().getClassLoader(),\n                            outputTypeInfo,\n                            config,\n                            tableSource.getChangelogMode(),\n                            sourceParallelism);\n            return sourceTransformationWrapper;\n        }\n\n        return sourceTransform;\n    }",
+        "imports": [
+          "import org.apache.flink.api.common.eventtime.WatermarkStrategy;",
+          "import org.apache.flink.api.common.io.InputFormat;",
+          "import org.apache.flink.api.connector.source.Boundedness;",
+          "import org.apache.flink.api.connector.source.Source;",
+          "import org.apache.flink.api.dag.Transformation;",
+          "import org.apache.flink.legacy.table.connector.source.SourceFunctionProvider;",
+          "import org.apache.flink.streaming.api.environment.StreamExecutionEnvironment;",
+          "import org.apache.flink.streaming.api.functions.source.legacy.ParallelSourceFunction;",
+          "import org.apache.flink.streaming.api.functions.source.legacy.SourceFunction;",
+          "import org.apache.flink.streaming.api.lineage.LineageDataset;",
+          "import org.apache.flink.streaming.api.lineage.LineageVertex;",
+          "import org.apache.flink.streaming.api.transformations.SourceTransformationWrapper;",
+          "import org.apache.flink.streaming.api.transformations.TransformationWithLineage;",
+          "import org.apache.flink.table.connector.source.DataStreamScanProvider;",
+          "import org.apache.flink.table.connector.source.InputFormatProvider;",
+          "import org.apache.flink.table.connector.source.ScanTableSource;",
+          "import org.apache.flink.table.connector.source.SourceProvider;",
+          "import org.apache.flink.table.connector.source.TransformationScanProvider;",
+          "import org.apache.flink.table.data.RowData;",
+          "import org.apache.flink.table.planner.delegation.PlannerBase;",
+          "import org.apache.flink.table.planner.lineage.TableLineageUtils;",
+          "import org.apache.flink.table.planner.lineage.TableSourceLineageVertex;",
+          "import org.apache.flink.table.planner.lineage.TableSourceLineageVertexImpl;",
+          "import org.apache.flink.table.planner.plan.nodes.exec.ExecNodeConfig;",
+          "import org.apache.flink.table.planner.plan.nodes.exec.utils.TransformationMetadata;",
+          "import org.apache.flink.table.planner.utils.ShortcutUtils;",
+          "import org.apache.flink.table.runtime.connector.source.ScanRuntimeProviderContext;",
+          "import org.apache.flink.table.runtime.typeutils.InternalTypeInfo;",
+          "import org.apache.flink.table.types.logical.RowType;",
+          "import java.util.Arrays;",
+          "import java.util.Optional;"
+        ]
+      },
+      "related_tests": [],
+      "direct_callers": [
+        {
+          "file": "flink-table/flink-table-planner/src/main/java/org/apache/flink/table/planner/plan/nodes/exec/batch/BatchExecTableSourceScan.java",
+          "code": "@Override\n    protected Transformation<RowData> translateToPlanInternal(\n            PlannerBase planner, ExecNodeConfig config) {\n        final Transformation<RowData> transformation =\n                super.translateToPlanInternal(planner, config);\n        // the boundedness has been checked via the runtime provider already, so we can safely\n        // declare all legacy transformations as bounded to make the stream graph generator happy\n        ExecNodeUtil.makeLegacySourceTransformationsBounded(transformation);\n        return transformation;\n    }"
+        }
+      ],
+      "dependencies": [
+        {
+          "file": "flink-core/src/main/java/org/apache/flink/api/common/eventtime/WatermarkStrategy.java",
+          "code": "/**\n     * Creates a watermark strategy that generates no watermarks at all. This may be useful in\n     * scenarios that do pure processing-time based stream processing.\n     */\nstatic <T> WatermarkStrategy<T> noWatermarks() {\n        return (ctx) -> new NoWatermarksGenerator<>();\n    }"
+        },
+        {
+          "file": "flink-core/src/main/java/org/apache/flink/api/dag/Transformation.java",
+          "code": "/**\n     * Tries to fill in the type information. Type information can be filled in later when the\n     * program uses a type hint. This method checks whether the type information has ever been\n     * accessed before and does not allow modifications if the type was accessed already. This\n     * ensures consistency by making sure different parts of the operation do not assume different\n     * type information.\n     *\n     * @param outputType The type information to fill in.\n     * @throws IllegalStateException Thrown, if the type information has been accessed before.\n     */\npublic void setOutputType(TypeInformation<T> outputType) {\n        if (typeUsed) {\n            throw new IllegalStateException(\n                    \"TypeInformation cannot be filled in for the type after it has been used. \"\n                            + \"Please make sure that the type info hints are the first call after\"\n                            + \" the transformation function, \"\n                            + \"before any access to types or semantic properties, etc.\");\n        }\n        this.outputType = outputType;\n    }"
+        },
+        {
+          "file": "flink-runtime/src/main/java/org/apache/flink/streaming/api/environment/StreamExecutionEnvironment.java",
+          "code": "/**\n     * Adds a data {@link Source} to the environment to get a {@link DataStream}.\n     *\n     * <p>The result will be either a bounded data stream (that can be processed in a batch way) or\n     * an unbounded data stream (that must be processed in a streaming way), based on the\n     * boundedness property of the source, as defined by {@link Source#getBoundedness()}.\n     *\n     * <p>This method takes an explicit type information for the produced data stream, so that\n     * callers can define directly what type/serializer will be used for the produced stream. For\n     * sources that describe their produced type, the method {@link #fromSource(Source,\n     * WatermarkStrategy, String)} can be used to avoid specifying the produced type redundantly.\n     *\n     * @param source the user defined source\n     * @param sourceName Name of the data source\n     * @param <OUT> type of the returned stream\n     * @param typeInfo the user defined type information for the stream\n     * @return the data stream constructed\n     */\n@Experimental\n    public <OUT> DataStreamSource<OUT> fromSource(\n            Source<OUT, ?, ?> source,\n            WatermarkStrategy<OUT> timestampsAndWatermarks,\n            String sourceName,\n            TypeInformation<OUT> typeInfo) {\n\n        final TypeInformation<OUT> resolvedTypeInfo =\n                getTypeInfo(source, sourceName, Source.class, typeInfo);\n\n        return new DataStreamSource<>(\n                this,\n                checkNotNull(source, \"source\"),\n                checkNotNull(timestampsAndWatermarks, \"timestampsAndWatermarks\"),\n                checkNotNull(resolvedTypeInfo),\n                checkNotNull(sourceName));\n    }"
+        },
+        {
+          "file": "flink-runtime/src/main/java/org/apache/flink/streaming/api/transformations/SourceTransformationWrapper.java",
+          "code": "public SourceTransformationWrapper(Transformation<T> input) {\n        super(\n                \"ChangeToDefaultParallel\",\n                input.getOutputType(),\n                ExecutionConfig.PARALLELISM_DEFAULT);\n        this.input = input;\n    }"
+        },
+        {
+          "file": "flink-table/flink-table-api-java-bridge/src/main/java/org/apache/flink/legacy/table/connector/source/SourceFunctionProvider.java",
+          "code": "@Override\n            public boolean isBounded() {\n                return isBounded;\n            }"
+        },
+        {
+          "file": "flink-table/flink-table-common/src/main/java/org/apache/flink/table/connector/source/ScanTableSource.java",
+          "code": "/**\n     * Returns the set of changes that the planner can expect during runtime.\n     *\n     * @see RowKind\n     */\nChangelogMode getChangelogMode();"
+        },
+        {
+          "file": "flink-table/flink-table-common/src/main/java/org/apache/flink/table/connector/source/ScanTableSource.java",
+          "code": "/**\n     * Returns a provider of runtime implementation for reading the data.\n     *\n     * <p>There might exist different interfaces for runtime implementation which is why {@link\n     * ScanRuntimeProvider} serves as the base interface. Concrete {@link ScanRuntimeProvider}\n     * interfaces might be located in other Flink modules.\n     *\n     * <p>Independent of the provider interface, the table runtime expects that a source\n     * implementation emits internal data structures (see {@link\n     * org.apache.flink.table.data.RowData} for more information).\n     *\n     * <p>The given {@link ScanContext} offers utilities by the planner for creating runtime\n     * implementation with minimal dependencies to internal data structures.\n     *\n     * <p>{@link SourceProvider} is the recommended core interface. {@code SourceFunctionProvider}\n     * in {@code flink-table-api-java-bridge} and {@link InputFormatProvider} are available for\n     * backwards compatibility.\n     *\n     * @see SourceProvider\n     */\nScanRuntimeProvider getScanRuntimeProvider(ScanContext runtimeProviderContext);"
+        },
+        {
+          "file": "flink-table/flink-table-common/src/main/java/org/apache/flink/table/connector/source/ScanTableSource.java",
+          "code": "/** Returns whether the data is bounded or not. */\nboolean isBounded();"
+        },
+        {
+          "file": "flink-table/flink-table-planner/src/main/java/org/apache/flink/table/planner/lineage/TableLineageUtils.java",
+          "code": "/** Extract optional lineage info from output format, sink, or sink function. */\npublic static Optional<LineageVertex> extractLineageDataset(@Nullable Object object) {\n        if (object != null && object instanceof LineageVertexProvider) {\n            return Optional.of(((LineageVertexProvider) object).getLineageVertex());\n        }\n\n        return Optional.empty();\n    }"
+        },
+        {
+          "file": "flink-table/flink-table-planner/src/main/java/org/apache/flink/table/planner/lineage/TableLineageUtils.java",
+          "code": "public static LineageDataset createTableLineageDataset(\n            ContextResolvedTable contextResolvedTable, Optional<LineageVertex> lineageDataset) {\n        String name = contextResolvedTable.getIdentifier().asSummaryString();\n        TableLineageDatasetImpl tableLineageDataset =\n                new TableLineageDatasetImpl(\n                        contextResolvedTable, findLineageDataset(name, lineageDataset));\n\n        return tableLineageDataset;\n    }"
+        },
+        {
+          "file": "flink-table/flink-table-planner/src/main/java/org/apache/flink/table/planner/lineage/TableSourceLineageVertexImpl.java",
+          "code": "public TableSourceLineageVertexImpl(List<LineageDataset> datasets, Boundedness boundedness) {\n        this.datasets = datasets;\n        this.boundedness = boundedness;\n    }"
+        },
+        {
+          "file": "flink-table/flink-table-planner/src/main/java/org/apache/flink/table/planner/plan/nodes/exec/common/CommonExecTableSourceScan.java",
+          "code": "private boolean isParallelismConfigured(ScanTableSource.ScanRuntimeProvider runtimeProvider) {\n        return runtimeProvider instanceof ParallelismProvider\n                && ((ParallelismProvider) runtimeProvider).getParallelism().isPresent();\n    }"
+        },
+        {
+          "file": "flink-table/flink-table-planner/src/main/java/org/apache/flink/table/planner/plan/nodes/exec/common/CommonExecTableSourceScan.java",
+          "code": "private int deriveSourceParallelism(ScanTableSource.ScanRuntimeProvider runtimeProvider) {\n        if (isParallelismConfigured(runtimeProvider)) {\n            int sourceParallelism = ((ParallelismProvider) runtimeProvider).getParallelism().get();\n            if (sourceParallelism <= 0) {\n                throw new TableException(\n                        String.format(\n                                \"Invalid configured parallelism %s for table '%s'.\",\n                                sourceParallelism,\n                                tableSourceSpec\n                                        .getContextResolvedTable()\n                                        .getIdentifier()\n                                        .asSummaryString()));\n            }\n            return sourceParallelism;\n        } else {\n            return ExecutionConfig.PARALLELISM_DEFAULT;\n        }\n    }"
+        },
+        {
+          "file": "flink-table/flink-table-planner/src/main/java/org/apache/flink/table/planner/plan/nodes/exec/common/CommonExecTableSourceScan.java",
+          "code": "private Transformation<RowData> applySourceTransformationWrapper(\n            Transformation<RowData> sourceTransform,\n            ClassLoader classLoader,\n            InternalTypeInfo<RowData> outputTypeInfo,\n            ExecNodeConfig config,\n            ChangelogMode changelogMode,\n            int sourceParallelism) {\n        sourceTransform.setParallelism(sourceParallelism, true);\n        Transformation<RowData> sourceTransformationWrapper =\n                new SourceTransformationWrapper<>(sourceTransform);\n\n        if (!changelogMode.containsOnly(RowKind.INSERT)) {\n            final ResolvedSchema schema =\n                    tableSourceSpec.getContextResolvedTable().getResolvedSchema();\n            final RowType physicalRowType = getPhysicalRowType(schema);\n            final int[] primaryKeys = getPrimaryKeyIndices(physicalRowType, schema);\n            final boolean hasPk = primaryKeys.length > 0;\n            if (!hasPk) {\n                throw new TableException(\n                        String.format(\n                                \"Configured parallelism %s for upsert table '%s' while can not find primary key field. \"\n                                        + \"This is a bug, please file an issue.\",\n                                sourceParallelism,\n                                tableSourceSpec\n                                        .getContextResolvedTable()\n                                        .getIdentifier()\n                                        .asSummaryString()));\n            }\n            final RowDataKeySelector selector =\n                    KeySelectorUtil.getRowDataSelector(classLoader, primaryKeys, outputTypeInfo);\n            final KeyGroupStreamPartitioner<RowData, RowData> partitioner =\n                    new KeyGroupStreamPartitioner<>(selector, DEFAULT_LOWER_BOUND_MAX_PARALLELISM);\n            Transformation<RowData> partitionedTransform =\n                    new PartitionTransformation<>(sourceTransformationWrapper, partitioner);\n            createTransformationMeta(\"partitioner\", \"Partitioner\", \"Partitioner\", config)\n                    .fill(partitionedTransform);\n            return partitionedTransform;\n        } else {\n            return sourceTransformationWrapper;\n        }\n    }"
+        },
+        {
+          "file": "flink-table/flink-table-planner/src/main/java/org/apache/flink/table/planner/plan/nodes/exec/common/CommonExecTableSourceScan.java",
+          "code": "/**\n     * Adopted from {@link StreamExecutionEnvironment#addSource(SourceFunction, String,\n     * TypeInformation)} but with custom {@link Boundedness}.\n     *\n     * @deprecated This method relies on the {@link SourceFunction} API, which is due to be removed.\n     */\n@Deprecated\n    protected Transformation<RowData> createSourceFunctionTransformation(\n            StreamExecutionEnvironment env,\n            SourceFunction<RowData> function,\n            boolean isBounded,\n            String operatorName,\n            TypeInformation<RowData> outputTypeInfo,\n            int sourceParallelism,\n            boolean sourceParallelismConfigured) {\n\n        env.clean(function);\n\n        final int parallelism;\n        if (function instanceof ParallelSourceFunction) {\n            if (sourceParallelismConfigured) {\n                parallelism = sourceParallelism;\n            } else {\n                parallelism = env.getParallelism();\n            }\n        } else {\n            parallelism = 1;\n            sourceParallelismConfigured = true;\n        }\n\n        final Boundedness boundedness;\n        if (isBounded) {\n            boundedness = Boundedness.BOUNDED;\n        } else {\n            boundedness = Boundedness.CONTINUOUS_UNBOUNDED;\n        }\n\n        final StreamSource<RowData, ?> sourceOperator = new StreamSource<>(function, !isBounded);\n        LegacySourceTransformation<RowData> transformation =\n                new LegacySourceTransformation<>(\n                        operatorName,\n                        sourceOperator,\n                        outputTypeInfo,\n                        parallelism,\n                        boundedness,\n                        sourceParallelismConfigured);\n        transformation.setChainingStrategy(ChainingStrategy.HEAD);\n        return transformation;\n    }"
+        },
+        {
+          "file": "flink-table/flink-table-planner/src/main/java/org/apache/flink/table/planner/plan/nodes/exec/common/CommonExecTableSourceScan.java",
+          "code": "/**\n     * Creates a {@link Transformation} based on the given {@link InputFormat}. The implementation\n     * is different for streaming mode and batch mode.\n     */\nprotected abstract Transformation<RowData> createInputFormatTransformation(\n            StreamExecutionEnvironment env,\n            InputFormat<RowData, ?> inputFormat,\n            InternalTypeInfo<RowData> outputTypeInfo,\n            String operatorName);"
+        },
+        {
+          "file": "flink-table/flink-table-planner/src/main/java/org/apache/flink/table/planner/plan/nodes/exec/common/CommonExecTableSourceScan.java",
+          "code": "protected abstract boolean legacyUidsEnabled();"
+        },
+        {
+          "file": "flink-table/flink-table-planner/src/main/java/org/apache/flink/table/planner/plan/nodes/exec/spec/DynamicTableSourceSpec.java",
+          "code": "public ScanTableSource getScanTableSource(FlinkContext context, FlinkTypeFactory typeFactory) {\n        DynamicTableSource tableSource = getTableSource(context, typeFactory);\n        if (tableSource instanceof ScanTableSource) {\n            return (ScanTableSource) tableSource;\n        } else {\n            throw new TableException(\n                    String.format(\n                            \"%s is not a ScanTableSource.\\nPlease check it.\",\n                            tableSource.getClass().getName()));\n        }\n    }"
+        },
+        {
+          "file": "flink-table/flink-table-planner/src/main/java/org/apache/flink/table/planner/plan/nodes/exec/spec/DynamicTableSourceSpec.java",
+          "code": "@JsonGetter(FIELD_NAME_CATALOG_TABLE)\n    public ContextResolvedTable getContextResolvedTable() {\n        return contextResolvedTable;\n    }"
+        },
+        {
+          "file": "flink-table/flink-table-planner/src/main/java/org/apache/flink/table/planner/plan/nodes/exec/utils/TransformationMetadata.java",
+          "code": "public String getName() {\n        return name;\n    }"
+        },
+        {
+          "file": "flink-table/flink-table-planner/src/main/java/org/apache/flink/table/planner/plan/nodes/exec/utils/TransformationMetadata.java",
+          "code": "/** Fill a transformation with this meta. */\npublic <T extends Transformation<?>> T fill(T transformation) {\n        transformation.setName(getName());\n        transformation.setDescription(getDescription());\n        if (getUid() != null) {\n            transformation.setUid(getUid());\n        }\n        return transformation;\n    }"
+        }
+      ],
+      "class_context": [
+        {
+          "file": "flink-table/flink-table-planner/src/main/java/org/apache/flink/table/planner/plan/nodes/exec/common/CommonExecTableSourceScan.java",
+          "code": "protected CommonExecTableSourceScan(\n            int id,\n            ExecNodeContext context,\n            ReadableConfig persistedConfig,\n            DynamicTableSourceSpec tableSourceSpec,\n            List<InputProperty> inputProperties,\n            LogicalType outputType,\n            String description) {\n        super(id, context, persistedConfig, inputProperties, outputType, description);\n        this.tableSourceSpec = tableSourceSpec;\n    }"
+        },
+        {
+          "file": "flink-table/flink-table-planner/src/main/java/org/apache/flink/table/planner/plan/nodes/exec/common/CommonExecTableSourceScan.java",
+          "code": "public static final String SOURCE_TRANSFORMATION = \"source\";"
+        },
+        {
+          "file": "flink-table/flink-table-planner/src/main/java/org/apache/flink/table/planner/plan/nodes/exec/common/CommonExecTableSourceScan.java",
+          "code": "public static final String FIELD_NAME_SCAN_TABLE_SOURCE = \"scanTableSource\";"
+        },
+        {
+          "file": "flink-table/flink-table-planner/src/main/java/org/apache/flink/table/planner/plan/nodes/exec/common/CommonExecTableSourceScan.java",
+          "code": "@JsonProperty(FIELD_NAME_SCAN_TABLE_SOURCE)\n    private final DynamicTableSourceSpec tableSourceSpec;"
+        }
+      ],
+      "related_types": [
+        {
+          "name": "ExecNodeConfig",
+          "qualified_name": "ExecNodeConfig",
+          "language": "java",
+          "file": "flink-table/flink-table-planner/src/main/java/org/apache/flink/table/planner/plan/nodes/exec/ExecNodeConfig.java",
+          "kind": "class_declaration",
+          "start_line": 44,
+          "end_line": 128,
+          "code": "@Internal\npublic final class ExecNodeConfig implements ReadableConfig {\n\n    private final ReadableConfig tableConfig;\n\n    private final ReadableConfig nodeConfig;\n\n    private final boolean isCompiled;\n\n    private ExecNodeConfig(\n            ReadableConfig tableConfig, ReadableConfig nodeConfig, boolean isCompiled) {\n        this.nodeConfig = nodeConfig;\n        this.tableConfig = tableConfig;\n        this.isCompiled = isCompiled;\n    }\n\n    static ExecNodeConfig of(\n            TableConfig tableConfig, ReadableConfig nodeConfig, boolean isCompiled) {\n        return new ExecNodeConfig(tableConfig, nodeConfig, isCompiled);\n    }\n\n    public static ExecNodeConfig ofNodeConfig(ReadableConfig nodeConfig, boolean isCompiled) {\n        return new ExecNodeConfig(new Configuration(), nodeConfig, isCompiled);\n    }\n\n    @VisibleForTesting\n    public static ExecNodeConfig ofTableConfig(TableConfig tableConfig, boolean isCompiled) {\n        return new ExecNodeConfig(tableConfig, TableConfig.getDefault(), isCompiled);\n    }\n\n    @Override\n    public <T> T get(ConfigOption<T> option) {\n        return nodeConfig.getOptional(option).orElseGet(() -> tableConfig.get(option));\n    }\n\n    @Override\n    public <T> Optional<T> getOptional(ConfigOption<T> option) {\n        final Optional<T> tableValue = nodeConfig.getOptional(option);\n        if (tableValue.isPresent()) {\n            return tableValue;\n        }\n        return tableConfig.getOptional(option);\n    }\n\n    @Override\n    @Internal\n    public Map<String, String> toMap() {\n        Map<String, String> nodeConfigMap = nodeConfig.toMap();\n        Map<String, String> tableConfigMap = tableConfig.toMap();\n        tableConfigMap.putAll(nodeConfigMap);\n        return tableConfigMap;\n    }\n\n    /**\n     * @return The duration until state which was not updated will be retained.\n     */\n    public long getStateRetentionTime() {\n        return get(ExecutionConfigOptions.IDLE_STATE_RETENTION).toMillis();\n    }\n\n    /**\n     * @return Whether the {@link ExecNode} translation happens as part of a plan compilation.\n     */\n    public boolean isCompiled() {\n        return isCompiled;\n    }\n\n    /**\n     * @return Whether transformations should set a UID.\n     */\n    public boolean shouldSetUid() {\n        final UidGeneration uidGeneration = get(ExecutionConfigOptions.TABLE_EXEC_UID_GENERATION);\n        switch (uidGeneration) {\n            case PLAN_ONLY:\n                return isCompiled;\n            case ALWAYS:\n                return true;\n            case DISABLED:\n                return false;\n            default:\n                throw new IllegalArgumentException(\n                        \"Unknown UID generation strategy: \" + uidGeneration);\n        }\n    }\n}",
+          "relation_evidence": "type appears explicitly in target parameter/return annotations"
+        }
+      ]
+    },
+    "direct_callers": [
+      {
+        "file": "flink-table/flink-table-planner/src/main/java/org/apache/flink/table/planner/plan/nodes/exec/batch/BatchExecTableSourceScan.java",
+        "code": "@Override\n    protected Transformation<RowData> translateToPlanInternal(\n            PlannerBase planner, ExecNodeConfig config) {\n        final Transformation<RowData> transformation =\n                super.translateToPlanInternal(planner, config);\n        // the boundedness has been checked via the runtime provider already, so we can safely\n        // declare all legacy transformations as bounded to make the stream graph generator happy\n        ExecNodeUtil.makeLegacySourceTransformationsBounded(transformation);\n        return transformation;\n    }"
+      }
+    ],
+    "dependencies": [
+      {
+        "file": "flink-core/src/main/java/org/apache/flink/api/common/eventtime/WatermarkStrategy.java",
+        "code": "/**\n     * Creates a watermark strategy that generates no watermarks at all. This may be useful in\n     * scenarios that do pure processing-time based stream processing.\n     */\nstatic <T> WatermarkStrategy<T> noWatermarks() {\n        return (ctx) -> new NoWatermarksGenerator<>();\n    }"
+      },
+      {
+        "file": "flink-core/src/main/java/org/apache/flink/api/dag/Transformation.java",
+        "code": "/**\n     * Tries to fill in the type information. Type information can be filled in later when the\n     * program uses a type hint. This method checks whether the type information has ever been\n     * accessed before and does not allow modifications if the type was accessed already. This\n     * ensures consistency by making sure different parts of the operation do not assume different\n     * type information.\n     *\n     * @param outputType The type information to fill in.\n     * @throws IllegalStateException Thrown, if the type information has been accessed before.\n     */\npublic void setOutputType(TypeInformation<T> outputType) {\n        if (typeUsed) {\n            throw new IllegalStateException(\n                    \"TypeInformation cannot be filled in for the type after it has been used. \"\n                            + \"Please make sure that the type info hints are the first call after\"\n                            + \" the transformation function, \"\n                            + \"before any access to types or semantic properties, etc.\");\n        }\n        this.outputType = outputType;\n    }"
+      },
+      {
+        "file": "flink-runtime/src/main/java/org/apache/flink/streaming/api/environment/StreamExecutionEnvironment.java",
+        "code": "/**\n     * Adds a data {@link Source} to the environment to get a {@link DataStream}.\n     *\n     * <p>The result will be either a bounded data stream (that can be processed in a batch way) or\n     * an unbounded data stream (that must be processed in a streaming way), based on the\n     * boundedness property of the source, as defined by {@link Source#getBoundedness()}.\n     *\n     * <p>This method takes an explicit type information for the produced data stream, so that\n     * callers can define directly what type/serializer will be used for the produced stream. For\n     * sources that describe their produced type, the method {@link #fromSource(Source,\n     * WatermarkStrategy, String)} can be used to avoid specifying the produced type redundantly.\n     *\n     * @param source the user defined source\n     * @param sourceName Name of the data source\n     * @param <OUT> type of the returned stream\n     * @param typeInfo the user defined type information for the stream\n     * @return the data stream constructed\n     */\n@Experimental\n    public <OUT> DataStreamSource<OUT> fromSource(\n            Source<OUT, ?, ?> source,\n            WatermarkStrategy<OUT> timestampsAndWatermarks,\n            String sourceName,\n            TypeInformation<OUT> typeInfo) {\n\n        final TypeInformation<OUT> resolvedTypeInfo =\n                getTypeInfo(source, sourceName, Source.class, typeInfo);\n\n        return new DataStreamSource<>(\n                this,\n                checkNotNull(source, \"source\"),\n                checkNotNull(timestampsAndWatermarks, \"timestampsAndWatermarks\"),\n                checkNotNull(resolvedTypeInfo),\n                checkNotNull(sourceName));\n    }"
+      },
+      {
+        "file": "flink-runtime/src/main/java/org/apache/flink/streaming/api/transformations/SourceTransformationWrapper.java",
+        "code": "public SourceTransformationWrapper(Transformation<T> input) {\n        super(\n                \"ChangeToDefaultParallel\",\n                input.getOutputType(),\n                ExecutionConfig.PARALLELISM_DEFAULT);\n        this.input = input;\n    }"
+      },
+      {
+        "file": "flink-table/flink-table-api-java-bridge/src/main/java/org/apache/flink/legacy/table/connector/source/SourceFunctionProvider.java",
+        "code": "@Override\n            public boolean isBounded() {\n                return isBounded;\n            }"
+      },
+      {
+        "file": "flink-table/flink-table-common/src/main/java/org/apache/flink/table/connector/source/ScanTableSource.java",
+        "code": "/**\n     * Returns the set of changes that the planner can expect during runtime.\n     *\n     * @see RowKind\n     */\nChangelogMode getChangelogMode();"
+      },
+      {
+        "file": "flink-table/flink-table-common/src/main/java/org/apache/flink/table/connector/source/ScanTableSource.java",
+        "code": "/**\n     * Returns a provider of runtime implementation for reading the data.\n     *\n     * <p>There might exist different interfaces for runtime implementation which is why {@link\n     * ScanRuntimeProvider} serves as the base interface. Concrete {@link ScanRuntimeProvider}\n     * interfaces might be located in other Flink modules.\n     *\n     * <p>Independent of the provider interface, the table runtime expects that a source\n     * implementation emits internal data structures (see {@link\n     * org.apache.flink.table.data.RowData} for more information).\n     *\n     * <p>The given {@link ScanContext} offers utilities by the planner for creating runtime\n     * implementation with minimal dependencies to internal data structures.\n     *\n     * <p>{@link SourceProvider} is the recommended core interface. {@code SourceFunctionProvider}\n     * in {@code flink-table-api-java-bridge} and {@link InputFormatProvider} are available for\n     * backwards compatibility.\n     *\n     * @see SourceProvider\n     */\nScanRuntimeProvider getScanRuntimeProvider(ScanContext runtimeProviderContext);"
+      },
+      {
+        "file": "flink-table/flink-table-common/src/main/java/org/apache/flink/table/connector/source/ScanTableSource.java",
+        "code": "/** Returns whether the data is bounded or not. */\nboolean isBounded();"
+      },
+      {
+        "file": "flink-table/flink-table-planner/src/main/java/org/apache/flink/table/planner/lineage/TableLineageUtils.java",
+        "code": "/** Extract optional lineage info from output format, sink, or sink function. */\npublic static Optional<LineageVertex> extractLineageDataset(@Nullable Object object) {\n        if (object != null && object instanceof LineageVertexProvider) {\n            return Optional.of(((LineageVertexProvider) object).getLineageVertex());\n        }\n\n        return Optional.empty();\n    }"
+      },
+      {
+        "file": "flink-table/flink-table-planner/src/main/java/org/apache/flink/table/planner/lineage/TableLineageUtils.java",
+        "code": "public static LineageDataset createTableLineageDataset(\n            ContextResolvedTable contextResolvedTable, Optional<LineageVertex> lineageDataset) {\n        String name = contextResolvedTable.getIdentifier().asSummaryString();\n        TableLineageDatasetImpl tableLineageDataset =\n                new TableLineageDatasetImpl(\n                        contextResolvedTable, findLineageDataset(name, lineageDataset));\n\n        return tableLineageDataset;\n    }"
+      },
+      {
+        "file": "flink-table/flink-table-planner/src/main/java/org/apache/flink/table/planner/lineage/TableSourceLineageVertexImpl.java",
+        "code": "public TableSourceLineageVertexImpl(List<LineageDataset> datasets, Boundedness boundedness) {\n        this.datasets = datasets;\n        this.boundedness = boundedness;\n    }"
+      },
+      {
+        "file": "flink-table/flink-table-planner/src/main/java/org/apache/flink/table/planner/plan/nodes/exec/common/CommonExecTableSourceScan.java",
+        "code": "private boolean isParallelismConfigured(ScanTableSource.ScanRuntimeProvider runtimeProvider) {\n        return runtimeProvider instanceof ParallelismProvider\n                && ((ParallelismProvider) runtimeProvider).getParallelism().isPresent();\n    }"
+      },
+      {
+        "file": "flink-table/flink-table-planner/src/main/java/org/apache/flink/table/planner/plan/nodes/exec/common/CommonExecTableSourceScan.java",
+        "code": "private int deriveSourceParallelism(ScanTableSource.ScanRuntimeProvider runtimeProvider) {\n        if (isParallelismConfigured(runtimeProvider)) {\n            int sourceParallelism = ((ParallelismProvider) runtimeProvider).getParallelism().get();\n            if (sourceParallelism <= 0) {\n                throw new TableException(\n                        String.format(\n                                \"Invalid configured parallelism %s for table '%s'.\",\n                                sourceParallelism,\n                                tableSourceSpec\n                                        .getContextResolvedTable()\n                                        .getIdentifier()\n                                        .asSummaryString()));\n            }\n            return sourceParallelism;\n        } else {\n            return ExecutionConfig.PARALLELISM_DEFAULT;\n        }\n    }"
+      },
+      {
+        "file": "flink-table/flink-table-planner/src/main/java/org/apache/flink/table/planner/plan/nodes/exec/common/CommonExecTableSourceScan.java",
+        "code": "private Transformation<RowData> applySourceTransformationWrapper(\n            Transformation<RowData> sourceTransform,\n            ClassLoader classLoader,\n            InternalTypeInfo<RowData> outputTypeInfo,\n            ExecNodeConfig config,\n            ChangelogMode changelogMode,\n            int sourceParallelism) {\n        sourceTransform.setParallelism(sourceParallelism, true);\n        Transformation<RowData> sourceTransformationWrapper =\n                new SourceTransformationWrapper<>(sourceTransform);\n\n        if (!changelogMode.containsOnly(RowKind.INSERT)) {\n            final ResolvedSchema schema =\n                    tableSourceSpec.getContextResolvedTable().getResolvedSchema();\n            final RowType physicalRowType = getPhysicalRowType(schema);\n            final int[] primaryKeys = getPrimaryKeyIndices(physicalRowType, schema);\n            final boolean hasPk = primaryKeys.length > 0;\n            if (!hasPk) {\n                throw new TableException(\n                        String.format(\n                                \"Configured parallelism %s for upsert table '%s' while can not find primary key field. \"\n                                        + \"This is a bug, please file an issue.\",\n                                sourceParallelism,\n                                tableSourceSpec\n                                        .getContextResolvedTable()\n                                        .getIdentifier()\n                                        .asSummaryString()));\n            }\n            final RowDataKeySelector selector =\n                    KeySelectorUtil.getRowDataSelector(classLoader, primaryKeys, outputTypeInfo);\n            final KeyGroupStreamPartitioner<RowData, RowData> partitioner =\n                    new KeyGroupStreamPartitioner<>(selector, DEFAULT_LOWER_BOUND_MAX_PARALLELISM);\n            Transformation<RowData> partitionedTransform =\n                    new PartitionTransformation<>(sourceTransformationWrapper, partitioner);\n            createTransformationMeta(\"partitioner\", \"Partitioner\", \"Partitioner\", config)\n                    .fill(partitionedTransform);\n            return partitionedTransform;\n        } else {\n            return sourceTransformationWrapper;\n        }\n    }"
+      },
+      {
+        "file": "flink-table/flink-table-planner/src/main/java/org/apache/flink/table/planner/plan/nodes/exec/common/CommonExecTableSourceScan.java",
+        "code": "/**\n     * Adopted from {@link StreamExecutionEnvironment#addSource(SourceFunction, String,\n     * TypeInformation)} but with custom {@link Boundedness}.\n     *\n     * @deprecated This method relies on the {@link SourceFunction} API, which is due to be removed.\n     */\n@Deprecated\n    protected Transformation<RowData> createSourceFunctionTransformation(\n            StreamExecutionEnvironment env,\n            SourceFunction<RowData> function,\n            boolean isBounded,\n            String operatorName,\n            TypeInformation<RowData> outputTypeInfo,\n            int sourceParallelism,\n            boolean sourceParallelismConfigured) {\n\n        env.clean(function);\n\n        final int parallelism;\n        if (function instanceof ParallelSourceFunction) {\n            if (sourceParallelismConfigured) {\n                parallelism = sourceParallelism;\n            } else {\n                parallelism = env.getParallelism();\n            }\n        } else {\n            parallelism = 1;\n            sourceParallelismConfigured = true;\n        }\n\n        final Boundedness boundedness;\n        if (isBounded) {\n            boundedness = Boundedness.BOUNDED;\n        } else {\n            boundedness = Boundedness.CONTINUOUS_UNBOUNDED;\n        }\n\n        final StreamSource<RowData, ?> sourceOperator = new StreamSource<>(function, !isBounded);\n        LegacySourceTransformation<RowData> transformation =\n                new LegacySourceTransformation<>(\n                        operatorName,\n                        sourceOperator,\n                        outputTypeInfo,\n                        parallelism,\n                        boundedness,\n                        sourceParallelismConfigured);\n        transformation.setChainingStrategy(ChainingStrategy.HEAD);\n        return transformation;\n    }"
+      },
+      {
+        "file": "flink-table/flink-table-planner/src/main/java/org/apache/flink/table/planner/plan/nodes/exec/common/CommonExecTableSourceScan.java",
+        "code": "/**\n     * Creates a {@link Transformation} based on the given {@link InputFormat}. The implementation\n     * is different for streaming mode and batch mode.\n     */\nprotected abstract Transformation<RowData> createInputFormatTransformation(\n            StreamExecutionEnvironment env,\n            InputFormat<RowData, ?> inputFormat,\n            InternalTypeInfo<RowData> outputTypeInfo,\n            String operatorName);"
+      },
+      {
+        "file": "flink-table/flink-table-planner/src/main/java/org/apache/flink/table/planner/plan/nodes/exec/common/CommonExecTableSourceScan.java",
+        "code": "protected abstract boolean legacyUidsEnabled();"
+      },
+      {
+        "file": "flink-table/flink-table-planner/src/main/java/org/apache/flink/table/planner/plan/nodes/exec/spec/DynamicTableSourceSpec.java",
+        "code": "public ScanTableSource getScanTableSource(FlinkContext context, FlinkTypeFactory typeFactory) {\n        DynamicTableSource tableSource = getTableSource(context, typeFactory);\n        if (tableSource instanceof ScanTableSource) {\n            return (ScanTableSource) tableSource;\n        } else {\n            throw new TableException(\n                    String.format(\n                            \"%s is not a ScanTableSource.\\nPlease check it.\",\n                            tableSource.getClass().getName()));\n        }\n    }"
+      },
+      {
+        "file": "flink-table/flink-table-planner/src/main/java/org/apache/flink/table/planner/plan/nodes/exec/spec/DynamicTableSourceSpec.java",
+        "code": "@JsonGetter(FIELD_NAME_CATALOG_TABLE)\n    public ContextResolvedTable getContextResolvedTable() {\n        return contextResolvedTable;\n    }"
+      },
+      {
+        "file": "flink-table/flink-table-planner/src/main/java/org/apache/flink/table/planner/plan/nodes/exec/utils/TransformationMetadata.java",
+        "code": "public String getName() {\n        return name;\n    }"
+      },
+      {
+        "file": "flink-table/flink-table-planner/src/main/java/org/apache/flink/table/planner/plan/nodes/exec/utils/TransformationMetadata.java",
+        "code": "/** Fill a transformation with this meta. */\npublic <T extends Transformation<?>> T fill(T transformation) {\n        transformation.setName(getName());\n        transformation.setDescription(getDescription());\n        if (getUid() != null) {\n            transformation.setUid(getUid());\n        }\n        return transformation;\n    }"
+      }
+    ],
+    "related_tests": [],
+    "related_types": [
+      {
+        "name": "ExecNodeConfig",
+        "qualified_name": "ExecNodeConfig",
+        "language": "java",
+        "file": "flink-table/flink-table-planner/src/main/java/org/apache/flink/table/planner/plan/nodes/exec/ExecNodeConfig.java",
+        "kind": "class_declaration",
+        "start_line": 44,
+        "end_line": 128,
+        "code": "@Internal\npublic final class ExecNodeConfig implements ReadableConfig {\n\n    private final ReadableConfig tableConfig;\n\n    private final ReadableConfig nodeConfig;\n\n    private final boolean isCompiled;\n\n    private ExecNodeConfig(\n            ReadableConfig tableConfig, ReadableConfig nodeConfig, boolean isCompiled) {\n        this.nodeConfig = nodeConfig;\n        this.tableConfig = tableConfig;\n        this.isCompiled = isCompiled;\n    }\n\n    static ExecNodeConfig of(\n            TableConfig tableConfig, ReadableConfig nodeConfig, boolean isCompiled) {\n        return new ExecNodeConfig(tableConfig, nodeConfig, isCompiled);\n    }\n\n    public static ExecNodeConfig ofNodeConfig(ReadableConfig nodeConfig, boolean isCompiled) {\n        return new ExecNodeConfig(new Configuration(), nodeConfig, isCompiled);\n    }\n\n    @VisibleForTesting\n    public static ExecNodeConfig ofTableConfig(TableConfig tableConfig, boolean isCompiled) {\n        return new ExecNodeConfig(tableConfig, TableConfig.getDefault(), isCompiled);\n    }\n\n    @Override\n    public <T> T get(ConfigOption<T> option) {\n        return nodeConfig.getOptional(option).orElseGet(() -> tableConfig.get(option));\n    }\n\n    @Override\n    public <T> Optional<T> getOptional(ConfigOption<T> option) {\n        final Optional<T> tableValue = nodeConfig.getOptional(option);\n        if (tableValue.isPresent()) {\n            return tableValue;\n        }\n        return tableConfig.getOptional(option);\n    }\n\n    @Override\n    @Internal\n    public Map<String, String> toMap() {\n        Map<String, String> nodeConfigMap = nodeConfig.toMap();\n        Map<String, String> tableConfigMap = tableConfig.toMap();\n        tableConfigMap.putAll(nodeConfigMap);\n        return tableConfigMap;\n    }\n\n    /**\n     * @return The duration until state which was not updated will be retained.\n     */\n    public long getStateRetentionTime() {\n        return get(ExecutionConfigOptions.IDLE_STATE_RETENTION).toMillis();\n    }\n\n    /**\n     * @return Whether the {@link ExecNode} translation happens as part of a plan compilation.\n     */\n    public boolean isCompiled() {\n        return isCompiled;\n    }\n\n    /**\n     * @return Whether transformations should set a UID.\n     */\n    public boolean shouldSetUid() {\n        final UidGeneration uidGeneration = get(ExecutionConfigOptions.TABLE_EXEC_UID_GENERATION);\n        switch (uidGeneration) {\n            case PLAN_ONLY:\n                return isCompiled;\n            case ALWAYS:\n                return true;\n            case DISABLED:\n                return false;\n            default:\n                throw new IllegalArgumentException(\n                        \"Unknown UID generation strategy: \" + uidGeneration);\n        }\n    }\n}",
+        "relation_evidence": "type appears explicitly in target parameter/return annotations"
+      }
+    ],
+    "context_status": "ok",
+    "specification": "Functional Description:\nObtains a scan runtime provider from the table source, derives its parallelism, and creates a `RowData` transformation using the provider-specific path for source functions, input formats, sources, data streams, or existing transformations. It fills transformation metadata as applicable, constructs lineage information, and applies a source wrapper when the relevant branch and parallelism configuration call for one.\nArgs:\n- `planner` (`PlannerBase`): Supplies the execution environment, Flink context, and type factory used to obtain the table source and create transformations. Constraints: UNSPECIFIED.\n- `config` (`ExecNodeConfig`): Used to create transformation metadata and provider context. Constraints: UNSPECIFIED.\nReturns:\n- `Transformation<RowData>`: For a `SourceFunctionProvider`, returns a `SourceTransformationWrapper` if the function is a `ParallelSourceFunction` and source parallelism is configured; otherwise returns the metadata-filled source transformation. For another supported provider, returns the source transformation when source parallelism is not configured, or the result of applying the source transformation wrapper when it is configured; that result may be a partition transformation depending on the table source changelog mode and primary keys. An unsupported provider does not return normally.\nPreconditions:\nNone\nPostconditions:\n- A successful call creates a source transformation according to the selected runtime provider branch.\n- The `SourceFunctionProvider` branch creates a table lineage dataset and lineage vertex, then sets that vertex on the source transformation.\n- For other supported providers, the method creates a table lineage dataset and lineage vertex; it sets the vertex on the source transformation only if that transformation implements `TransformationWithLineage`.\n- Metadata is filled for the source-function, input-format, and SourceProvider branches. For data-stream and transformation provider branches, metadata is filled only when `legacyUidsEnabled()` is true.\n- For data-stream and transformation provider branches, the output type is set to the derived `RowData` type information.\nInvariants:\nNone\nException:\n- `TableException`: If the runtime provider implements `ParallelismProvider`, reports a configured parallelism, and that value is less than or equal to zero, the parallelism derivation throws before provider-specific transformation creation.\n- `UnsupportedOperationException`: If the runtime provider is not a `SourceFunctionProvider`, `InputFormatProvider`, `SourceProvider`, `DataStreamScanProvider`, or `TransformationScanProvider`, the final provider branch throws.\n- `IllegalStateException`: In a `DataStreamScanProvider` or `TransformationScanProvider` branch, if execution reaches `setOutputType` and the transformation’s type information has already been used, that call throws. In the data-stream branch, `metadata.fill` runs first if `legacyUidsEnabled()` is true; in the transformation branch, it likewise runs first if `legacyUidsEnabled()` is true.\n- `TableException`: If execution reaches the final source-wrapper step with configured source parallelism, the provider took a supported non-source-function branch, the changelog mode is not insert-only, and no primary-key indices are found, applying the wrapper throws.",
+    "specification_status": "ok"
+  }
+]

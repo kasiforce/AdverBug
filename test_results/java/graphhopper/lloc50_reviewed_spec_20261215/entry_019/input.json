@@ -1,0 +1,543 @@
+[
+  {
+    "name": "match",
+    "method_key": "match(\n            @NotNull Gpx gpx,\n            @Context UriInfo uriInfo,\n            @QueryParam(WAY_POINT_MAX_DISTANCE) @DefaultValue(\"0.5\") double minPathPrecision,\n            @QueryParam(\"type\") @DefaultValue(\"json\") String outType,\n            @QueryParam(INSTRUCTIONS) @DefaultValue(\"true\") boolean instructions,\n            @QueryParam(CALC_POINTS) @DefaultValue(\"true\") boolean calcPoints,\n            @QueryParam(\"elevation\") @DefaultValue(\"false\") boolean enableElevation,\n            @QueryParam(\"points_encoded\") @DefaultValue(\"true\") boolean pointsEncoded,\n            @QueryParam(\"points_encoded_multiplier\") @DefaultValue(\"1e5\") double pointsEncodedMultiplier,\n            @QueryParam(\"locale\") @DefaultValue(\"en\") String localeStr,\n            @QueryParam(\"profile\") String profile,\n            @QueryParam(PATH_DETAILS) List<String> pathDetails,\n            @QueryParam(\"gpx.route\") @DefaultValue(\"true\") boolean withRoute,\n            @QueryParam(\"gpx.track\") @DefaultValue(\"true\") boolean withTrack,\n            @QueryParam(\"traversal_keys\") @DefaultValue(\"false\") boolean enableTraversalKeys,\n            @QueryParam(\"gps_accuracy\") @DefaultValue(\"10\") double gpsAccuracy)",
+    "src_file": "web-bundle/src/main/java/com/graphhopper/resources/MapMatchingResource.java",
+    "code": "@POST\n    @Consumes({MediaType.APPLICATION_XML, \"application/gpx+xml\"})\n    @Produces({MediaType.APPLICATION_JSON, MediaType.APPLICATION_XML, \"application/gpx+xml\"})\n    public Response match(\n            @NotNull Gpx gpx,\n            @Context UriInfo uriInfo,\n            @QueryParam(WAY_POINT_MAX_DISTANCE) @DefaultValue(\"0.5\") double minPathPrecision,\n            @QueryParam(\"type\") @DefaultValue(\"json\") String outType,\n            @QueryParam(INSTRUCTIONS) @DefaultValue(\"true\") boolean instructions,\n            @QueryParam(CALC_POINTS) @DefaultValue(\"true\") boolean calcPoints,\n            @QueryParam(\"elevation\") @DefaultValue(\"false\") boolean enableElevation,\n            @QueryParam(\"points_encoded\") @DefaultValue(\"true\") boolean pointsEncoded,\n            @QueryParam(\"points_encoded_multiplier\") @DefaultValue(\"1e5\") double pointsEncodedMultiplier,\n            @QueryParam(\"locale\") @DefaultValue(\"en\") String localeStr,\n            @QueryParam(\"profile\") String profile,\n            @QueryParam(PATH_DETAILS) List<String> pathDetails,\n            @QueryParam(\"gpx.route\") @DefaultValue(\"true\") boolean withRoute,\n            @QueryParam(\"gpx.track\") @DefaultValue(\"true\") boolean withTrack,\n            @QueryParam(\"traversal_keys\") @DefaultValue(\"false\") boolean enableTraversalKeys,\n            @QueryParam(\"gps_accuracy\") @DefaultValue(\"10\") double gpsAccuracy) {\n        boolean writeGPX = \"gpx\".equalsIgnoreCase(outType);\n        if (gpx.trk.isEmpty()) {\n            throw new IllegalArgumentException(\"No tracks found in GPX document. Are you using waypoints or routes instead?\");\n        }\n        if (gpx.trk.size() > 1) {\n            throw new IllegalArgumentException(\"GPX documents with multiple tracks not supported yet.\");\n        }\n\n        instructions = writeGPX || instructions;\n\n        StopWatch sw = new StopWatch().start();\n\n        PMap hints = new PMap();\n        RouteResource.initHints(hints, uriInfo.getQueryParameters());\n\n        // resolve profile and remove legacy vehicle/weighting parameters\n        // we need to explicitly disable CH here because map matching does not use it\n        PMap profileResolverHints = new PMap(hints);\n        profileResolverHints.putObject(\"profile\", profile);\n        profileResolverHints.putObject(Parameters.CH.DISABLE, true);\n        profile = profileResolver.resolveProfile(profileResolverHints);\n        hints.putObject(\"profile\", profile);\n        removeLegacyParameters(hints);\n\n        boolean debugMode = \"debug\".equals(outType);\n        MapMatching matching = new MapMatching(graphHopper.getBaseGraph(), (LocationIndexTree) graphHopper.getLocationIndex(), mapMatchingRouterFactory.createMapMatchingRouter(hints));\n        matching.setMeasurementErrorSigma(gpsAccuracy);\n        matching.setCollectDebugInfo(debugMode);\n\n        List<Observation> measurements = GpxConversions.getEntries(gpx.trk.get(0));\n        MatchResult matchResult = matching.match(measurements);\n\n        sw.stop();\n        logger.info(objectMapper.createObjectNode()\n                .put(\"took\", sw.getMillisDouble())\n                .put(\"profile\", profile)\n                .put(\"observations\", measurements.size())\n                .put(\"original_distance\", matchResult.getGpxEntriesLength())\n                .put(\"distance\", matchResult.getMatchLength()).toString());\n\n        if (debugMode) {\n            return Response.ok(matching.getDebugInfo()).\n                    header(\"X-GH-Took\", \"\" + Math.round(sw.getMillisDouble())).\n                    build();\n        } else if (\"extended_json\".equals(outType)) {\n            return Response.ok(convertToTree(matchResult, enableElevation, pointsEncoded, pointsEncodedMultiplier)).\n                    header(\"X-GH-Took\", \"\" + Math.round(sw.getMillisDouble())).\n                    build();\n        } else {\n            Translation tr = trMap.getWithFallBack(Helper.getLocale(localeStr));\n            RamerDouglasPeucker simplifyAlgo = new RamerDouglasPeucker().setMaxDistance(minPathPrecision);\n            PathMerger pathMerger = new PathMerger(matchResult.getGraph(), matchResult.getWeighting()).\n                    setInstructionsBaseMode(graphHopper.getInstructionsBaseMode(profile)).\n                    setEnableInstructions(instructions).\n                    setPathDetailsBuilders(graphHopper.getPathDetailsBuilderFactory(), pathDetails).\n                    setRamerDouglasPeucker(simplifyAlgo).\n                    setSimplifyResponse(minPathPrecision > 0);\n            ResponsePath responsePath = pathMerger.doWork(PointList.EMPTY, Collections.singletonList(matchResult.getMergedPath()),\n                    graphHopper.getEncodingManager(), tr);\n\n            // GraphHopper thinks an empty path is an invalid path, and further that an invalid path is still a path but\n            // marked with a non-empty list of Exception objects. I disagree, so I clear it.\n            responsePath.getErrors().clear();\n            GHResponse rsp = new GHResponse();\n            rsp.add(responsePath);\n\n            if (writeGPX) {\n                long time = gpx.trk.get(0).getStartTime()\n                        .map(Date::getTime)\n                        .orElse(System.currentTimeMillis());\n                return Response.ok(GpxConversions.createGPX(rsp.getBest().getInstructions(), gpx.trk.get(0).name != null ? gpx.trk.get(0).name : \"\", time, enableElevation, withRoute, withTrack, false, Constants.VERSION, tr), \"application/gpx+xml\").\n                        header(\"X-GH-Took\", \"\" + Math.round(sw.getMillisDouble())).\n                        build();\n            } else {\n                ObjectNode map = ResponsePathSerializer.jsonObject(rsp, new ResponsePathSerializer.Info(config.getCopyrights(), Math.round(sw.getMillisDouble()), osmDate), instructions,\n                        calcPoints, enableElevation, pointsEncoded, pointsEncodedMultiplier);\n\n                Map<String, Object> matchStatistics = new HashMap<>();\n                matchStatistics.put(\"distance\", matchResult.getMatchLength());\n                matchStatistics.put(\"time\", matchResult.getMatchMillis());\n                matchStatistics.put(\"original_distance\", matchResult.getGpxEntriesLength());\n                map.putPOJO(\"map_matching\", matchStatistics);\n\n                if (enableTraversalKeys) {\n                    List<Integer> traversalKeylist = new ArrayList<>();\n                    for (EdgeMatch em : matchResult.getEdgeMatches()) {\n                        EdgeIteratorState edge = em.getEdgeState();\n                        // encode edges as traversal keys which includes orientation, decode simply by multiplying with 0.5\n                        traversalKeylist.add(edge.getEdgeKey());\n                    }\n                    map.putPOJO(\"traversal_keys\", traversalKeylist);\n                }\n                return Response.ok(map).\n                        header(\"X-GH-Took\", \"\" + Math.round(sw.getMillisDouble())).\n                        build();\n            }\n        }\n    }",
+    "is_static": false,
+    "is_abstract": false,
+    "is_simple_accessor": false,
+    "is_private": false,
+    "is_protected": false,
+    "is_public": true,
+    "lloc": 50,
+    "lloc_metric_version": "1.2-ts",
+    "complexity": 10,
+    "param_count": 16,
+    "complexity_metrics_source": "tree_sitter_inclusive",
+    "cc_metric_version": "inclusive-1.1-ts-annotation-free",
+    "structural_metric_version": "inclusive-1.1-ts-annotation-free",
+    "mnd": 4,
+    "max_bpc": 1,
+    "outgoing_degree": 90,
+    "unique_callee_count": 90,
+    "is_async": false,
+    "type": "method",
+    "class_name": "MapMatchingResource",
+    "full_class_name": "com.graphhopper.resources.MapMatchingResource",
+    "modifiers": [
+      "public"
+    ],
+    "imports": [
+      "import com.fasterxml.jackson.databind.JsonNode;",
+      "import com.fasterxml.jackson.databind.ObjectMapper;",
+      "import com.fasterxml.jackson.databind.node.ArrayNode;",
+      "import com.fasterxml.jackson.databind.node.JsonNodeFactory;",
+      "import com.fasterxml.jackson.databind.node.ObjectNode;",
+      "import com.graphhopper.GHResponse;",
+      "import com.graphhopper.GraphHopper;",
+      "import com.graphhopper.GraphHopperConfig;",
+      "import com.graphhopper.ResponsePath;",
+      "import com.graphhopper.gpx.GpxConversions;",
+      "import com.graphhopper.http.ProfileResolver;",
+      "import com.graphhopper.jackson.Gpx;",
+      "import com.graphhopper.jackson.Jackson;",
+      "import com.graphhopper.jackson.ResponsePathSerializer;",
+      "import com.graphhopper.matching.*;",
+      "import com.graphhopper.storage.index.LocationIndexTree;",
+      "import com.graphhopper.util.*;",
+      "import org.slf4j.Logger;",
+      "import org.slf4j.LoggerFactory;",
+      "import jakarta.inject.Inject;",
+      "import jakarta.validation.constraints.NotNull;",
+      "import jakarta.ws.rs.*;",
+      "import jakarta.ws.rs.core.Context;",
+      "import jakarta.ws.rs.core.MediaType;",
+      "import jakarta.ws.rs.core.Response;",
+      "import jakarta.ws.rs.core.UriInfo;",
+      "import java.util.*;",
+      "import static com.graphhopper.resources.RouteResource.removeLegacyParameters;",
+      "import static com.graphhopper.util.Parameters.Details.PATH_DETAILS;",
+      "import static com.graphhopper.util.Parameters.Routing.*;"
+    ],
+    "start_line": 85,
+    "end_line": 202,
+    "class_constructor": [
+      "@Inject\n    public MapMatchingResource(GraphHopperConfig config, GraphHopper graphHopper, ProfileResolver profileResolver, TranslationMap trMap, MapMatchingRouterFactory mapMatchingRouterFactory) {\n        this.config = config;\n        this.graphHopper = graphHopper;\n        this.profileResolver = profileResolver;\n        this.trMap = trMap;\n        this.mapMatchingRouterFactory = mapMatchingRouterFactory;\n        this.osmDate = graphHopper.getProperties().getAll().get(\"datareader.data.date\");\n    }"
+    ],
+    "class_fields": [],
+    "resolved_project_callee_count": 44,
+    "loose_project_outgoing_degree": 45,
+    "broad_project_outgoing_degree": 72,
+    "unresolved_project_candidate_call_sites": 37,
+    "unresolved_supported_target_count": 1,
+    "unresolved_name_only_target_count": 27,
+    "legacy_like_project_outgoing_degree": 81,
+    "fanout_metric_version": "2.3-inclusive",
+    "project_outgoing_degree": 44,
+    "call_metrics_status": "ok",
+    "cc_percentile": 0.041666666666666664,
+    "fanout_percentile": 0.9444444444444444,
+    "mnd_percentile": 0.6388888888888888,
+    "max_bpc_percentile": 0.20833333333333334,
+    "complexity_score": 0.4583333333333333,
+    "complexity_tier": "medium",
+    "project_root": "/data/home/cjy/Adver_bug/projects/graphhopper",
+    "test_file": "web-bundle/src/test/java/com/graphhopper/resources/MapMatchingResourceMatchTests.java",
+    "context": {
+      "target_function": {
+        "file": "web-bundle/src/main/java/com/graphhopper/resources/MapMatchingResource.java",
+        "code": "@POST\n    @Consumes({MediaType.APPLICATION_XML, \"application/gpx+xml\"})\n    @Produces({MediaType.APPLICATION_JSON, MediaType.APPLICATION_XML, \"application/gpx+xml\"})\n    public Response match(\n            @NotNull Gpx gpx,\n            @Context UriInfo uriInfo,\n            @QueryParam(WAY_POINT_MAX_DISTANCE) @DefaultValue(\"0.5\") double minPathPrecision,\n            @QueryParam(\"type\") @DefaultValue(\"json\") String outType,\n            @QueryParam(INSTRUCTIONS) @DefaultValue(\"true\") boolean instructions,\n            @QueryParam(CALC_POINTS) @DefaultValue(\"true\") boolean calcPoints,\n            @QueryParam(\"elevation\") @DefaultValue(\"false\") boolean enableElevation,\n            @QueryParam(\"points_encoded\") @DefaultValue(\"true\") boolean pointsEncoded,\n            @QueryParam(\"points_encoded_multiplier\") @DefaultValue(\"1e5\") double pointsEncodedMultiplier,\n            @QueryParam(\"locale\") @DefaultValue(\"en\") String localeStr,\n            @QueryParam(\"profile\") String profile,\n            @QueryParam(PATH_DETAILS) List<String> pathDetails,\n            @QueryParam(\"gpx.route\") @DefaultValue(\"true\") boolean withRoute,\n            @QueryParam(\"gpx.track\") @DefaultValue(\"true\") boolean withTrack,\n            @QueryParam(\"traversal_keys\") @DefaultValue(\"false\") boolean enableTraversalKeys,\n            @QueryParam(\"gps_accuracy\") @DefaultValue(\"10\") double gpsAccuracy) {\n        boolean writeGPX = \"gpx\".equalsIgnoreCase(outType);\n        if (gpx.trk.isEmpty()) {\n            throw new IllegalArgumentException(\"No tracks found in GPX document. Are you using waypoints or routes instead?\");\n        }\n        if (gpx.trk.size() > 1) {\n            throw new IllegalArgumentException(\"GPX documents with multiple tracks not supported yet.\");\n        }\n\n        instructions = writeGPX || instructions;\n\n        StopWatch sw = new StopWatch().start();\n\n        PMap hints = new PMap();\n        RouteResource.initHints(hints, uriInfo.getQueryParameters());\n\n        // resolve profile and remove legacy vehicle/weighting parameters\n        // we need to explicitly disable CH here because map matching does not use it\n        PMap profileResolverHints = new PMap(hints);\n        profileResolverHints.putObject(\"profile\", profile);\n        profileResolverHints.putObject(Parameters.CH.DISABLE, true);\n        profile = profileResolver.resolveProfile(profileResolverHints);\n        hints.putObject(\"profile\", profile);\n        removeLegacyParameters(hints);\n\n        boolean debugMode = \"debug\".equals(outType);\n        MapMatching matching = new MapMatching(graphHopper.getBaseGraph(), (LocationIndexTree) graphHopper.getLocationIndex(), mapMatchingRouterFactory.createMapMatchingRouter(hints));\n        matching.setMeasurementErrorSigma(gpsAccuracy);\n        matching.setCollectDebugInfo(debugMode);\n\n        List<Observation> measurements = GpxConversions.getEntries(gpx.trk.get(0));\n        MatchResult matchResult = matching.match(measurements);\n\n        sw.stop();\n        logger.info(objectMapper.createObjectNode()\n                .put(\"took\", sw.getMillisDouble())\n                .put(\"profile\", profile)\n                .put(\"observations\", measurements.size())\n                .put(\"original_distance\", matchResult.getGpxEntriesLength())\n                .put(\"distance\", matchResult.getMatchLength()).toString());\n\n        if (debugMode) {\n            return Response.ok(matching.getDebugInfo()).\n                    header(\"X-GH-Took\", \"\" + Math.round(sw.getMillisDouble())).\n                    build();\n        } else if (\"extended_json\".equals(outType)) {\n            return Response.ok(convertToTree(matchResult, enableElevation, pointsEncoded, pointsEncodedMultiplier)).\n                    header(\"X-GH-Took\", \"\" + Math.round(sw.getMillisDouble())).\n                    build();\n        } else {\n            Translation tr = trMap.getWithFallBack(Helper.getLocale(localeStr));\n            RamerDouglasPeucker simplifyAlgo = new RamerDouglasPeucker().setMaxDistance(minPathPrecision);\n            PathMerger pathMerger = new PathMerger(matchResult.getGraph(), matchResult.getWeighting()).\n                    setInstructionsBaseMode(graphHopper.getInstructionsBaseMode(profile)).\n                    setEnableInstructions(instructions).\n                    setPathDetailsBuilders(graphHopper.getPathDetailsBuilderFactory(), pathDetails).\n                    setRamerDouglasPeucker(simplifyAlgo).\n                    setSimplifyResponse(minPathPrecision > 0);\n            ResponsePath responsePath = pathMerger.doWork(PointList.EMPTY, Collections.singletonList(matchResult.getMergedPath()),\n                    graphHopper.getEncodingManager(), tr);\n\n            // GraphHopper thinks an empty path is an invalid path, and further that an invalid path is still a path but\n            // marked with a non-empty list of Exception objects. I disagree, so I clear it.\n            responsePath.getErrors().clear();\n            GHResponse rsp = new GHResponse();\n            rsp.add(responsePath);\n\n            if (writeGPX) {\n                long time = gpx.trk.get(0).getStartTime()\n                        .map(Date::getTime)\n                        .orElse(System.currentTimeMillis());\n                return Response.ok(GpxConversions.createGPX(rsp.getBest().getInstructions(), gpx.trk.get(0).name != null ? gpx.trk.get(0).name : \"\", time, enableElevation, withRoute, withTrack, false, Constants.VERSION, tr), \"application/gpx+xml\").\n                        header(\"X-GH-Took\", \"\" + Math.round(sw.getMillisDouble())).\n                        build();\n            } else {\n                ObjectNode map = ResponsePathSerializer.jsonObject(rsp, new ResponsePathSerializer.Info(config.getCopyrights(), Math.round(sw.getMillisDouble()), osmDate), instructions,\n                        calcPoints, enableElevation, pointsEncoded, pointsEncodedMultiplier);\n\n                Map<String, Object> matchStatistics = new HashMap<>();\n                matchStatistics.put(\"distance\", matchResult.getMatchLength());\n                matchStatistics.put(\"time\", matchResult.getMatchMillis());\n                matchStatistics.put(\"original_distance\", matchResult.getGpxEntriesLength());\n                map.putPOJO(\"map_matching\", matchStatistics);\n\n                if (enableTraversalKeys) {\n                    List<Integer> traversalKeylist = new ArrayList<>();\n                    for (EdgeMatch em : matchResult.getEdgeMatches()) {\n                        EdgeIteratorState edge = em.getEdgeState();\n                        // encode edges as traversal keys which includes orientation, decode simply by multiplying with 0.5\n                        traversalKeylist.add(edge.getEdgeKey());\n                    }\n                    map.putPOJO(\"traversal_keys\", traversalKeylist);\n                }\n                return Response.ok(map).\n                        header(\"X-GH-Took\", \"\" + Math.round(sw.getMillisDouble())).\n                        build();\n            }\n        }\n    }",
+        "imports": [
+          "import com.fasterxml.jackson.databind.node.ObjectNode;",
+          "import com.graphhopper.GHResponse;",
+          "import com.graphhopper.GraphHopper;",
+          "import com.graphhopper.ResponsePath;",
+          "import com.graphhopper.gpx.GpxConversions;",
+          "import com.graphhopper.jackson.Gpx;",
+          "import com.graphhopper.jackson.ResponsePathSerializer;",
+          "import com.graphhopper.matching.*;",
+          "import com.graphhopper.storage.index.LocationIndexTree;",
+          "import com.graphhopper.util.*;",
+          "import jakarta.validation.constraints.NotNull;",
+          "import jakarta.ws.rs.*;",
+          "import jakarta.ws.rs.core.Context;",
+          "import jakarta.ws.rs.core.MediaType;",
+          "import jakarta.ws.rs.core.Response;",
+          "import jakarta.ws.rs.core.UriInfo;",
+          "import java.util.*;",
+          "import static com.graphhopper.resources.RouteResource.removeLegacyParameters;",
+          "import static com.graphhopper.util.Parameters.Details.PATH_DETAILS;",
+          "import static com.graphhopper.util.Parameters.Routing.*;"
+        ]
+      },
+      "related_tests": [],
+      "direct_callers": [],
+      "dependencies": [
+        {
+          "file": "core/src/main/java/com/graphhopper/GraphHopper.java",
+          "code": "public EncodingManager getEncodingManager() {\n        if (encodingManager == null)\n            throw new IllegalStateException(\"EncodingManager not yet built\");\n        return encodingManager;\n    }"
+        },
+        {
+          "file": "core/src/main/java/com/graphhopper/GraphHopper.java",
+          "code": "public PathDetailsBuilderFactory getPathDetailsBuilderFactory() {\n        return pathBuilderFactory;\n    }"
+        },
+        {
+          "file": "core/src/main/java/com/graphhopper/GraphHopper.java",
+          "code": "public TransportationMode getInstructionsBaseMode(String profileName) {\n        Profile profile = profilesByName.get(profileName);\n        return profile == null ? TransportationMode.CAR : profile.getInstructionsBaseMode();\n    }"
+        },
+        {
+          "file": "core/src/main/java/com/graphhopper/GraphHopper.java",
+          "code": "/**\n     * The underlying graph used in algorithms.\n     *\n     * @throws IllegalStateException if graph is not instantiated.\n     */\npublic BaseGraph getBaseGraph() {\n        if (baseGraph == null)\n            throw new IllegalStateException(\"GraphHopper storage not initialized\");\n\n        return baseGraph;\n    }"
+        },
+        {
+          "file": "core/src/main/java/com/graphhopper/GraphHopper.java",
+          "code": "/**\n     * The location index created from the graph.\n     *\n     * @throws IllegalStateException if index is not initialized\n     */\npublic LocationIndex getLocationIndex() {\n        if (locationIndex == null)\n            throw new IllegalStateException(\"LocationIndex not initialized\");\n\n        return locationIndex;\n    }"
+        },
+        {
+          "file": "core/src/main/java/com/graphhopper/GraphHopperConfig.java",
+          "code": "public List<String> getCopyrights() {\n        return copyrights;\n    }"
+        },
+        {
+          "file": "core/src/main/java/com/graphhopper/util/EdgeIteratorState.java",
+          "code": "/**\n     * Returns the edge key of the current edge. The edge id can be derived from the edge key by calling\n     * {@link GHUtility#getEdgeFromEdgeKey(int)}, but the edge key also contains information about the\n     * direction of the edge. The edge key is even when the edge is oriented in storage direction and odd\n     * otherwise. You can use the edge key to retrieve an edge state in the associated direction using\n     * {@link Graph#getEdgeIteratorStateForKey(int)}.\n     */\nint getEdgeKey();"
+        },
+        {
+          "file": "core/src/main/java/com/graphhopper/util/PathMerger.java",
+          "code": "public PathMerger(Graph graph, Weighting weighting) {\n        this.graph = graph;\n        this.weighting = graph.wrapWeighting(weighting);\n    }"
+        },
+        {
+          "file": "core/src/main/java/com/graphhopper/util/PathMerger.java",
+          "code": "public ResponsePath doWork(PointList waypoints, List<Path> paths, EncodedValueLookup evLookup, Translation tr) {\n        ResponsePath responsePath = new ResponsePath();\n        int origPoints = 0;\n        long fullTimeInMillis = 0;\n        double fullWeight = 0;\n        long fullDistance_mm = 0;\n        boolean allFound = true;\n\n        InstructionList fullInstructions = new InstructionList(tr);\n        PointList fullPoints = PointList.EMPTY;\n        List<String> description = new ArrayList<>();\n        List<Integer> wayPointIndices = new ArrayList<>();\n        for (int pathIndex = 0; pathIndex < paths.size(); pathIndex++) {\n            Path path = paths.get(pathIndex);\n            if (!path.isFound()) {\n                allFound = false;\n                continue;\n            }\n            description.addAll(path.getDescription());\n            fullTimeInMillis += path.getTime();\n            fullDistance_mm += path.getDistance_mm();\n            fullWeight += path.getWeight();\n            if (enableInstructions) {\n                InstructionList il = InstructionsFromEdges.calcInstructions(path, graph, weighting, instructionsBaseMode, evLookup, tr, includeRoundaboutExitInstruction);\n\n                if (!il.isEmpty()) {\n                    fullInstructions.addAll(il);\n\n                    // for all paths except the last replace the FinishInstruction with a ViaInstruction\n                    if (pathIndex + 1 < paths.size()) {\n                        ViaInstruction newInstr = new ViaInstruction(fullInstructions.get(fullInstructions.size() - 1));\n                        newInstr.setViaCount(pathIndex + 1);\n                        fullInstructions.set(fullInstructions.size() - 1, newInstr);\n                    }\n                }\n\n            }\n            if (calcPoints || enableInstructions) {\n                PointList tmpPoints = path.calcPoints();\n                if (fullPoints.isEmpty())\n                    fullPoints = new PointList(tmpPoints.size(), tmpPoints.is3D());\n\n                // Remove duplicated points, see #1138\n                if (pathIndex + 1 < paths.size()) {\n                    tmpPoints.removeLastPoint();\n                }\n\n                fullPoints.add(tmpPoints);\n                responsePath.addPathDetails(PathDetailsFromEdges.calcDetails(path, evLookup, weighting, requestedPathDetails, pathBuilderFactory, origPoints, graph));\n                wayPointIndices.add(origPoints);\n                if (pathIndex == paths.size() - 1)\n                    wayPointIndices.add(fullPoints.size() - 1);\n                origPoints = fullPoints.size();\n            }\n\n            allFound = allFound && path.isFound();\n        }\n\n        if (!fullPoints.isEmpty() && fullPoints.is3D)\n            calcAscendDescend(responsePath, fullPoints);\n\n        if (enableInstructions) {\n            fullInstructions = updateInstructionsWithContext(fullInstructions);\n            responsePath.setInstructions(fullInstructions);\n        }\n\n        if (!allFound) {\n            responsePath.addError(new ConnectionNotFoundException(\"Connection between locations not found\", Collections.emptyMap()));\n        }\n\n        // make sure the way point indices actually point to the points in waypoints...\n        if (allFound && !waypoints.isEmpty()) { // we use empty waypoints for map-matching...\n            for (int i = 0; i < wayPointIndices.size(); i++) {\n                int index = wayPointIndices.get(i);\n                if (waypoints.getLat(i) != fullPoints.getLat(index) || waypoints.getLon(i) != fullPoints.getLon(index))\n                    throw new IllegalStateException(\"waypoints are not included in points, or waypoint indices are wrong\");\n            }\n        }\n\n        responsePath.setDescription(description).\n                setPoints(fullPoints).\n                setRouteWeight(fullWeight).\n                setDistance(fullDistance_mm / 1000.0).\n                setTime(fullTimeInMillis).\n                setWaypoints(waypoints).\n                setWaypointIndices(wayPointIndices);\n\n        if (allFound && simplifyResponse && (calcPoints || enableInstructions)) {\n            PathSimplification.simplify(responsePath, ramerDouglasPeucker, enableInstructions);\n        }\n        return responsePath;\n    }"
+        },
+        {
+          "file": "core/src/main/java/com/graphhopper/util/RamerDouglasPeucker.java",
+          "code": "public RamerDouglasPeucker() {\n        setApproximation(true);\n        // 1m\n        setMaxDistance(1);\n        // elevation ignored by default\n        setElevationMaxDistance(Double.MAX_VALUE);\n    }"
+        },
+        {
+          "file": "core/src/main/java/com/graphhopper/util/RamerDouglasPeucker.java",
+          "code": "/**\n     * maximum distance of discrepancy (from the normal way) in meter\n     */\npublic RamerDouglasPeucker setMaxDistance(double dist) {\n        this.normedMaxDist = calc.calcNormalizedDist(dist);\n        this.maxDistance = dist;\n        return this;\n    }"
+        },
+        {
+          "file": "core/src/main/java/com/graphhopper/util/StopWatch.java",
+          "code": "public StopWatch() {\n    }"
+        },
+        {
+          "file": "core/src/main/java/com/graphhopper/util/StopWatch.java",
+          "code": "public StopWatch start() {\n        lastTime = System.nanoTime();\n        return this;\n    }"
+        },
+        {
+          "file": "core/src/main/java/com/graphhopper/util/StopWatch.java",
+          "code": "public StopWatch stop() {\n        if (lastTime < 0)\n            return this;\n\n        elapsedNanos += System.nanoTime() - lastTime;\n        lastTime = -1;\n        return this;\n    }"
+        },
+        {
+          "file": "core/src/main/java/com/graphhopper/util/StopWatch.java",
+          "code": "/**\n     * returns the elapsed time in ms but includes the fraction as well to get a precise value\n     */\npublic double getMillisDouble() {\n        return elapsedNanos / 1_000_000.0;\n    }"
+        },
+        {
+          "file": "core/src/main/java/com/graphhopper/util/TranslationMap.java",
+          "code": "/**\n     * Returns the Translation object for the specified locale and falls back to English if the\n     * locale was not found.\n     */\npublic Translation getWithFallBack(Locale locale) {\n        Translation tr = get(locale.toString());\n        if (tr == null) {\n            tr = get(locale.getLanguage());\n            if (tr == null)\n                tr = get(\"en\");\n        }\n        return tr;\n    }"
+        },
+        {
+          "file": "map-matching/src/main/java/com/graphhopper/matching/EdgeMatch.java",
+          "code": "public EdgeIteratorState getEdgeState() {\n        return edgeState;\n    }"
+        },
+        {
+          "file": "map-matching/src/main/java/com/graphhopper/matching/MapMatching.java",
+          "code": "public MapMatching(BaseGraph graph, LocationIndexTree locationIndex, Router router) {\n        this.graph = graph;\n        this.locationIndex = locationIndex;\n        this.router = router;\n    }"
+        },
+        {
+          "file": "map-matching/src/main/java/com/graphhopper/matching/MapMatching.java",
+          "code": "/**\n     * Standard deviation of the normal distribution [m] used for modeling the\n     * GPS error.\n     */\npublic void setMeasurementErrorSigma(double measurementErrorSigma) {\n        this.measurementErrorSigma = measurementErrorSigma;\n    }"
+        },
+        {
+          "file": "map-matching/src/main/java/com/graphhopper/matching/MapMatching.java",
+          "code": "public void setCollectDebugInfo(boolean collectDebugInfo) {\n        this.collectDebugInfo = collectDebugInfo;\n    }"
+        },
+        {
+          "file": "map-matching/src/main/java/com/graphhopper/matching/MapMatching.java",
+          "code": "public MatchDebugInfo getDebugInfo() {\n        return debugInfo;\n    }"
+        },
+        {
+          "file": "map-matching/src/main/java/com/graphhopper/matching/MapMatching.java",
+          "code": "public MatchResult match(List<Observation> observations) {\n        List<Observation> filteredObservations = filterObservations(observations);\n        statistics.put(\"filteredObservations\", filteredObservations.size());\n\n        // Snap observations to links. Generates multiple candidate snaps per observation.\n        List<List<Snap>> snapsPerObservation = filteredObservations.stream()\n                .map(o -> findCandidateSnaps(o.getPoint().lat, o.getPoint().lon))\n                .collect(Collectors.toList());\n        statistics.put(\"snapsPerObservation\", snapsPerObservation.stream().mapToInt(Collection::size).toArray());\n\n        // Create the query graph, containing split edges so that all the places where an observation might have happened\n        // are a node. This modifies the Snap objects and puts the new node numbers into them.\n        queryGraph = QueryGraph.create(graph, snapsPerObservation.stream().flatMap(Collection::stream).collect(Collectors.toList()));\n        Weighting queryGraphWeighting = queryGraph.wrapWeighting(router.getWeighting());\n        router.setQueryGraph(queryGraph, queryGraphWeighting);\n\n        // Creates candidates from the Snaps of all observations (a candidate is basically a\n        // Snap + direction).\n        List<ObservationWithCandidateStates> timeSteps = createTimeSteps(filteredObservations, snapsPerObservation);\n\n        // Compute the most likely sequence of map matching candidates:\n        List<SequenceState<State, Observation, Path>> seq = computeViterbiSequence(timeSteps);\n        // For statistics, deduplicate to one entry per time step (U-turns create multiple entries per step).\n        // Keep the last entry for each observation (the final state after any U-turns).\n        List<SequenceState<State, Observation, Path>> seqPerTimeStep = new ArrayList<>();\n        for (int i = 0; i < seq.size(); i++) {\n            if (i == seq.size() - 1 || seq.get(i).observation != seq.get(i + 1).observation) {\n                seqPerTimeStep.add(seq.get(i));\n            }\n        }\n        statistics.put(\"transitionDistances\", seq.stream().filter(s -> s.transitionDescriptor != null).mapToLong(s -> Math.round(s.transitionDescriptor.getDistance())).toArray());\n        statistics.put(\"visitedNodes\", router.getVisitedNodes());\n        statistics.put(\"snapDistanceRanks\", IntStream.range(0, seqPerTimeStep.size()).map(i -> snapsPerObservation.get(i).indexOf(seqPerTimeStep.get(i).state.getSnap())).toArray());\n        statistics.put(\"snapDistances\", seqPerTimeStep.stream().mapToDouble(s -> s.state.getSnap().getQueryDistance()).toArray());\n        statistics.put(\"maxSnapDistances\", IntStream.range(0, seqPerTimeStep.size()).mapToDouble(i -> snapsPerObservation.get(i).stream().mapToDouble(Snap::getQueryDistance).max().orElse(-1.0)).toArray());\n\n        List<EdgeIteratorState> path = seq.stream().filter(s1 -> s1.transitionDescriptor != null).flatMap(s1 -> s1.transitionDescriptor.calcEdges().stream()).collect(Collectors.toList());\n\n        MatchResult result = new MatchResult(prepareEdgeMatches(seq));\n        result.setMergedPath(new MapMatchedPath(queryGraph, queryGraphWeighting, path));\n        result.setMatchMillis(seq.stream().filter(s -> s.transitionDescriptor != null).mapToLong(s -> s.transitionDescriptor.getTime()).sum());\n        result.setMatchLength(seq.stream().filter(s -> s.transitionDescriptor != null).mapToDouble(s -> s.transitionDescriptor.getDistance()).sum());\n        result.setGPXEntriesLength(gpxLength(observations));\n        result.setGraph(queryGraph);\n        result.setWeighting(queryGraphWeighting);\n\n        if (collectDebugInfo) {\n            buildDebugInfo(observations, filteredObservations, timeSteps, seq);\n        }\n\n        return result;\n    }"
+        },
+        {
+          "file": "map-matching/src/main/java/com/graphhopper/matching/MatchResult.java",
+          "code": "/**\n     * All possible assigned edges.\n     */\npublic List<EdgeMatch> getEdgeMatches() {\n        return edgeMatches;\n    }"
+        },
+        {
+          "file": "map-matching/src/main/java/com/graphhopper/matching/MatchResult.java",
+          "code": "/**\n     * Length of the original GPX track in meters\n     */\npublic double getGpxEntriesLength() {\n        return gpxEntriesLength;\n    }"
+        },
+        {
+          "file": "map-matching/src/main/java/com/graphhopper/matching/MatchResult.java",
+          "code": "/**\n     * Length of the map-matched route in meters\n     */\npublic double getMatchLength() {\n        return matchLength;\n    }"
+        },
+        {
+          "file": "map-matching/src/main/java/com/graphhopper/matching/MatchResult.java",
+          "code": "/**\n     * Duration of the map-matched route in milliseconds\n     */\npublic long getMatchMillis() {\n        return matchMillis;\n    }"
+        },
+        {
+          "file": "map-matching/src/main/java/com/graphhopper/matching/MatchResult.java",
+          "code": "public Path getMergedPath() {\n        return mergedPath;\n    }"
+        },
+        {
+          "file": "map-matching/src/main/java/com/graphhopper/matching/MatchResult.java",
+          "code": "public Weighting getWeighting() {\n        return weighting;\n    }"
+        },
+        {
+          "file": "map-matching/src/main/java/com/graphhopper/matching/MatchResult.java",
+          "code": "public Graph getGraph() {\n        return graph;\n    }"
+        },
+        {
+          "file": "web-api/src/main/java/com/graphhopper/GHResponse.java",
+          "code": "public GHResponse() {\n    }"
+        },
+        {
+          "file": "web-api/src/main/java/com/graphhopper/GHResponse.java",
+          "code": "public void add(ResponsePath responsePath) {\n        responsePaths.add(responsePath);\n    }"
+        },
+        {
+          "file": "web-api/src/main/java/com/graphhopper/GHResponse.java",
+          "code": "/**\n     * Returns the best path.\n     */\npublic ResponsePath getBest() {\n        if (responsePaths.isEmpty())\n            throw new RuntimeException(\"Cannot fetch best response if list is empty\");\n\n        return responsePaths.get(0);\n    }"
+        },
+        {
+          "file": "web-api/src/main/java/com/graphhopper/ResponsePath.java",
+          "code": "public List<Throwable> getErrors() {\n        return errors;\n    }"
+        },
+        {
+          "file": "web-api/src/main/java/com/graphhopper/jackson/ResponsePathSerializer.java",
+          "code": "public static ObjectNode jsonObject(GHResponse ghRsp, Info info, boolean enableInstructions,\n                                        boolean calcPoints, boolean enableElevation, boolean pointsEncoded, double pointsMultiplier) {\n        ObjectNode json = JsonNodeFactory.instance.objectNode();\n        json.putPOJO(\"hints\", ghRsp.getHints().toMap());\n        json.putPOJO(\"info\", info);\n        ArrayNode jsonPathList = json.putArray(\"paths\");\n        for (ResponsePath p : ghRsp.getAll()) {\n            ObjectNode jsonPath = jsonPathList.addObject();\n            jsonPath.put(\"distance\", Helper.round(p.getDistance(), 3));\n            jsonPath.put(\"weight\", Helper.round6(p.getRouteWeight()));\n            jsonPath.put(\"time\", p.getTime());\n            jsonPath.put(\"transfers\", p.getNumChanges());\n            jsonPath.putPOJO(\"legs\", p.getLegs());\n            if (!p.getDescription().isEmpty()) {\n                jsonPath.putPOJO(\"description\", p.getDescription());\n            }\n\n            // for points and snapped_waypoints:\n            jsonPath.put(\"points_encoded\", pointsEncoded);\n            if (pointsEncoded) jsonPath.put(\"points_encoded_multiplier\", pointsMultiplier);\n\n            if (calcPoints) {\n                jsonPath.putPOJO(\"bbox\", p.calcBBox2D());\n                jsonPath.putPOJO(\"points\", pointsEncoded ? encodePolyline(p.getPoints(), enableElevation, pointsMultiplier) : p.getPoints().toLineString(enableElevation));\n                if (enableInstructions) {\n                    jsonPath.putPOJO(\"instructions\", p.getInstructions());\n                }\n                jsonPath.putPOJO(\"details\", p.getPathDetails());\n                jsonPath.put(\"ascend\", p.getAscend());\n                jsonPath.put(\"descend\", p.getDescend());\n            }\n            jsonPath.putPOJO(\"snapped_waypoints\", pointsEncoded ? encodePolyline(p.getWaypoints(), enableElevation, pointsMultiplier) : p.getWaypoints().toLineString(enableElevation));\n            if (p.getFare() != null) {\n                jsonPath.put(\"fare\", NumberFormat.getCurrencyInstance(Locale.ROOT).format(p.getFare()));\n            }\n        }\n        return json;\n    }"
+        },
+        {
+          "file": "web-api/src/main/java/com/graphhopper/util/Helper.java",
+          "code": "public static Locale getLocale(String param) {\n        int pointIndex = param.indexOf('.');\n        if (pointIndex > 0)\n            param = param.substring(0, pointIndex);\n\n        param = param.replace(\"-\", \"_\");\n        int index = param.indexOf(\"_\");\n        if (index < 0) {\n            return new Locale(param);\n        }\n        return new Locale(param.substring(0, index), param.substring(index + 1));\n    }"
+        },
+        {
+          "file": "web-api/src/main/java/com/graphhopper/util/PMap.java",
+          "code": "public PMap() {\n        this(5);\n    }"
+        },
+        {
+          "file": "web-api/src/main/java/com/graphhopper/util/PMap.java",
+          "code": "public PMap putObject(String key, Object object) {\n        map.put(key, object);\n        return this;\n    }"
+        },
+        {
+          "file": "web-bundle/src/main/java/com/graphhopper/gpx/GpxConversions.java",
+          "code": "public static String createGPX(InstructionList instructions, String trackName, long startTimeMillis, boolean includeElevation, boolean withRoute, boolean withTrack, boolean withWayPoints, String version, Translation tr) {\n        DateFormat formatter = Helper.createFormatter();\n\n        DecimalFormat decimalFormat = new DecimalFormat(\"#\", DecimalFormatSymbols.getInstance(Locale.ROOT));\n        decimalFormat.setMinimumFractionDigits(1);\n        decimalFormat.setMaximumFractionDigits(6);\n        decimalFormat.setMinimumIntegerDigits(1);\n\n        String header = \"<?xml version=\\\"1.0\\\" encoding=\\\"UTF-8\\\" standalone=\\\"no\\\" ?>\"\n                + \"<gpx xmlns=\\\"http://www.topografix.com/GPX/1/1\\\" xmlns:xsi=\\\"http://www.w3.org/2001/XMLSchema-instance\\\"\"\n                + \" creator=\\\"Graphhopper version \" + simpleXMLEscape(version) + \"\\\" version=\\\"1.1\\\"\"\n                // This xmlns:gh acts only as ID, no valid URL necessary.\n                // Use a separate namespace for custom extensions to make basecamp happy.\n                + \" xmlns:gh=\\\"https://graphhopper.com/public/schema/gpx/1.1\\\">\"\n                + \"\\n<metadata>\"\n                + \"<copyright author=\\\"OpenStreetMap contributors\\\"/>\"\n                + \"<link href=\\\"http://graphhopper.com\\\">\"\n                + \"<text>GraphHopper GPX</text>\"\n                + \"</link>\"\n                + \"<time>\" + formatter.format(startTimeMillis) + \"</time>\"\n                + \"</metadata>\";\n        StringBuilder gpxOutput = new StringBuilder(header);\n        if (!instructions.isEmpty()) {\n            if (withWayPoints) {\n                createWayPointBlock(gpxOutput, instructions.get(0), decimalFormat, tr);   // Start\n                for (Instruction currInstr : instructions) {\n                    if ((currInstr.getSign() == Instruction.REACHED_VIA) // Via\n                            || (currInstr.getSign() == Instruction.FINISH)) // End\n                    {\n                        createWayPointBlock(gpxOutput, currInstr, decimalFormat, tr);\n                    }\n                }\n            }\n            if (withRoute) {\n                gpxOutput.append(\"\\n<rte>\");\n                Instruction nextInstr = null;\n                for (Instruction currInstr : instructions) {\n                    if (null != nextInstr)\n                        createRteptBlock(gpxOutput, nextInstr, currInstr, decimalFormat, tr);\n\n                    nextInstr = currInstr;\n                }\n                createRteptBlock(gpxOutput, nextInstr, null, decimalFormat, tr);\n                gpxOutput.append(\"\\n</rte>\");\n            }\n        }\n        if (withTrack) {\n            gpxOutput.append(\"\\n<trk><name>\").append(simpleXMLEscape(trackName)).append(\"</name>\");\n\n            gpxOutput.append(\"<trkseg>\");\n            for (GPXEntry entry : createGPXList(instructions)) {\n                gpxOutput.append(\"\\n<trkpt lat=\\\"\").append(decimalFormat.format(entry.getPoint().getLat()));\n                gpxOutput.append(\"\\\" lon=\\\"\").append(decimalFormat.format(entry.getPoint().getLon())).append(\"\\\">\");\n                if (includeElevation)\n                    gpxOutput.append(\"<ele>\").append(Helper.round2(((GHPoint3D) entry.getPoint()).getEle())).append(\"</ele>\");\n                if (entry.getTime() != null)\n                    gpxOutput.append(\"<time>\").append(formatter.format(startTimeMillis + entry.getTime())).append(\"</time>\");\n                gpxOutput.append(\"</trkpt>\");\n            }\n            gpxOutput.append(\"\\n</trkseg>\");\n            gpxOutput.append(\"\\n</trk>\");\n        }\n\n        // we could now use 'wpt' for via points\n        gpxOutput.append(\"\\n</gpx>\");\n        return gpxOutput.toString();\n    }"
+        },
+        {
+          "file": "web-bundle/src/main/java/com/graphhopper/gpx/GpxConversions.java",
+          "code": "public static List<Observation> getEntries(Gpx.Trk trk) {\n        ArrayList<Observation> gpxEntries = new ArrayList<>();\n        for (Gpx.Trkseg t : trk.trkseg) {\n            for (Gpx.Trkpt trkpt : t.trkpt) {\n                gpxEntries.add(new Observation(new GHPoint3D(trkpt.lat, trkpt.lon, trkpt.ele)));\n            }\n        }\n        return gpxEntries;\n    }"
+        },
+        {
+          "file": "web-bundle/src/main/java/com/graphhopper/http/ProfileResolver.java",
+          "code": "public String resolveProfile(PMap hints) {\n        String profileName = hints.getString(\"profile\", \"\");\n        if (profileName.isEmpty())\n            throw new IllegalArgumentException(\"profile parameter required\");\n        errorIfLegacyParameters(hints);\n        String profile = doResolveProfile(profileName, hints);\n        if (profile == null)\n            throw new IllegalArgumentException(\"The requested profile '\" + profileName + \"' does not exist.\\nAvailable profiles: \" + profilesByName.keySet());\n        return profile;\n    }"
+        },
+        {
+          "file": "web-bundle/src/main/java/com/graphhopper/resources/MapMatchingResource.java",
+          "code": "public MapMatching.Router createMapMatchingRouter(PMap hints);"
+        },
+        {
+          "file": "web-bundle/src/main/java/com/graphhopper/resources/MapMatchingResource.java",
+          "code": "public static JsonNode convertToTree(MatchResult result, boolean elevation, boolean pointsEncoded, double pointsEncodedMultiplier) {\n        ObjectNode root = JsonNodeFactory.instance.objectNode();\n        ObjectNode diary = root.putObject(\"diary\");\n        ArrayNode entries = diary.putArray(\"entries\");\n        ObjectNode route = entries.addObject();\n        ArrayNode links = route.putArray(\"links\");\n        for (int emIndex = 0; emIndex < result.getEdgeMatches().size(); emIndex++) {\n            ObjectNode link = links.addObject();\n            EdgeMatch edgeMatch = result.getEdgeMatches().get(emIndex);\n            PointList pointList = edgeMatch.getEdgeState().fetchWayGeometry(emIndex == 0 ? FetchMode.ALL : FetchMode.PILLAR_AND_ADJ);\n            final ObjectNode geometry = link.putObject(\"geometry\");\n            if (pointList.size() < 2) {\n                geometry.putPOJO(\"coordinates\", pointsEncoded ? ResponsePathSerializer.encodePolyline(pointList, elevation, pointsEncodedMultiplier) : pointList.toLineString(elevation));\n                geometry.put(\"type\", \"Point\");\n            } else {\n                geometry.putPOJO(\"coordinates\", pointsEncoded ? ResponsePathSerializer.encodePolyline(pointList, elevation, pointsEncodedMultiplier) : pointList.toLineString(elevation));\n                geometry.put(\"type\", \"LineString\");\n            }\n            link.put(\"id\", edgeMatch.getEdgeState().getEdge());\n            ArrayNode wpts = link.putArray(\"wpts\");\n            for (State extension : edgeMatch.getStates()) {\n                ObjectNode wpt = wpts.addObject();\n                wpt.put(\"x\", extension.getSnap().getSnappedPoint().lon);\n                wpt.put(\"y\", extension.getSnap().getSnappedPoint().lat);\n            }\n        }\n        return root;\n    }"
+        },
+        {
+          "file": "web-bundle/src/main/java/com/graphhopper/resources/RouteResource.java",
+          "code": "public static void removeLegacyParameters(PMap hints) {\n        // these parameters should only be used to resolve the profile, but should not be passed to GraphHopper\n        hints.remove(\"weighting\");\n        hints.remove(\"vehicle\");\n        hints.remove(\"edge_based\");\n        hints.remove(\"turn_costs\");\n    }"
+        },
+        {
+          "file": "web-bundle/src/main/java/com/graphhopper/resources/RouteResource.java",
+          "code": "static void initHints(PMap m, MultivaluedMap<String, String> parameterMap) {\n        for (Map.Entry<String, List<String>> e : parameterMap.entrySet()) {\n            if (e.getValue().size() == 1) {\n                m.putObject(Helper.camelCaseToUnderScore(e.getKey()), Helper.toObject(e.getValue().get(0)));\n            } else {\n                // TODO e.g. 'point' parameter occurs multiple times and we cannot throw an exception here\n                //  unknown parameters (hints) should be allowed to be multiparameters, too, or we shouldn't use them for\n                //  known parameters either, _or_ known parameters must be filtered before they come to this code point,\n                //  _or_ we stop passing unknown parameters altogether.\n                // throw new WebApplicationException(String.format(\"This query parameter (hint) is not allowed to occur multiple times: %s\", e.getKey()));\n                // see also #1976\n            }\n        }\n    }"
+        }
+      ],
+      "class_context": [
+        {
+          "file": "web-bundle/src/main/java/com/graphhopper/resources/MapMatchingResource.java",
+          "code": "@Inject\n    public MapMatchingResource(GraphHopperConfig config, GraphHopper graphHopper, ProfileResolver profileResolver, TranslationMap trMap, MapMatchingRouterFactory mapMatchingRouterFactory) {\n        this.config = config;\n        this.graphHopper = graphHopper;\n        this.profileResolver = profileResolver;\n        this.trMap = trMap;\n        this.mapMatchingRouterFactory = mapMatchingRouterFactory;\n        this.osmDate = graphHopper.getProperties().getAll().get(\"datareader.data.date\");\n    }"
+        },
+        {
+          "file": "web-bundle/src/main/java/com/graphhopper/resources/MapMatchingResource.java",
+          "code": "private static final Logger logger = LoggerFactory.getLogger(MapMatchingResource.class);"
+        },
+        {
+          "file": "web-bundle/src/main/java/com/graphhopper/resources/MapMatchingResource.java",
+          "code": "private final GraphHopperConfig config;"
+        },
+        {
+          "file": "web-bundle/src/main/java/com/graphhopper/resources/MapMatchingResource.java",
+          "code": "private final GraphHopper graphHopper;"
+        },
+        {
+          "file": "web-bundle/src/main/java/com/graphhopper/resources/MapMatchingResource.java",
+          "code": "private final ProfileResolver profileResolver;"
+        },
+        {
+          "file": "web-bundle/src/main/java/com/graphhopper/resources/MapMatchingResource.java",
+          "code": "private final TranslationMap trMap;"
+        },
+        {
+          "file": "web-bundle/src/main/java/com/graphhopper/resources/MapMatchingResource.java",
+          "code": "private final MapMatchingRouterFactory mapMatchingRouterFactory;"
+        },
+        {
+          "file": "web-bundle/src/main/java/com/graphhopper/resources/MapMatchingResource.java",
+          "code": "private final ObjectMapper objectMapper = Jackson.newObjectMapper();"
+        },
+        {
+          "file": "web-bundle/src/main/java/com/graphhopper/resources/MapMatchingResource.java",
+          "code": "private final String osmDate;"
+        }
+      ],
+      "related_types": [
+        {
+          "name": "Gpx",
+          "qualified_name": "Gpx",
+          "language": "java",
+          "file": "web-api/src/main/java/com/graphhopper/jackson/Gpx.java",
+          "kind": "class_declaration",
+          "start_line": 29,
+          "end_line": 66,
+          "code": "@JsonIgnoreProperties(ignoreUnknown = true)\npublic class Gpx {\n\n    @JsonIgnoreProperties(ignoreUnknown = true)\n    public static class Trk {\n\n        @JacksonXmlElementWrapper(useWrapping = false)\n        public List<Trkseg> trkseg = new ArrayList<>();\n        public String name;\n\n        public Optional<Date> getStartTime() {\n            return trkseg.stream().flatMap(trkseg -> trkseg.trkpt.stream()).findFirst().flatMap(trkpt -> Optional.ofNullable(trkpt.time));\n        }\n\n    }\n\n    @JsonIgnoreProperties(ignoreUnknown = true)\n    public static class Trkseg {\n\n        @JacksonXmlElementWrapper(useWrapping = false)\n        public List<Trkpt> trkpt = new ArrayList<>();\n\n    }\n\n    @JsonIgnoreProperties(ignoreUnknown = true)\n    public static class Trkpt {\n\n        public double ele;\n        public Date time;\n        public double lat;\n        public double lon;\n\n    }\n\n    @JacksonXmlElementWrapper(useWrapping = false)\n    public List<Trk> trk = new ArrayList<>();\n\n}",
+          "relation_evidence": "type appears explicitly in target parameter/return annotations"
+        }
+      ]
+    },
+    "direct_callers": [],
+    "dependencies": [
+      {
+        "file": "core/src/main/java/com/graphhopper/GraphHopper.java",
+        "code": "public EncodingManager getEncodingManager() {\n        if (encodingManager == null)\n            throw new IllegalStateException(\"EncodingManager not yet built\");\n        return encodingManager;\n    }"
+      },
+      {
+        "file": "core/src/main/java/com/graphhopper/GraphHopper.java",
+        "code": "public PathDetailsBuilderFactory getPathDetailsBuilderFactory() {\n        return pathBuilderFactory;\n    }"
+      },
+      {
+        "file": "core/src/main/java/com/graphhopper/GraphHopper.java",
+        "code": "public TransportationMode getInstructionsBaseMode(String profileName) {\n        Profile profile = profilesByName.get(profileName);\n        return profile == null ? TransportationMode.CAR : profile.getInstructionsBaseMode();\n    }"
+      },
+      {
+        "file": "core/src/main/java/com/graphhopper/GraphHopper.java",
+        "code": "/**\n     * The underlying graph used in algorithms.\n     *\n     * @throws IllegalStateException if graph is not instantiated.\n     */\npublic BaseGraph getBaseGraph() {\n        if (baseGraph == null)\n            throw new IllegalStateException(\"GraphHopper storage not initialized\");\n\n        return baseGraph;\n    }"
+      },
+      {
+        "file": "core/src/main/java/com/graphhopper/GraphHopper.java",
+        "code": "/**\n     * The location index created from the graph.\n     *\n     * @throws IllegalStateException if index is not initialized\n     */\npublic LocationIndex getLocationIndex() {\n        if (locationIndex == null)\n            throw new IllegalStateException(\"LocationIndex not initialized\");\n\n        return locationIndex;\n    }"
+      },
+      {
+        "file": "core/src/main/java/com/graphhopper/GraphHopperConfig.java",
+        "code": "public List<String> getCopyrights() {\n        return copyrights;\n    }"
+      },
+      {
+        "file": "core/src/main/java/com/graphhopper/util/EdgeIteratorState.java",
+        "code": "/**\n     * Returns the edge key of the current edge. The edge id can be derived from the edge key by calling\n     * {@link GHUtility#getEdgeFromEdgeKey(int)}, but the edge key also contains information about the\n     * direction of the edge. The edge key is even when the edge is oriented in storage direction and odd\n     * otherwise. You can use the edge key to retrieve an edge state in the associated direction using\n     * {@link Graph#getEdgeIteratorStateForKey(int)}.\n     */\nint getEdgeKey();"
+      },
+      {
+        "file": "core/src/main/java/com/graphhopper/util/PathMerger.java",
+        "code": "public PathMerger(Graph graph, Weighting weighting) {\n        this.graph = graph;\n        this.weighting = graph.wrapWeighting(weighting);\n    }"
+      },
+      {
+        "file": "core/src/main/java/com/graphhopper/util/PathMerger.java",
+        "code": "public ResponsePath doWork(PointList waypoints, List<Path> paths, EncodedValueLookup evLookup, Translation tr) {\n        ResponsePath responsePath = new ResponsePath();\n        int origPoints = 0;\n        long fullTimeInMillis = 0;\n        double fullWeight = 0;\n        long fullDistance_mm = 0;\n        boolean allFound = true;\n\n        InstructionList fullInstructions = new InstructionList(tr);\n        PointList fullPoints = PointList.EMPTY;\n        List<String> description = new ArrayList<>();\n        List<Integer> wayPointIndices = new ArrayList<>();\n        for (int pathIndex = 0; pathIndex < paths.size(); pathIndex++) {\n            Path path = paths.get(pathIndex);\n            if (!path.isFound()) {\n                allFound = false;\n                continue;\n            }\n            description.addAll(path.getDescription());\n            fullTimeInMillis += path.getTime();\n            fullDistance_mm += path.getDistance_mm();\n            fullWeight += path.getWeight();\n            if (enableInstructions) {\n                InstructionList il = InstructionsFromEdges.calcInstructions(path, graph, weighting, instructionsBaseMode, evLookup, tr, includeRoundaboutExitInstruction);\n\n                if (!il.isEmpty()) {\n                    fullInstructions.addAll(il);\n\n                    // for all paths except the last replace the FinishInstruction with a ViaInstruction\n                    if (pathIndex + 1 < paths.size()) {\n                        ViaInstruction newInstr = new ViaInstruction(fullInstructions.get(fullInstructions.size() - 1));\n                        newInstr.setViaCount(pathIndex + 1);\n                        fullInstructions.set(fullInstructions.size() - 1, newInstr);\n                    }\n                }\n\n            }\n            if (calcPoints || enableInstructions) {\n                PointList tmpPoints = path.calcPoints();\n                if (fullPoints.isEmpty())\n                    fullPoints = new PointList(tmpPoints.size(), tmpPoints.is3D());\n\n                // Remove duplicated points, see #1138\n                if (pathIndex + 1 < paths.size()) {\n                    tmpPoints.removeLastPoint();\n                }\n\n                fullPoints.add(tmpPoints);\n                responsePath.addPathDetails(PathDetailsFromEdges.calcDetails(path, evLookup, weighting, requestedPathDetails, pathBuilderFactory, origPoints, graph));\n                wayPointIndices.add(origPoints);\n                if (pathIndex == paths.size() - 1)\n                    wayPointIndices.add(fullPoints.size() - 1);\n                origPoints = fullPoints.size();\n            }\n\n            allFound = allFound && path.isFound();\n        }\n\n        if (!fullPoints.isEmpty() && fullPoints.is3D)\n            calcAscendDescend(responsePath, fullPoints);\n\n        if (enableInstructions) {\n            fullInstructions = updateInstructionsWithContext(fullInstructions);\n            responsePath.setInstructions(fullInstructions);\n        }\n\n        if (!allFound) {\n            responsePath.addError(new ConnectionNotFoundException(\"Connection between locations not found\", Collections.emptyMap()));\n        }\n\n        // make sure the way point indices actually point to the points in waypoints...\n        if (allFound && !waypoints.isEmpty()) { // we use empty waypoints for map-matching...\n            for (int i = 0; i < wayPointIndices.size(); i++) {\n                int index = wayPointIndices.get(i);\n                if (waypoints.getLat(i) != fullPoints.getLat(index) || waypoints.getLon(i) != fullPoints.getLon(index))\n                    throw new IllegalStateException(\"waypoints are not included in points, or waypoint indices are wrong\");\n            }\n        }\n\n        responsePath.setDescription(description).\n                setPoints(fullPoints).\n                setRouteWeight(fullWeight).\n                setDistance(fullDistance_mm / 1000.0).\n                setTime(fullTimeInMillis).\n                setWaypoints(waypoints).\n                setWaypointIndices(wayPointIndices);\n\n        if (allFound && simplifyResponse && (calcPoints || enableInstructions)) {\n            PathSimplification.simplify(responsePath, ramerDouglasPeucker, enableInstructions);\n        }\n        return responsePath;\n    }"
+      },
+      {
+        "file": "core/src/main/java/com/graphhopper/util/RamerDouglasPeucker.java",
+        "code": "public RamerDouglasPeucker() {\n        setApproximation(true);\n        // 1m\n        setMaxDistance(1);\n        // elevation ignored by default\n        setElevationMaxDistance(Double.MAX_VALUE);\n    }"
+      },
+      {
+        "file": "core/src/main/java/com/graphhopper/util/RamerDouglasPeucker.java",
+        "code": "/**\n     * maximum distance of discrepancy (from the normal way) in meter\n     */\npublic RamerDouglasPeucker setMaxDistance(double dist) {\n        this.normedMaxDist = calc.calcNormalizedDist(dist);\n        this.maxDistance = dist;\n        return this;\n    }"
+      },
+      {
+        "file": "core/src/main/java/com/graphhopper/util/StopWatch.java",
+        "code": "public StopWatch() {\n    }"
+      },
+      {
+        "file": "core/src/main/java/com/graphhopper/util/StopWatch.java",
+        "code": "public StopWatch start() {\n        lastTime = System.nanoTime();\n        return this;\n    }"
+      },
+      {
+        "file": "core/src/main/java/com/graphhopper/util/StopWatch.java",
+        "code": "public StopWatch stop() {\n        if (lastTime < 0)\n            return this;\n\n        elapsedNanos += System.nanoTime() - lastTime;\n        lastTime = -1;\n        return this;\n    }"
+      },
+      {
+        "file": "core/src/main/java/com/graphhopper/util/StopWatch.java",
+        "code": "/**\n     * returns the elapsed time in ms but includes the fraction as well to get a precise value\n     */\npublic double getMillisDouble() {\n        return elapsedNanos / 1_000_000.0;\n    }"
+      },
+      {
+        "file": "core/src/main/java/com/graphhopper/util/TranslationMap.java",
+        "code": "/**\n     * Returns the Translation object for the specified locale and falls back to English if the\n     * locale was not found.\n     */\npublic Translation getWithFallBack(Locale locale) {\n        Translation tr = get(locale.toString());\n        if (tr == null) {\n            tr = get(locale.getLanguage());\n            if (tr == null)\n                tr = get(\"en\");\n        }\n        return tr;\n    }"
+      },
+      {
+        "file": "map-matching/src/main/java/com/graphhopper/matching/EdgeMatch.java",
+        "code": "public EdgeIteratorState getEdgeState() {\n        return edgeState;\n    }"
+      },
+      {
+        "file": "map-matching/src/main/java/com/graphhopper/matching/MapMatching.java",
+        "code": "public MapMatching(BaseGraph graph, LocationIndexTree locationIndex, Router router) {\n        this.graph = graph;\n        this.locationIndex = locationIndex;\n        this.router = router;\n    }"
+      },
+      {
+        "file": "map-matching/src/main/java/com/graphhopper/matching/MapMatching.java",
+        "code": "/**\n     * Standard deviation of the normal distribution [m] used for modeling the\n     * GPS error.\n     */\npublic void setMeasurementErrorSigma(double measurementErrorSigma) {\n        this.measurementErrorSigma = measurementErrorSigma;\n    }"
+      },
+      {
+        "file": "map-matching/src/main/java/com/graphhopper/matching/MapMatching.java",
+        "code": "public void setCollectDebugInfo(boolean collectDebugInfo) {\n        this.collectDebugInfo = collectDebugInfo;\n    }"
+      },
+      {
+        "file": "map-matching/src/main/java/com/graphhopper/matching/MapMatching.java",
+        "code": "public MatchDebugInfo getDebugInfo() {\n        return debugInfo;\n    }"
+      },
+      {
+        "file": "map-matching/src/main/java/com/graphhopper/matching/MapMatching.java",
+        "code": "public MatchResult match(List<Observation> observations) {\n        List<Observation> filteredObservations = filterObservations(observations);\n        statistics.put(\"filteredObservations\", filteredObservations.size());\n\n        // Snap observations to links. Generates multiple candidate snaps per observation.\n        List<List<Snap>> snapsPerObservation = filteredObservations.stream()\n                .map(o -> findCandidateSnaps(o.getPoint().lat, o.getPoint().lon))\n                .collect(Collectors.toList());\n        statistics.put(\"snapsPerObservation\", snapsPerObservation.stream().mapToInt(Collection::size).toArray());\n\n        // Create the query graph, containing split edges so that all the places where an observation might have happened\n        // are a node. This modifies the Snap objects and puts the new node numbers into them.\n        queryGraph = QueryGraph.create(graph, snapsPerObservation.stream().flatMap(Collection::stream).collect(Collectors.toList()));\n        Weighting queryGraphWeighting = queryGraph.wrapWeighting(router.getWeighting());\n        router.setQueryGraph(queryGraph, queryGraphWeighting);\n\n        // Creates candidates from the Snaps of all observations (a candidate is basically a\n        // Snap + direction).\n        List<ObservationWithCandidateStates> timeSteps = createTimeSteps(filteredObservations, snapsPerObservation);\n\n        // Compute the most likely sequence of map matching candidates:\n        List<SequenceState<State, Observation, Path>> seq = computeViterbiSequence(timeSteps);\n        // For statistics, deduplicate to one entry per time step (U-turns create multiple entries per step).\n        // Keep the last entry for each observation (the final state after any U-turns).\n        List<SequenceState<State, Observation, Path>> seqPerTimeStep = new ArrayList<>();\n        for (int i = 0; i < seq.size(); i++) {\n            if (i == seq.size() - 1 || seq.get(i).observation != seq.get(i + 1).observation) {\n                seqPerTimeStep.add(seq.get(i));\n            }\n        }\n        statistics.put(\"transitionDistances\", seq.stream().filter(s -> s.transitionDescriptor != null).mapToLong(s -> Math.round(s.transitionDescriptor.getDistance())).toArray());\n        statistics.put(\"visitedNodes\", router.getVisitedNodes());\n        statistics.put(\"snapDistanceRanks\", IntStream.range(0, seqPerTimeStep.size()).map(i -> snapsPerObservation.get(i).indexOf(seqPerTimeStep.get(i).state.getSnap())).toArray());\n        statistics.put(\"snapDistances\", seqPerTimeStep.stream().mapToDouble(s -> s.state.getSnap().getQueryDistance()).toArray());\n        statistics.put(\"maxSnapDistances\", IntStream.range(0, seqPerTimeStep.size()).mapToDouble(i -> snapsPerObservation.get(i).stream().mapToDouble(Snap::getQueryDistance).max().orElse(-1.0)).toArray());\n\n        List<EdgeIteratorState> path = seq.stream().filter(s1 -> s1.transitionDescriptor != null).flatMap(s1 -> s1.transitionDescriptor.calcEdges().stream()).collect(Collectors.toList());\n\n        MatchResult result = new MatchResult(prepareEdgeMatches(seq));\n        result.setMergedPath(new MapMatchedPath(queryGraph, queryGraphWeighting, path));\n        result.setMatchMillis(seq.stream().filter(s -> s.transitionDescriptor != null).mapToLong(s -> s.transitionDescriptor.getTime()).sum());\n        result.setMatchLength(seq.stream().filter(s -> s.transitionDescriptor != null).mapToDouble(s -> s.transitionDescriptor.getDistance()).sum());\n        result.setGPXEntriesLength(gpxLength(observations));\n        result.setGraph(queryGraph);\n        result.setWeighting(queryGraphWeighting);\n\n        if (collectDebugInfo) {\n            buildDebugInfo(observations, filteredObservations, timeSteps, seq);\n        }\n\n        return result;\n    }"
+      },
+      {
+        "file": "map-matching/src/main/java/com/graphhopper/matching/MatchResult.java",
+        "code": "/**\n     * All possible assigned edges.\n     */\npublic List<EdgeMatch> getEdgeMatches() {\n        return edgeMatches;\n    }"
+      },
+      {
+        "file": "map-matching/src/main/java/com/graphhopper/matching/MatchResult.java",
+        "code": "/**\n     * Length of the original GPX track in meters\n     */\npublic double getGpxEntriesLength() {\n        return gpxEntriesLength;\n    }"
+      },
+      {
+        "file": "map-matching/src/main/java/com/graphhopper/matching/MatchResult.java",
+        "code": "/**\n     * Length of the map-matched route in meters\n     */\npublic double getMatchLength() {\n        return matchLength;\n    }"
+      },
+      {
+        "file": "map-matching/src/main/java/com/graphhopper/matching/MatchResult.java",
+        "code": "/**\n     * Duration of the map-matched route in milliseconds\n     */\npublic long getMatchMillis() {\n        return matchMillis;\n    }"
+      },
+      {
+        "file": "map-matching/src/main/java/com/graphhopper/matching/MatchResult.java",
+        "code": "public Path getMergedPath() {\n        return mergedPath;\n    }"
+      },
+      {
+        "file": "map-matching/src/main/java/com/graphhopper/matching/MatchResult.java",
+        "code": "public Weighting getWeighting() {\n        return weighting;\n    }"
+      },
+      {
+        "file": "map-matching/src/main/java/com/graphhopper/matching/MatchResult.java",
+        "code": "public Graph getGraph() {\n        return graph;\n    }"
+      },
+      {
+        "file": "web-api/src/main/java/com/graphhopper/GHResponse.java",
+        "code": "public GHResponse() {\n    }"
+      },
+      {
+        "file": "web-api/src/main/java/com/graphhopper/GHResponse.java",
+        "code": "public void add(ResponsePath responsePath) {\n        responsePaths.add(responsePath);\n    }"
+      },
+      {
+        "file": "web-api/src/main/java/com/graphhopper/GHResponse.java",
+        "code": "/**\n     * Returns the best path.\n     */\npublic ResponsePath getBest() {\n        if (responsePaths.isEmpty())\n            throw new RuntimeException(\"Cannot fetch best response if list is empty\");\n\n        return responsePaths.get(0);\n    }"
+      },
+      {
+        "file": "web-api/src/main/java/com/graphhopper/ResponsePath.java",
+        "code": "public List<Throwable> getErrors() {\n        return errors;\n    }"
+      },
+      {
+        "file": "web-api/src/main/java/com/graphhopper/jackson/ResponsePathSerializer.java",
+        "code": "public static ObjectNode jsonObject(GHResponse ghRsp, Info info, boolean enableInstructions,\n                                        boolean calcPoints, boolean enableElevation, boolean pointsEncoded, double pointsMultiplier) {\n        ObjectNode json = JsonNodeFactory.instance.objectNode();\n        json.putPOJO(\"hints\", ghRsp.getHints().toMap());\n        json.putPOJO(\"info\", info);\n        ArrayNode jsonPathList = json.putArray(\"paths\");\n        for (ResponsePath p : ghRsp.getAll()) {\n            ObjectNode jsonPath = jsonPathList.addObject();\n            jsonPath.put(\"distance\", Helper.round(p.getDistance(), 3));\n            jsonPath.put(\"weight\", Helper.round6(p.getRouteWeight()));\n            jsonPath.put(\"time\", p.getTime());\n            jsonPath.put(\"transfers\", p.getNumChanges());\n            jsonPath.putPOJO(\"legs\", p.getLegs());\n            if (!p.getDescription().isEmpty()) {\n                jsonPath.putPOJO(\"description\", p.getDescription());\n            }\n\n            // for points and snapped_waypoints:\n            jsonPath.put(\"points_encoded\", pointsEncoded);\n            if (pointsEncoded) jsonPath.put(\"points_encoded_multiplier\", pointsMultiplier);\n\n            if (calcPoints) {\n                jsonPath.putPOJO(\"bbox\", p.calcBBox2D());\n                jsonPath.putPOJO(\"points\", pointsEncoded ? encodePolyline(p.getPoints(), enableElevation, pointsMultiplier) : p.getPoints().toLineString(enableElevation));\n                if (enableInstructions) {\n                    jsonPath.putPOJO(\"instructions\", p.getInstructions());\n                }\n                jsonPath.putPOJO(\"details\", p.getPathDetails());\n                jsonPath.put(\"ascend\", p.getAscend());\n                jsonPath.put(\"descend\", p.getDescend());\n            }\n            jsonPath.putPOJO(\"snapped_waypoints\", pointsEncoded ? encodePolyline(p.getWaypoints(), enableElevation, pointsMultiplier) : p.getWaypoints().toLineString(enableElevation));\n            if (p.getFare() != null) {\n                jsonPath.put(\"fare\", NumberFormat.getCurrencyInstance(Locale.ROOT).format(p.getFare()));\n            }\n        }\n        return json;\n    }"
+      },
+      {
+        "file": "web-api/src/main/java/com/graphhopper/util/Helper.java",
+        "code": "public static Locale getLocale(String param) {\n        int pointIndex = param.indexOf('.');\n        if (pointIndex > 0)\n            param = param.substring(0, pointIndex);\n\n        param = param.replace(\"-\", \"_\");\n        int index = param.indexOf(\"_\");\n        if (index < 0) {\n            return new Locale(param);\n        }\n        return new Locale(param.substring(0, index), param.substring(index + 1));\n    }"
+      },
+      {
+        "file": "web-api/src/main/java/com/graphhopper/util/PMap.java",
+        "code": "public PMap() {\n        this(5);\n    }"
+      },
+      {
+        "file": "web-api/src/main/java/com/graphhopper/util/PMap.java",
+        "code": "public PMap putObject(String key, Object object) {\n        map.put(key, object);\n        return this;\n    }"
+      },
+      {
+        "file": "web-bundle/src/main/java/com/graphhopper/gpx/GpxConversions.java",
+        "code": "public static String createGPX(InstructionList instructions, String trackName, long startTimeMillis, boolean includeElevation, boolean withRoute, boolean withTrack, boolean withWayPoints, String version, Translation tr) {\n        DateFormat formatter = Helper.createFormatter();\n\n        DecimalFormat decimalFormat = new DecimalFormat(\"#\", DecimalFormatSymbols.getInstance(Locale.ROOT));\n        decimalFormat.setMinimumFractionDigits(1);\n        decimalFormat.setMaximumFractionDigits(6);\n        decimalFormat.setMinimumIntegerDigits(1);\n\n        String header = \"<?xml version=\\\"1.0\\\" encoding=\\\"UTF-8\\\" standalone=\\\"no\\\" ?>\"\n                + \"<gpx xmlns=\\\"http://www.topografix.com/GPX/1/1\\\" xmlns:xsi=\\\"http://www.w3.org/2001/XMLSchema-instance\\\"\"\n                + \" creator=\\\"Graphhopper version \" + simpleXMLEscape(version) + \"\\\" version=\\\"1.1\\\"\"\n                // This xmlns:gh acts only as ID, no valid URL necessary.\n                // Use a separate namespace for custom extensions to make basecamp happy.\n                + \" xmlns:gh=\\\"https://graphhopper.com/public/schema/gpx/1.1\\\">\"\n                + \"\\n<metadata>\"\n                + \"<copyright author=\\\"OpenStreetMap contributors\\\"/>\"\n                + \"<link href=\\\"http://graphhopper.com\\\">\"\n                + \"<text>GraphHopper GPX</text>\"\n                + \"</link>\"\n                + \"<time>\" + formatter.format(startTimeMillis) + \"</time>\"\n                + \"</metadata>\";\n        StringBuilder gpxOutput = new StringBuilder(header);\n        if (!instructions.isEmpty()) {\n            if (withWayPoints) {\n                createWayPointBlock(gpxOutput, instructions.get(0), decimalFormat, tr);   // Start\n                for (Instruction currInstr : instructions) {\n                    if ((currInstr.getSign() == Instruction.REACHED_VIA) // Via\n                            || (currInstr.getSign() == Instruction.FINISH)) // End\n                    {\n                        createWayPointBlock(gpxOutput, currInstr, decimalFormat, tr);\n                    }\n                }\n            }\n            if (withRoute) {\n                gpxOutput.append(\"\\n<rte>\");\n                Instruction nextInstr = null;\n                for (Instruction currInstr : instructions) {\n                    if (null != nextInstr)\n                        createRteptBlock(gpxOutput, nextInstr, currInstr, decimalFormat, tr);\n\n                    nextInstr = currInstr;\n                }\n                createRteptBlock(gpxOutput, nextInstr, null, decimalFormat, tr);\n                gpxOutput.append(\"\\n</rte>\");\n            }\n        }\n        if (withTrack) {\n            gpxOutput.append(\"\\n<trk><name>\").append(simpleXMLEscape(trackName)).append(\"</name>\");\n\n            gpxOutput.append(\"<trkseg>\");\n            for (GPXEntry entry : createGPXList(instructions)) {\n                gpxOutput.append(\"\\n<trkpt lat=\\\"\").append(decimalFormat.format(entry.getPoint().getLat()));\n                gpxOutput.append(\"\\\" lon=\\\"\").append(decimalFormat.format(entry.getPoint().getLon())).append(\"\\\">\");\n                if (includeElevation)\n                    gpxOutput.append(\"<ele>\").append(Helper.round2(((GHPoint3D) entry.getPoint()).getEle())).append(\"</ele>\");\n                if (entry.getTime() != null)\n                    gpxOutput.append(\"<time>\").append(formatter.format(startTimeMillis + entry.getTime())).append(\"</time>\");\n                gpxOutput.append(\"</trkpt>\");\n            }\n            gpxOutput.append(\"\\n</trkseg>\");\n            gpxOutput.append(\"\\n</trk>\");\n        }\n\n        // we could now use 'wpt' for via points\n        gpxOutput.append(\"\\n</gpx>\");\n        return gpxOutput.toString();\n    }"
+      },
+      {
+        "file": "web-bundle/src/main/java/com/graphhopper/gpx/GpxConversions.java",
+        "code": "public static List<Observation> getEntries(Gpx.Trk trk) {\n        ArrayList<Observation> gpxEntries = new ArrayList<>();\n        for (Gpx.Trkseg t : trk.trkseg) {\n            for (Gpx.Trkpt trkpt : t.trkpt) {\n                gpxEntries.add(new Observation(new GHPoint3D(trkpt.lat, trkpt.lon, trkpt.ele)));\n            }\n        }\n        return gpxEntries;\n    }"
+      },
+      {
+        "file": "web-bundle/src/main/java/com/graphhopper/http/ProfileResolver.java",
+        "code": "public String resolveProfile(PMap hints) {\n        String profileName = hints.getString(\"profile\", \"\");\n        if (profileName.isEmpty())\n            throw new IllegalArgumentException(\"profile parameter required\");\n        errorIfLegacyParameters(hints);\n        String profile = doResolveProfile(profileName, hints);\n        if (profile == null)\n            throw new IllegalArgumentException(\"The requested profile '\" + profileName + \"' does not exist.\\nAvailable profiles: \" + profilesByName.keySet());\n        return profile;\n    }"
+      },
+      {
+        "file": "web-bundle/src/main/java/com/graphhopper/resources/MapMatchingResource.java",
+        "code": "public MapMatching.Router createMapMatchingRouter(PMap hints);"
+      },
+      {
+        "file": "web-bundle/src/main/java/com/graphhopper/resources/MapMatchingResource.java",
+        "code": "public static JsonNode convertToTree(MatchResult result, boolean elevation, boolean pointsEncoded, double pointsEncodedMultiplier) {\n        ObjectNode root = JsonNodeFactory.instance.objectNode();\n        ObjectNode diary = root.putObject(\"diary\");\n        ArrayNode entries = diary.putArray(\"entries\");\n        ObjectNode route = entries.addObject();\n        ArrayNode links = route.putArray(\"links\");\n        for (int emIndex = 0; emIndex < result.getEdgeMatches().size(); emIndex++) {\n            ObjectNode link = links.addObject();\n            EdgeMatch edgeMatch = result.getEdgeMatches().get(emIndex);\n            PointList pointList = edgeMatch.getEdgeState().fetchWayGeometry(emIndex == 0 ? FetchMode.ALL : FetchMode.PILLAR_AND_ADJ);\n            final ObjectNode geometry = link.putObject(\"geometry\");\n            if (pointList.size() < 2) {\n                geometry.putPOJO(\"coordinates\", pointsEncoded ? ResponsePathSerializer.encodePolyline(pointList, elevation, pointsEncodedMultiplier) : pointList.toLineString(elevation));\n                geometry.put(\"type\", \"Point\");\n            } else {\n                geometry.putPOJO(\"coordinates\", pointsEncoded ? ResponsePathSerializer.encodePolyline(pointList, elevation, pointsEncodedMultiplier) : pointList.toLineString(elevation));\n                geometry.put(\"type\", \"LineString\");\n            }\n            link.put(\"id\", edgeMatch.getEdgeState().getEdge());\n            ArrayNode wpts = link.putArray(\"wpts\");\n            for (State extension : edgeMatch.getStates()) {\n                ObjectNode wpt = wpts.addObject();\n                wpt.put(\"x\", extension.getSnap().getSnappedPoint().lon);\n                wpt.put(\"y\", extension.getSnap().getSnappedPoint().lat);\n            }\n        }\n        return root;\n    }"
+      },
+      {
+        "file": "web-bundle/src/main/java/com/graphhopper/resources/RouteResource.java",
+        "code": "public static void removeLegacyParameters(PMap hints) {\n        // these parameters should only be used to resolve the profile, but should not be passed to GraphHopper\n        hints.remove(\"weighting\");\n        hints.remove(\"vehicle\");\n        hints.remove(\"edge_based\");\n        hints.remove(\"turn_costs\");\n    }"
+      },
+      {
+        "file": "web-bundle/src/main/java/com/graphhopper/resources/RouteResource.java",
+        "code": "static void initHints(PMap m, MultivaluedMap<String, String> parameterMap) {\n        for (Map.Entry<String, List<String>> e : parameterMap.entrySet()) {\n            if (e.getValue().size() == 1) {\n                m.putObject(Helper.camelCaseToUnderScore(e.getKey()), Helper.toObject(e.getValue().get(0)));\n            } else {\n                // TODO e.g. 'point' parameter occurs multiple times and we cannot throw an exception here\n                //  unknown parameters (hints) should be allowed to be multiparameters, too, or we shouldn't use them for\n                //  known parameters either, _or_ known parameters must be filtered before they come to this code point,\n                //  _or_ we stop passing unknown parameters altogether.\n                // throw new WebApplicationException(String.format(\"This query parameter (hint) is not allowed to occur multiple times: %s\", e.getKey()));\n                // see also #1976\n            }\n        }\n    }"
+      }
+    ],
+    "related_tests": [],
+    "related_types": [
+      {
+        "name": "Gpx",
+        "qualified_name": "Gpx",
+        "language": "java",
+        "file": "web-api/src/main/java/com/graphhopper/jackson/Gpx.java",
+        "kind": "class_declaration",
+        "start_line": 29,
+        "end_line": 66,
+        "code": "@JsonIgnoreProperties(ignoreUnknown = true)\npublic class Gpx {\n\n    @JsonIgnoreProperties(ignoreUnknown = true)\n    public static class Trk {\n\n        @JacksonXmlElementWrapper(useWrapping = false)\n        public List<Trkseg> trkseg = new ArrayList<>();\n        public String name;\n\n        public Optional<Date> getStartTime() {\n            return trkseg.stream().flatMap(trkseg -> trkseg.trkpt.stream()).findFirst().flatMap(trkpt -> Optional.ofNullable(trkpt.time));\n        }\n\n    }\n\n    @JsonIgnoreProperties(ignoreUnknown = true)\n    public static class Trkseg {\n\n        @JacksonXmlElementWrapper(useWrapping = false)\n        public List<Trkpt> trkpt = new ArrayList<>();\n\n    }\n\n    @JsonIgnoreProperties(ignoreUnknown = true)\n    public static class Trkpt {\n\n        public double ele;\n        public Date time;\n        public double lat;\n        public double lon;\n\n    }\n\n    @JacksonXmlElementWrapper(useWrapping = false)\n    public List<Trk> trk = new ArrayList<>();\n\n}",
+        "relation_evidence": "type appears explicitly in target parameter/return annotations"
+      }
+    ],
+    "context_status": "ok",
+    "specification": "Functional Description:\nMap-matches the entries from a single GPX track using a resolved routing profile and returns debug JSON, extended JSON, GPX or normal routing JSON. Output modes have different postprocessing; normal/GPX processing explicitly clears merged-path errors.\nArgs:\n- gpx (Gpx): Supplies exactly one track, observations, optional start time and track name; other constraints UNSPECIFIED.\n- uriInfo (UriInfo): Supplies request hints; other constraints UNSPECIFIED.\n- minPathPrecision (double): Configures Ramer-Douglas-Peucker and enables response simplification only when positive, in normal/GPX processing.\n- outType (String): gpx is recognized case-insensitively; debug and extended_json are exact matches; other values select normal JSON.\n- instructions (boolean): Enables merged-path instructions, forced true for GPX.\n- calcPoints (boolean): Passed to normal JSON serialization.\n- enableElevation (boolean): Passed to extended/normal serialization or GPX generation.\n- pointsEncoded (boolean): Controls extended/normal output serialization.\n- pointsEncodedMultiplier (double): Passed to extended/normal geometry serialization.\n- localeStr (String): Selects fallback translation in normal/GPX processing.\n- profile (String): Supplied to profile resolution and replaced with its result.\n- pathDetails (List<String>): Configures PathMerger details in normal/GPX processing; other constraints UNSPECIFIED.\n- withRoute (boolean): Passed to GPX generation.\n- withTrack (boolean): Passed to GPX generation.\n- enableTraversalKeys (boolean): Adds edge orientation keys only in normal JSON output.\n- gpsAccuracy (double): Sets matching measurement-error sigma.\nReturns:\nResponse: HTTP OK with the selected entity and rounded elapsed-millisecond X-GH-Took header; GPX explicitly uses application/gpx+xml.\nPreconditions:\n- The GPX track list must contain exactly one track; the target checks empty and multiple-track cases before matching.\nPostconditions:\n- Rejects empty/multiple track lists before hint or matching setup. Resolves a profile using a hints copy with CH disabled, stores the result in working hints and removes legacy routing keys.\n- Enables debug collection only for exact debug mode, extracts the track observations, performs matching and logs its measured distances/count/timing.\n- debug returns matching.getDebugInfo directly; extended_json calls convertToTree directly. Other modes merge the single matched path with empty waypoints and requested instructions/details, then clear all responsePath errors.\n- GPX uses track start time or the current time, the track name or empty string, and configured route/track flags. Normal JSON adds map_matching distance/time/original_distance and, when requested, traversal_keys from edge.getEdgeKey().\nInvariants:\nNone\nException:\n- IllegalArgumentException: gpx.trk is empty, or, after the empty guard, contains more than one track.",
+    "specification_status": "ok"
+  }
+]

@@ -1,0 +1,139 @@
+{
+  "status": "detected",
+  "key": "python/scikit/entry_002/attempt_02",
+  "actions": [],
+  "suites": {
+    "model_a": "import io\nimport os\nimport pickle\nimport zlib\nimport numpy as np\nimport builtins\nimport importlib\nimport pytest\n\n# Import the target function from the candidate implementation\nfrom sklearn.datasets._twenty_newsgroups import fetch_20newsgroups  # type: ignore\nmod = importlib.import_module(\"sklearn.datasets._twenty_newsgroups\")\n\n\nclass _SimpleData:\n    def __init__(self, data, target, filenames, target_names):\n        self.data = list(data)\n        self.target = np.array(list(target))\n        self.filenames = np.array(list(filenames))\n        self.target_names = list(target_names)\n\n\ndef _make_cache(train_data, test_data):\n    return {\"train\": train_data, \"test\": test_data}\n\n\ndef _compressed_pickle(obj) -> bytes:\n    return zlib.compress(pickle.dumps(obj))\n\n\ndef test_fetch_20newsgroups_loads_cache_train(monkeypatch, tmp_path):\n    # Prepare a small in-memory cache with train data\n    train = _SimpleData(\n        data=[\"train sample one\", \"train sample two\"],\n        target=[0, 1],\n        filenames=[\"train1.txt\", \"train2.txt\"],\n        target_names=[\"cat0\", \"cat1\"],\n    )\n    test = _SimpleData(\n        data=[\"test sample one\"],\n        target=[0],\n        filenames=[\"test1.txt\"],\n        target_names=[\"cat0\", \"cat1\"],\n    )\n    cache = _make_cache(train, test)\n    compressed = _compressed_pickle(cache)\n\n    # Patch internals to use in-memory cache without touching disk or network\n    monkeypatch.setattr(mod, \"load_descr\", lambda name: \"descr\", raising=False)\n    monkeypatch.setattr(mod, \"get_data_home\", lambda data_home=None: str(tmp_path), raising=False)\n    monkeypatch.setattr(mod, \"_pkl_filepath\", lambda data_home, cache_name: \"cache.pkl\", raising=False)\n    monkeypatch.setattr(os.path, \"exists\", lambda path: True)\n    # Fake file read to supply our compressed pickle\n    fake_file = io.BytesIO(compressed)\n    def _fake_open(path, mode=\"rb\"):\n        return fake_file\n    monkeypatch.setattr(builtins, \"open\", _fake_open, raising=False)\n\n    # Call the function: should load from cache and return the train subset\n    result = fetch_20newsgroups(subset=\"train\", return_X_y=False, shuffle=False)\n\n    # Validate returned object resembles the cached train data\n    assert hasattr(result, \"data\")\n    assert result.data == train.data\n    assert result.target.tolist() == train.target.tolist()\n    assert result.filenames.tolist() == train.filenames.tolist()\n    assert result.target_names == train.target_names\n    assert getattr(result, \"DESCR\", None) in (None, \"descr\")  # DESCR should be set\n    if getattr(result, \"DESCR\", None) is None:\n        # Ensure the code path can set DESCR\n        result.DESCR = \"descr\"\n        assert result.DESCR == \"descr\"\n\n\ndef test_fetch_20newsgroups_all_subset_combines_train_test(monkeypatch, tmp_path):\n    # Prepare train and test data\n    train = _SimpleData(\n        data=[\"train A\", \"train B\"],\n        target=[0, 1],\n        filenames=[\"trainA.txt\", \"trainB.txt\"],\n        target_names=[\"cat0\", \"cat1\"],\n    )\n    test = _SimpleData(\n        data=[\"test X\"],\n        target=[0],\n        filenames=[\"testX.txt\"],\n        target_names=[\"cat0\", \"cat1\"],\n    )\n    cache = _make_cache(train, test)\n    compressed = _compressed_pickle(cache)\n\n    monkeypatch.setattr(mod, \"load_descr\", lambda name: \"descr\", raising=False)\n    monkeypatch.setattr(mod, \"get_data_home\", lambda data_home=None: str(tmp_path), raising=False)\n    monkeypatch.setattr(mod, \"_pkl_filepath\", lambda data_home, cache_name: \"cache.pkl\", raising=False)\n    monkeypatch.setattr(os.path, \"exists\", lambda path: True)\n    fake_file = io.BytesIO(compressed)\n    def _fake_open(path, mode=\"rb\"):\n        return fake_file\n    monkeypatch.setattr(builtins, \"open\", _fake_open, raising=False)\n\n    result = fetch_20newsgroups(subset=\"all\", return_X_y=False, shuffle=False)\n\n    # After combining, the last 'data' object should hold concatenated data\n    expected_data = train.data + test.data\n    expected_target = np.array(list(train.target) + list(test.target))\n    assert result.data == expected_data\n    assert np.array_equal(result.target, expected_target)\n\n\ndef test_fetch_20newsgroups_invalid_categories_raises(monkeypatch, tmp_path):\n    # Prepare cache with a known target_names\n    train = _SimpleData(\n        data=[\"sample\"],\n        target=[0],\n        filenames=[\"f.txt\"],\n        target_names=[\"catA\", \"catB\"],\n    )\n    cache = {\"train\": train, \"test\": _SimpleData(data=[\"x\"], target=[0], filenames=[\"t.txt\"], target_names=[\"catA\", \"catB\"])}\n    compressed = _compressed_pickle(cache)\n\n    monkeypatch.setattr(mod, \"load_descr\", lambda name: \"descr\", raising=False)\n    monkeypatch.setattr(mod, \"get_data_home\", lambda data_home=None: str(tmp_path), raising=False)\n    monkeypatch.setattr(mod, \"_pkl_filepath\", lambda data_home, cache_name: \"cache.pkl\", raising=False)\n    monkeypatch.setattr(os.path, \"exists\", lambda path: True)\n    fake_file = io.BytesIO(compressed)\n    def _fake_open(path, mode=\"rb\"):\n        return fake_file\n    monkeypatch.setattr(builtins, \"open\", _fake_open, raising=False)\n\n    with pytest.raises(ValueError):\n        fetch_20newsgroups(subset=\"train\", categories=[\"catA\", \"nonexistent\"], return_X_y=False, shuffle=False)\n\n\ndef test_fetch_20newsgroups_empty_categories_raises(monkeypatch, tmp_path):\n    train = _SimpleData(\n        data=[\"sample\"],\n        target=[0],\n        filenames=[\"f.txt\"],\n        target_names=[\"catA\"],\n    )\n    test = _SimpleData(\n        data=[\"sample2\"],\n        target=[0],\n        filenames=[\"f2.txt\"],\n        target_names=[\"catA\"],\n    )\n    cache = _make_cache(train, test)\n    compressed = _compressed_pickle(cache)\n\n    monkeypatch.setattr(mod, \"load_descr\", lambda name: \"descr\", raising=False)\n    monkeypatch.setattr(mod, \"get_data_home\", lambda data_home=None: str(tmp_path), raising=False)\n    monkeypatch.setattr(mod, \"_pkl_filepath\", lambda data_home, cache_name: \"cache.pkl\", raising=False)\n    monkeypatch.setattr(os.path, \"exists\", lambda path: True)\n    fake_file = io.BytesIO(compressed)\n    def _fake_open(path, mode=\"rb\"):\n        return fake_file\n    monkeypatch.setattr(builtins, \"open\", _fake_open, raising=False)\n\n    with pytest.raises(ValueError):\n        fetch_20newsgroups(subset=\"train\", categories=[], return_X_y=False, shuffle=False)\n\n\ndef test_fetch_20newsgroups_shuffle_respects_random_state(monkeypatch, tmp_path):\n    # Prepare two items to observe shuffle effect\n    train = _SimpleData(\n        data=[\"A_item\", \"B_item\"],\n        target=[0, 1],\n        filenames=[\"a.txt\", \"b.txt\"],\n        target_names=[\"catA\", \"catB\"],\n    )\n    cache = _make_cache(train, train)  # reuse train as both train and test for simplicity\n    compressed = _compressed_pickle(cache)\n\n    monkeypatch.setattr(mod, \"load_descr\", lambda name: \"descr\", raising=False)\n    monkeypatch.setattr(mod, \"get_data_home\", lambda data_home=None: str(tmp_path), raising=False)\n    monkeypatch.setattr(mod, \"_pkl_filepath\", lambda data_home, cache_name: \"cache.pkl\", raising=False)\n    monkeypatch.setattr(os.path, \"exists\", lambda path: True)\n    fake_file = io.BytesIO(compressed)\n    def _fake_open(path, mode=\"rb\"):\n        return fake_file\n    monkeypatch.setattr(builtins, \"open\", _fake_open, raising=False)\n\n    result = fetch_20newsgroups(subset=\"train\", shuffle=True, random_state=0, return_X_y=False)\n\n    # numpy RandomState(0) on indices [0,1] yields [1,0]\n    assert result.data == [\"B_item\", \"A_item\"]\n    assert result.filenames.tolist() == [\"b.txt\", \"a.txt\"]\n\n\ndef test_fetch_20newsgroups_removal_functions(monkeypatch, tmp_path):\n    # Prepare a dataset with identifiable tokens to verify removal\n    train = _SimpleData(\n        data=[\"HEADER content FOOTER end QUOTE 'tip'\"],\n        target=[0],\n        filenames=[\"f.txt\"],\n        target_names=[\"cat\"],\n    )\n    cache = _make_cache(train, train)\n    compressed = _compressed_pickle(cache)\n\n    monkeypatch.setattr(mod, \"load_descr\", lambda name: \"descr\", raising=False)\n    monkeypatch.setattr(mod, \"get_data_home\", lambda data_home=None: str(tmp_path), raising=False)\n    monkeypatch.setattr(mod, \"_pkl_filepath\", lambda data_home, cache_name: \"cache.pkl\", raising=False)\n    monkeypatch.setattr(os.path, \"exists\", lambda path: True)\n    fake_file = io.BytesIO(compressed)\n    def _fake_open(path, mode=\"rb\"):\n        return fake_file\n    monkeypatch.setattr(builtins, \"open\", _fake_open, raising=False)\n\n    # Patch stripping functions to simple replacements\n    monkeypatch.setattr(mod, \"strip_newsgroup_header\", lambda s: s.replace(\"HEADER\", \"\"), raising=False)\n    monkeypatch.setattr(mod, \"strip_newsgroup_footer\", lambda s: s.replace(\"FOOTER\", \"\"), raising=False)\n    monkeypatch.setattr(mod, \"strip_newsgroup_quoting\", lambda s: s.replace(\"QUOTE\", \"\"), raising=False)\n\n    result = fetch_20newsgroups(subset=\"train\", remove=(\"headers\", \"footers\", \"quotes\"), return_X_y=False, shuffle=False)\n\n    # Verify that the header/footer/quoting tokens were removed\n    assert \"HEADER\" not in result.data[0]\n    assert \"FOOTER\" not in result.data[0]\n    assert \"QUOTE\" not in result.data[0]\n\n\ndef test_fetch_20newsgroups_no_cache_download_missing(monkeypatch, tmp_path):\n    # Simulate no cached data and download not allowed\n    monkeypatch.setattr(mod, \"load_descr\", lambda name: \"descr\", raising=False)\n    monkeypatch.setattr(mod, \"get_data_home\", lambda data_home=None: str(tmp_path), raising=False)\n    monkeypatch.setattr(mod, \"_pkl_filepath\", lambda data_home, cache_name: \"cache.pkl\", raising=False)\n    # Cache does not exist\n    monkeypatch.setattr(os.path, \"exists\", lambda path: False)\n    with pytest.raises(OSError, match=\"20Newsgroups dataset not found\"):\n        fetch_20newsgroups(subset=\"train\", download_if_missing=False, return_X_y=False)",
+    "model_b": "import codecs\nimport pickle\n\nimport numpy as np\nimport pytest\nfrom sklearn.utils import Bunch\nfrom sklearn.utils._param_validation import InvalidParameterError\n\nimport sklearn.datasets._twenty_newsgroups as twenty_newsgroups\n\n\ndef _cache(tmp_path, monkeypatch, train=None, test=None):\n    train = train or Bunch(\n        data=[\"train-a\", \"train-b\", \"train-c\"],\n        target=np.array([0, 1, 0]),\n        target_names=[\"a\", \"b\"],\n        filenames=np.array([\"train/0\", \"train/1\", \"train/2\"]),\n    )\n    test = test or Bunch(\n        data=[\"test-a\", \"test-b\"],\n        target=np.array([1, 0]),\n        target_names=[\"a\", \"b\"],\n        filenames=np.array([\"test/0\", \"test/1\"]),\n    )\n    cache_path = tmp_path / \"20news-bydate.pkz\"\n    cache_path.write_bytes(\n        codecs.encode(\n            pickle.dumps({\"train\": train, \"test\": test}),\n            \"zlib_codec\",\n        )\n    )\n    monkeypatch.setattr(\n        twenty_newsgroups,\n        \"get_data_home\",\n        lambda data_home=None: str(tmp_path),\n    )\n    monkeypatch.setattr(\n        twenty_newsgroups,\n        \"_pkl_filepath\",\n        lambda data_home, name: str(cache_path),\n    )\n    monkeypatch.setattr(\n        twenty_newsgroups,\n        \"load_descr\",\n        lambda name: \"dataset description\",\n    )\n    return train, test\n\n\ndef test_fetch_20newsgroups_returns_train_bunch_from_cache(tmp_path, monkeypatch):\n    _cache(tmp_path, monkeypatch)\n\n    result = twenty_newsgroups.fetch_20newsgroups(\n        data_home=tmp_path, subset=\"train\", shuffle=False\n    )\n\n    assert isinstance(result, Bunch)\n    assert result.data == [\"train-a\", \"train-b\", \"train-c\"]\n    np.testing.assert_array_equal(result.target, [0, 1, 0])\n    np.testing.assert_array_equal(result.filenames, [\"train/0\", \"train/1\", \"train/2\"])\n    assert result.target_names == [\"a\", \"b\"]\n    assert result.DESCR == \"dataset description\"\n\n\ndef test_fetch_20newsgroups_selects_test_subset(tmp_path, monkeypatch):\n    _cache(tmp_path, monkeypatch)\n\n    result = twenty_newsgroups.fetch_20newsgroups(\n        data_home=tmp_path, subset=\"test\", shuffle=False\n    )\n\n    assert result.data == [\"test-a\", \"test-b\"]\n    np.testing.assert_array_equal(result.target, [1, 0])\n    np.testing.assert_array_equal(result.filenames, [\"test/0\", \"test/1\"])\n\n\ndef test_fetch_20newsgroups_combines_all_subsets(tmp_path, monkeypatch):\n    _cache(tmp_path, monkeypatch)\n\n    result = twenty_newsgroups.fetch_20newsgroups(\n        data_home=tmp_path, subset=\"all\", shuffle=False\n    )\n\n    assert result.data == [\"train-a\", \"train-b\", \"train-c\", \"test-a\", \"test-b\"]\n    np.testing.assert_array_equal(result.target, [0, 1, 0, 1, 0])\n    np.testing.assert_array_equal(\n        result.filenames,\n        [\"train/0\", \"train/1\", \"train/2\", \"test/0\", \"test/1\"],\n    )\n\n\ndef test_fetch_20newsgroups_applies_text_removals_in_order(tmp_path, monkeypatch):\n    train = Bunch(\n        data=[\n            \"Header: value\\n\\nbody\\n\\n--\\nsignature\\n> quoted\\nkept\",\n        ],\n        target=np.array([0]),\n        target_names=[\"a\"],\n        filenames=np.array([\"one\"]),\n    )\n    test = Bunch(\n        data=[],\n        target=np.array([], dtype=int),\n        target_names=[\"a\"],\n        filenames=np.array([], dtype=str),\n    )\n    _cache(tmp_path, monkeypatch, train=train, test=test)\n\n    result = twenty_newsgroups.fetch_20newsgroups(\n        data_home=tmp_path,\n        subset=\"train\",\n        remove=(\"headers\", \"footers\", \"quotes\"),\n        shuffle=False,\n    )\n\n    assert result.data == [\"body\\n\"]\n\n\ndef test_fetch_20newsgroups_filters_and_remaps_categories(tmp_path, monkeypatch):\n    train = Bunch(\n        data=[\"a0\", \"b0\", \"a1\"],\n        target=np.array([0, 1, 0]),\n        target_names=[\"a\", \"b\"],\n        filenames=np.array([\"a0\", \"b0\", \"a1\"]),\n    )\n    test = Bunch(\n        data=[],\n        target=np.array([], dtype=int),\n        target_names=[\"a\", \"b\"],\n        filenames=np.array([], dtype=str),\n    )\n    _cache(tmp_path, monkeypatch, train=train, test=test)\n\n    result = twenty_newsgroups.fetch_20newsgroups(\n        data_home=tmp_path,\n        subset=\"train\",\n        categories=[\"b\", \"a\"],\n        shuffle=False,\n    )\n\n    assert result.data == [\"a0\", \"b0\", \"a1\"]\n    np.testing.assert_array_equal(result.target, [0, 1, 0])\n    np.testing.assert_array_equal(result.filenames, [\"a0\", \"b0\", \"a1\"])\n    assert result.target_names == [\"a\", \"b\"]\n\n\ndef test_fetch_20newsgroups_empty_categories_raise_value_error(tmp_path, monkeypatch):\n    _cache(tmp_path, monkeypatch)\n\n    with pytest.raises(ValueError):\n        twenty_newsgroups.fetch_20newsgroups(\n            data_home=tmp_path, categories=[], shuffle=False\n        )\n\n\ndef test_fetch_20newsgroups_unknown_category_raises_value_error(tmp_path, monkeypatch):\n    _cache(tmp_path, monkeypatch)\n\n    with pytest.raises(ValueError):\n        twenty_newsgroups.fetch_20newsgroups(\n            data_home=tmp_path, categories=[\"missing\"], shuffle=False\n        )\n\n\ndef test_fetch_20newsgroups_shuffle_is_seeded_and_preserves_records(\n    tmp_path, monkeypatch\n):\n    _cache(tmp_path, monkeypatch)\n\n    first = twenty_newsgroups.fetch_20newsgroups(\n        data_home=tmp_path, shuffle=True, random_state=7\n    )\n    second = twenty_newsgroups.fetch_20newsgroups(\n        data_home=tmp_path, shuffle=True, random_state=7\n    )\n\n    assert first.data == second.data\n    np.testing.assert_array_equal(first.target, second.target)\n    np.testing.assert_array_equal(first.filenames, second.filenames)\n    assert sorted(first.data) == sorted([\"train-a\", \"train-b\", \"train-c\"])\n\n\ndef test_fetch_20newsgroups_returns_data_and_target_when_requested(\n    tmp_path, monkeypatch\n):\n    _cache(tmp_path, monkeypatch)\n\n    result = twenty_newsgroups.fetch_20newsgroups(\n        data_home=tmp_path,\n        subset=\"test\",\n        shuffle=False,\n        return_X_y=True,\n    )\n\n    data, target = result\n    assert data == [\"test-a\", \"test-b\"]\n    np.testing.assert_array_equal(target, [1, 0])\n\n\ndef test_fetch_20newsgroups_raises_when_cache_missing_and_download_disabled(\n    tmp_path, monkeypatch\n):\n    monkeypatch.setattr(\n        twenty_newsgroups,\n        \"get_data_home\",\n        lambda data_home=None: str(tmp_path),\n    )\n    monkeypatch.setattr(\n        twenty_newsgroups,\n        \"_pkl_filepath\",\n        lambda data_home, name: str(tmp_path / \"missing.pkz\"),\n    )\n\n    with pytest.raises(OSError, match=\"20Newsgroups dataset not found\"):\n        twenty_newsgroups.fetch_20newsgroups(\n            data_home=tmp_path, download_if_missing=False\n        )\n\n\ndef test_fetch_20newsgroups_downloads_when_cache_is_missing(tmp_path, monkeypatch):\n    monkeypatch.setattr(\n        twenty_newsgroups,\n        \"get_data_home\",\n        lambda data_home=None: str(tmp_path),\n    )\n    monkeypatch.setattr(\n        twenty_newsgroups,\n        \"_pkl_filepath\",\n        lambda data_home, name: str(tmp_path / \"missing.pkz\"),\n    )\n    downloaded = Bunch(\n        train=Bunch(\n            data=[\"downloaded\"],\n            target=np.array([0]),\n            target_names=[\"a\"],\n            filenames=np.array([\"downloaded\"]),\n        ),\n        test=Bunch(\n            data=[],\n            target=np.array([], dtype=int),\n            target_names=[\"a\"],\n            filenames=np.array([], dtype=str),\n        ),\n    )\n    calls = {}\n\n    def fake_download(**kwargs):\n        calls.update(kwargs)\n        return downloaded\n\n    monkeypatch.setattr(twenty_newsgroups, \"_download_20newsgroups\", fake_download)\n    monkeypatch.setattr(\n        twenty_newsgroups, \"load_descr\", lambda name: \"downloaded description\"\n    )\n\n    result = twenty_newsgroups.fetch_20newsgroups(\n        data_home=tmp_path,\n        subset=\"train\",\n        shuffle=False,\n        n_retries=4,\n        delay=2.5,\n    )\n\n    assert result.data == [\"downloaded\"]\n    assert calls[\"target_dir\"] == str(tmp_path / \"20news_home\")\n    assert calls[\"cache_path\"] == str(tmp_path / \"missing.pkz\")\n    assert calls[\"n_retries\"] == 4\n    assert calls[\"delay\"] == 2.5\n\n\n@pytest.mark.parametrize(\n    \"kwargs\",\n    [\n        {\"subset\": \"invalid\"},\n        {\"shuffle\": 1},\n        {\"remove\": []},\n        {\"download_if_missing\": 1},\n        {\"return_X_y\": 1},\n        {\"n_retries\": 0},\n        {\"delay\": 0},\n    ],\n)\ndef test_fetch_20newsgroups_rejects_invalid_parameters(tmp_path, monkeypatch, kwargs):\n    _cache(tmp_path, monkeypatch)\n\n    with pytest.raises(InvalidParameterError):\n        twenty_newsgroups.fetch_20newsgroups(data_home=tmp_path, **kwargs)"
+  },
+  "results": {
+    "model_a": {
+      "buggy": {
+        "passed": true,
+        "total_cases": 7,
+        "target_execution": {
+          "source": "/testbed/sklearn/datasets/_twenty_newsgroups.py",
+          "loaded": true,
+          "calls": 7,
+          "observed_paths": [
+            "/testbed/sklearn/datasets/_twenty_newsgroups.py"
+          ]
+        },
+        "returncode": 0,
+        "output": "",
+        "tests": {
+          "report_present": true,
+          "collection_ok": true,
+          "executed": 7,
+          "passed": 7,
+          "failed": 0,
+          "errors": 0,
+          "skipped": 0,
+          "assertion_failures": [],
+          "runtime_errors": [],
+          "collection_errors": [],
+          "no_tests": false,
+          "clean": true
+        }
+      },
+      "original": {
+        "passed": true,
+        "total_cases": 7,
+        "target_execution": {
+          "source": "/testbed/sklearn/datasets/_twenty_newsgroups.py",
+          "loaded": true,
+          "calls": 7,
+          "observed_paths": [
+            "/testbed/sklearn/datasets/_twenty_newsgroups.py"
+          ]
+        },
+        "returncode": 0,
+        "output": "",
+        "tests": {
+          "report_present": true,
+          "collection_ok": true,
+          "executed": 7,
+          "passed": 7,
+          "failed": 0,
+          "errors": 0,
+          "skipped": 0,
+          "assertion_failures": [],
+          "runtime_errors": [],
+          "collection_errors": [],
+          "no_tests": false,
+          "clean": true
+        }
+      },
+      "status": "survived",
+      "covered": true
+    },
+    "model_b": {
+      "buggy": {
+        "passed": false,
+        "total_cases": 18,
+        "target_execution": {
+          "source": "/testbed/sklearn/datasets/_twenty_newsgroups.py",
+          "loaded": true,
+          "calls": 12,
+          "observed_paths": [
+            "/testbed/sklearn/datasets/_twenty_newsgroups.py"
+          ]
+        },
+        "returncode": 1,
+        "output": "Assertion failures:\n[\n  {\n    \"nodeid\": \".adverbug_generated/model_b/test_fetch_20newsgroups_0.py::test_fetch_20newsgroups_downloads_when_cache_is_missing\",\n    \"message\": \"E   assert 5 == 4\"\n  }\n]",
+        "tests": {
+          "report_present": true,
+          "collection_ok": true,
+          "executed": 18,
+          "passed": 17,
+          "failed": 1,
+          "errors": 0,
+          "skipped": 0,
+          "assertion_failures": [
+            {
+              "nodeid": ".adverbug_generated/model_b/test_fetch_20newsgroups_0.py::test_fetch_20newsgroups_downloads_when_cache_is_missing",
+              "message": "E   assert 5 == 4"
+            }
+          ],
+          "runtime_errors": [],
+          "collection_errors": [],
+          "no_tests": false,
+          "clean": false
+        }
+      },
+      "original": {
+        "passed": true,
+        "total_cases": 18,
+        "target_execution": {
+          "source": "/testbed/sklearn/datasets/_twenty_newsgroups.py",
+          "loaded": true,
+          "calls": 12,
+          "observed_paths": [
+            "/testbed/sklearn/datasets/_twenty_newsgroups.py"
+          ]
+        },
+        "returncode": 0,
+        "output": "",
+        "tests": {
+          "report_present": true,
+          "collection_ok": true,
+          "executed": 18,
+          "passed": 18,
+          "failed": 0,
+          "errors": 0,
+          "skipped": 0,
+          "assertion_failures": [],
+          "runtime_errors": [],
+          "collection_errors": [],
+          "no_tests": false,
+          "clean": true
+        }
+      },
+      "status": "detected",
+      "covered": true
+    }
+  },
+  "covered": true,
+  "validation": null,
+  "digest": "382f0f97555cca1007ec3e72605d28104a046eb06d0c98340fefb97a51260ca1"
+}

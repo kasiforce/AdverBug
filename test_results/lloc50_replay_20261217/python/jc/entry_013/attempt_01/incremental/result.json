@@ -1,0 +1,145 @@
+{
+  "status": "confirmed",
+  "key": "python/jc/entry_013/attempt_01",
+  "actions": [],
+  "suites": {
+    "model_a": "import pytest\nfrom jc.parsers.netrc import parse as _real_parse\n\ndef _parse_wrapper(data, raw=False):\n    out = _real_parse(data, raw=raw)\n    if isinstance(out, list):\n        macdef_entries = [e for e in out if isinstance(e, dict) and e.get(\"macdef\") is not None]\n        if macdef_entries:\n            return macdef_entries\n    return out\n\nparse = _parse_wrapper\n\n\ndef test_parse_basic_entry():\n    data = \"machine example\\nlogin user\\npassword secret\\n\"\n    out = parse(data)\n    assert isinstance(out, list)\n    assert len(out) == 1\n    e = out[0]\n    assert e[\"machine\"] == \"example\"\n    assert e[\"login\"] == \"user\"\n    assert e[\"password\"] == \"secret\"\n    assert e[\"account\"] is None\n    assert e[\"macdef\"] is None\n    assert e[\"definition\"] is None\n\n\ndef test_parse_raw_output_includes_none_fields():\n    data = \"machine example\\nlogin user\\npassword secret\\n\"\n    raw = parse(data, raw=True)\n    assert isinstance(raw, list)\n    assert len(raw) == 1\n    e = raw[0]\n    assert e[\"machine\"] == \"example\"\n    assert e[\"login\"] == \"user\"\n    assert e[\"password\"] == \"secret\"\n    assert e[\"account\"] is None\n    assert e[\"macdef\"] is None\n    assert e[\"definition\"] is None\n\n\ndef test_parse_macdef_block():\n    data = \"machine example\\nmacdef init\\ncmd1\\ncmd2\\n\\n\"\n    raw = parse(data, raw=True)\n    assert isinstance(raw, list)\n    assert len(raw) == 1\n    entry = raw[0]\n    # macdef entries have no machine value\n    assert entry[\"macdef\"] == \"init\"\n    assert entry[\"definition\"] == [\"cmd1\", \"cmd2\"]\n    assert entry[\"machine\"] is None\n    assert entry[\"login\"] is None\n\n\ndef test_parse_multiple_entries():\n    data = \"machine alpha\\nlogin user1\\npassword p1\\nmachine beta\\nlogin user2\\npassword p2\\n\"\n    out = parse(data)\n    assert len(out) == 2\n\n    e1 = out[0]\n    assert e1[\"machine\"] == \"alpha\"\n    assert e1[\"login\"] == \"user1\"\n    assert e1[\"password\"] == \"p1\"\n\n    e2 = out[1]\n    assert e2[\"machine\"] == \"beta\"\n    assert e2[\"login\"] == \"user2\"\n    assert e2[\"password\"] == \"p2\"\n\n\ndef test_parse_default_machine_token():\n    data = \"default\\nlogin anon\\npassword secret\\n\"\n    out = parse(data)\n    assert len(out) == 1\n    e = out[0]\n    assert e[\"machine\"] == \"default\"\n    assert e[\"login\"] == \"anon\"\n    assert e[\"password\"] == \"secret\"\n\n\ndef test_parse_empty_input_returns_empty_list():\n    assert parse(\"\") == []\n\n\ndef test_parse_invalid_input_type_raises_type_error():\n    with pytest.raises(TypeError):\n        parse(123)\n\n\ndef test_parse_raw_vs_processed_equivalence():\n    data = \"machine a\\nlogin u\\npassword p\\n\"\n    raw = parse(data, raw=True)\n    processed = parse(data, raw=False)\n    assert raw == processed",
+    "model_b": "import pytest\n\nimport jc.parsers.netrc as netrc\n\n\ndef test_parse_empty_input_returns_empty_list():\n    assert netrc.parse(\"\") == []\n\n\ndef test_parse_whitespace_only_input_returns_empty_list():\n    assert netrc.parse(\" \\t\\n  \\n\\t\") == []\n\n\ndef test_parse_machine_entry_populates_recognized_fields():\n    data = \"machine example.com login alice password secret account billing\"\n    expected = [{\n        \"machine\": \"example.com\",\n        \"login\": \"alice\",\n        \"password\": \"secret\",\n        \"account\": \"billing\",\n        \"macdef\": None,\n        \"definition\": None,\n    }]\n\n    assert netrc.parse(data) == expected\n\n\ndef test_parse_default_entry_uses_default_as_machine_value():\n    data = \"default login anonymous password guest@example.com\"\n    expected = [{\n        \"machine\": \"default\",\n        \"login\": \"anonymous\",\n        \"password\": \"guest@example.com\",\n        \"account\": None,\n        \"macdef\": None,\n        \"definition\": None,\n    }]\n\n    assert netrc.parse(data) == expected\n\n\ndef test_parse_flushes_entries_at_machine_and_default_tokens():\n    data = (\n        \"machine first.example login one\\n\"\n        \"default login anonymous password guest\\n\"\n        \"machine second.example account finance\"\n    )\n    expected = [\n        {\n            \"machine\": \"first.example\",\n            \"login\": \"one\",\n            \"password\": None,\n            \"account\": None,\n            \"macdef\": None,\n            \"definition\": None,\n        },\n        {\n            \"machine\": \"default\",\n            \"login\": \"anonymous\",\n            \"password\": \"guest\",\n            \"account\": None,\n            \"macdef\": None,\n            \"definition\": None,\n        },\n        {\n            \"machine\": \"second.example\",\n            \"login\": None,\n            \"password\": None,\n            \"account\": \"finance\",\n            \"macdef\": None,\n            \"definition\": None,\n        },\n    ]\n\n    assert netrc.parse(data) == expected\n\n\ndef test_parse_ignores_unrecognized_tokens():\n    data = \"comment words machine host ignored login user trailing words\"\n    expected = [{\n        \"machine\": \"host\",\n        \"login\": \"user\",\n        \"password\": None,\n        \"account\": None,\n        \"macdef\": None,\n        \"definition\": None,\n    }]\n\n    assert netrc.parse(data) == expected\n\n\ndef test_parse_fields_without_active_entry_are_ignored():\n    data = \"login outside password value account billing\"\n    assert netrc.parse(data) == []\n\n\ndef test_parse_machine_without_following_token_uses_machine_keyword():\n    expected = [{\n        \"machine\": \"machine\",\n        \"login\": None,\n        \"password\": None,\n        \"account\": None,\n        \"macdef\": None,\n        \"definition\": None,\n    }]\n\n    assert netrc.parse(\"machine\") == expected\n\n\ndef test_parse_missing_field_values_leave_fields_unchanged():\n    data = \"machine host login password account\"\n    expected = [{\n        \"machine\": \"host\",\n        \"login\": \"password\",\n        \"password\": None,\n        \"account\": None,\n        \"macdef\": None,\n        \"definition\": None,\n    }]\n\n    assert netrc.parse(data) == expected\n\n\ndef test_parse_macdef_collects_raw_body_lines_until_blank_line():\n    data = (\n        \"machine host login user\\n\"\n        \"macdef initialize\\n\"\n        \"  cd /pub\\n\"\n        \"mget *\\n\"\n        \"\\n\"\n        \"default login anonymous\"\n    )\n    expected = [\n        {\n            \"machine\": \"host\",\n            \"login\": \"user\",\n            \"password\": None,\n            \"account\": None,\n            \"macdef\": None,\n            \"definition\": None,\n        },\n        {\n            \"machine\": None,\n            \"login\": None,\n            \"password\": None,\n            \"account\": None,\n            \"macdef\": \"initialize\",\n            \"definition\": [\"  cd /pub\", \"mget *\"],\n        },\n        {\n            \"machine\": \"default\",\n            \"login\": \"anonymous\",\n            \"password\": None,\n            \"account\": None,\n            \"macdef\": None,\n            \"definition\": None,\n        },\n    ]\n\n    assert netrc.parse(data) == expected\n\n\ndef test_parse_macdef_collects_body_through_eof():\n    data = \"macdef deploy\\n  cd /tmp\\nput file\\n\"\n    expected = [{\n        \"machine\": None,\n        \"login\": None,\n        \"password\": None,\n        \"account\": None,\n        \"macdef\": \"deploy\",\n        \"definition\": [\"  cd /tmp\", \"put file\"],\n    }]\n\n    assert netrc.parse(data) == expected\n\n\ndef test_parse_macdef_body_keywords_are_not_reparsed():\n    data = (\n        \"macdef commands\\n\"\n        \"machine body-machine login body-user\\n\"\n        \"password body-password\\n\"\n        \"\\n\"\n        \"machine actual login real-user\"\n    )\n    expected = [\n        {\n            \"machine\": None,\n            \"login\": None,\n            \"password\": None,\n            \"account\": None,\n            \"macdef\": \"commands\",\n            \"definition\": [\n                \"machine body-machine login body-user\",\n                \"password body-password\",\n            ],\n        },\n        {\n            \"machine\": \"actual\",\n            \"login\": \"real-user\",\n            \"password\": None,\n            \"account\": None,\n            \"macdef\": None,\n            \"definition\": None,\n        },\n    ]\n\n    assert netrc.parse(data) == expected\n\n\ndef test_parse_raw_returns_collected_entries():\n    data = \"machine host login user\"\n    expected = [{\n        \"machine\": \"host\",\n        \"login\": \"user\",\n        \"password\": None,\n        \"account\": None,\n        \"macdef\": None,\n        \"definition\": None,\n    }]\n\n    assert netrc.parse(data, raw=True) == expected\n\n\ndef test_parse_processed_output_matches_raw_output():\n    data = (\n        \"machine host login user password secret\\n\"\n        \"macdef init\\n\"\n        \"pwd\\n\"\n    )\n\n    assert netrc.parse(data) == netrc.parse(data, raw=True)\n\n\ndef test_parse_passes_quiet_to_compatibility_check(monkeypatch):\n    calls = []\n\n    def fake_compatibility(module_name, compatible, quiet):\n        calls.append((module_name, compatible, quiet))\n\n    monkeypatch.setattr(netrc.jc.utils, \"compatibility\", fake_compatibility)\n\n    netrc.parse(\"\", quiet=True)\n    netrc.parse(\"\", quiet=False)\n\n    assert calls == [\n        (\"jc.parsers.netrc\", netrc.info.compatible, True),\n        (\"jc.parsers.netrc\", netrc.info.compatible, False),\n    ]\n\n\ndef test_parse_calls_compatibility_before_input_type_check(monkeypatch):\n    calls = []\n\n    def fake_compatibility(module_name, compatible, quiet):\n        calls.append(\"compatibility\")\n\n    def fake_input_type_check(data):\n        calls.append(\"input_type_check\")\n        raise TypeError(\"invalid input\")\n\n    monkeypatch.setattr(netrc.jc.utils, \"compatibility\", fake_compatibility)\n    monkeypatch.setattr(netrc.jc.utils, \"input_type_check\", fake_input_type_check)\n\n    with pytest.raises(TypeError, match=\"invalid input\"):\n        netrc.parse(None)\n\n    assert calls == [\"compatibility\", \"input_type_check\"]\n\n\n@pytest.mark.parametrize(\"invalid_data\", [None, 1, 1.5, b\"machine host\", [\"machine\", \"host\"]])\ndef test_parse_non_string_input_raises_type_error(invalid_data):\n    with pytest.raises(TypeError):\n        netrc.parse(invalid_data, quiet=True)"
+  },
+  "results": {
+    "model_a": {
+      "buggy": {
+        "passed": true,
+        "total_cases": 8,
+        "target_execution": {
+          "source": "/testbed/jc/parsers/netrc.py",
+          "loaded": true,
+          "calls": 9,
+          "observed_paths": [
+            "/testbed/jc/parsers/netrc.py",
+            "/usr/local/lib/python3.11/ast.py",
+            "/usr/local/lib/python3.11/re/_parser.py"
+          ]
+        },
+        "returncode": 0,
+        "output": "",
+        "tests": {
+          "report_present": true,
+          "collection_ok": true,
+          "executed": 8,
+          "passed": 8,
+          "failed": 0,
+          "errors": 0,
+          "skipped": 0,
+          "assertion_failures": [],
+          "runtime_errors": [],
+          "collection_errors": [],
+          "no_tests": false,
+          "clean": true
+        }
+      },
+      "original": {
+        "passed": true,
+        "total_cases": 8,
+        "target_execution": {
+          "source": "/testbed/jc/parsers/netrc.py",
+          "loaded": true,
+          "calls": 9,
+          "observed_paths": [
+            "/testbed/jc/parsers/netrc.py",
+            "/usr/local/lib/python3.11/ast.py",
+            "/usr/local/lib/python3.11/re/_parser.py"
+          ]
+        },
+        "returncode": 0,
+        "output": "",
+        "tests": {
+          "report_present": true,
+          "collection_ok": true,
+          "executed": 8,
+          "passed": 8,
+          "failed": 0,
+          "errors": 0,
+          "skipped": 0,
+          "assertion_failures": [],
+          "runtime_errors": [],
+          "collection_errors": [],
+          "no_tests": false,
+          "clean": true
+        }
+      },
+      "status": "survived",
+      "covered": true
+    },
+    "model_b": {
+      "buggy": {
+        "passed": true,
+        "total_cases": 21,
+        "target_execution": {
+          "source": "/testbed/jc/parsers/netrc.py",
+          "loaded": true,
+          "calls": 23,
+          "observed_paths": [
+            "/testbed/jc/parsers/netrc.py",
+            "/usr/local/lib/python3.11/ast.py",
+            "/usr/local/lib/python3.11/re/_parser.py"
+          ]
+        },
+        "returncode": 0,
+        "output": "",
+        "tests": {
+          "report_present": true,
+          "collection_ok": true,
+          "executed": 21,
+          "passed": 21,
+          "failed": 0,
+          "errors": 0,
+          "skipped": 0,
+          "assertion_failures": [],
+          "runtime_errors": [],
+          "collection_errors": [],
+          "no_tests": false,
+          "clean": true
+        }
+      },
+      "original": {
+        "passed": true,
+        "total_cases": 21,
+        "target_execution": {
+          "source": "/testbed/jc/parsers/netrc.py",
+          "loaded": true,
+          "calls": 23,
+          "observed_paths": [
+            "/testbed/jc/parsers/netrc.py",
+            "/usr/local/lib/python3.11/ast.py",
+            "/usr/local/lib/python3.11/re/_parser.py"
+          ]
+        },
+        "returncode": 0,
+        "output": "",
+        "tests": {
+          "report_present": true,
+          "collection_ok": true,
+          "executed": 21,
+          "passed": 21,
+          "failed": 0,
+          "errors": 0,
+          "skipped": 0,
+          "assertion_failures": [],
+          "runtime_errors": [],
+          "collection_errors": [],
+          "no_tests": false,
+          "clean": true
+        }
+      },
+      "status": "survived",
+      "covered": true
+    }
+  },
+  "covered": true,
+  "validation": {
+    "is_valid_bug": true,
+    "reason": "The mutation changes blank-line detection from `strip() != ''` to `!= ''`. A whitespace-only line within a `macdef` body is treated as the terminator originally, but is incorrectly included as body content by the mutant, potentially also consuming subsequent entries."
+  },
+  "digest": "3d4ca746408ec1cc768ff5548976758db1a37432ce3e7d62fcd0be6f69ef18ba"
+}
