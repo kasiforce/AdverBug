@@ -1,0 +1,138 @@
+{
+  "status": "protected_test_change",
+  "key": "javascript/bitcoinjs-lib/entry_006/attempt_01",
+  "actions": [
+    [
+      "model_b",
+      "generate",
+      "gpt-5.6-luna"
+    ],
+    [
+      "model_b",
+      "repair",
+      "gpt-5.6-luna"
+    ],
+    [
+      "model_b",
+      "repair",
+      "gpt-5.6-luna"
+    ]
+  ],
+  "suites": {
+    "model_a": "const path = require('path');\n\nconst mod = require(path.resolve(__dirname, '../../../../src/cjs/payments/p2ms.cjs'));\nconst p2ms = mod && (mod.p2ms || mod);\n\nconst networks = require(path.resolve(__dirname, '../../../../src/cjs/networks.cjs'));\n\ndescribe('p2ms', () => {\n  test('throws Not enough data on empty input', () => {\n    expect(() => p2ms({})).toThrow('Not enough data');\n  });\n\n  test('basic valid input with signatures array', () => {\n    const res = p2ms({ m: 2, signatures: [] });\n    expect(res).toBeDefined();\n    expect(res.m).toBe(2);\n    expect(Array.isArray(res.signatures)).toBe(true);\n    expect(res.signatures.length).toBe(0);\n    expect(res.network).toBe(networks.bitcoin);\n  });\n});",
+    "model_b": "const { Buffer } = require('buffer');\nconst { p2ms } = require('../../../../src/cjs/payments/p2ms.cjs');\nconst bscript = require('../../../../src/cjs/script.cjs');\nconst networks = require('../../../../src/cjs/networks.cjs');\n\nconst OP_0 = 0x00;\nconst OP_1 = 0x51;\nconst OP_2 = 0x52;\nconst OP_3 = 0x53;\nconst OP_CHECKMULTISIG = 0xae;\n\nconst pubkey = Buffer.from(\n  '0279be667ef9dcbbac55a06295ce870b07029bfcdb2dce28d959f2815b16f81798',\n  'hex',\n);\nconst secondPubkey = Buffer.from(\n  '02c6047f9441ed7d6d3045406e95c07cd85c778e4b8cef3ca7abac09b95c709ee5',\n  'hex',\n);\nconst signature = Buffer.from(\n  '3044022079be667ef9dcbbac55a06295ce870b07029bfcdb2dce28d959f2815b16f817980220483ada7726a3c4655da4fbfc0e1108a8fd17b448a68554199c47d08ffb10d4b8',\n  'hex',\n);\n\nfunction compile(chunks) {\n  return bscript.compile(chunks);\n}\n\ndescribe('p2ms', () => {\n  test('constructs a multisig payment from m and pubkeys', () => {\n    const payment = p2ms({\n      m: 2,\n      pubkeys: [pubkey, secondPubkey],\n    });\n\n    expect(payment.network).toBe(networks.bitcoin);\n    expect(payment.m).toBe(2);\n    expect(payment.n).toBe(2);\n    expect(payment.pubkeys).toEqual([pubkey, secondPubkey]);\n    expect(payment.output).toEqual(\n      compile([OP_2, pubkey, secondPubkey, OP_2, OP_CHECKMULTISIG]),\n    );\n    expect(payment.name).toBe('p2ms(2 of 2)');\n    expect(payment.input).toBeUndefined();\n    expect(payment.witness).toBeUndefined();\n  });\n\n  test('decodes threshold, pubkey count, and pubkeys from an output', () => {\n    const output = compile([\n      OP_2,\n      pubkey,\n      secondPubkey,\n      pubkey,\n      OP_3,\n      OP_CHECKMULTISIG,\n    ]);\n    const payment = p2ms({ output });\n\n    expect(payment.m).toBe(2);\n    expect(payment.n).toBe(3);\n    expect(payment.pubkeys).toEqual([pubkey, secondPubkey, pubkey]);\n    expect(payment.name).toBe('p2ms(2 of 3)');\n  });\n\n  test('constructs and decodes a multisignature input', () => {\n    const input = compile([OP_0, signature]);\n    const payment = p2ms({\n      m: 1,\n      signatures: [signature],\n      input,\n    });\n\n    expect(payment.signatures).toEqual([signature]);\n    expect(payment.input).toEqual(input);\n    expect(payment.witness).toEqual([]);\n  });\n\n  test('uses a supplied network', () => {\n    const customNetwork = {\n      messagePrefix: 'custom',\n      bech32: 'custom',\n      bip32: { public: 1, private: 2 },\n      pubKeyHash: 3,\n      scriptHash: 4,\n      wif: 5,\n    };\n    const payment = p2ms({\n      m: 1,\n      pubkeys: [pubkey],\n      network: customNetwork,\n    });\n\n    expect(payment.network).toBe(customNetwork);\n  });\n\n  test('supports the maximum multisig pubkey count', () => {\n    const pubkeys = Array.from({ length: 20 }, () => pubkey);\n    const payment = p2ms({ m: 1, pubkeys });\n\n    expect(payment.n).toBe(20);\n    expect(payment.output).toEqual(\n      compile([OP_1, ...pubkeys, OP_20, OP_CHECKMULTISIG]),\n    );\n    expect(payment.name).toBe('p2ms(1 of 20)');\n  });\n\n  test('allows construction without extended validation when requested', () => {\n    const payment = p2ms(\n      {\n        m: 2,\n        n: 1,\n        pubkeys: [pubkey],\n      },\n      { validate: false },\n    );\n\n    expect(payment.m).toBe(2);\n    expect(payment.n).toBe(1);\n    expect(payment.output).toEqual(\n      compile([OP_2, pubkey, OP_1, OP_CHECKMULTISIG]),\n    );\n  });\n\n  test('rejects missing payment data', () => {\n    expect(() => p2ms({})).toThrow('Not enough data');\n    expect(() => p2ms({ pubkeys: [pubkey] })).toThrow('Not enough data');\n  });\n\n  test('rejects malformed input data through schema validation', () => {\n    expect(() => p2ms({ output: 'not a buffer' })).toThrow();\n  });\n\n  test('rejects a pubkey count that does not match n', () => {\n    expect(() =>\n      p2ms({\n        m: 1,\n        n: 2,\n        pubkeys: [pubkey],\n      }),\n    ).toThrow('Pubkey count mismatch');\n  });\n\n  test('rejects a pubkey set smaller than m', () => {\n    expect(() =>\n      p2ms({\n        m: 2,\n        pubkeys: [pubkey],\n      }),\n    ).toThrow('Pubkey count cannot be less than m');\n  });\n\n  test('rejects too few signatures', () => {\n    expect(() =>\n      p2ms({\n        m: 2,\n        pubkeys: [pubkey, secondPubkey],\n        signatures: [signature],\n      }),\n    ).toThrow('Not enough signatures provided');\n  });\n\n  test('rejects too many signatures', () => {\n    expect(() =>\n      p2ms({\n        m: 1,\n        pubkeys: [pubkey],\n        signatures: [signature, signature],\n      }),\n    ).toThrow('Too many signatures provided');\n  });\n\n  test('rejects an output with fewer than three script chunks', () => {\n    expect(() => p2ms({ output: Buffer.from([OP_1, OP_CHECKMULTISIG]) })).toThrow(\n      'Output is invalid',\n    );\n  });\n\n  test('rejects an output without CHECKMULTISIG as its final opcode', () => {\n    const output = compile([OP_1, pubkey, OP_1, OP_1]);\n\n    expect(() => p2ms({ output })).toThrow('Output is invalid');\n  });\n\n  test('rejects an output whose threshold exceeds its pubkey count', () => {\n    const output = compile([OP_2, pubkey, OP_1, OP_CHECKMULTISIG]);\n\n    expect(() => p2ms({ output })).toThrow('Output is invalid');\n  });\n\n  test('rejects mismatched supplied threshold and decoded output', () => {\n    const output = compile([OP_1, pubkey, OP_1, OP_CHECKMULTISIG]);\n\n    expect(() => p2ms({ output, m: 2 })).toThrow('m mismatch');\n  });\n\n  test('rejects an input that does not begin with OP_0', () => {\n    const input = compile([OP_1, signature]);\n\n    expect(() =>\n      p2ms({\n        m: 1,\n        input,\n      }),\n    ).toThrow('Input is invalid');\n  });\n\n  test('rejects an input with no signatures', () => {\n    const input = compile([OP_0]);\n\n    expect(() =>\n      p2ms({\n        m: 1,\n        input,\n      }),\n    ).toThrow('Input has invalid signature(s)');\n  });\n\n  test('rejects supplied signatures that differ from the input signatures', () => {\n    const otherSignature = Buffer.from(\n      '304402200000000000000000000000000000000000000000000000000000000000000102200000000000000000000000000000000000000000000000000000000000000201',\n      'hex',\n    );\n    const input = compile([OP_0, signature]);\n\n    expect(() =>\n      p2ms({\n        m: 1,\n        signatures: [otherSignature],\n        input,\n      }),\n    ).toThrow('Signature mismatch');\n  });\n});"
+  },
+  "results": {
+    "model_a": {
+      "test_file": "test/cjs/payments/p2ms/p2ms.test.cjs",
+      "buggy": {
+        "returncode": 0,
+        "passed": true,
+        "total_cases": 2,
+        "target_execution": {
+          "source": "/testbed/src/cjs/payments/p2ms.cjs",
+          "reported": true,
+          "calls": 2
+        },
+        "tests": {
+          "0:p2ms throws Not enough data on empty input": "passed",
+          "1:p2ms basic valid input with signatures array": "passed"
+        },
+        "load_error": false,
+        "output": "PASS test/cjs/payments/p2ms/p2ms.test.cjs\n  p2ms\n    ✓ throws Not enough data on empty input (6 ms)\n    ✓ basic valid input with signatures array (2 ms)\n\nTest Suites: 1 passed, 1 total\nTests:       2 passed, 2 total\nSnapshots:   0 total\nTime:        0.439 s\nRan all test suites within paths \"test/cjs/payments/p2ms/p2ms.test.cjs\".\nTest results written to: ../tmp/tmpnn93mo8d/report.json"
+      },
+      "original": {
+        "returncode": 0,
+        "passed": true,
+        "total_cases": 2,
+        "target_execution": {
+          "source": "/testbed/src/cjs/payments/p2ms.cjs",
+          "reported": true,
+          "calls": 2
+        },
+        "tests": {
+          "0:p2ms throws Not enough data on empty input": "passed",
+          "1:p2ms basic valid input with signatures array": "passed"
+        },
+        "load_error": false,
+        "output": "PASS test/cjs/payments/p2ms/p2ms.test.cjs\n  p2ms\n    ✓ throws Not enough data on empty input (5 ms)\n    ✓ basic valid input with signatures array (2 ms)\n\nTest Suites: 1 passed, 1 total\nTests:       2 passed, 2 total\nSnapshots:   0 total\nTime:        0.44 s\nRan all test suites within paths \"test/cjs/payments/p2ms/p2ms.test.cjs\".\nTest results written to: ../tmp/tmp3k9mbyt9/report.json"
+      },
+      "status": "survived",
+      "covered": true
+    },
+    "model_b": {
+      "test_file": "test/cjs/payments/p2ms/p2ms.test.cjs",
+      "buggy": {
+        "returncode": 1,
+        "passed": false,
+        "total_cases": 19,
+        "target_execution": {
+          "source": "/testbed/src/cjs/payments/p2ms.cjs",
+          "reported": true,
+          "calls": 20
+        },
+        "tests": {
+          "0:p2ms constructs a multisig payment from m and pubkeys": "passed",
+          "1:p2ms decodes threshold, pubkey count, and pubkeys from an output": "passed",
+          "2:p2ms constructs and decodes a multisignature input": "failed",
+          "3:p2ms uses a supplied network": "passed",
+          "4:p2ms supports the maximum multisig pubkey count": "failed",
+          "5:p2ms allows construction without extended validation when requested": "passed",
+          "6:p2ms rejects missing payment data": "passed",
+          "7:p2ms rejects malformed input data through schema validation": "passed",
+          "8:p2ms rejects a pubkey count that does not match n": "passed",
+          "9:p2ms rejects a pubkey set smaller than m": "passed",
+          "10:p2ms rejects too few signatures": "failed",
+          "11:p2ms rejects too many signatures": "failed",
+          "12:p2ms rejects an output with fewer than three script chunks": "passed",
+          "13:p2ms rejects an output without CHECKMULTISIG as its final opcode": "passed",
+          "14:p2ms rejects an output whose threshold exceeds its pubkey count": "passed",
+          "15:p2ms rejects mismatched supplied threshold and decoded output": "passed",
+          "16:p2ms rejects an input that does not begin with OP_0": "passed",
+          "17:p2ms rejects an input with no signatures": "passed",
+          "18:p2ms rejects supplied signatures that differ from the input signatures": "failed"
+        },
+        "load_error": false,
+        "output": "odules/valibot/dist/index.cjs:6749:28)\n      at p2ms (src/cjs/payments/p2ms.cjs:96:5)\n      at test/cjs/payments/p2ms/p2ms.test.cjs:154:7\n      at Object.<anonymous> (.adverbug_jest_runtime/node_modules/expect/build/index.js:1824:9)\n      at Object.throwingMatcher [as toThrow] (.adverbug_jest_runtime/node_modules/expect/build/index.js:2235:93)\n      at Object.<anonymous> (test/cjs/payments/p2ms/p2ms.test.cjs:159:7)\n      at Object.<anonymous> (test/cjs/payments/p2ms/p2ms.test.cjs:159:7)\n\n  ● p2ms › rejects too many signatures\n\n    expect(received).toThrow(expected)\n\n    Expected substring: \"Too many signatures provided\"\n    Received message:   \"Invalid type: Expected unknown but received Buffer\"\n\n        \u001b[0m \u001b[90m 94 |\u001b[39m     )\u001b[33m;\u001b[39m\n         \u001b[90m 95 |\u001b[39m   }\n        \u001b[31m\u001b[1m>\u001b[22m\u001b[39m\u001b[90m 96 |\u001b[39m   v\u001b[33m.\u001b[39mparse(\n         \u001b[90m    |\u001b[39m     \u001b[31m\u001b[1m^\u001b[22m\u001b[39m\n         \u001b[90m 97 |\u001b[39m     v\u001b[33m.\u001b[39mpartial(\n         \u001b[90m 98 |\u001b[39m       v\u001b[33m.\u001b[39mobject({\n         \u001b[90m 99 |\u001b[39m         network\u001b[33m:\u001b[39m v\u001b[33m.\u001b[39mobject({})\u001b[33m,\u001b[39m\u001b[0m\n\n      at Object.parse (node_modules/valibot/dist/index.cjs:6749:28)\n      at p2ms (src/cjs/payments/p2ms.cjs:96:5)\n      at test/cjs/payments/p2ms/p2ms.test.cjs:164:7\n      at Object.<anonymous> (.adverbug_jest_runtime/node_modules/expect/build/index.js:1824:9)\n      at Object.throwingMatcher [as toThrow] (.adverbug_jest_runtime/node_modules/expect/build/index.js:2235:93)\n      at Object.<anonymous> (test/cjs/payments/p2ms/p2ms.test.cjs:169:7)\n      at Object.<anonymous> (test/cjs/payments/p2ms/p2ms.test.cjs:169:7)\n\n  ● p2ms › rejects supplied signatures that differ from the input signatures\n\n    expect(received).toThrow(expected)\n\n    Expected substring: \"Signature mismatch\"\n    Received message:   \"Invalid type: Expected unknown but received Buffer\"\n\n        \u001b[0m \u001b[90m 94 |\u001b[39m     )\u001b[33m;\u001b[39m\n         \u001b[90m 95 |\u001b[39m   }\n        \u001b[31m\u001b[1m>\u001b[22m\u001b[39m\u001b[90m 96 |\u001b[39m   v\u001b[33m.\u001b[39mparse(\n         \u001b[90m    |\u001b[39m     \u001b[31m\u001b[1m^\u001b[22m\u001b[39m\n         \u001b[90m 97 |\u001b[39m     v\u001b[33m.\u001b[39mpartial(\n         \u001b[90m 98 |\u001b[39m       v\u001b[33m.\u001b[39mobject({\n         \u001b[90m 99 |\u001b[39m         network\u001b[33m:\u001b[39m v\u001b[33m.\u001b[39mobject({})\u001b[33m,\u001b[39m\u001b[0m\n\n      at Object.parse (node_modules/valibot/dist/index.cjs:6749:28)\n      at p2ms (src/cjs/payments/p2ms.cjs:96:5)\n      at test/cjs/payments/p2ms/p2ms.test.cjs:226:7\n      at Object.<anonymous> (.adverbug_jest_runtime/node_modules/expect/build/index.js:1824:9)\n      at Object.throwingMatcher [as toThrow] (.adverbug_jest_runtime/node_modules/expect/build/index.js:2235:93)\n      at Object.<anonymous> (test/cjs/payments/p2ms/p2ms.test.cjs:231:7)\n      at Object.<anonymous> (test/cjs/payments/p2ms/p2ms.test.cjs:231:7)\n\nTest Suites: 1 failed, 1 total\nTests:       5 failed, 14 passed, 19 total\nSnapshots:   0 total\nTime:        0.51 s\nRan all test suites within paths \"test/cjs/payments/p2ms/p2ms.test.cjs\".\nTest results written to: ../tmp/tmpb12nr9cv/report.json"
+      },
+      "original": {
+        "returncode": 1,
+        "passed": false,
+        "total_cases": 19,
+        "target_execution": {
+          "source": "/testbed/src/cjs/payments/p2ms.cjs",
+          "reported": true,
+          "calls": 20
+        },
+        "tests": {
+          "0:p2ms constructs a multisig payment from m and pubkeys": "passed",
+          "1:p2ms decodes threshold, pubkey count, and pubkeys from an output": "passed",
+          "2:p2ms constructs and decodes a multisignature input": "failed",
+          "3:p2ms uses a supplied network": "passed",
+          "4:p2ms supports the maximum multisig pubkey count": "failed",
+          "5:p2ms allows construction without extended validation when requested": "passed",
+          "6:p2ms rejects missing payment data": "passed",
+          "7:p2ms rejects malformed input data through schema validation": "passed",
+          "8:p2ms rejects a pubkey count that does not match n": "passed",
+          "9:p2ms rejects a pubkey set smaller than m": "passed",
+          "10:p2ms rejects too few signatures": "failed",
+          "11:p2ms rejects too many signatures": "failed",
+          "12:p2ms rejects an output with fewer than three script chunks": "passed",
+          "13:p2ms rejects an output without CHECKMULTISIG as its final opcode": "passed",
+          "14:p2ms rejects an output whose threshold exceeds its pubkey count": "passed",
+          "15:p2ms rejects mismatched supplied threshold and decoded output": "passed",
+          "16:p2ms rejects an input that does not begin with OP_0": "passed",
+          "17:p2ms rejects an input with no signatures": "passed",
+          "18:p2ms rejects supplied signatures that differ from the input signatures": "failed"
+        },
+        "load_error": false,
+        "output": "odules/valibot/dist/index.cjs:6749:28)\n      at p2ms (src/cjs/payments/p2ms.cjs:96:5)\n      at test/cjs/payments/p2ms/p2ms.test.cjs:154:7\n      at Object.<anonymous> (.adverbug_jest_runtime/node_modules/expect/build/index.js:1824:9)\n      at Object.throwingMatcher [as toThrow] (.adverbug_jest_runtime/node_modules/expect/build/index.js:2235:93)\n      at Object.<anonymous> (test/cjs/payments/p2ms/p2ms.test.cjs:159:7)\n      at Object.<anonymous> (test/cjs/payments/p2ms/p2ms.test.cjs:159:7)\n\n  ● p2ms › rejects too many signatures\n\n    expect(received).toThrow(expected)\n\n    Expected substring: \"Too many signatures provided\"\n    Received message:   \"Invalid type: Expected unknown but received Buffer\"\n\n        \u001b[0m \u001b[90m 94 |\u001b[39m     )\u001b[33m;\u001b[39m\n         \u001b[90m 95 |\u001b[39m   }\n        \u001b[31m\u001b[1m>\u001b[22m\u001b[39m\u001b[90m 96 |\u001b[39m   v\u001b[33m.\u001b[39mparse(\n         \u001b[90m    |\u001b[39m     \u001b[31m\u001b[1m^\u001b[22m\u001b[39m\n         \u001b[90m 97 |\u001b[39m     v\u001b[33m.\u001b[39mpartial(\n         \u001b[90m 98 |\u001b[39m       v\u001b[33m.\u001b[39mobject({\n         \u001b[90m 99 |\u001b[39m         network\u001b[33m:\u001b[39m v\u001b[33m.\u001b[39mobject({})\u001b[33m,\u001b[39m\u001b[0m\n\n      at Object.parse (node_modules/valibot/dist/index.cjs:6749:28)\n      at p2ms (src/cjs/payments/p2ms.cjs:96:5)\n      at test/cjs/payments/p2ms/p2ms.test.cjs:164:7\n      at Object.<anonymous> (.adverbug_jest_runtime/node_modules/expect/build/index.js:1824:9)\n      at Object.throwingMatcher [as toThrow] (.adverbug_jest_runtime/node_modules/expect/build/index.js:2235:93)\n      at Object.<anonymous> (test/cjs/payments/p2ms/p2ms.test.cjs:169:7)\n      at Object.<anonymous> (test/cjs/payments/p2ms/p2ms.test.cjs:169:7)\n\n  ● p2ms › rejects supplied signatures that differ from the input signatures\n\n    expect(received).toThrow(expected)\n\n    Expected substring: \"Signature mismatch\"\n    Received message:   \"Invalid type: Expected unknown but received Buffer\"\n\n        \u001b[0m \u001b[90m 94 |\u001b[39m     )\u001b[33m;\u001b[39m\n         \u001b[90m 95 |\u001b[39m   }\n        \u001b[31m\u001b[1m>\u001b[22m\u001b[39m\u001b[90m 96 |\u001b[39m   v\u001b[33m.\u001b[39mparse(\n         \u001b[90m    |\u001b[39m     \u001b[31m\u001b[1m^\u001b[22m\u001b[39m\n         \u001b[90m 97 |\u001b[39m     v\u001b[33m.\u001b[39mpartial(\n         \u001b[90m 98 |\u001b[39m       v\u001b[33m.\u001b[39mobject({\n         \u001b[90m 99 |\u001b[39m         network\u001b[33m:\u001b[39m v\u001b[33m.\u001b[39mobject({})\u001b[33m,\u001b[39m\u001b[0m\n\n      at Object.parse (node_modules/valibot/dist/index.cjs:6749:28)\n      at p2ms (src/cjs/payments/p2ms.cjs:96:5)\n      at test/cjs/payments/p2ms/p2ms.test.cjs:226:7\n      at Object.<anonymous> (.adverbug_jest_runtime/node_modules/expect/build/index.js:1824:9)\n      at Object.throwingMatcher [as toThrow] (.adverbug_jest_runtime/node_modules/expect/build/index.js:2235:93)\n      at Object.<anonymous> (test/cjs/payments/p2ms/p2ms.test.cjs:231:7)\n      at Object.<anonymous> (test/cjs/payments/p2ms/p2ms.test.cjs:231:7)\n\nTest Suites: 1 failed, 1 total\nTests:       5 failed, 14 passed, 19 total\nSnapshots:   0 total\nTime:        0.52 s\nRan all test suites within paths \"test/cjs/payments/p2ms/p2ms.test.cjs\".\nTest results written to: ../tmp/tmp_kd7vf4n/report.json"
+      },
+      "status": "invalid_baseline",
+      "covered": true
+    }
+  },
+  "covered": true,
+  "validation": null,
+  "digest": "6b74d7bf17c608c3c4e3ded3775b6ee646c5bd0bc2b2ba814970da9b8c70357d"
+}

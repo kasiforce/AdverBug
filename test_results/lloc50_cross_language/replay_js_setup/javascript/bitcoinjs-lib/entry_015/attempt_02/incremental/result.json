@@ -1,0 +1,147 @@
+{
+  "status": "protected_test_change",
+  "key": "javascript/bitcoinjs-lib/entry_015/attempt_02",
+  "actions": [
+    [
+      "model_a",
+      "discard_invalid_saved_suite"
+    ],
+    [
+      "model_a",
+      "generate",
+      "gpt-5-nano"
+    ],
+    [
+      "model_b",
+      "generate",
+      "gpt-5.6-luna"
+    ],
+    [
+      "model_b",
+      "repair",
+      "gpt-5.6-luna"
+    ],
+    [
+      "model_b",
+      "repair",
+      "gpt-5.6-luna"
+    ]
+  ],
+  "suites": {
+    "model_a": "import { p2ms } from '../../../../src/esm/payments/p2ms.js';\nimport { bitcoin as BITCOIN_NETWORK } from '../../../../src/esm/networks.js';\n\nfunction makePubkey(seed) {\n  const buf = Buffer.alloc(33);\n  buf[0] = 0x02;\n  for (let i = 1; i < 33; i++) {\n    buf[i] = (seed + i) & 0xff;\n  }\n  return buf;\n}\n\ndescribe('p2ms', () => {\n  test('throws Not enough data when called with empty object', () => {\n    expect(() => p2ms({})).toThrow(TypeError);\n    expect(() => p2ms({})).toThrow('Not enough data');\n  });\n\n  test('throws on invalid input (not OP_0)', () => {\n    const badInput = Buffer.from([1]); // OP_1 rather than OP_0\n    expect(() => p2ms({ input: badInput })).toThrow('Input is invalid');\n  });\n\n  test('throws Pubkey count mismatch when pubkeys length does not match n', () => {\n    const pub1 = makePubkey(1);\n    const pub2 = makePubkey(2);\n    const pub3 = makePubkey(3);\n    // a.n intentionally mismatches pubkeys.length\n    expect(() =>\n      p2ms({ m: 2, pubkeys: [pub1, pub2, pub3], n: 4 })\n    ).toThrow('Pubkey count mismatch');\n  });\n\n  test('normal construction returns object with provided m and pubkeys and default network', () => {\n    const pub1 = makePubkey(1);\n    const pub2 = makePubkey(2);\n    const a = { m: 2, pubkeys: [pub1, pub2] };\n    const res = p2ms(a);\n    expect(res).toBeDefined();\n    expect(res.m).toBe(2);\n    // Since pubkeys is provided, it should be available on the result\n    expect(res.pubkeys).toBe(a.pubkeys);\n    // Network should default to BITCOIN_NETWORK when not provided\n    expect(res.network).toBe(BITCOIN_NETWORK);\n  });\n});",
+    "model_b": "import { p2ms } from '../../../../src/cjs/payments/p2ms.cjs';\nimport * as bscript from '../../../../src/cjs/script.cjs';\n\nconst publicKey = Buffer.from(\n  '0279be667ef9dcbbac55a06295ce870b07029bfcdb2dce28d959f2815b16f81798',\n  'hex',\n);\n\nconst signature = Buffer.from(\n  '3044022011111111111111111111111111111111111111111111111111111111111111110220222222222222222222222222222222222222222222222222222222222222222201',\n  'hex',\n);\n\nconst output = bscript.compile([0x51, publicKey, 0x51, 0xae]);\nconst input = bscript.compile([0x00, signature]);\n\ndescribe('p2ms', () => {\n  test('requires at least one multisignature data source', () => {\n    expect(() => p2ms({})).toThrow(\n      new TypeError('Not enough data'),\n    );\n  });\n\n  test('rejects invalid recognized input types', () => {\n    expect(() => p2ms({ output: 'not a buffer' })).toThrow(TypeError);\n    expect(() => p2ms({ m: '1', pubkeys: [publicKey] })).toThrow(TypeError);\n    expect(() => p2ms({ pubkeys: [Buffer.alloc(33)] })).toThrow(TypeError);\n  });\n\n  test('builds a multisignature result from m and public keys', () => {\n    const result = p2ms({ m: 1, pubkeys: [publicKey] });\n\n    expect(result.m).toBe(1);\n    expect(result.n).toBe(1);\n    expect(result.pubkeys).toEqual([publicKey]);\n    expect(result.output).toEqual(output);\n    expect(result.name).toBe('p2ms(1 of 1)');\n    expect(result.network).toBeDefined();\n  });\n\n  test('derives input, witness, and name from signatures', () => {\n    const result = p2ms({ m: 1, signatures: [signature] });\n\n    expect(result.signatures).toEqual([signature]);\n    expect(result.input).toEqual(input);\n    expect(result.witness).toEqual([]);\n    expect(result.name).toBeUndefined();\n  });\n\n  test('decodes output into its multisignature components', () => {\n    const result = p2ms({ output });\n\n    expect(result.m).toBe(1);\n    expect(result.n).toBe(1);\n    expect(result.pubkeys).toEqual([publicKey]);\n    expect(result.name).toBe('p2ms(1 of 1)');\n  });\n\n  test('decodes input into signatures', () => {\n    const result = p2ms({ input });\n\n    expect(result.signatures).toEqual([signature]);\n    expect(result.witness).toEqual([]);\n  });\n\n  test('preserves a supplied network object', () => {\n    const network = { messagePrefix: 'custom' };\n    const result = p2ms({ m: 1, pubkeys: [publicKey], network });\n\n    expect(result.network).toBe(network);\n  });\n\n  test('rejects an output with an invalid final opcode', () => {\n    const invalidOutput = bscript.compile([0x51, publicKey, 0x51, 0xaf]);\n\n    expect(() => p2ms({ output: invalidOutput })).toThrow(\n      new TypeError('Output is invalid'),\n    );\n  });\n\n  test('rejects a mismatch between supplied m and decoded output', () => {\n    expect(() => p2ms({ output, m: 2 })).toThrow(\n      new TypeError('m mismatch'),\n    );\n  });\n\n  test('rejects a mismatch between supplied n and public key count', () => {\n    expect(() =>\n      p2ms({ m: 1, n: 2, pubkeys: [publicKey] }),\n    ).toThrow(new TypeError('Pubkey count mismatch'));\n  });\n\n  test('rejects fewer public keys than required by m', () => {\n    expect(() => p2ms({ m: 2, pubkeys: [publicKey] })).toThrow(\n      new TypeError('Pubkey count cannot be less than m'),\n    );\n  });\n\n  test('rejects too few signatures', () => {\n    expect(() => p2ms({ m: 2, signatures: [signature] })).toThrow(\n      new TypeError('Not enough signatures provided'),\n    );\n  });\n\n  test('rejects too many signatures', () => {\n    expect(() =>\n      p2ms({ m: 1, signatures: [signature, signature] }),\n    ).toThrow(new TypeError('Too many signatures provided'));\n  });\n\n  test('rejects an input that does not begin with OP_0', () => {\n    const invalidInput = bscript.compile([0x01, signature]);\n\n    expect(() => p2ms({ input: invalidInput })).toThrow(\n      new TypeError('Input is invalid'),\n    );\n  });\n\n  test('rejects an input with no signatures', () => {\n    const emptyInput = bscript.compile([0x00]);\n\n    expect(() => p2ms({ input: emptyInput })).toThrow(\n      new TypeError('Input has invalid signature(s)'),\n    );\n  });\n\n  test('rejects inconsistent supplied signatures and input', () => {\n    const otherSignature = Buffer.from(\n      '3044022012121212121212121212121212121212121212121212121212121212121212120220232323232323232323232323232323232323232323232323232323232323232301',\n      'hex',\n    );\n\n    expect(() =>\n      p2ms({\n        m: 1,\n        signatures: [otherSignature],\n        input,\n      }),\n    ).toThrow(new TypeError('Signature mismatch'));\n  });\n\n  test('can skip extended consistency validation', () => {\n    const invalidOutput = bscript.compile([0x51, publicKey, 0x51, 0xaf]);\n    const result = p2ms({ output: invalidOutput }, { validate: false });\n\n    expect(result.output).toEqual(invalidOutput);\n  });\n});"
+  },
+  "results": {
+    "model_a": {
+      "test_file": "test/esm/payments/p2ms/p2ms.test.js",
+      "buggy": {
+        "returncode": 0,
+        "passed": true,
+        "total_cases": 4,
+        "target_execution": {
+          "source": "/testbed/src/esm/payments/p2ms.js",
+          "reported": true,
+          "calls": 5
+        },
+        "tests": {
+          "0:p2ms throws Not enough data when called with empty object": "passed",
+          "1:p2ms throws on invalid input (not OP_0)": "passed",
+          "2:p2ms throws Pubkey count mismatch when pubkeys length does not match n": "passed",
+          "3:p2ms normal construction returns object with provided m and pubkeys and default network": "passed"
+        },
+        "load_error": false,
+        "output": "(node:14) ExperimentalWarning: VM Modules is an experimental feature and might change at any time\n(Use `node --trace-warnings ...` to show where the warning was created)\nPASS test/esm/payments/p2ms/p2ms.test.js\n  p2ms\n    ✓ throws Not enough data when called with empty object (10 ms)\n    ✓ throws on invalid input (not OP_0) (1 ms)\n    ✓ throws Pubkey count mismatch when pubkeys length does not match n (2 ms)\n    ✓ normal construction returns object with provided m and pubkeys and default network (2 ms)\n\nTest Suites: 1 passed, 1 total\nTests:       4 passed, 4 total\nSnapshots:   0 total\nTime:        0.374 s\nRan all test suites within paths \"test/esm/payments/p2ms/p2ms.test.js\".\nTest results written to: ../tmp/tmp2y3ivwl5/report.json"
+      },
+      "original": {
+        "returncode": 0,
+        "passed": true,
+        "total_cases": 4,
+        "target_execution": {
+          "source": "/testbed/src/esm/payments/p2ms.js",
+          "reported": true,
+          "calls": 5
+        },
+        "tests": {
+          "0:p2ms throws Not enough data when called with empty object": "passed",
+          "1:p2ms throws on invalid input (not OP_0)": "passed",
+          "2:p2ms throws Pubkey count mismatch when pubkeys length does not match n": "passed",
+          "3:p2ms normal construction returns object with provided m and pubkeys and default network": "passed"
+        },
+        "load_error": false,
+        "output": "(node:27) ExperimentalWarning: VM Modules is an experimental feature and might change at any time\n(Use `node --trace-warnings ...` to show where the warning was created)\nPASS test/esm/payments/p2ms/p2ms.test.js\n  p2ms\n    ✓ throws Not enough data when called with empty object (6 ms)\n    ✓ throws on invalid input (not OP_0) (2 ms)\n    ✓ throws Pubkey count mismatch when pubkeys length does not match n (2 ms)\n    ✓ normal construction returns object with provided m and pubkeys and default network (3 ms)\n\nTest Suites: 1 passed, 1 total\nTests:       4 passed, 4 total\nSnapshots:   0 total\nTime:        0.444 s\nRan all test suites within paths \"test/esm/payments/p2ms/p2ms.test.js\".\nTest results written to: ../tmp/tmpc7a6d1ng/report.json"
+      },
+      "status": "survived",
+      "covered": true
+    },
+    "model_b": {
+      "test_file": "test/esm/payments/p2ms/p2ms.test.js",
+      "buggy": {
+        "returncode": 1,
+        "passed": false,
+        "total_cases": 17,
+        "target_execution": {
+          "source": "/testbed/src/esm/payments/p2ms.js",
+          "reported": false,
+          "calls": null
+        },
+        "tests": {
+          "0:p2ms requires at least one multisignature data source": "passed",
+          "1:p2ms rejects invalid recognized input types": "failed",
+          "2:p2ms builds a multisignature result from m and public keys": "passed",
+          "3:p2ms derives input, witness, and name from signatures": "passed",
+          "4:p2ms decodes output into its multisignature components": "passed",
+          "5:p2ms decodes input into signatures": "passed",
+          "6:p2ms preserves a supplied network object": "passed",
+          "7:p2ms rejects an output with an invalid final opcode": "passed",
+          "8:p2ms rejects a mismatch between supplied m and decoded output": "passed",
+          "9:p2ms rejects a mismatch between supplied n and public key count": "passed",
+          "10:p2ms rejects fewer public keys than required by m": "passed",
+          "11:p2ms rejects too few signatures": "failed",
+          "12:p2ms rejects too many signatures": "failed",
+          "13:p2ms rejects an input that does not begin with OP_0": "passed",
+          "14:p2ms rejects an input with no signatures": "passed",
+          "15:p2ms rejects inconsistent supplied signatures and input": "passed",
+          "16:p2ms can skip extended consistency validation": "passed"
+        },
+        "load_error": false,
+        "output": "xpect(received).toThrow(expected)\n\n    Expected constructor: TypeError\n    Received constructor: ValiError\n\n    Received message: \"Invalid type: Expected Uint8Array but received \\\"not a buffer\\\"\"\n\n        \u001b[0m \u001b[90m 94 |\u001b[39m     )\u001b[33m;\u001b[39m\n         \u001b[90m 95 |\u001b[39m   }\n        \u001b[31m\u001b[1m>\u001b[22m\u001b[39m\u001b[90m 96 |\u001b[39m   v\u001b[33m.\u001b[39mparse(\n         \u001b[90m    |\u001b[39m     \u001b[31m\u001b[1m^\u001b[22m\u001b[39m\n         \u001b[90m 97 |\u001b[39m     v\u001b[33m.\u001b[39mpartial(\n         \u001b[90m 98 |\u001b[39m       v\u001b[33m.\u001b[39mobject({\n         \u001b[90m 99 |\u001b[39m         network\u001b[33m:\u001b[39m v\u001b[33m.\u001b[39mobject({})\u001b[33m,\u001b[39m\u001b[0m\n\n      at Object.parse (node_modules/valibot/dist/index.cjs:6749:28)\n      at p2ms (src/cjs/payments/p2ms.cjs:96:5)\n      at test/esm/payments/p2ms/p2ms.test.js:25:18\n      at Object.<anonymous> (.adverbug_jest_runtime/node_modules/expect/build/index.js:1824:9)\n      at Object.throwingMatcher [as toThrow] (.adverbug_jest_runtime/node_modules/expect/build/index.js:2235:93)\n      at Object.<anonymous> (test/esm/payments/p2ms/p2ms.test.js:25:52)\n      at Object.<anonymous> (test/esm/payments/p2ms/p2ms.test.js:25:52)\n\n  ● p2ms › rejects too few signatures\n\n    expect(received).toThrow(expected)\n\n    Expected message: \"Not enough signatures provided\"\n\n    Received function did not throw\n\n    \u001b[0m \u001b[90m  98 |\u001b[39m\n     \u001b[90m  99 |\u001b[39m   test(\u001b[32m'rejects too few signatures'\u001b[39m\u001b[33m,\u001b[39m () \u001b[33m=>\u001b[39m {\n    \u001b[31m\u001b[1m>\u001b[22m\u001b[39m\u001b[90m 100 |\u001b[39m     expect(() \u001b[33m=>\u001b[39m p2ms({ m\u001b[33m:\u001b[39m \u001b[35m2\u001b[39m\u001b[33m,\u001b[39m signatures\u001b[33m:\u001b[39m [signature] }))\u001b[33m.\u001b[39mtoThrow(\n     \u001b[90m     |\u001b[39m                                                           \u001b[31m\u001b[1m^\u001b[22m\u001b[39m\n     \u001b[90m 101 |\u001b[39m       \u001b[36mnew\u001b[39m \u001b[33mTypeError\u001b[39m(\u001b[32m'Not enough signatures provided'\u001b[39m)\u001b[33m,\u001b[39m\n     \u001b[90m 102 |\u001b[39m     )\u001b[33m;\u001b[39m\n     \u001b[90m 103 |\u001b[39m   })\u001b[33m;\u001b[39m\u001b[0m\n\n      at Object.<anonymous> (test/esm/payments/p2ms/p2ms.test.js:100:59)\n\n  ● p2ms › rejects too many signatures\n\n    expect(received).toThrow(expected)\n\n    Expected message: \"Too many signatures provided\"\n\n    Received function did not throw\n\n    \u001b[0m \u001b[90m 106 |\u001b[39m     expect(() \u001b[33m=>\u001b[39m\n     \u001b[90m 107 |\u001b[39m       p2ms({ m\u001b[33m:\u001b[39m \u001b[35m1\u001b[39m\u001b[33m,\u001b[39m signatures\u001b[33m:\u001b[39m [signature\u001b[33m,\u001b[39m signature] })\u001b[33m,\u001b[39m\n    \u001b[31m\u001b[1m>\u001b[22m\u001b[39m\u001b[90m 108 |\u001b[39m     )\u001b[33m.\u001b[39mtoThrow(\u001b[36mnew\u001b[39m \u001b[33mTypeError\u001b[39m(\u001b[32m'Too many signatures provided'\u001b[39m))\u001b[33m;\u001b[39m\n     \u001b[90m     |\u001b[39m       \u001b[31m\u001b[1m^\u001b[22m\u001b[39m\n     \u001b[90m 109 |\u001b[39m   })\u001b[33m;\u001b[39m\n     \u001b[90m 110 |\u001b[39m\n     \u001b[90m 111 |\u001b[39m   test(\u001b[32m'rejects an input that does not begin with OP_0'\u001b[39m\u001b[33m,\u001b[39m () \u001b[33m=>\u001b[39m {\u001b[0m\n\n      at Object.<anonymous> (test/esm/payments/p2ms/p2ms.test.js:108:7)\n\nTest Suites: 1 failed, 1 total\nTests:       3 failed, 14 passed, 17 total\nSnapshots:   0 total\nTime:        0.528 s\nRan all test suites within paths \"test/esm/payments/p2ms/p2ms.test.js\".\nTest results written to: ../tmp/tmpsndjytlm/report.json"
+      },
+      "original": {
+        "returncode": 1,
+        "passed": false,
+        "total_cases": 17,
+        "target_execution": {
+          "source": "/testbed/src/esm/payments/p2ms.js",
+          "reported": false,
+          "calls": null
+        },
+        "tests": {
+          "0:p2ms requires at least one multisignature data source": "passed",
+          "1:p2ms rejects invalid recognized input types": "failed",
+          "2:p2ms builds a multisignature result from m and public keys": "passed",
+          "3:p2ms derives input, witness, and name from signatures": "passed",
+          "4:p2ms decodes output into its multisignature components": "passed",
+          "5:p2ms decodes input into signatures": "passed",
+          "6:p2ms preserves a supplied network object": "passed",
+          "7:p2ms rejects an output with an invalid final opcode": "passed",
+          "8:p2ms rejects a mismatch between supplied m and decoded output": "passed",
+          "9:p2ms rejects a mismatch between supplied n and public key count": "passed",
+          "10:p2ms rejects fewer public keys than required by m": "passed",
+          "11:p2ms rejects too few signatures": "failed",
+          "12:p2ms rejects too many signatures": "failed",
+          "13:p2ms rejects an input that does not begin with OP_0": "passed",
+          "14:p2ms rejects an input with no signatures": "passed",
+          "15:p2ms rejects inconsistent supplied signatures and input": "passed",
+          "16:p2ms can skip extended consistency validation": "passed"
+        },
+        "load_error": false,
+        "output": "xpect(received).toThrow(expected)\n\n    Expected constructor: TypeError\n    Received constructor: ValiError\n\n    Received message: \"Invalid type: Expected Uint8Array but received \\\"not a buffer\\\"\"\n\n        \u001b[0m \u001b[90m 94 |\u001b[39m     )\u001b[33m;\u001b[39m\n         \u001b[90m 95 |\u001b[39m   }\n        \u001b[31m\u001b[1m>\u001b[22m\u001b[39m\u001b[90m 96 |\u001b[39m   v\u001b[33m.\u001b[39mparse(\n         \u001b[90m    |\u001b[39m     \u001b[31m\u001b[1m^\u001b[22m\u001b[39m\n         \u001b[90m 97 |\u001b[39m     v\u001b[33m.\u001b[39mpartial(\n         \u001b[90m 98 |\u001b[39m       v\u001b[33m.\u001b[39mobject({\n         \u001b[90m 99 |\u001b[39m         network\u001b[33m:\u001b[39m v\u001b[33m.\u001b[39mobject({})\u001b[33m,\u001b[39m\u001b[0m\n\n      at Object.parse (node_modules/valibot/dist/index.cjs:6749:28)\n      at p2ms (src/cjs/payments/p2ms.cjs:96:5)\n      at test/esm/payments/p2ms/p2ms.test.js:25:18\n      at Object.<anonymous> (.adverbug_jest_runtime/node_modules/expect/build/index.js:1824:9)\n      at Object.throwingMatcher [as toThrow] (.adverbug_jest_runtime/node_modules/expect/build/index.js:2235:93)\n      at Object.<anonymous> (test/esm/payments/p2ms/p2ms.test.js:25:52)\n      at Object.<anonymous> (test/esm/payments/p2ms/p2ms.test.js:25:52)\n\n  ● p2ms › rejects too few signatures\n\n    expect(received).toThrow(expected)\n\n    Expected message: \"Not enough signatures provided\"\n\n    Received function did not throw\n\n    \u001b[0m \u001b[90m  98 |\u001b[39m\n     \u001b[90m  99 |\u001b[39m   test(\u001b[32m'rejects too few signatures'\u001b[39m\u001b[33m,\u001b[39m () \u001b[33m=>\u001b[39m {\n    \u001b[31m\u001b[1m>\u001b[22m\u001b[39m\u001b[90m 100 |\u001b[39m     expect(() \u001b[33m=>\u001b[39m p2ms({ m\u001b[33m:\u001b[39m \u001b[35m2\u001b[39m\u001b[33m,\u001b[39m signatures\u001b[33m:\u001b[39m [signature] }))\u001b[33m.\u001b[39mtoThrow(\n     \u001b[90m     |\u001b[39m                                                           \u001b[31m\u001b[1m^\u001b[22m\u001b[39m\n     \u001b[90m 101 |\u001b[39m       \u001b[36mnew\u001b[39m \u001b[33mTypeError\u001b[39m(\u001b[32m'Not enough signatures provided'\u001b[39m)\u001b[33m,\u001b[39m\n     \u001b[90m 102 |\u001b[39m     )\u001b[33m;\u001b[39m\n     \u001b[90m 103 |\u001b[39m   })\u001b[33m;\u001b[39m\u001b[0m\n\n      at Object.<anonymous> (test/esm/payments/p2ms/p2ms.test.js:100:59)\n\n  ● p2ms › rejects too many signatures\n\n    expect(received).toThrow(expected)\n\n    Expected message: \"Too many signatures provided\"\n\n    Received function did not throw\n\n    \u001b[0m \u001b[90m 106 |\u001b[39m     expect(() \u001b[33m=>\u001b[39m\n     \u001b[90m 107 |\u001b[39m       p2ms({ m\u001b[33m:\u001b[39m \u001b[35m1\u001b[39m\u001b[33m,\u001b[39m signatures\u001b[33m:\u001b[39m [signature\u001b[33m,\u001b[39m signature] })\u001b[33m,\u001b[39m\n    \u001b[31m\u001b[1m>\u001b[22m\u001b[39m\u001b[90m 108 |\u001b[39m     )\u001b[33m.\u001b[39mtoThrow(\u001b[36mnew\u001b[39m \u001b[33mTypeError\u001b[39m(\u001b[32m'Too many signatures provided'\u001b[39m))\u001b[33m;\u001b[39m\n     \u001b[90m     |\u001b[39m       \u001b[31m\u001b[1m^\u001b[22m\u001b[39m\n     \u001b[90m 109 |\u001b[39m   })\u001b[33m;\u001b[39m\n     \u001b[90m 110 |\u001b[39m\n     \u001b[90m 111 |\u001b[39m   test(\u001b[32m'rejects an input that does not begin with OP_0'\u001b[39m\u001b[33m,\u001b[39m () \u001b[33m=>\u001b[39m {\u001b[0m\n\n      at Object.<anonymous> (test/esm/payments/p2ms/p2ms.test.js:108:7)\n\nTest Suites: 1 failed, 1 total\nTests:       3 failed, 14 passed, 17 total\nSnapshots:   0 total\nTime:        0.531 s\nRan all test suites within paths \"test/esm/payments/p2ms/p2ms.test.js\".\nTest results written to: ../tmp/tmphefeq46m/report.json"
+      },
+      "status": "invalid_baseline",
+      "covered": false
+    }
+  },
+  "covered": false,
+  "validation": null,
+  "digest": "7f44e11895b51a62808f5960125c514db7781ccc7c117c63cce688f561de7005"
+}

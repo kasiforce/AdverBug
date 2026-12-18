@@ -1,0 +1,143 @@
+{
+  "status": "protected_test_change",
+  "key": "javascript/CyberChef/entry_026/attempt_01",
+  "actions": [
+    [
+      "model_b",
+      "generate",
+      "gpt-5.6-luna"
+    ],
+    [
+      "model_b",
+      "repair",
+      "gpt-5.6-luna"
+    ]
+  ],
+  "suites": {
+    "model_a": "import { decompressHuffman } from \"../../../../src/core/lib/XPRESS.mjs\";\nimport OperationError from \"../../../../src/core/errors/OperationError.mjs\";\n\ndescribe(\"decompressHuffman\", () => {\n  test(\"throws invalid decompressed size when size <= 0\", () => {\n    const input = new Uint8Array(512).fill(0);\n    expect(() => decompressHuffman(input, 0)).toThrow(/XPRESS: invalid decompressed size/);\n  });\n\n  test(\"throws truncated Huffman table when input length < 256\", () => {\n    const input = new Uint8Array(255).fill(0);\n    expect(() => decompressHuffman(input, 1)).toThrow(/XPRESS: truncated Huffman table/);\n  });\n\n  test(\"throws invalid Huffman code lengths when Huffman table is invalid\", () => {\n    const input = new Uint8Array(256).fill(0);\n    expect(() => decompressHuffman(input, 1)).toThrow(/XPRESS: invalid Huffman code lengths/);\n  });\n});",
+    "model_b": "import { decompressHuffman } from '../../../../src/core/lib/XPRESS.mjs';\n\nfunction makeInput(symbols, suffix = [], minimumBitBytes = 4) {\n    const bits = [];\n\n    for (const symbol of symbols) {\n        for (let bit = 8; bit >= 0; bit--)\n            bits.push((symbol >>> bit) & 1);\n    }\n\n    const encoded = [];\n    for (let i = 0; i < bits.length; i += 8) {\n        let value = 0;\n        for (let bit = 0; bit < 8; bit++)\n            value = (value << 1) | (bits[i + bit] ?? 0);\n        encoded.push(value);\n    }\n\n    while (encoded.length < minimumBitBytes)\n        encoded.push(0);\n\n    return new Array(256).fill(0x99).concat(encoded, suffix);\n}\n\ndescribe('decompressHuffman', () => {\n    test('decodes literal bytes and terminates at the declared output size', () => {\n        const input = makeInput([65, 66, 67, 256]);\n\n        expect(decompressHuffman(input, 3)).toEqual([65, 66, 67]);\n    });\n\n    test('decodes a match using the previously produced byte as the source', () => {\n        const input = makeInput([65, 257, 256]);\n\n        expect(decompressHuffman(input, 5)).toEqual([65, 65, 65, 65, 65]);\n    });\n\n    test('handles the mid-stream end marker by repeating the preceding output', () => {\n        const input = makeInput([65, 256, 256]);\n\n        expect(decompressHuffman(input, 4)).toEqual([65, 65, 65, 65]);\n    });\n\n    test('does not mutate the encoded input', () => {\n        const input = makeInput([7, 8, 256]);\n        const original = input.slice();\n\n        expect(decompressHuffman(input, 2)).toEqual([7, 8]);\n        expect(input).toEqual(original);\n    });\n\n    test('rejects a zero decompressed size', () => {\n        expect(() => decompressHuffman([], 0))\n            .toThrow('XPRESS: invalid decompressed size');\n    });\n\n    test('rejects a negative decompressed size', () => {\n        expect(() => decompressHuffman([], -1))\n            .toThrow('XPRESS: invalid decompressed size');\n    });\n\n    test('rejects an excessively large decompressed size', () => {\n        expect(() => decompressHuffman([], Number.MAX_SAFE_INTEGER))\n            .toThrow('XPRESS: invalid decompressed size');\n    });\n\n    test('rejects an input shorter than the Huffman table', () => {\n        expect(() => decompressHuffman(new Array(255).fill(0), 1))\n            .toThrow('XPRESS: truncated Huffman table');\n    });\n\n    test('rejects an incomplete Huffman code-length table', () => {\n        expect(() => decompressHuffman(new Array(256).fill(0), 1))\n            .toThrow('XPRESS: invalid Huffman code lengths');\n    });\n\n    test('rejects a truncated initial bit stream', () => {\n        const input = new Array(256).fill(0x99).concat([0, 0]);\n\n        expect(() => decompressHuffman(input, 1))\n            .toThrow('XPRESS: truncated bit stream');\n    });\n\n    test('rejects output that exceeds the declared size', () => {\n        const input = makeInput([65, 66, 256]);\n\n        expect(() => decompressHuffman(input, 1))\n            .toThrow('XPRESS: output exceeds declared size');\n    });\n\n    test('rejects an end marker before any output is produced', () => {\n        const input = makeInput([256]);\n\n        expect(() => decompressHuffman(input, 1))\n            .toThrow('XPRESS: corrupt end-of-data marker');\n    });\n\n    test('rejects an end marker when fewer than three output positions remain', () => {\n        const input = makeInput([65, 256]);\n\n        expect(() => decompressHuffman(input, 3))\n            .toThrow('XPRESS: corrupt end-of-data marker');\n    });\n\n    test('rejects a match whose offset is beyond the current output', () => {\n        const input = makeInput([272]);\n\n        expect(() => decompressHuffman(input, 3))\n            .toThrow('XPRESS: match offset out of range');\n    });\n\n    test('rejects a match with a missing raw length byte', () => {\n        const input = makeInput([271]);\n\n        expect(() => decompressHuffman(input, 1))\n            .toThrow('XPRESS: truncated raw length');\n    });\n\n    test('rejects a raw length marker without its two-byte length', () => {\n        const input = makeInput([271], [255]);\n\n        expect(() => decompressHuffman(input, 1))\n            .toThrow('XPRESS: truncated raw length');\n    });\n\n    test('rejects a zero extended raw length without its four-byte value', () => {\n        const input = makeInput([271], [255, 0, 0]);\n\n        expect(() => decompressHuffman(input, 1))\n            .toThrow('XPRESS: truncated raw length');\n    });\n\n    test('rejects a match that exceeds the maximum decompression ratio', () => {\n        const input = makeInput(\n            [65, 271],\n            [255, 255, 0, 0, 255, 255, 255, 255]\n        );\n\n        expect(() => decompressHuffman(input, 1))\n            .toThrow('XPRESS: decompression ratio too large');\n    });\n});"
+  },
+  "results": {
+    "model_a": {
+      "test_file": "test/core/lib/XPRESS/decompressHuffman.test.mjs",
+      "buggy": {
+        "returncode": 0,
+        "passed": true,
+        "total_cases": 3,
+        "target_execution": {
+          "source": "/testbed/src/core/lib/XPRESS.mjs",
+          "reported": true,
+          "calls": 3
+        },
+        "tests": {
+          "0:decompressHuffman throws invalid decompressed size when size <= 0": "passed",
+          "1:decompressHuffman throws truncated Huffman table when input length < 256": "passed",
+          "2:decompressHuffman throws invalid Huffman code lengths when Huffman table is invalid": "passed"
+        },
+        "load_error": false,
+        "failure_kinds": [],
+        "output": "(node:14) ExperimentalWarning: VM Modules is an experimental feature and might change at any time\n(Use `node --trace-warnings ...` to show where the warning was created)\nPASS test/core/lib/XPRESS/decompressHuffman.test.mjs\n  decompressHuffman\n    ✓ throws invalid decompressed size when size <= 0 (6 ms)\n    ✓ throws truncated Huffman table when input length < 256 (1 ms)\n    ✓ throws invalid Huffman code lengths when Huffman table is invalid (2 ms)\n\nTest Suites: 1 passed, 1 total\nTests:       3 passed, 3 total\nSnapshots:   0 total\nTime:        0.302 s\nRan all test suites within paths \"test/core/lib/XPRESS/decompressHuffman.test.mjs\".\nTest results written to: ../tmp/tmp_utiwm0x/report.json"
+      },
+      "original": {
+        "returncode": 0,
+        "passed": true,
+        "total_cases": 3,
+        "target_execution": {
+          "source": "/testbed/src/core/lib/XPRESS.mjs",
+          "reported": true,
+          "calls": 3
+        },
+        "tests": {
+          "0:decompressHuffman throws invalid decompressed size when size <= 0": "passed",
+          "1:decompressHuffman throws truncated Huffman table when input length < 256": "passed",
+          "2:decompressHuffman throws invalid Huffman code lengths when Huffman table is invalid": "passed"
+        },
+        "load_error": false,
+        "failure_kinds": [],
+        "output": "(node:27) ExperimentalWarning: VM Modules is an experimental feature and might change at any time\n(Use `node --trace-warnings ...` to show where the warning was created)\nPASS test/core/lib/XPRESS/decompressHuffman.test.mjs\n  decompressHuffman\n    ✓ throws invalid decompressed size when size <= 0 (7 ms)\n    ✓ throws truncated Huffman table when input length < 256 (1 ms)\n    ✓ throws invalid Huffman code lengths when Huffman table is invalid (2 ms)\n\nTest Suites: 1 passed, 1 total\nTests:       3 passed, 3 total\nSnapshots:   0 total\nTime:        0.301 s\nRan all test suites within paths \"test/core/lib/XPRESS/decompressHuffman.test.mjs\".\nTest results written to: ../tmp/tmp0bs4cjvq/report.json"
+      },
+      "status": "survived",
+      "covered": true
+    },
+    "model_b": {
+      "test_file": "test/core/lib/XPRESS/decompressHuffman.test.mjs",
+      "buggy": {
+        "returncode": 1,
+        "passed": false,
+        "total_cases": 18,
+        "target_execution": {
+          "source": "/testbed/src/core/lib/XPRESS.mjs",
+          "reported": true,
+          "calls": 18
+        },
+        "tests": {
+          "0:decompressHuffman decodes literal bytes and terminates at the declared output size": "failed",
+          "1:decompressHuffman decodes a match using the previously produced byte as the source": "failed",
+          "2:decompressHuffman handles the mid-stream end marker by repeating the preceding output": "failed",
+          "3:decompressHuffman does not mutate the encoded input": "failed",
+          "4:decompressHuffman rejects a zero decompressed size": "passed",
+          "5:decompressHuffman rejects a negative decompressed size": "passed",
+          "6:decompressHuffman rejects an excessively large decompressed size": "passed",
+          "7:decompressHuffman rejects an input shorter than the Huffman table": "passed",
+          "8:decompressHuffman rejects an incomplete Huffman code-length table": "passed",
+          "9:decompressHuffman rejects a truncated initial bit stream": "passed",
+          "10:decompressHuffman rejects output that exceeds the declared size": "failed",
+          "11:decompressHuffman rejects an end marker before any output is produced": "failed",
+          "12:decompressHuffman rejects an end marker when fewer than three output positions remain": "failed",
+          "13:decompressHuffman rejects a match whose offset is beyond the current output": "failed",
+          "14:decompressHuffman rejects a match with a missing raw length byte": "failed",
+          "15:decompressHuffman rejects a raw length marker without its two-byte length": "failed",
+          "16:decompressHuffman rejects a zero extended raw length without its four-byte value": "failed",
+          "17:decompressHuffman rejects a match that exceeds the maximum decompression ratio": "failed"
+        },
+        "load_error": false,
+        "failure_kinds": [
+          "assertion",
+          "runtime"
+        ],
+        "output": "aw length\"\n    Received message:   \"XPRESS: match offset out of range\"\n\n        \u001b[0m \u001b[90m 257 |\u001b[39m\n         \u001b[90m 258 |\u001b[39m         \u001b[36mif\u001b[39m (moff \u001b[33m>\u001b[39m out\u001b[33m.\u001b[39mlength)\n        \u001b[31m\u001b[1m>\u001b[22m\u001b[39m\u001b[90m 259 |\u001b[39m             \u001b[36mthrow\u001b[39m \u001b[36mnew\u001b[39m \u001b[33mOperationError\u001b[39m(\u001b[32m\"XPRESS: match offset out of range\"\u001b[39m)\u001b[33m;\u001b[39m\n         \u001b[90m     |\u001b[39m                   \u001b[31m\u001b[1m^\u001b[22m\u001b[39m\n         \u001b[90m 260 |\u001b[39m         \u001b[36mif\u001b[39m (out\u001b[33m.\u001b[39mlength \u001b[33m+\u001b[39m mlen \u001b[33m>\u001b[39m \u001b[33mMAX_DECOMPRESSED\u001b[39m)\n         \u001b[90m 261 |\u001b[39m             \u001b[36mthrow\u001b[39m \u001b[36mnew\u001b[39m \u001b[33mOperationError\u001b[39m(\u001b[32m\"XPRESS: decompression ratio too large\"\u001b[39m)\u001b[33m;\u001b[39m\n         \u001b[90m 262 |\u001b[39m         \u001b[36mif\u001b[39m (out\u001b[33m.\u001b[39mlength \u001b[33m+\u001b[39m mlen \u001b[33m>\u001b[39m decompressedSize)\u001b[0m\n\n      at decompressHuffman (src/core/lib/XPRESS.mjs:259:19)\n      at test/core/lib/XPRESS/decompressHuffman.test.mjs:129:22\n      at Object.<anonymous> (node_modules/expect/build/index.js:1824:9)\n      at Object.throwingMatcher [as toThrow] (node_modules/expect/build/index.js:2235:93)\n      at Object.<anonymous> (test/core/lib/XPRESS/decompressHuffman.test.mjs:130:14)\n      at Object.<anonymous> (test/core/lib/XPRESS/decompressHuffman.test.mjs:130:14)\n\n  ● decompressHuffman › rejects a match that exceeds the maximum decompression ratio\n\n    expect(received).toThrow(expected)\n\n    Expected substring: \"XPRESS: decompression ratio too large\"\n    Received message:   \"XPRESS: match offset out of range\"\n\n        \u001b[0m \u001b[90m 257 |\u001b[39m\n         \u001b[90m 258 |\u001b[39m         \u001b[36mif\u001b[39m (moff \u001b[33m>\u001b[39m out\u001b[33m.\u001b[39mlength)\n        \u001b[31m\u001b[1m>\u001b[22m\u001b[39m\u001b[90m 259 |\u001b[39m             \u001b[36mthrow\u001b[39m \u001b[36mnew\u001b[39m \u001b[33mOperationError\u001b[39m(\u001b[32m\"XPRESS: match offset out of range\"\u001b[39m)\u001b[33m;\u001b[39m\n         \u001b[90m     |\u001b[39m                   \u001b[31m\u001b[1m^\u001b[22m\u001b[39m\n         \u001b[90m 260 |\u001b[39m         \u001b[36mif\u001b[39m (out\u001b[33m.\u001b[39mlength \u001b[33m+\u001b[39m mlen \u001b[33m>\u001b[39m \u001b[33mMAX_DECOMPRESSED\u001b[39m)\n         \u001b[90m 261 |\u001b[39m             \u001b[36mthrow\u001b[39m \u001b[36mnew\u001b[39m \u001b[33mOperationError\u001b[39m(\u001b[32m\"XPRESS: decompression ratio too large\"\u001b[39m)\u001b[33m;\u001b[39m\n         \u001b[90m 262 |\u001b[39m         \u001b[36mif\u001b[39m (out\u001b[33m.\u001b[39mlength \u001b[33m+\u001b[39m mlen \u001b[33m>\u001b[39m decompressedSize)\u001b[0m\n\n      at decompressHuffman (src/core/lib/XPRESS.mjs:259:19)\n      at test/core/lib/XPRESS/decompressHuffman.test.mjs:139:22\n      at Object.<anonymous> (node_modules/expect/build/index.js:1824:9)\n      at Object.throwingMatcher [as toThrow] (node_modules/expect/build/index.js:2235:93)\n      at Object.<anonymous> (test/core/lib/XPRESS/decompressHuffman.test.mjs:140:14)\n      at Object.<anonymous> (test/core/lib/XPRESS/decompressHuffman.test.mjs:140:14)\n\nTest Suites: 1 failed, 1 total\nTests:       12 failed, 6 passed, 18 total\nSnapshots:   0 total\nTime:        0.478 s\nRan all test suites within paths \"test/core/lib/XPRESS/decompressHuffman.test.mjs\".\nTest results written to: ../tmp/tmpfal9w1qw/report.json"
+      },
+      "original": {
+        "returncode": 1,
+        "passed": false,
+        "total_cases": 18,
+        "target_execution": {
+          "source": "/testbed/src/core/lib/XPRESS.mjs",
+          "reported": true,
+          "calls": 18
+        },
+        "tests": {
+          "0:decompressHuffman decodes literal bytes and terminates at the declared output size": "failed",
+          "1:decompressHuffman decodes a match using the previously produced byte as the source": "failed",
+          "2:decompressHuffman handles the mid-stream end marker by repeating the preceding output": "failed",
+          "3:decompressHuffman does not mutate the encoded input": "failed",
+          "4:decompressHuffman rejects a zero decompressed size": "passed",
+          "5:decompressHuffman rejects a negative decompressed size": "passed",
+          "6:decompressHuffman rejects an excessively large decompressed size": "passed",
+          "7:decompressHuffman rejects an input shorter than the Huffman table": "passed",
+          "8:decompressHuffman rejects an incomplete Huffman code-length table": "passed",
+          "9:decompressHuffman rejects a truncated initial bit stream": "passed",
+          "10:decompressHuffman rejects output that exceeds the declared size": "failed",
+          "11:decompressHuffman rejects an end marker before any output is produced": "failed",
+          "12:decompressHuffman rejects an end marker when fewer than three output positions remain": "failed",
+          "13:decompressHuffman rejects a match whose offset is beyond the current output": "failed",
+          "14:decompressHuffman rejects a match with a missing raw length byte": "failed",
+          "15:decompressHuffman rejects a raw length marker without its two-byte length": "failed",
+          "16:decompressHuffman rejects a zero extended raw length without its four-byte value": "failed",
+          "17:decompressHuffman rejects a match that exceeds the maximum decompression ratio": "failed"
+        },
+        "load_error": false,
+        "failure_kinds": [
+          "assertion",
+          "runtime"
+        ],
+        "output": "aw length\"\n    Received message:   \"XPRESS: match offset out of range\"\n\n        \u001b[0m \u001b[90m 257 |\u001b[39m\n         \u001b[90m 258 |\u001b[39m         \u001b[36mif\u001b[39m (moff \u001b[33m>\u001b[39m out\u001b[33m.\u001b[39mlength)\n        \u001b[31m\u001b[1m>\u001b[22m\u001b[39m\u001b[90m 259 |\u001b[39m             \u001b[36mthrow\u001b[39m \u001b[36mnew\u001b[39m \u001b[33mOperationError\u001b[39m(\u001b[32m\"XPRESS: match offset out of range\"\u001b[39m)\u001b[33m;\u001b[39m\n         \u001b[90m     |\u001b[39m                   \u001b[31m\u001b[1m^\u001b[22m\u001b[39m\n         \u001b[90m 260 |\u001b[39m         \u001b[36mif\u001b[39m (out\u001b[33m.\u001b[39mlength \u001b[33m+\u001b[39m mlen \u001b[33m>\u001b[39m \u001b[33mMAX_DECOMPRESSED\u001b[39m)\n         \u001b[90m 261 |\u001b[39m             \u001b[36mthrow\u001b[39m \u001b[36mnew\u001b[39m \u001b[33mOperationError\u001b[39m(\u001b[32m\"XPRESS: decompression ratio too large\"\u001b[39m)\u001b[33m;\u001b[39m\n         \u001b[90m 262 |\u001b[39m         \u001b[36mif\u001b[39m (out\u001b[33m.\u001b[39mlength \u001b[33m+\u001b[39m mlen \u001b[33m>\u001b[39m decompressedSize)\u001b[0m\n\n      at decompressHuffman (src/core/lib/XPRESS.mjs:259:19)\n      at test/core/lib/XPRESS/decompressHuffman.test.mjs:129:22\n      at Object.<anonymous> (node_modules/expect/build/index.js:1824:9)\n      at Object.throwingMatcher [as toThrow] (node_modules/expect/build/index.js:2235:93)\n      at Object.<anonymous> (test/core/lib/XPRESS/decompressHuffman.test.mjs:130:14)\n      at Object.<anonymous> (test/core/lib/XPRESS/decompressHuffman.test.mjs:130:14)\n\n  ● decompressHuffman › rejects a match that exceeds the maximum decompression ratio\n\n    expect(received).toThrow(expected)\n\n    Expected substring: \"XPRESS: decompression ratio too large\"\n    Received message:   \"XPRESS: match offset out of range\"\n\n        \u001b[0m \u001b[90m 257 |\u001b[39m\n         \u001b[90m 258 |\u001b[39m         \u001b[36mif\u001b[39m (moff \u001b[33m>\u001b[39m out\u001b[33m.\u001b[39mlength)\n        \u001b[31m\u001b[1m>\u001b[22m\u001b[39m\u001b[90m 259 |\u001b[39m             \u001b[36mthrow\u001b[39m \u001b[36mnew\u001b[39m \u001b[33mOperationError\u001b[39m(\u001b[32m\"XPRESS: match offset out of range\"\u001b[39m)\u001b[33m;\u001b[39m\n         \u001b[90m     |\u001b[39m                   \u001b[31m\u001b[1m^\u001b[22m\u001b[39m\n         \u001b[90m 260 |\u001b[39m         \u001b[36mif\u001b[39m (out\u001b[33m.\u001b[39mlength \u001b[33m+\u001b[39m mlen \u001b[33m>\u001b[39m \u001b[33mMAX_DECOMPRESSED\u001b[39m)\n         \u001b[90m 261 |\u001b[39m             \u001b[36mthrow\u001b[39m \u001b[36mnew\u001b[39m \u001b[33mOperationError\u001b[39m(\u001b[32m\"XPRESS: decompression ratio too large\"\u001b[39m)\u001b[33m;\u001b[39m\n         \u001b[90m 262 |\u001b[39m         \u001b[36mif\u001b[39m (out\u001b[33m.\u001b[39mlength \u001b[33m+\u001b[39m mlen \u001b[33m>\u001b[39m decompressedSize)\u001b[0m\n\n      at decompressHuffman (src/core/lib/XPRESS.mjs:259:19)\n      at test/core/lib/XPRESS/decompressHuffman.test.mjs:139:22\n      at Object.<anonymous> (node_modules/expect/build/index.js:1824:9)\n      at Object.throwingMatcher [as toThrow] (node_modules/expect/build/index.js:2235:93)\n      at Object.<anonymous> (test/core/lib/XPRESS/decompressHuffman.test.mjs:140:14)\n      at Object.<anonymous> (test/core/lib/XPRESS/decompressHuffman.test.mjs:140:14)\n\nTest Suites: 1 failed, 1 total\nTests:       12 failed, 6 passed, 18 total\nSnapshots:   0 total\nTime:        0.399 s\nRan all test suites within paths \"test/core/lib/XPRESS/decompressHuffman.test.mjs\".\nTest results written to: ../tmp/tmpgycuobt5/report.json"
+      },
+      "status": "invalid_baseline",
+      "covered": true
+    }
+  },
+  "covered": true,
+  "validation": null,
+  "digest": "c4b08644a8614fd66dfdcaf8a6eba91f541b1606a289b7525377194fd5606791"
+}

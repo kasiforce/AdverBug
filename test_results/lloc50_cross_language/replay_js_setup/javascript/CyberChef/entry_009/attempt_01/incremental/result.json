@@ -1,0 +1,117 @@
+{
+  "status": "protected_test_change",
+  "key": "javascript/CyberChef/entry_009/attempt_01",
+  "actions": [
+    [
+      "model_a",
+      "discard_invalid_saved_suite"
+    ],
+    [
+      "model_a",
+      "generate",
+      "gpt-5-nano"
+    ],
+    [
+      "model_a",
+      "repair",
+      "gpt-5-nano"
+    ],
+    [
+      "model_b",
+      "generate",
+      "gpt-5.6-luna"
+    ],
+    [
+      "model_b",
+      "repair",
+      "gpt-5.6-luna"
+    ]
+  ],
+  "suites": {
+    "model_a": "import { ColossusComputer } from '../../../../src/core/lib/Colossus.mjs';\nimport { ROTOR_SIZES } from '../../../../src/core/lib/Lorenz.mjs';\nimport { describe, test, expect } from '@jest/globals';\n\ndescribe('ColossusComputer.stepThyratrons', () => {\n  function createBaseColossus() {\n    // Do not call constructor to avoid heavy initialization (INIT_PATTERNS, etc.)\n    const c = Object.create(ColossusComputer.prototype);\n\n    // Basic pointer/setup state\n    c.Xptr = [1, 1, 1, 1, 1];\n    c.Sptr = [1, 1, 1, 1, 1];\n    c.Mptr = [1, 1];\n\n    // Limitation switches\n    c.limitations = { X2: true, S1: true, P5: false };\n\n    // P5 Z-bit array (not exercised in these tests)\n    c.P5Zbit = [0, 0];\n\n    // Rings/state containers (initialize with safe sizes)\n    c.rings = { M: [], X: [], S: [] };\n\n    // Ensure sizes exist for all rotor references used in stepThyratrons\n    c.rings.M[2] = new Array(ROTOR_SIZES.M37).fill(0); // basic motor value source\n    c.rings.M[1] = new Array(ROTOR_SIZES.M61).fill(1); // M61 ring bit set to 1 (will be used in tests)\n    // X2, for lim calculations\n    c.rings.X[2] = new Array(ROTOR_SIZES.X2).fill(1); // last index used in computation\n    // S1, for lim calculations\n    c.rings.S[1] = new Array(ROTOR_SIZES.S1).fill(0);\n\n    // Basic motor bit\n    c.totalmotor = 0;\n\n    return c;\n  }\n\n  test('normal case: totalmotor becomes 0 when basicmotor=0 and lim=1; Psi rotors not advanced', () => {\n    const c = createBaseColossus();\n\n    // Adjust specifics for this boundary:\n    // We want basicmotor to be 0. rings.M[2][Mptr[0]-1] is index 0 -> set to 0\n    c.rings.M[2].fill(0);\n    // X2 and S1 enablement already true from createBaseColossus\n    // To ensure lim ends up 1:\n    // rings.X[2][X2bPtr-1] is at index  last element (X2-1). Set to 1.\n    c.rings.X[2] = new Array(ROTOR_SIZES.X2).fill(1);\n    // rings.S[1][0] should be 0 to keep lim = 1 after XOR with 0\n    c.rings.S[1] = new Array(ROTOR_SIZES.S1).fill(0);\n\n    // Before stepping, capture state\n    const beforeXptr = [...c.Xptr];\n    const beforeSptr = [...c.Sptr];\n    const beforeMptr = [...c.Mptr];\n    const beforeTotal = c.totalmotor;\n\n    // Step\n    c.stepThyratrons();\n\n    // Compute expected Xptr progression with wrap logic\n    const expectedXptr = beforeXptr.map((v, idx) => {\n      const next = v + 1;\n      const limit = ROTOR_SIZES['X' + (idx + 1)];\n      return next > limit ? 1 : next;\n    });\n\n    // X pointers should advance unconditionally\n    expect(c.Xptr).toEqual(expectedXptr);\n\n    // Sptr should NOT advance when totalmotor is 0\n    expect(c.Sptr).toEqual(beforeSptr);\n\n    // totalmotor should be 0\n    expect(c.totalmotor).toBe(0);\n\n    // Mptr[0] should advance by 1 if M61 bit (Mptr[1]-1) is 0-based index 0 contains 1\n    // Since rings.M[1] was initialized to all 1s, Mptr[1]-1 = 0, therefore Mptr[0] should increment\n    const expectedM0 = beforeMptr[0] + 1 > ROTOR_SIZES.M37 ? 1 : beforeMptr[0] + 1;\n    // M61 pointer always advances\n    const expectedM1 = beforeMptr[1] + 1 > ROTOR_SIZES.M61 ? 1 : beforeMptr[1] + 1;\n\n    expect(c.Mptr[0]).toBe(expectedM0);\n    expect(c.Mptr[1]).toBe(expectedM1);\n\n    // Validate that the \"basicmotor\" used for lim calculation remained as set (0 at index 0)\n    // No direct assertion besides ensuring internal state progressed; ensure totalmotor remained 0\n    // and X pointers advanced as expected.\n  });\n\n  test('boundary/normal path: totalmotor becomes 1 when basicmotor=1; Psi rotors advance', () => {\n    const c = createBaseColossus();\n\n    // Set basicmotor to 1\n    c.rings.M[2].fill(1);\n\n    // Ensure lim calculation still uses defined rings\n    // X2 and S1 enabled; we want totalmotor to be 1 regardless of lim\n    // We also ensure S1 and X2 rings exist with required sizes\n    c.rings.X[2] = new Array(ROTOR_SIZES.X2).fill(0); // lim can be 0\n    c.rings.S[1] = new Array(ROTOR_SIZES.S1).fill(0);\n\n    // Before stepping, capture state\n    const beforeXptr = [...c.Xptr];\n    const beforeSptr = [...c.Sptr];\n    const beforeMptr = [...c.Mptr];\n    const beforeTotal = c.totalmotor;\n\n    // Step\n    c.stepThyratrons();\n\n    // Expected: Xptr advance by 1 with wrap\n    const expectedXptr = beforeXptr.map((v, idx) => {\n      const next = v + 1;\n      const limit = ROTOR_SIZES['X' + (idx + 1)];\n      return next > limit ? 1 : next;\n    });\n\n    expect(c.Xptr).toEqual(expectedXptr);\n\n    // Sptr should advance because totalmotor is truthy (1)\n    const expectedSptr = beforeSptr.map((v, idx) => {\n      const next = v + 1;\n      const limit = ROTOR_SIZES['S' + (idx + 1)];\n      // Sptr increments without wrapping around here; apply wrap just in case\n      return next > limit ? 1 : next;\n    });\n    expect(c.Sptr).toEqual(expectedSptr);\n\n    // totalmotor should be 1\n    expect(c.totalmotor).toBe(1);\n\n    // Mptr advances depending on M61 ring bit\n    // M61 ring bits were initialized to all 1s, so Mptr[0] should increment\n    const expectedM0 = beforeMptr[0] + 1 > ROTOR_SIZES.M37 ? 1 : beforeMptr[0] + 1;\n    // M61 increments unconditionally\n    const expectedM1 = beforeMptr[1] + 1 > ROTOR_SIZES.M61 ? 1 : beforeMptr[1] + 1;\n\n    expect(c.Mptr[0]).toBe(expectedM0);\n    expect(c.Mptr[1]).toBe(expectedM1);\n  });\n});",
+    "model_b": "import { ColossusComputer } from '../../../../src/core/lib/Colossus.mjs';\nimport { ROTOR_SIZES } from '../../../../src/core/lib/Lorenz.mjs';\n\nconst makeRingSet = (prefix, count) =>\n  Array.from({ length: count + 1 }, (_, index) => {\n    if (index === 0) return [];\n    return Array(ROTOR_SIZES[`${prefix}${index}`]).fill(0);\n  });\n\nconst makeComputer = () => {\n  const computer = Object.create(ColossusComputer.prototype);\n\n  computer.Xptr = [1, 1, 1, 1, 1];\n  computer.Sptr = [1, 1, 1, 1, 1];\n  computer.Mptr = [1, 1];\n  computer.totalmotor = undefined;\n  computer.P5Zbit = [0, 0];\n  computer.limitations = {\n    X2: false,\n    S1: false,\n    P5: false\n  };\n  computer.rings = {\n    X: makeRingSet('X', 5),\n    S: makeRingSet('S', 5),\n    M: makeRingSet('M', 2)\n  };\n\n  return computer;\n};\n\ndescribe('ColossusComputer.stepThyratrons', () => {\n  test('sets totalmotor from the basic motor, advances Chi, conditionally advances M37, and always advances M61', () => {\n    const computer = makeComputer();\n\n    computer.Xptr = ROTOR_SIZES\n      ? ['X1', 'X2', 'X3', 'X4', 'X5'].map((name) => ROTOR_SIZES[name])\n      : [41, 31, 29, 26, 23];\n    computer.Sptr = [2, 3, 4, 5, 6];\n    computer.Mptr = [1, 1];\n    computer.rings.M[1][0] = 1;\n    computer.rings.M[2][0] = 0;\n\n    const originalPsi = [...computer.Sptr];\n\n    const result = computer.stepThyratrons();\n\n    expect(result).toBeUndefined();\n    expect(computer.totalmotor).toBe(0);\n    expect(computer.Xptr).toEqual([1, 1, 1, 1, 1]);\n    expect(computer.Sptr).toEqual(originalPsi);\n    expect(computer.Mptr).toEqual([2, 2]);\n  });\n\n  test('X2, S1, and P5 limitation bits combine by XOR and can enable Psi stepping', () => {\n    const computer = makeComputer();\n\n    computer.Xptr = [\n      ROTOR_SIZES.X1,\n      ROTOR_SIZES.X2,\n      ROTOR_SIZES.X3,\n      ROTOR_SIZES.X4,\n      ROTOR_SIZES.X5\n    ];\n    computer.Sptr = [\n      ROTOR_SIZES.S1,\n      ROTOR_SIZES.S2,\n      ROTOR_SIZES.S3,\n      ROTOR_SIZES.S4,\n      ROTOR_SIZES.S5\n    ];\n    computer.Mptr = [ROTOR_SIZES.M37, ROTOR_SIZES.M61];\n    computer.limitations = {\n      X2: true,\n      S1: true,\n      P5: true\n    };\n\n    computer.rings.X[2][ROTOR_SIZES.X2 - 2] = 1;\n    computer.rings.S[1][ROTOR_SIZES.S1 - 2] = 1;\n    computer.P5Zbit[1] = 1;\n    computer.rings.X[5][ROTOR_SIZES.X5 - 3] = 0;\n    computer.rings.S[5][ROTOR_SIZES.S5 - 3] = 1;\n\n    computer.rings.M[2][ROTOR_SIZES.M37 - 1] = 0;\n    computer.rings.M[1][ROTOR_SIZES.M61 - 1] = 0;\n\n    const result = computer.stepThyratrons();\n\n    expect(result).toBeUndefined();\n    expect(computer.totalmotor).toBe(1);\n    expect(computer.Xptr).toEqual([1, 1, 1, 1, 1]);\n    expect(computer.Sptr).toEqual([1, 1, 1, 1, 1]);\n    expect(computer.Mptr).toEqual([1, 1]);\n  });\n\n  test('does not move M37 when the current M61 ring bit is zero, while Psi still advances for a motor value of one', () => {\n    const computer = makeComputer();\n\n    computer.Xptr = [1, 1, 1, 1, 1];\n    computer.Sptr = [1, 1, 1, 1, 1];\n    computer.Mptr = [3, 4];\n    computer.rings.M[2][2] = 1;\n    computer.rings.M[1][3] = 0;\n\n    computer.limitations = {\n      X2: true,\n      S1: false,\n      P5: false\n    };\n    computer.rings.X[2][ROTOR_SIZES.X2 - 1] = 0;\n\n    computer.stepThyratrons();\n\n    expect(computer.totalmotor).toBe(1);\n    expect(computer.Xptr).toEqual([2, 2, 2, 2, 2]);\n    expect(computer.Sptr).toEqual([2, 2, 2, 2, 2]);\n    expect(computer.Mptr).toEqual([3, 5]);\n  });\n\n  test('P5 limitation alone does not alter a zero basic motor or advance Psi rotors', () => {\n    const computer = makeComputer();\n\n    computer.limitations = {\n      X2: false,\n      S1: false,\n      P5: true\n    };\n    computer.P5Zbit[1] = 1;\n    computer.rings.X[5][ROTOR_SIZES.X5 - 3] = 1;\n    computer.rings.S[5][ROTOR_SIZES.S5 - 3] = 0;\n    computer.rings.M[2][0] = 0;\n\n    const originalPsi = [...computer.Sptr];\n\n    computer.stepThyratrons();\n\n    expect(computer.totalmotor).toBe(0);\n    expect(computer.Xptr).toEqual([2, 2, 2, 2, 2]);\n    expect(computer.Sptr).toEqual(originalPsi);\n  });\n});"
+  },
+  "results": {
+    "model_a": {
+      "test_file": "test/core/lib/Colossus/stepThyratrons.test.mjs",
+      "buggy": {
+        "returncode": 0,
+        "passed": true,
+        "total_cases": 2,
+        "target_execution": {
+          "source": "/testbed/src/core/lib/Colossus.mjs",
+          "reported": true,
+          "calls": 2
+        },
+        "tests": {
+          "0:ColossusComputer.stepThyratrons normal case: totalmotor becomes 0 when basicmotor=0 and lim=1; Psi rotors not advanced": "passed",
+          "1:ColossusComputer.stepThyratrons boundary/normal path: totalmotor becomes 1 when basicmotor=1; Psi rotors advance": "passed"
+        },
+        "load_error": false,
+        "output": "(node:15) ExperimentalWarning: VM Modules is an experimental feature and might change at any time\n(Use `node --trace-warnings ...` to show where the warning was created)\nPASS test/core/lib/Colossus/stepThyratrons.test.mjs\n  ColossusComputer.stepThyratrons\n    ✓ normal case: totalmotor becomes 0 when basicmotor=0 and lim=1; Psi rotors not advanced (5 ms)\n    ✓ boundary/normal path: totalmotor becomes 1 when basicmotor=1; Psi rotors advance (1 ms)\n\nTest Suites: 1 passed, 1 total\nTests:       2 passed, 2 total\nSnapshots:   0 total\nTime:        0.339 s\nRan all test suites within paths \"test/core/lib/Colossus/stepThyratrons.test.mjs\".\nTest results written to: ../tmp/tmpfuxum36s/report.json"
+      },
+      "original": {
+        "returncode": 0,
+        "passed": true,
+        "total_cases": 2,
+        "target_execution": {
+          "source": "/testbed/src/core/lib/Colossus.mjs",
+          "reported": true,
+          "calls": 2
+        },
+        "tests": {
+          "0:ColossusComputer.stepThyratrons normal case: totalmotor becomes 0 when basicmotor=0 and lim=1; Psi rotors not advanced": "passed",
+          "1:ColossusComputer.stepThyratrons boundary/normal path: totalmotor becomes 1 when basicmotor=1; Psi rotors advance": "passed"
+        },
+        "load_error": false,
+        "output": "(node:28) ExperimentalWarning: VM Modules is an experimental feature and might change at any time\n(Use `node --trace-warnings ...` to show where the warning was created)\nPASS test/core/lib/Colossus/stepThyratrons.test.mjs\n  ColossusComputer.stepThyratrons\n    ✓ normal case: totalmotor becomes 0 when basicmotor=0 and lim=1; Psi rotors not advanced (4 ms)\n    ✓ boundary/normal path: totalmotor becomes 1 when basicmotor=1; Psi rotors advance (1 ms)\n\nTest Suites: 1 passed, 1 total\nTests:       2 passed, 2 total\nSnapshots:   0 total\nTime:        0.293 s\nRan all test suites within paths \"test/core/lib/Colossus/stepThyratrons.test.mjs\".\nTest results written to: ../tmp/tmpfbnea3eh/report.json"
+      },
+      "status": "survived",
+      "covered": true
+    },
+    "model_b": {
+      "test_file": "test/core/lib/Colossus/stepThyratrons.test.mjs",
+      "buggy": {
+        "returncode": 1,
+        "passed": false,
+        "total_cases": 4,
+        "target_execution": {
+          "source": "/testbed/src/core/lib/Colossus.mjs",
+          "reported": true,
+          "calls": 4
+        },
+        "tests": {
+          "0:ColossusComputer.stepThyratrons sets totalmotor from the basic motor, advances Chi, conditionally advances M37, and always advances M61": "passed",
+          "1:ColossusComputer.stepThyratrons X2, S1, and P5 limitation bits combine by XOR and can enable Psi stepping": "failed",
+          "2:ColossusComputer.stepThyratrons does not move M37 when the current M61 ring bit is zero, while Psi still advances for a motor value of one": "passed",
+          "3:ColossusComputer.stepThyratrons P5 limitation alone does not alter a zero basic motor or advance Psi rotors": "passed"
+        },
+        "load_error": false,
+        "output": "(node:14) ExperimentalWarning: VM Modules is an experimental feature and might change at any time\n(Use `node --trace-warnings ...` to show where the warning was created)\nFAIL test/core/lib/Colossus/stepThyratrons.test.mjs\n  ColossusComputer.stepThyratrons\n    ✓ sets totalmotor from the basic motor, advances Chi, conditionally advances M37, and always advances M61 (5 ms)\n    ✕ X2, S1, and P5 limitation bits combine by XOR and can enable Psi stepping (6 ms)\n    ✓ does not move M37 when the current M61 ring bit is zero, while Psi still advances for a motor value of one (1 ms)\n    ✓ P5 limitation alone does not alter a zero basic motor or advance Psi rotors (1 ms)\n\n  ● ColossusComputer.stepThyratrons › X2, S1, and P5 limitation bits combine by XOR and can enable Psi stepping\n\n    expect(received).toEqual(expected) // deep equality\n\n    - Expected  - 1\n    + Received  + 1\n\n      Array [\n    -   1,\n    +   37,\n        1,\n      ]\n\n    \u001b[0m \u001b[90m 92 |\u001b[39m     expect(computer\u001b[33m.\u001b[39m\u001b[33mXptr\u001b[39m)\u001b[33m.\u001b[39mtoEqual([\u001b[35m1\u001b[39m\u001b[33m,\u001b[39m \u001b[35m1\u001b[39m\u001b[33m,\u001b[39m \u001b[35m1\u001b[39m\u001b[33m,\u001b[39m \u001b[35m1\u001b[39m\u001b[33m,\u001b[39m \u001b[35m1\u001b[39m])\u001b[33m;\u001b[39m\n     \u001b[90m 93 |\u001b[39m     expect(computer\u001b[33m.\u001b[39m\u001b[33mSptr\u001b[39m)\u001b[33m.\u001b[39mtoEqual([\u001b[35m1\u001b[39m\u001b[33m,\u001b[39m \u001b[35m1\u001b[39m\u001b[33m,\u001b[39m \u001b[35m1\u001b[39m\u001b[33m,\u001b[39m \u001b[35m1\u001b[39m\u001b[33m,\u001b[39m \u001b[35m1\u001b[39m])\u001b[33m;\u001b[39m\n    \u001b[31m\u001b[1m>\u001b[22m\u001b[39m\u001b[90m 94 |\u001b[39m     expect(computer\u001b[33m.\u001b[39m\u001b[33mMptr\u001b[39m)\u001b[33m.\u001b[39mtoEqual([\u001b[35m1\u001b[39m\u001b[33m,\u001b[39m \u001b[35m1\u001b[39m])\u001b[33m;\u001b[39m\n     \u001b[90m    |\u001b[39m                           \u001b[31m\u001b[1m^\u001b[22m\u001b[39m\n     \u001b[90m 95 |\u001b[39m   })\u001b[33m;\u001b[39m\n     \u001b[90m 96 |\u001b[39m\n     \u001b[90m 97 |\u001b[39m   test(\u001b[32m'does not move M37 when the current M61 ring bit is zero, while Psi still advances for a motor value of one'\u001b[39m\u001b[33m,\u001b[39m () \u001b[33m=>\u001b[39m {\u001b[0m\n\n      at Object.<anonymous> (test/core/lib/Colossus/stepThyratrons.test.mjs:94:27)\n\nTest Suites: 1 failed, 1 total\nTests:       1 failed, 3 passed, 4 total\nSnapshots:   0 total\nTime:        0.39 s\nRan all test suites within paths \"test/core/lib/Colossus/stepThyratrons.test.mjs\".\nTest results written to: ../tmp/tmp3n72kbl3/report.json"
+      },
+      "original": {
+        "returncode": 1,
+        "passed": false,
+        "total_cases": 4,
+        "target_execution": {
+          "source": "/testbed/src/core/lib/Colossus.mjs",
+          "reported": true,
+          "calls": 4
+        },
+        "tests": {
+          "0:ColossusComputer.stepThyratrons sets totalmotor from the basic motor, advances Chi, conditionally advances M37, and always advances M61": "passed",
+          "1:ColossusComputer.stepThyratrons X2, S1, and P5 limitation bits combine by XOR and can enable Psi stepping": "failed",
+          "2:ColossusComputer.stepThyratrons does not move M37 when the current M61 ring bit is zero, while Psi still advances for a motor value of one": "passed",
+          "3:ColossusComputer.stepThyratrons P5 limitation alone does not alter a zero basic motor or advance Psi rotors": "passed"
+        },
+        "load_error": false,
+        "output": "(node:28) ExperimentalWarning: VM Modules is an experimental feature and might change at any time\n(Use `node --trace-warnings ...` to show where the warning was created)\nFAIL test/core/lib/Colossus/stepThyratrons.test.mjs\n  ColossusComputer.stepThyratrons\n    ✓ sets totalmotor from the basic motor, advances Chi, conditionally advances M37, and always advances M61 (5 ms)\n    ✕ X2, S1, and P5 limitation bits combine by XOR and can enable Psi stepping (5 ms)\n    ✓ does not move M37 when the current M61 ring bit is zero, while Psi still advances for a motor value of one (1 ms)\n    ✓ P5 limitation alone does not alter a zero basic motor or advance Psi rotors\n\n  ● ColossusComputer.stepThyratrons › X2, S1, and P5 limitation bits combine by XOR and can enable Psi stepping\n\n    expect(received).toEqual(expected) // deep equality\n\n    - Expected  - 1\n    + Received  + 1\n\n      Array [\n    -   1,\n    +   37,\n        1,\n      ]\n\n    \u001b[0m \u001b[90m 92 |\u001b[39m     expect(computer\u001b[33m.\u001b[39m\u001b[33mXptr\u001b[39m)\u001b[33m.\u001b[39mtoEqual([\u001b[35m1\u001b[39m\u001b[33m,\u001b[39m \u001b[35m1\u001b[39m\u001b[33m,\u001b[39m \u001b[35m1\u001b[39m\u001b[33m,\u001b[39m \u001b[35m1\u001b[39m\u001b[33m,\u001b[39m \u001b[35m1\u001b[39m])\u001b[33m;\u001b[39m\n     \u001b[90m 93 |\u001b[39m     expect(computer\u001b[33m.\u001b[39m\u001b[33mSptr\u001b[39m)\u001b[33m.\u001b[39mtoEqual([\u001b[35m1\u001b[39m\u001b[33m,\u001b[39m \u001b[35m1\u001b[39m\u001b[33m,\u001b[39m \u001b[35m1\u001b[39m\u001b[33m,\u001b[39m \u001b[35m1\u001b[39m\u001b[33m,\u001b[39m \u001b[35m1\u001b[39m])\u001b[33m;\u001b[39m\n    \u001b[31m\u001b[1m>\u001b[22m\u001b[39m\u001b[90m 94 |\u001b[39m     expect(computer\u001b[33m.\u001b[39m\u001b[33mMptr\u001b[39m)\u001b[33m.\u001b[39mtoEqual([\u001b[35m1\u001b[39m\u001b[33m,\u001b[39m \u001b[35m1\u001b[39m])\u001b[33m;\u001b[39m\n     \u001b[90m    |\u001b[39m                           \u001b[31m\u001b[1m^\u001b[22m\u001b[39m\n     \u001b[90m 95 |\u001b[39m   })\u001b[33m;\u001b[39m\n     \u001b[90m 96 |\u001b[39m\n     \u001b[90m 97 |\u001b[39m   test(\u001b[32m'does not move M37 when the current M61 ring bit is zero, while Psi still advances for a motor value of one'\u001b[39m\u001b[33m,\u001b[39m () \u001b[33m=>\u001b[39m {\u001b[0m\n\n      at Object.<anonymous> (test/core/lib/Colossus/stepThyratrons.test.mjs:94:27)\n\nTest Suites: 1 failed, 1 total\nTests:       1 failed, 3 passed, 4 total\nSnapshots:   0 total\nTime:        0.385 s\nRan all test suites within paths \"test/core/lib/Colossus/stepThyratrons.test.mjs\".\nTest results written to: ../tmp/tmpfy49dj7c/report.json"
+      },
+      "status": "invalid_baseline",
+      "covered": true
+    }
+  },
+  "covered": true,
+  "validation": null,
+  "digest": "3836796aa65b46cc04d5067e42e927f506839fb8a896a71be971243db9e248dd"
+}

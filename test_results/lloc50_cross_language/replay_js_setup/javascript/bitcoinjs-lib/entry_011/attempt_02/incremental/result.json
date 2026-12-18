@@ -1,0 +1,130 @@
+{
+  "status": "judge_rejected",
+  "key": "javascript/bitcoinjs-lib/entry_011/attempt_02",
+  "actions": [
+    [
+      "model_b",
+      "generate",
+      "gpt-5.6-luna"
+    ],
+    [
+      "judge",
+      "validate",
+      "gpt-5.6-luna"
+    ]
+  ],
+  "suites": {
+    "model_a": "'use strict';\n\nconst p2trModule = require('../../../../src/cjs/payments/p2tr.cjs');\nconst p2tr = p2trModule.p2tr;\nconst networks = require('../../../../src/cjs/networks.cjs');\nconst bitcoin = networks.bitcoin;\n\ndescribe('p2tr', () => {\n  test('throws Not enough data when insufficient input', () => {\n    expect(() => p2tr({})).toThrow('Not enough data');\n  });\n\n  test('accepts minimal witness array when validate is false', () => {\n    const a = { witness: [Buffer.alloc(0), Buffer.alloc(0)] };\n    const res = p2tr(a, { validate: false });\n    expect(res).toBeInstanceOf(Object);\n    expect(res.name).toBe('p2tr');\n    expect(res.network).toBe(bitcoin);\n    expect(res.witness).toBe(a.witness);\n  });\n\n  test('uses provided pubkey when given and validate is false', () => {\n    const pubkey = Buffer.alloc(32, 0xAB);\n    const res = p2tr({ pubkey }, { validate: false });\n    expect(res.pubkey).toBe(pubkey);\n  });\n\n  test('override name via input (assign merges last)', () => {\n    const a = { name: 'custom', pubkey: Buffer.alloc(32, 0x01) };\n    const res = p2tr(a, { validate: false });\n    expect(res.name).toBe('custom');\n  });\n});",
+    "model_b": "const { p2tr } = require('../../../../src/cjs/payments/p2tr.cjs');\n\nconst PUBKEY = Buffer.from(\n  '79be667ef9dcbbac55a06295ce870b07029bfcdb2dce28d959f2815b16f81798',\n  'hex',\n);\nconst OTHER_PUBKEY = Buffer.from(\n  'f9308a019258c31049344f85f89d5229b531c845836f99b08601f113bce036f9',\n  'hex',\n);\nconst SIGNATURE = Buffer.alloc(64, 0x11);\nconst SCRIPT = Buffer.from([0x51]);\n\ndescribe('p2tr', () => {\n  test('builds a key-path payment from an x-only public key', () => {\n    const payment = p2tr({ pubkey: PUBKEY }, { validate: false });\n\n    expect(payment.name).toBe('p2tr');\n    expect(payment.network.bech32).toBe('bc');\n    expect(payment.pubkey).toEqual(PUBKEY);\n    expect(Buffer.from(payment.output)).toEqual(\n      Buffer.concat([Buffer.from([0x51, 0x20]), PUBKEY]),\n    );\n    expect(payment.address).toMatch(/^bc1p[02-9ac-hj-np-z]+$/);\n  });\n\n  test('derives the public key from a witness program output', () => {\n    const output = Buffer.concat([Buffer.from([0x51, 0x20]), PUBKEY]);\n    const payment = p2tr({ output }, { validate: false });\n\n    expect(payment.output).toEqual(output);\n    expect(payment.pubkey).toEqual(PUBKEY);\n    expect(payment.address).toMatch(/^bc1p/);\n  });\n\n  test('parses an address and derives its witness program key', () => {\n    const source = p2tr({ pubkey: PUBKEY }, { validate: false });\n    const payment = p2tr(\n      { address: source.address },\n      { validate: false },\n    );\n\n    expect(payment.address).toBe(source.address);\n    expect(payment.pubkey).toEqual(PUBKEY);\n    expect(Buffer.from(payment.output)).toEqual(\n      Buffer.concat([Buffer.from([0x51, 0x20]), PUBKEY]),\n    );\n  });\n\n  test('uses a supplied network for derived addresses', () => {\n    const network = { bech32: 'tb' };\n    const payment = p2tr(\n      { pubkey: PUBKEY, network },\n      { validate: false },\n    );\n\n    expect(payment.network).toBe(network);\n    expect(payment.address).toMatch(/^tb1p/);\n  });\n\n  test('copies enumerable input properties over constructed properties', () => {\n    const network = { bech32: 'tb' };\n    const payment = p2tr(\n      {\n        pubkey: PUBKEY,\n        network,\n        name: 'custom-payment',\n      },\n      { validate: false },\n    );\n\n    expect(payment.name).toBe('custom-payment');\n    expect(payment.network).toBe(network);\n    expect(payment.pubkey).toEqual(PUBKEY);\n  });\n\n  test('derives a signature from a single-item witness', () => {\n    const payment = p2tr(\n      { pubkey: PUBKEY, witness: [SIGNATURE] },\n      { validate: false },\n    );\n\n    expect(payment.signature).toEqual(SIGNATURE);\n    expect(payment.witness).toEqual([SIGNATURE]);\n  });\n\n  test('removes an annex when deriving redeem data', () => {\n    const controlBlock = Buffer.alloc(33, 0);\n    controlBlock[0] = 0xc0;\n    controlBlock.set(PUBKEY, 1);\n    const annex = Buffer.from([0x50, 0x01]);\n\n    const payment = p2tr(\n      {\n        witness: [SCRIPT, controlBlock, annex],\n      },\n      { validate: false },\n    );\n\n    expect(payment.internalPubkey).toEqual(PUBKEY);\n    expect(payment.redeem).toEqual({\n      output: SCRIPT,\n      witness: [],\n      redeemVersion: 0xc0,\n    });\n    expect(payment.witness).toEqual([SCRIPT, controlBlock, annex]);\n  });\n\n  test('accepts validation being explicitly disabled', () => {\n    const invalidOutput = Buffer.alloc(34);\n    const payment = p2tr(\n      { output: invalidOutput },\n      { validate: false },\n    );\n\n    expect(payment.output).toEqual(invalidOutput);\n    expect(payment.pubkey).toEqual(invalidOutput.slice(2));\n  });\n\n  test('rejects missing payment data', () => {\n    expect(() => p2tr({})).toThrow(\n      new TypeError('Not enough data'),\n    );\n    expect(() =>\n      p2tr({ witness: [Buffer.alloc(64)] }),\n    ).toThrow(new TypeError('Not enough data'));\n  });\n\n  test('rejects incorrectly sized public keys', () => {\n    expect(() =>\n      p2tr({ pubkey: Buffer.alloc(31) }),\n    ).toThrow();\n  });\n\n  test('rejects invalid output scripts during validation', () => {\n    expect(() =>\n      p2tr({ output: Buffer.alloc(34) }),\n    ).toThrow(new TypeError('Output is invalid'));\n  });\n\n  test('rejects an address and output with different public keys', () => {\n    const source = p2tr({ pubkey: PUBKEY }, { validate: false });\n    const output = Buffer.concat([\n      Buffer.from([0x51, 0x20]),\n      OTHER_PUBKEY,\n    ]);\n\n    expect(() =>\n      p2tr({\n        address: source.address,\n        output,\n      }),\n    ).toThrow(new TypeError('Pubkey mismatch'));\n  });\n\n  test('rejects a witness control block shorter than 33 bytes', () => {\n    expect(() =>\n      p2tr({\n        witness: [SCRIPT, Buffer.alloc(32)],\n      }),\n    ).toThrow(\n      new TypeError(\n        'The control-block length is too small. Got 32, expected min 33.',\n      ),\n    );\n  });\n\n  test('rejects a witness control block with an invalid path length', () => {\n    expect(() =>\n      p2tr({\n        witness: [SCRIPT, Buffer.alloc(34)],\n      }),\n    ).toThrow(\n      new TypeError(\n        'The control-block length of 34 is incorrect!',\n      ),\n    );\n  });\n});"
+  },
+  "results": {
+    "model_a": {
+      "test_file": "test/cjs/payments/p2tr/p2tr.test.cjs",
+      "buggy": {
+        "returncode": 0,
+        "passed": true,
+        "total_cases": 4,
+        "target_execution": {
+          "source": "/testbed/src/cjs/payments/p2tr.cjs",
+          "reported": true,
+          "calls": 4
+        },
+        "tests": {
+          "0:p2tr throws Not enough data when insufficient input": "passed",
+          "1:p2tr accepts minimal witness array when validate is false": "passed",
+          "2:p2tr uses provided pubkey when given and validate is false": "passed",
+          "3:p2tr override name via input (assign merges last)": "passed"
+        },
+        "load_error": false,
+        "output": "PASS test/cjs/payments/p2tr/p2tr.test.cjs\n  p2tr\n    ✓ throws Not enough data when insufficient input (6 ms)\n    ✓ accepts minimal witness array when validate is false (2 ms)\n    ✓ uses provided pubkey when given and validate is false\n    ✓ override name via input (assign merges last)\n\nTest Suites: 1 passed, 1 total\nTests:       4 passed, 4 total\nSnapshots:   0 total\nTime:        0.488 s\nRan all test suites within paths \"test/cjs/payments/p2tr/p2tr.test.cjs\".\nTest results written to: ../tmp/tmpuytmc45m/report.json"
+      },
+      "original": {
+        "returncode": 0,
+        "passed": true,
+        "total_cases": 4,
+        "target_execution": {
+          "source": "/testbed/src/cjs/payments/p2tr.cjs",
+          "reported": true,
+          "calls": 4
+        },
+        "tests": {
+          "0:p2tr throws Not enough data when insufficient input": "passed",
+          "1:p2tr accepts minimal witness array when validate is false": "passed",
+          "2:p2tr uses provided pubkey when given and validate is false": "passed",
+          "3:p2tr override name via input (assign merges last)": "passed"
+        },
+        "load_error": false,
+        "output": "PASS test/cjs/payments/p2tr/p2tr.test.cjs\n  p2tr\n    ✓ throws Not enough data when insufficient input (7 ms)\n    ✓ accepts minimal witness array when validate is false (2 ms)\n    ✓ uses provided pubkey when given and validate is false (1 ms)\n    ✓ override name via input (assign merges last)\n\nTest Suites: 1 passed, 1 total\nTests:       4 passed, 4 total\nSnapshots:   0 total\nTime:        0.511 s\nRan all test suites within paths \"test/cjs/payments/p2tr/p2tr.test.cjs\".\nTest results written to: ../tmp/tmpldhcxd2j/report.json"
+      },
+      "status": "survived",
+      "covered": true
+    },
+    "model_b": {
+      "test_file": "test/cjs/payments/p2tr/p2tr.test.cjs",
+      "buggy": {
+        "returncode": 0,
+        "passed": true,
+        "total_cases": 14,
+        "target_execution": {
+          "source": "/testbed/src/cjs/payments/p2tr.cjs",
+          "reported": true,
+          "calls": 17
+        },
+        "tests": {
+          "0:p2tr builds a key-path payment from an x-only public key": "passed",
+          "1:p2tr derives the public key from a witness program output": "passed",
+          "2:p2tr parses an address and derives its witness program key": "passed",
+          "3:p2tr uses a supplied network for derived addresses": "passed",
+          "4:p2tr copies enumerable input properties over constructed properties": "passed",
+          "5:p2tr derives a signature from a single-item witness": "passed",
+          "6:p2tr removes an annex when deriving redeem data": "passed",
+          "7:p2tr accepts validation being explicitly disabled": "passed",
+          "8:p2tr rejects missing payment data": "passed",
+          "9:p2tr rejects incorrectly sized public keys": "passed",
+          "10:p2tr rejects invalid output scripts during validation": "passed",
+          "11:p2tr rejects an address and output with different public keys": "passed",
+          "12:p2tr rejects a witness control block shorter than 33 bytes": "passed",
+          "13:p2tr rejects a witness control block with an invalid path length": "passed"
+        },
+        "load_error": false,
+        "output": "PASS test/cjs/payments/p2tr/p2tr.test.cjs\n  p2tr\n    ✓ builds a key-path payment from an x-only public key (8 ms)\n    ✓ derives the public key from a witness program output (1 ms)\n    ✓ parses an address and derives its witness program key (2 ms)\n    ✓ uses a supplied network for derived addresses\n    ✓ copies enumerable input properties over constructed properties (1 ms)\n    ✓ derives a signature from a single-item witness (1 ms)\n    ✓ removes an annex when deriving redeem data (1 ms)\n    ✓ accepts validation being explicitly disabled (1 ms)\n    ✓ rejects missing payment data (4 ms)\n    ✓ rejects incorrectly sized public keys (2 ms)\n    ✓ rejects invalid output scripts during validation (1 ms)\n    ✓ rejects an address and output with different public keys (1 ms)\n    ✓ rejects a witness control block shorter than 33 bytes (1 ms)\n    ✓ rejects a witness control block with an invalid path length (1 ms)\n\nTest Suites: 1 passed, 1 total\nTests:       14 passed, 14 total\nSnapshots:   0 total\nTime:        0.523 s\nRan all test suites within paths \"test/cjs/payments/p2tr/p2tr.test.cjs\".\nTest results written to: ../tmp/tmprgsoggmw/report.json"
+      },
+      "original": {
+        "returncode": 0,
+        "passed": true,
+        "total_cases": 14,
+        "target_execution": {
+          "source": "/testbed/src/cjs/payments/p2tr.cjs",
+          "reported": true,
+          "calls": 17
+        },
+        "tests": {
+          "0:p2tr builds a key-path payment from an x-only public key": "passed",
+          "1:p2tr derives the public key from a witness program output": "passed",
+          "2:p2tr parses an address and derives its witness program key": "passed",
+          "3:p2tr uses a supplied network for derived addresses": "passed",
+          "4:p2tr copies enumerable input properties over constructed properties": "passed",
+          "5:p2tr derives a signature from a single-item witness": "passed",
+          "6:p2tr removes an annex when deriving redeem data": "passed",
+          "7:p2tr accepts validation being explicitly disabled": "passed",
+          "8:p2tr rejects missing payment data": "passed",
+          "9:p2tr rejects incorrectly sized public keys": "passed",
+          "10:p2tr rejects invalid output scripts during validation": "passed",
+          "11:p2tr rejects an address and output with different public keys": "passed",
+          "12:p2tr rejects a witness control block shorter than 33 bytes": "passed",
+          "13:p2tr rejects a witness control block with an invalid path length": "passed"
+        },
+        "load_error": false,
+        "output": "PASS test/cjs/payments/p2tr/p2tr.test.cjs\n  p2tr\n    ✓ builds a key-path payment from an x-only public key (8 ms)\n    ✓ derives the public key from a witness program output (1 ms)\n    ✓ parses an address and derives its witness program key (2 ms)\n    ✓ uses a supplied network for derived addresses (1 ms)\n    ✓ copies enumerable input properties over constructed properties\n    ✓ derives a signature from a single-item witness\n    ✓ removes an annex when deriving redeem data (2 ms)\n    ✓ accepts validation being explicitly disabled\n    ✓ rejects missing payment data (3 ms)\n    ✓ rejects incorrectly sized public keys (1 ms)\n    ✓ rejects invalid output scripts during validation (1 ms)\n    ✓ rejects an address and output with different public keys (1 ms)\n    ✓ rejects a witness control block shorter than 33 bytes (1 ms)\n    ✓ rejects a witness control block with an invalid path length (1 ms)\n\nTest Suites: 1 passed, 1 total\nTests:       14 passed, 14 total\nSnapshots:   0 total\nTime:        0.497 s\nRan all test suites within paths \"test/cjs/payments/p2tr/p2tr.test.cjs\".\nTest results written to: ../tmp/tmpkcer3rhn/report.json"
+      },
+      "status": "survived",
+      "covered": true
+    }
+  },
+  "covered": true,
+  "validation": {
+    "is_valid_bug": false,
+    "reason": "The supplied implementation is semantically identical to the original function; no reachable behavior has changed."
+  },
+  "digest": "11342fe84994d3a41fbdcc581bf6de0698a1a3f24b247e69cc612af7d9114a59"
+}

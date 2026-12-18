@@ -1,0 +1,58 @@
+{
+  "status": "protected_test_change",
+  "key": "javascript/engine/entry_000/attempt_02",
+  "actions": [
+    [
+      "model_a",
+      "repair",
+      "gpt-5-nano"
+    ]
+  ],
+  "suites": {
+    "model_a": "import { LightsBuffer } from '../../../../src/scene/lighting/lights-buffer.js';\nimport { FloatPacking } from '../../../../src/core/math/float-packing.js';\nimport { LIGHTTYPE_SPOT, LIGHTSHAPE_PUNCTUAL } from '../../../../src/scene/constants.js';\n\ndescribe('LightsBuffer.addLightData', () => {\n    // Helper to create a lightweight fake LightsBuffer instance without invoking constructor\n    const createFakeLightsBuffer = () => {\n        const lb = Object.create(LightsBuffer.prototype);\n        lb.lightsFloat = new Float32Array(36); // 9 * 4\n        lb.lightsUint = new Uint32Array(36);\n        lb.lightsTexture = { width: 9 }; // per-light width in floats units\n        lb.cookiesEnabled = false;\n        lb.shadowsEnabled = false;\n        lb.areaLightsEnabled = false;\n        // Provide predictable direction for spot lights when necessary\n        lb.getSpotDirection = (dest, spot) => {\n            dest.x = 0.0;\n            dest.y = -1.0;\n            dest.z = 0.0;\n            return dest;\n        };\n        lb.getLightAreaSizes = () => new Float32Array(6);\n        return lb;\n    };\n\n    test('writes basic non-spot light data into correct buffer slots', () => {\n        const lb = createFakeLightsBuffer();\n\n        const light = {\n            _type: 0, // not SPOT\n            atlasViewportAllocated: true,\n            _cookie: null,\n            shape: LIGHTSHAPE_PUNCTUAL,\n            castShadows: false,\n            attenuationEnd: 4.5,\n            _node: {\n                getPosition: () => ({ x: 1, y: 2, z: 3 })\n            },\n            clusteredData: [7, 8, 9],\n            getRenderData: () => ({ shadowMatrix: { data: new Float32Array(16).fill(0) } }),\n            getClusteredFlags: () => 0xDEAD\n        };\n\n        // perform\n        LightsBuffer.prototype.addLightData.call(lb, light, 0);\n\n        // assertions\n        // position and range\n        expect(lb.lightsFloat[0]).toBe(1);\n        expect(lb.lightsFloat[1]).toBe(2);\n        expect(lb.lightsFloat[2]).toBe(3);\n        expect(lb.lightsFloat[3]).toBe(4.5);\n\n        // color/angles/bias (first 3 values)\n        expect(lb.lightsUint[8]).toBe(7);\n        expect(lb.lightsUint[9]).toBe(8);\n        expect(lb.lightsUint[10]).toBe(9);\n\n        // flags (DIRECTION_FLAGS + 3)\n        expect(lb.lightsUint[7]).toBe(0xDEAD);\n\n        // no projection matrix written for non-spot (offsets 12+ should remain default 0)\n        expect(lb.lightsFloat[12]).toBe(0);\n    });\n\n    test('writes spot light data including direction, projection matrix, and bias packing', () => {\n        const lb = createFakeLightsBuffer();\n\n        const light = {\n            _type: LIGHTTYPE_SPOT,\n            atlasViewportAllocated: true,\n            _cookie: null,\n            shape: LIGHTSHAPE_PUNCTUAL,\n            castShadows: true,\n            attenuationEnd: 2.5,\n            _node: {\n                getPosition: () => ({ x: 5, y: 6, z: 7 })\n            },\n            clusteredData: [1, 2, 3],\n            getRenderData: () => ({\n                shadowMatrix: { data: new Float32Array([\n                    0,  1,  2,  3,\n                    4,  5,  6,  7,\n                    8,  9, 10, 11,\n                    12, 13, 14, 15\n                ]) }\n            }),\n            _getUniformBiasValues: () => ({ bias: 1.0, normalBias: 0.5 }),\n            getClusteredFlags: () => 0xABCD\n        };\n\n        // override spot direction to deterministic values\n        lb.getSpotDirection = (dest) => {\n            dest.x = 0.5;\n            dest.y = -0.2;\n            dest.z = 0.0;\n            return dest;\n        };\n\n        // perform\n        LightsBuffer.prototype.addLightData.call(lb, light, 0);\n\n        // assertions\n        // position and range\n        expect(lb.lightsFloat[0]).toBe(5);\n        expect(lb.lightsFloat[1]).toBe(6);\n        expect(lb.lightsFloat[2]).toBe(7);\n        expect(lb.lightsFloat[3]).toBe(2.5);\n\n        // color/angles/bias - first three values\n        expect(lb.lightsUint[8]).toBe(1);\n        expect(lb.lightsUint[9]).toBe(2);\n        expect(lb.lightsUint[10]).toBe(3);\n\n        // bias packed (last component at index 11)\n        const biasHalf = FloatPacking.float2Half(1.0);\n        const normalBiasHalf = FloatPacking.float2Half(0.5);\n        const expectedPackedBias = biasHalf | (normalBiasHalf << 16);\n        expect(lb.lightsUint[11]).toBe(expectedPackedBias);\n\n        // spot direction - should be set by overridden getSpotDirection\n        expect(lb.lightsFloat[4]).toBeCloseTo(0.5);\n        expect(lb.lightsFloat[5]).toBeCloseTo(-0.2);\n        expect(lb.lightsFloat[6]).toBeCloseTo(0.0);\n\n        // flags\n        expect(lb.lightsUint[7]).toBe(0xABCD);\n\n        // projection matrix copied (16 values from shadowMatrix)\n        for (let i = 0; i < 16; i++) {\n            expect(lb.lightsFloat[12 + i]).toBe(i);\n        }\n    });\n\n    test('throws when required buffers are missing (invalid input handling)', () => {\n        const lb = createFakeLightsBuffer();\n\n        // missing lightsFloat should throw on write\n        delete lb.lightsFloat;\n\n        const light = {\n            _type: 0,\n            atlasViewportAllocated: true,\n            _cookie: null,\n            shape: LIGHTSHAPE_PUNCTUAL,\n            castShadows: false,\n            attenuationEnd: 1.0,\n            _node: { getPosition: () => ({ x: 0, y: 0, z: 0 }) },\n            clusteredData: [0, 0, 0],\n            getRenderData: () => ({ shadowMatrix: { data: new Float32Array(16) } }),\n            getClusteredFlags: () => 0\n        };\n\n        expect(() => LightsBuffer.prototype.addLightData.call(lb, light, 0)).toThrow();\n    });\n});"
+  },
+  "results": {
+    "model_a": {
+      "test_file": "test/scene/lighting/lights-buffer/addLightData.test.js",
+      "buggy": {
+        "returncode": 1,
+        "passed": false,
+        "total_cases": 3,
+        "target_execution": {
+          "source": "/testbed/src/scene/lighting/lights-buffer.js",
+          "reported": true,
+          "calls": 3
+        },
+        "tests": {
+          "0:LightsBuffer.addLightData writes basic non-spot light data into correct buffer slots": "passed",
+          "1:LightsBuffer.addLightData writes spot light data including direction, projection matrix, and bias packing": "failed",
+          "2:LightsBuffer.addLightData throws when required buffers are missing (invalid input handling)": "passed"
+        },
+        "load_error": false,
+        "output": "(node:15) ExperimentalWarning: VM Modules is an experimental feature and might change at any time\n(Use `node --trace-warnings ...` to show where the warning was created)\nFAIL test/scene/lighting/lights-buffer/addLightData.test.js\n  LightsBuffer.addLightData\n    ✓ writes basic non-spot light data into correct buffer slots (4 ms)\n    ✕ writes spot light data including direction, projection matrix, and bias packing (5 ms)\n    ✓ throws when required buffers are missing (invalid input handling) (2 ms)\n\n  ● LightsBuffer.addLightData › writes spot light data including direction, projection matrix, and bias packing\n\n    expect(received).toBe(expected) // Object.is equality\n\n    Expected: 1\n    Received: 0\n\n    \u001b[0m \u001b[90m 129 |\u001b[39m         \u001b[90m// projection matrix copied (16 values from shadowMatrix)\u001b[39m\n     \u001b[90m 130 |\u001b[39m         \u001b[36mfor\u001b[39m (\u001b[36mlet\u001b[39m i \u001b[33m=\u001b[39m \u001b[35m0\u001b[39m\u001b[33m;\u001b[39m i \u001b[33m<\u001b[39m \u001b[35m16\u001b[39m\u001b[33m;\u001b[39m i\u001b[33m++\u001b[39m) {\n    \u001b[31m\u001b[1m>\u001b[22m\u001b[39m\u001b[90m 131 |\u001b[39m             expect(lb\u001b[33m.\u001b[39mlightsFloat[\u001b[35m12\u001b[39m \u001b[33m+\u001b[39m i])\u001b[33m.\u001b[39mtoBe(i)\u001b[33m;\u001b[39m\n     \u001b[90m     |\u001b[39m                                            \u001b[31m\u001b[1m^\u001b[22m\u001b[39m\n     \u001b[90m 132 |\u001b[39m         }\n     \u001b[90m 133 |\u001b[39m     })\u001b[33m;\u001b[39m\n     \u001b[90m 134 |\u001b[39m\u001b[0m\n\n      at Object.<anonymous> (test/scene/lighting/lights-buffer/addLightData.test.js:131:44)\n\nTest Suites: 1 failed, 1 total\nTests:       1 failed, 2 passed, 3 total\nSnapshots:   0 total\nTime:        0.578 s\nRan all test suites within paths \"test/scene/lighting/lights-buffer/addLightData.test.js\".\nTest results written to: ../tmp/tmp94swx8ys/report.json"
+      },
+      "original": {
+        "returncode": 1,
+        "passed": false,
+        "total_cases": 3,
+        "target_execution": {
+          "source": "/testbed/src/scene/lighting/lights-buffer.js",
+          "reported": true,
+          "calls": 3
+        },
+        "tests": {
+          "0:LightsBuffer.addLightData writes basic non-spot light data into correct buffer slots": "passed",
+          "1:LightsBuffer.addLightData writes spot light data including direction, projection matrix, and bias packing": "failed",
+          "2:LightsBuffer.addLightData throws when required buffers are missing (invalid input handling)": "passed"
+        },
+        "load_error": false,
+        "output": "(node:28) ExperimentalWarning: VM Modules is an experimental feature and might change at any time\n(Use `node --trace-warnings ...` to show where the warning was created)\nFAIL test/scene/lighting/lights-buffer/addLightData.test.js\n  LightsBuffer.addLightData\n    ✓ writes basic non-spot light data into correct buffer slots (4 ms)\n    ✕ writes spot light data including direction, projection matrix, and bias packing (5 ms)\n    ✓ throws when required buffers are missing (invalid input handling) (2 ms)\n\n  ● LightsBuffer.addLightData › writes spot light data including direction, projection matrix, and bias packing\n\n    expect(received).toBe(expected) // Object.is equality\n\n    Expected: 1\n    Received: 0\n\n    \u001b[0m \u001b[90m 129 |\u001b[39m         \u001b[90m// projection matrix copied (16 values from shadowMatrix)\u001b[39m\n     \u001b[90m 130 |\u001b[39m         \u001b[36mfor\u001b[39m (\u001b[36mlet\u001b[39m i \u001b[33m=\u001b[39m \u001b[35m0\u001b[39m\u001b[33m;\u001b[39m i \u001b[33m<\u001b[39m \u001b[35m16\u001b[39m\u001b[33m;\u001b[39m i\u001b[33m++\u001b[39m) {\n    \u001b[31m\u001b[1m>\u001b[22m\u001b[39m\u001b[90m 131 |\u001b[39m             expect(lb\u001b[33m.\u001b[39mlightsFloat[\u001b[35m12\u001b[39m \u001b[33m+\u001b[39m i])\u001b[33m.\u001b[39mtoBe(i)\u001b[33m;\u001b[39m\n     \u001b[90m     |\u001b[39m                                            \u001b[31m\u001b[1m^\u001b[22m\u001b[39m\n     \u001b[90m 132 |\u001b[39m         }\n     \u001b[90m 133 |\u001b[39m     })\u001b[33m;\u001b[39m\n     \u001b[90m 134 |\u001b[39m\u001b[0m\n\n      at Object.<anonymous> (test/scene/lighting/lights-buffer/addLightData.test.js:131:44)\n\nTest Suites: 1 failed, 1 total\nTests:       1 failed, 2 passed, 3 total\nSnapshots:   0 total\nTime:        0.563 s\nRan all test suites within paths \"test/scene/lighting/lights-buffer/addLightData.test.js\".\nTest results written to: ../tmp/tmpb0qa6x06/report.json"
+      },
+      "status": "invalid_baseline",
+      "covered": true
+    }
+  },
+  "covered": false,
+  "validation": null,
+  "digest": "e9f14c68fe47058f5902781fca8699d43f2c83ec63db0b87c043d5c45b669775"
+}

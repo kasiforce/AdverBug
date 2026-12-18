@@ -1,0 +1,115 @@
+{
+  "status": "judge_rejected",
+  "key": "javascript/bitcoinjs-lib/entry_003/attempt_01",
+  "actions": [
+    [
+      "model_a",
+      "repair",
+      "gpt-5-nano"
+    ],
+    [
+      "model_b",
+      "generate",
+      "gpt-5.6-luna"
+    ],
+    [
+      "judge",
+      "validate",
+      "gpt-5.6-luna"
+    ]
+  ],
+  "suites": {
+    "model_a": "import { jest } from '@jest/globals';\nimport { Transaction } from '../../../src/esm/transaction.js';\nimport { BufferReader, BufferWriter, reverseBuffer, varuint } from '../../../src/esm/bufferutils.js';\n\ndescribe('Transaction hashForWitnessV0 compatibility', () => {\n  test('getHash returns 32-byte hash', () => {\n    const tx = new Transaction();\n    tx.version = 1;\n    tx.locktime = 0;\n    // simple tx with 1 input, 1 output\n    tx.ins = [\n      {\n        hash: new Uint8Array(32),\n        index: 0,\n        script: new Uint8Array(0),\n        sequence: Transaction.DEFAULT_SEQUENCE,\n        witness: [],\n      },\n    ];\n    tx.outs = [\n      { script: new Uint8Array(0), value: 0 },\n    ];\n    const hash = tx.getHash(false);\n    expect(hash).toBeInstanceOf(Uint8Array);\n    expect(hash.length).toBe(32);\n  });\n});",
+    "model_b": "import { sha256 } from '@noble/hashes/sha256';\nimport { Transaction } from '../../../src/esm/transaction.js';\n\nconst concat = (...parts) => {\n  const length = parts.reduce((sum, part) => sum + part.length, 0);\n  const result = new Uint8Array(length);\n  let offset = 0;\n\n  for (const part of parts) {\n    result.set(part, offset);\n    offset += part.length;\n  }\n\n  return result;\n};\n\nconst uint32LE = value => {\n  const result = new Uint8Array(4);\n  result[0] = value & 0xff;\n  result[1] = (value >>> 8) & 0xff;\n  result[2] = (value >>> 16) & 0xff;\n  result[3] = (value >>> 24) & 0xff;\n  return result;\n};\n\nconst int64LE = value => {\n  let unsigned = BigInt(value);\n  if (unsigned < 0n) unsigned += 1n << 64n;\n\n  const result = new Uint8Array(8);\n  for (let index = 0; index < 8; index += 1) {\n    result[index] = Number(unsigned & 0xffn);\n    unsigned >>= 8n;\n  }\n  return result;\n};\n\nconst varint = value => {\n  if (value < 0xfd) return Uint8Array.of(value);\n  if (value <= 0xffff) {\n    return concat(\n      Uint8Array.of(0xfd),\n      Uint8Array.of(value & 0xff, (value >>> 8) & 0xff),\n    );\n  }\n  if (value <= 0xffffffff) {\n    return concat(Uint8Array.of(0xfe), uint32LE(value));\n  }\n\n  let remaining = BigInt(value);\n  const result = new Uint8Array(9);\n  result[0] = 0xff;\n  for (let index = 1; index < 9; index += 1) {\n    result[index] = Number(remaining & 0xffn);\n    remaining >>= 8n;\n  }\n  return result;\n};\n\nconst serializeVarSlice = value => concat(varint(value.length), value);\n\nconst hash256 = value => sha256(sha256(value));\n\nconst serializeOutpoint = input =>\n  concat(input.hash, uint32LE(input.index));\n\nconst serializeOutput = output =>\n  concat(\n    int64LE(output.value),\n    serializeVarSlice(output.script),\n  );\n\nconst expectedHashForWitnessV0 = (\n  transaction,\n  inIndex,\n  prevOutScript,\n  value,\n  hashType,\n) => {\n  const sighashBase = hashType & 0x1f;\n  const zero = new Uint8Array(32);\n\n  let hashPrevouts = zero;\n  let hashSequence = zero;\n  let hashOutputs = zero;\n\n  if ((hashType & 0x80) === 0) {\n    hashPrevouts = hash256(\n      concat(...transaction.ins.map(serializeOutpoint)),\n    );\n  }\n\n  if (\n    (hashType & 0x80) === 0 &&\n    sighashBase !== 2 &&\n    sighashBase !== 3\n  ) {\n    hashSequence = hash256(\n      concat(\n        ...transaction.ins.map(input => uint32LE(input.sequence)),\n      ),\n    );\n  }\n\n  if (sighashBase !== 2 && sighashBase !== 3) {\n    hashOutputs = hash256(\n      concat(...transaction.outs.map(serializeOutput)),\n    );\n  } else if (sighashBase === 3 && inIndex < transaction.outs.length) {\n    hashOutputs = hash256(serializeOutput(transaction.outs[inIndex]));\n  }\n\n  const input = transaction.ins[inIndex];\n\n  return hash256(\n    concat(\n      uint32LE(transaction.version),\n      hashPrevouts,\n      hashSequence,\n      input.hash,\n      uint32LE(input.index),\n      serializeVarSlice(prevOutScript),\n      int64LE(value),\n      uint32LE(input.sequence),\n      hashOutputs,\n      uint32LE(transaction.locktime),\n      uint32LE(hashType),\n    ),\n  );\n};\n\nconst bytes = (length, value) => Uint8Array.from({ length }, () => value);\n\nconst makeTransaction = () => {\n  const transaction = new Transaction(2, 0x11223344);\n\n  transaction.addInput(\n    bytes(32, 0x11),\n    7,\n    0xfffffffd,\n    Uint8Array.of(0x51),\n  );\n  transaction.addInput(\n    bytes(32, 0x22),\n    2,\n    0xfffffffc,\n    Uint8Array.of(0x52, 0x53),\n  );\n  transaction.addOutput(Uint8Array.of(0x51), 50000n);\n  transaction.addOutput(\n    concat(Uint8Array.of(0x00, 0x14), bytes(20, 0x33)),\n    120000n,\n  );\n\n  return transaction;\n};\n\ndescribe('Transaction.hashForWitnessV0', () => {\n  test('returns the BIP143 witness hash for SIGHASH_ALL', () => {\n    const transaction = makeTransaction();\n    const prevOutScript = Uint8Array.of(0x00, 0x14, ...bytes(20, 0x44));\n    const value = 75000n;\n    const hashType = 1;\n\n    const actual = transaction.hashForWitnessV0(\n      1,\n      prevOutScript,\n      value,\n      hashType,\n    );\n    const expected = expectedHashForWitnessV0(\n      transaction,\n      1,\n      prevOutScript,\n      value,\n      hashType,\n    );\n\n    expect(actual).toBeInstanceOf(Uint8Array);\n    expect(actual).toHaveLength(32);\n    expect(Array.from(actual)).toEqual(Array.from(expected));\n  });\n\n  test('includes the supplied script and value in the final hash', () => {\n    const transaction = makeTransaction();\n    const script = Uint8Array.of(0x00, 0x14, ...bytes(20, 0x44));\n    const original = transaction.hashForWitnessV0(0, script, 75000n, 1);\n\n    const changedScript = transaction.hashForWitnessV0(\n      0,\n      Uint8Array.of(0x51),\n      75000n,\n      1,\n    );\n    const changedValue = transaction.hashForWitnessV0(\n      0,\n      script,\n      75001n,\n      1,\n    );\n\n    expect(Array.from(changedScript)).not.toEqual(Array.from(original));\n    expect(Array.from(changedValue)).not.toEqual(Array.from(original));\n  });\n\n  test('omits prevouts and sequences for ANYONECANPAY', () => {\n    const transaction = makeTransaction();\n    const script = Uint8Array.of(0x51);\n    const original = transaction.hashForWitnessV0(1, script, 75000n, 0x81);\n\n    transaction.ins[0].hash = bytes(32, 0xaa);\n    transaction.ins[0].index = 99;\n    transaction.ins[0].sequence = 1;\n\n    const changed = transaction.hashForWitnessV0(1, script, 75000n, 0x81);\n\n    expect(Array.from(changed)).toEqual(Array.from(original));\n  });\n\n  test('omits all outputs and sequences for SIGHASH_NONE', () => {\n    const transaction = makeTransaction();\n    const script = Uint8Array.of(0x51);\n    const original = transaction.hashForWitnessV0(0, script, 75000n, 2);\n\n    transaction.outs[0].value = 1n;\n    transaction.outs[0].script = Uint8Array.of(0x6a, 0x01, 0xff);\n    transaction.outs[1].value = 2n;\n    transaction.ins[1].sequence = 1;\n\n    const changed = transaction.hashForWitnessV0(0, script, 75000n, 2);\n\n    expect(Array.from(changed)).toEqual(Array.from(original));\n  });\n\n  test('hashes only the selected output for SIGHASH_SINGLE', () => {\n    const transaction = makeTransaction();\n    const script = Uint8Array.of(0x51);\n    const original = transaction.hashForWitnessV0(1, script, 75000n, 3);\n\n    transaction.outs[0].value = 1n;\n    transaction.outs[0].script = Uint8Array.of(0x6a, 0x01, 0xff);\n\n    const changedUnselectedOutput = transaction.hashForWitnessV0(\n      1,\n      script,\n      75000n,\n      3,\n    );\n\n    transaction.outs[1].value = 120001n;\n    const changedSelectedOutput = transaction.hashForWitnessV0(\n      1,\n      script,\n      75000n,\n      3,\n    );\n\n    expect(Array.from(changedUnselectedOutput)).toEqual(\n      Array.from(original),\n    );\n    expect(Array.from(changedSelectedOutput)).not.toEqual(\n      Array.from(original),\n    );\n  });\n\n  test('supports an empty previous-output script', () => {\n    const transaction = makeTransaction();\n    const hashType = 1;\n    const prevOutScript = new Uint8Array();\n\n    const actual = transaction.hashForWitnessV0(\n      0,\n      prevOutScript,\n      0n,\n      hashType,\n    );\n    const expected = expectedHashForWitnessV0(\n      transaction,\n      0,\n      prevOutScript,\n      0n,\n      hashType,\n    );\n\n    expect(Array.from(actual)).toEqual(Array.from(expected));\n  });\n\n  test('validates the input index, script, value, and hash type', () => {\n    const transaction = makeTransaction();\n    const script = Uint8Array.of(0x51);\n\n    expect(() =>\n      transaction.hashForWitnessV0(-1, script, 1n, 1),\n    ).toThrow();\n    expect(() =>\n      transaction.hashForWitnessV0(0, [0x51], 1n, 1),\n    ).toThrow();\n    expect(() =>\n      transaction.hashForWitnessV0(0, script, -1n, 1),\n    ).toThrow();\n    expect(() =>\n      transaction.hashForWitnessV0(0, script, 1n, -1),\n    ).toThrow();\n  });\n});"
+  },
+  "results": {
+    "model_a": {
+      "test_file": "test/esm/transaction/hashForWitnessV0.test.js",
+      "buggy": {
+        "returncode": 0,
+        "passed": true,
+        "total_cases": 1,
+        "target_execution": {
+          "source": "/testbed/src/esm/transaction.js",
+          "reported": true,
+          "calls": 0
+        },
+        "tests": {
+          "0:Transaction hashForWitnessV0 compatibility getHash returns 32-byte hash": "passed"
+        },
+        "load_error": false,
+        "output": "(node:14) ExperimentalWarning: VM Modules is an experimental feature and might change at any time\n(Use `node --trace-warnings ...` to show where the warning was created)\nPASS test/esm/transaction/hashForWitnessV0.test.js\n  Transaction hashForWitnessV0 compatibility\n    ✓ getHash returns 32-byte hash (6 ms)\n\nTest Suites: 1 passed, 1 total\nTests:       1 passed, 1 total\nSnapshots:   0 total\nTime:        0.466 s\nRan all test suites within paths \"test/esm/transaction/hashForWitnessV0.test.js\".\nTest results written to: ../tmp/tmpa120jyyl/report.json"
+      },
+      "original": {
+        "returncode": 0,
+        "passed": true,
+        "total_cases": 1,
+        "target_execution": {
+          "source": "/testbed/src/esm/transaction.js",
+          "reported": true,
+          "calls": 0
+        },
+        "tests": {
+          "0:Transaction hashForWitnessV0 compatibility getHash returns 32-byte hash": "passed"
+        },
+        "load_error": false,
+        "output": "(node:27) ExperimentalWarning: VM Modules is an experimental feature and might change at any time\n(Use `node --trace-warnings ...` to show where the warning was created)\nPASS test/esm/transaction/hashForWitnessV0.test.js\n  Transaction hashForWitnessV0 compatibility\n    ✓ getHash returns 32-byte hash (4 ms)\n\nTest Suites: 1 passed, 1 total\nTests:       1 passed, 1 total\nSnapshots:   0 total\nTime:        0.375 s\nRan all test suites within paths \"test/esm/transaction/hashForWitnessV0.test.js\".\nTest results written to: ../tmp/tmpy9tqb479/report.json"
+      },
+      "status": "survived",
+      "covered": false
+    },
+    "model_b": {
+      "test_file": "test/esm/transaction/hashForWitnessV0.test.js",
+      "buggy": {
+        "returncode": 0,
+        "passed": true,
+        "total_cases": 7,
+        "target_execution": {
+          "source": "/testbed/src/esm/transaction.js",
+          "reported": true,
+          "calls": 16
+        },
+        "tests": {
+          "0:Transaction.hashForWitnessV0 returns the BIP143 witness hash for SIGHASH_ALL": "passed",
+          "1:Transaction.hashForWitnessV0 includes the supplied script and value in the final hash": "passed",
+          "2:Transaction.hashForWitnessV0 omits prevouts and sequences for ANYONECANPAY": "passed",
+          "3:Transaction.hashForWitnessV0 omits all outputs and sequences for SIGHASH_NONE": "passed",
+          "4:Transaction.hashForWitnessV0 hashes only the selected output for SIGHASH_SINGLE": "passed",
+          "5:Transaction.hashForWitnessV0 supports an empty previous-output script": "passed",
+          "6:Transaction.hashForWitnessV0 validates the input index, script, value, and hash type": "passed"
+        },
+        "load_error": false,
+        "output": "(node:14) ExperimentalWarning: VM Modules is an experimental feature and might change at any time\n(Use `node --trace-warnings ...` to show where the warning was created)\nPASS test/esm/transaction/hashForWitnessV0.test.js\n  Transaction.hashForWitnessV0\n    ✓ returns the BIP143 witness hash for SIGHASH_ALL (9 ms)\n    ✓ includes the supplied script and value in the final hash (2 ms)\n    ✓ omits prevouts and sequences for ANYONECANPAY (2 ms)\n    ✓ omits all outputs and sequences for SIGHASH_NONE (1 ms)\n    ✓ hashes only the selected output for SIGHASH_SINGLE (2 ms)\n    ✓ supports an empty previous-output script (1 ms)\n    ✓ validates the input index, script, value, and hash type (5 ms)\n\nTest Suites: 1 passed, 1 total\nTests:       7 passed, 7 total\nSnapshots:   0 total\nTime:        0.466 s\nRan all test suites within paths \"test/esm/transaction/hashForWitnessV0.test.js\".\nTest results written to: ../tmp/tmp4fo7jnu_/report.json"
+      },
+      "original": {
+        "returncode": 0,
+        "passed": true,
+        "total_cases": 7,
+        "target_execution": {
+          "source": "/testbed/src/esm/transaction.js",
+          "reported": true,
+          "calls": 16
+        },
+        "tests": {
+          "0:Transaction.hashForWitnessV0 returns the BIP143 witness hash for SIGHASH_ALL": "passed",
+          "1:Transaction.hashForWitnessV0 includes the supplied script and value in the final hash": "passed",
+          "2:Transaction.hashForWitnessV0 omits prevouts and sequences for ANYONECANPAY": "passed",
+          "3:Transaction.hashForWitnessV0 omits all outputs and sequences for SIGHASH_NONE": "passed",
+          "4:Transaction.hashForWitnessV0 hashes only the selected output for SIGHASH_SINGLE": "passed",
+          "5:Transaction.hashForWitnessV0 supports an empty previous-output script": "passed",
+          "6:Transaction.hashForWitnessV0 validates the input index, script, value, and hash type": "passed"
+        },
+        "load_error": false,
+        "output": "(node:27) ExperimentalWarning: VM Modules is an experimental feature and might change at any time\n(Use `node --trace-warnings ...` to show where the warning was created)\nPASS test/esm/transaction/hashForWitnessV0.test.js\n  Transaction.hashForWitnessV0\n    ✓ returns the BIP143 witness hash for SIGHASH_ALL (9 ms)\n    ✓ includes the supplied script and value in the final hash (2 ms)\n    ✓ omits prevouts and sequences for ANYONECANPAY (1 ms)\n    ✓ omits all outputs and sequences for SIGHASH_NONE (2 ms)\n    ✓ hashes only the selected output for SIGHASH_SINGLE (1 ms)\n    ✓ supports an empty previous-output script (1 ms)\n    ✓ validates the input index, script, value, and hash type (5 ms)\n\nTest Suites: 1 passed, 1 total\nTests:       7 passed, 7 total\nSnapshots:   0 total\nTime:        0.464 s\nRan all test suites within paths \"test/esm/transaction/hashForWitnessV0.test.js\".\nTest results written to: ../tmp/tmpxklvqgvo/report.json"
+      },
+      "status": "survived",
+      "covered": true
+    }
+  },
+  "covered": false,
+  "validation": {
+    "is_valid_bug": false,
+    "reason": "The mutation replaces literal 0x1f checks with Transaction.SIGHASH_OUTPUT_MASK, which is the equivalent SIGHASH output-mask constant. The behavior and reachable semantics are unchanged."
+  },
+  "digest": "69c0d383ae3f5b6f2230f50b0f3f4661a41e2aa87368a5156634adb044a0ded9"
+}

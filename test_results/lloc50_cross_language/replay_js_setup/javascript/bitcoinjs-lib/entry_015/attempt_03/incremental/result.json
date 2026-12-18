@@ -1,0 +1,141 @@
+{
+  "status": "protected_test_change",
+  "key": "javascript/bitcoinjs-lib/entry_015/attempt_03",
+  "actions": [
+    [
+      "model_a",
+      "repair",
+      "gpt-5-nano"
+    ],
+    [
+      "model_a",
+      "repair",
+      "gpt-5-nano"
+    ],
+    [
+      "model_a",
+      "repair",
+      "gpt-5-nano"
+    ],
+    [
+      "model_a",
+      "repair",
+      "gpt-5-nano"
+    ],
+    [
+      "model_b",
+      "generate",
+      "gpt-5.6-luna"
+    ],
+    [
+      "model_b",
+      "repair",
+      "gpt-5.6-luna"
+    ]
+  ],
+  "suites": {
+    "model_a": "import { describe, test, expect } from '@jest/globals';\nimport * as p2ms from '../../../../src/esm/payments/p2ms.js';\n\ndescribe('p2ms module', () => {\n  test('loads without throwing and has exports', () => {\n    expect(p2ms).toBeDefined();\n  });\n});",
+    "model_b": "import { p2ms } from '../../../../src/esm/payments/p2ms.js';\nimport * as bscript from '../../../../src/esm/script.js';\nimport { bitcoin as BITCOIN_NETWORK } from '../../../../src/esm/networks.js';\n\nconst publicKey1 = Buffer.from(\n  '0279be667ef9dcbbac55a06295ce870b07029bfcdb2dce28d959f2815b16f81798',\n  'hex',\n);\nconst publicKey2 = Buffer.from(\n  '02c6047f9441ed7d6d3045406e95c07cd85c778e4dfa7c1bbd0a14f5c3c4b7c8b1',\n  'hex',\n);\nconst signature = Buffer.from(\n  '304402200101010101010101010101010101010101010101010101010101010101010101022002020202020202020202020202020202020202020202020202020202020202020201',\n  'hex',\n);\n\ndescribe('p2ms', () => {\n  test('throws when no multisignature data is supplied', () => {\n    expect(() => p2ms({})).toThrow(new TypeError('Not enough data'));\n  });\n\n  test('builds a multisig payment from m and public keys', () => {\n    const payment = p2ms({\n      m: 1,\n      pubkeys: [publicKey1, publicKey2],\n    });\n\n    expect(payment.network).toBe(BITCOIN_NETWORK);\n    expect(payment.m).toBe(1);\n    expect(payment.n).toBe(2);\n    expect(payment.pubkeys).toEqual([publicKey1, publicKey2]);\n    expect(payment.output).toEqual(\n      bscript.compile([\n        0x51,\n        publicKey1,\n        publicKey2,\n        0x52,\n        0xae,\n      ]),\n    );\n    expect(payment.name).toBe('p2ms(1 of 2)');\n    expect(payment.witness).toBeUndefined();\n  });\n\n  test('decodes output into its multisig components', () => {\n    const output = bscript.compile([\n      0x51,\n      publicKey1,\n      publicKey2,\n      0x52,\n      0xae,\n    ]);\n    const payment = p2ms({ output });\n\n    expect(payment.m).toBe(1);\n    expect(payment.n).toBe(2);\n    expect(payment.pubkeys).toEqual([publicKey1, publicKey2]);\n    expect(payment.output).toBe(output);\n    expect(payment.name).toBe('p2ms(1 of 2)');\n  });\n\n  test('derives an input from signatures and exposes an empty witness', () => {\n    const payment = p2ms({\n      m: 1,\n      signatures: [signature],\n    });\n\n    expect(payment.signatures).toEqual([signature]);\n    expect(payment.input).toEqual(\n      bscript.compile([0x00, signature]),\n    );\n    expect(payment.witness).toEqual([]);\n  });\n\n  test('decodes signatures from an input', () => {\n    const input = bscript.compile([0x00, signature]);\n    const payment = p2ms({ input });\n\n    expect(payment.input).toBe(input);\n    expect(payment.signatures).toEqual([signature]);\n  });\n\n  test('accepts OP_0 as an incomplete signature when enabled', () => {\n    const payment = p2ms(\n      {\n        m: 1,\n        signatures: [Buffer.from([0x00])],\n      },\n      { allowIncomplete: true },\n    );\n\n    expect(payment.signatures).toEqual([Buffer.from([0x00])]);\n    expect(payment.input).toEqual(\n      bscript.compile([0x00, Buffer.from([0x00])]),\n    );\n  });\n\n  test('allows consistency checks to be disabled', () => {\n    const payment = p2ms(\n      {\n        m: 2,\n        pubkeys: [publicKey1],\n      },\n      { validate: false },\n    );\n\n    expect(payment.m).toBe(2);\n    expect(payment.n).toBe(1);\n    expect(payment.name).toBe('p2ms(2 of 1)');\n  });\n\n  test('rejects a pubkey count that does not match n', () => {\n    expect(() =>\n      p2ms({\n        m: 1,\n        n: 1,\n        pubkeys: [publicKey1, publicKey2],\n      }),\n    ).toThrow(new TypeError('Pubkey count mismatch'));\n  });\n\n  test('rejects too few signatures', () => {\n    expect(() =>\n      p2ms({\n        m: 2,\n        signatures: [signature],\n      }),\n    ).toThrow(new TypeError('Not enough signatures provided'));\n  });\n\n  test('rejects too many signatures', () => {\n    expect(() =>\n      p2ms({\n        m: 1,\n        signatures: [signature, signature],\n      }),\n    ).toThrow(new TypeError('Too many signatures provided'));\n  });\n\n  test('rejects an input without the multisig dummy element', () => {\n    expect(() =>\n      p2ms({\n        input: bscript.compile([0x51, signature]),\n      }),\n    ).toThrow(new TypeError('Input is invalid'));\n  });\n\n  test('rejects an input with no signatures', () => {\n    expect(() =>\n      p2ms({\n        input: Buffer.from([0x00]),\n      }),\n    ).toThrow(new TypeError('Input has invalid signature(s)'));\n  });\n\n  test('rejects an output with an invalid final opcode', () => {\n    const output = bscript.compile([\n      0x51,\n      publicKey1,\n      publicKey2,\n      0x52,\n      0xad,\n    ]);\n\n    expect(() => p2ms({ output })).toThrow(\n      new TypeError('Output is invalid'),\n    );\n  });\n\n  test('rejects invalid public keys', () => {\n    expect(() =>\n      p2ms({\n        m: 1,\n        pubkeys: [Buffer.alloc(33)],\n      }),\n    ).toThrow();\n  });\n});"
+  },
+  "results": {
+    "model_a": {
+      "test_file": "test/esm/payments/p2ms/p2ms.test.js",
+      "buggy": {
+        "returncode": 0,
+        "passed": true,
+        "total_cases": 1,
+        "target_execution": {
+          "source": "/testbed/src/esm/payments/p2ms.js",
+          "reported": true,
+          "calls": 0
+        },
+        "tests": {
+          "0:p2ms module loads without throwing and has exports": "passed"
+        },
+        "load_error": false,
+        "output": "(node:14) ExperimentalWarning: VM Modules is an experimental feature and might change at any time\n(Use `node --trace-warnings ...` to show where the warning was created)\nPASS test/esm/payments/p2ms/p2ms.test.js\n  p2ms module\n    ✓ loads without throwing and has exports (3 ms)\n\nTest Suites: 1 passed, 1 total\nTests:       1 passed, 1 total\nSnapshots:   0 total\nTime:        0.475 s\nRan all test suites within paths \"test/esm/payments/p2ms/p2ms.test.js\".\nTest results written to: ../tmp/tmphynu9ngo/report.json"
+      },
+      "original": {
+        "returncode": 0,
+        "passed": true,
+        "total_cases": 1,
+        "target_execution": {
+          "source": "/testbed/src/esm/payments/p2ms.js",
+          "reported": true,
+          "calls": 0
+        },
+        "tests": {
+          "0:p2ms module loads without throwing and has exports": "passed"
+        },
+        "load_error": false,
+        "output": "(node:27) ExperimentalWarning: VM Modules is an experimental feature and might change at any time\n(Use `node --trace-warnings ...` to show where the warning was created)\nPASS test/esm/payments/p2ms/p2ms.test.js\n  p2ms module\n    ✓ loads without throwing and has exports (3 ms)\n\nTest Suites: 1 passed, 1 total\nTests:       1 passed, 1 total\nSnapshots:   0 total\nTime:        0.468 s\nRan all test suites within paths \"test/esm/payments/p2ms/p2ms.test.js\".\nTest results written to: ../tmp/tmpdcfcvwe4/report.json"
+      },
+      "status": "survived",
+      "covered": false
+    },
+    "model_b": {
+      "test_file": "test/esm/payments/p2ms/p2ms.test.js",
+      "buggy": {
+        "returncode": 1,
+        "passed": false,
+        "total_cases": 14,
+        "target_execution": {
+          "source": "/testbed/src/esm/payments/p2ms.js",
+          "reported": true,
+          "calls": 14
+        },
+        "tests": {
+          "0:p2ms throws when no multisignature data is supplied": "passed",
+          "1:p2ms builds a multisig payment from m and public keys": "passed",
+          "2:p2ms decodes output into its multisig components": "passed",
+          "3:p2ms derives an input from signatures and exposes an empty witness": "failed",
+          "4:p2ms decodes signatures from an input": "failed",
+          "5:p2ms accepts OP_0 as an incomplete signature when enabled": "passed",
+          "6:p2ms allows consistency checks to be disabled": "passed",
+          "7:p2ms rejects a pubkey count that does not match n": "passed",
+          "8:p2ms rejects too few signatures": "failed",
+          "9:p2ms rejects too many signatures": "failed",
+          "10:p2ms rejects an input without the multisig dummy element": "passed",
+          "11:p2ms rejects an input with no signatures": "passed",
+          "12:p2ms rejects an output with an invalid final opcode": "passed",
+          "13:p2ms rejects invalid public keys": "passed"
+        },
+        "load_error": false,
+        "output": "\u001b[39m (a\u001b[33m.\u001b[39msignatures \u001b[33m&&\u001b[39m \u001b[33m!\u001b[39mstacksEqual(a\u001b[33m.\u001b[39msignatures\u001b[33m,\u001b[39m o\u001b[33m.\u001b[39msignatures))\n     \u001b[90m 162 |\u001b[39m         \u001b[36mthrow\u001b[39m \u001b[36mnew\u001b[39m \u001b[33mTypeError\u001b[39m(\u001b[32m'Signature mismatch'\u001b[39m)\u001b[33m;\u001b[39m\n     \u001b[90m 163 |\u001b[39m       \u001b[36mif\u001b[39m (a\u001b[33m.\u001b[39mm \u001b[33m!==\u001b[39m undefined \u001b[33m&&\u001b[39m a\u001b[33m.\u001b[39mm \u001b[33m!==\u001b[39m a\u001b[33m.\u001b[39msignatures\u001b[33m.\u001b[39mlength)\u001b[0m\n\n      at p2ms (src/esm/payments/p2ms.js:160:15)\n      at Object.<anonymous> (test/esm/payments/p2ms/p2ms.test.js:78:21)\n\n  ● p2ms › rejects too few signatures\n\n    expect(received).toThrow(expected)\n\n    Expected message: \"Not enough signatures provided\"\n    Received message: \"Invalid type: Expected unknown but received Buffer\"\n\n        \u001b[0m \u001b[90m 47 |\u001b[39m     )\u001b[33m;\u001b[39m\n         \u001b[90m 48 |\u001b[39m   }\n        \u001b[31m\u001b[1m>\u001b[22m\u001b[39m\u001b[90m 49 |\u001b[39m   v\u001b[33m.\u001b[39mparse(\n         \u001b[90m    |\u001b[39m     \u001b[31m\u001b[1m^\u001b[22m\u001b[39m\n         \u001b[90m 50 |\u001b[39m     v\u001b[33m.\u001b[39mpartial(\n         \u001b[90m 51 |\u001b[39m       v\u001b[33m.\u001b[39mobject({\n         \u001b[90m 52 |\u001b[39m         network\u001b[33m:\u001b[39m v\u001b[33m.\u001b[39mobject({})\u001b[33m,\u001b[39m\u001b[0m\n\n      at Module.parse (node_modules/valibot/dist/index.mjs:6748:28)\n      at p2ms (src/esm/payments/p2ms.js:49:5)\n      at test/esm/payments/p2ms/p2ms.test.js:125:7\n      at Object.<anonymous> (.adverbug_jest_runtime/node_modules/expect/build/index.js:1824:9)\n      at Object.throwingMatcher [as toThrow] (.adverbug_jest_runtime/node_modules/expect/build/index.js:2235:93)\n      at Object.<anonymous> (test/esm/payments/p2ms/p2ms.test.js:129:7)\n      at Object.<anonymous> (test/esm/payments/p2ms/p2ms.test.js:129:7)\n\n  ● p2ms › rejects too many signatures\n\n    expect(received).toThrow(expected)\n\n    Expected message: \"Too many signatures provided\"\n    Received message: \"Invalid type: Expected unknown but received Buffer\"\n\n        \u001b[0m \u001b[90m 47 |\u001b[39m     )\u001b[33m;\u001b[39m\n         \u001b[90m 48 |\u001b[39m   }\n        \u001b[31m\u001b[1m>\u001b[22m\u001b[39m\u001b[90m 49 |\u001b[39m   v\u001b[33m.\u001b[39mparse(\n         \u001b[90m    |\u001b[39m     \u001b[31m\u001b[1m^\u001b[22m\u001b[39m\n         \u001b[90m 50 |\u001b[39m     v\u001b[33m.\u001b[39mpartial(\n         \u001b[90m 51 |\u001b[39m       v\u001b[33m.\u001b[39mobject({\n         \u001b[90m 52 |\u001b[39m         network\u001b[33m:\u001b[39m v\u001b[33m.\u001b[39mobject({})\u001b[33m,\u001b[39m\u001b[0m\n\n      at Module.parse (node_modules/valibot/dist/index.mjs:6748:28)\n      at p2ms (src/esm/payments/p2ms.js:49:5)\n      at test/esm/payments/p2ms/p2ms.test.js:134:7\n      at Object.<anonymous> (.adverbug_jest_runtime/node_modules/expect/build/index.js:1824:9)\n      at Object.throwingMatcher [as toThrow] (.adverbug_jest_runtime/node_modules/expect/build/index.js:2235:93)\n      at Object.<anonymous> (test/esm/payments/p2ms/p2ms.test.js:138:7)\n      at Object.<anonymous> (test/esm/payments/p2ms/p2ms.test.js:138:7)\n\nTest Suites: 1 failed, 1 total\nTests:       4 failed, 10 passed, 14 total\nSnapshots:   0 total\nTime:        0.507 s\nRan all test suites within paths \"test/esm/payments/p2ms/p2ms.test.js\".\nTest results written to: ../tmp/tmpuua1njxb/report.json"
+      },
+      "original": {
+        "returncode": 1,
+        "passed": false,
+        "total_cases": 14,
+        "target_execution": {
+          "source": "/testbed/src/esm/payments/p2ms.js",
+          "reported": true,
+          "calls": 14
+        },
+        "tests": {
+          "0:p2ms throws when no multisignature data is supplied": "passed",
+          "1:p2ms builds a multisig payment from m and public keys": "passed",
+          "2:p2ms decodes output into its multisig components": "passed",
+          "3:p2ms derives an input from signatures and exposes an empty witness": "failed",
+          "4:p2ms decodes signatures from an input": "failed",
+          "5:p2ms accepts OP_0 as an incomplete signature when enabled": "passed",
+          "6:p2ms allows consistency checks to be disabled": "passed",
+          "7:p2ms rejects a pubkey count that does not match n": "passed",
+          "8:p2ms rejects too few signatures": "failed",
+          "9:p2ms rejects too many signatures": "failed",
+          "10:p2ms rejects an input without the multisig dummy element": "passed",
+          "11:p2ms rejects an input with no signatures": "passed",
+          "12:p2ms rejects an output with an invalid final opcode": "passed",
+          "13:p2ms rejects invalid public keys": "passed"
+        },
+        "load_error": false,
+        "output": "\u001b[39m (a\u001b[33m.\u001b[39msignatures \u001b[33m&&\u001b[39m \u001b[33m!\u001b[39mstacksEqual(a\u001b[33m.\u001b[39msignatures\u001b[33m,\u001b[39m o\u001b[33m.\u001b[39msignatures))\n     \u001b[90m 161 |\u001b[39m         \u001b[36mthrow\u001b[39m \u001b[36mnew\u001b[39m \u001b[33mTypeError\u001b[39m(\u001b[32m'Signature mismatch'\u001b[39m)\u001b[33m;\u001b[39m\n     \u001b[90m 162 |\u001b[39m       \u001b[36mif\u001b[39m (a\u001b[33m.\u001b[39mm \u001b[33m!==\u001b[39m undefined \u001b[33m&&\u001b[39m a\u001b[33m.\u001b[39mm \u001b[33m!==\u001b[39m a\u001b[33m.\u001b[39msignatures\u001b[33m.\u001b[39mlength)\u001b[0m\n\n      at p2ms (src/esm/payments/p2ms.js:159:15)\n      at Object.<anonymous> (test/esm/payments/p2ms/p2ms.test.js:78:21)\n\n  ● p2ms › rejects too few signatures\n\n    expect(received).toThrow(expected)\n\n    Expected message: \"Not enough signatures provided\"\n    Received message: \"Invalid type: Expected unknown but received Buffer\"\n\n        \u001b[0m \u001b[90m 47 |\u001b[39m     )\u001b[33m;\u001b[39m\n         \u001b[90m 48 |\u001b[39m   }\n        \u001b[31m\u001b[1m>\u001b[22m\u001b[39m\u001b[90m 49 |\u001b[39m   v\u001b[33m.\u001b[39mparse(\n         \u001b[90m    |\u001b[39m     \u001b[31m\u001b[1m^\u001b[22m\u001b[39m\n         \u001b[90m 50 |\u001b[39m     v\u001b[33m.\u001b[39mpartial(\n         \u001b[90m 51 |\u001b[39m       v\u001b[33m.\u001b[39mobject({\n         \u001b[90m 52 |\u001b[39m         network\u001b[33m:\u001b[39m v\u001b[33m.\u001b[39mobject({})\u001b[33m,\u001b[39m\u001b[0m\n\n      at Module.parse (node_modules/valibot/dist/index.mjs:6748:28)\n      at p2ms (src/esm/payments/p2ms.js:49:5)\n      at test/esm/payments/p2ms/p2ms.test.js:125:7\n      at Object.<anonymous> (.adverbug_jest_runtime/node_modules/expect/build/index.js:1824:9)\n      at Object.throwingMatcher [as toThrow] (.adverbug_jest_runtime/node_modules/expect/build/index.js:2235:93)\n      at Object.<anonymous> (test/esm/payments/p2ms/p2ms.test.js:129:7)\n      at Object.<anonymous> (test/esm/payments/p2ms/p2ms.test.js:129:7)\n\n  ● p2ms › rejects too many signatures\n\n    expect(received).toThrow(expected)\n\n    Expected message: \"Too many signatures provided\"\n    Received message: \"Invalid type: Expected unknown but received Buffer\"\n\n        \u001b[0m \u001b[90m 47 |\u001b[39m     )\u001b[33m;\u001b[39m\n         \u001b[90m 48 |\u001b[39m   }\n        \u001b[31m\u001b[1m>\u001b[22m\u001b[39m\u001b[90m 49 |\u001b[39m   v\u001b[33m.\u001b[39mparse(\n         \u001b[90m    |\u001b[39m     \u001b[31m\u001b[1m^\u001b[22m\u001b[39m\n         \u001b[90m 50 |\u001b[39m     v\u001b[33m.\u001b[39mpartial(\n         \u001b[90m 51 |\u001b[39m       v\u001b[33m.\u001b[39mobject({\n         \u001b[90m 52 |\u001b[39m         network\u001b[33m:\u001b[39m v\u001b[33m.\u001b[39mobject({})\u001b[33m,\u001b[39m\u001b[0m\n\n      at Module.parse (node_modules/valibot/dist/index.mjs:6748:28)\n      at p2ms (src/esm/payments/p2ms.js:49:5)\n      at test/esm/payments/p2ms/p2ms.test.js:134:7\n      at Object.<anonymous> (.adverbug_jest_runtime/node_modules/expect/build/index.js:1824:9)\n      at Object.throwingMatcher [as toThrow] (.adverbug_jest_runtime/node_modules/expect/build/index.js:2235:93)\n      at Object.<anonymous> (test/esm/payments/p2ms/p2ms.test.js:138:7)\n      at Object.<anonymous> (test/esm/payments/p2ms/p2ms.test.js:138:7)\n\nTest Suites: 1 failed, 1 total\nTests:       4 failed, 10 passed, 14 total\nSnapshots:   0 total\nTime:        0.554 s\nRan all test suites within paths \"test/esm/payments/p2ms/p2ms.test.js\".\nTest results written to: ../tmp/tmp_8gjy50b/report.json"
+      },
+      "status": "invalid_baseline",
+      "covered": true
+    }
+  },
+  "covered": false,
+  "validation": null,
+  "digest": "c9a94c098b5185fcfd1f7803632ef7a5202486f9c20de2fd2b00d618218ec292"
+}

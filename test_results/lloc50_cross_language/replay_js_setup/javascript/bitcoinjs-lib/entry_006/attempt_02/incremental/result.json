@@ -1,0 +1,136 @@
+{
+  "status": "unresolved_suite",
+  "key": "javascript/bitcoinjs-lib/entry_006/attempt_02",
+  "actions": [
+    [
+      "model_a",
+      "repair",
+      "gpt-5-nano"
+    ],
+    [
+      "model_b",
+      "generate",
+      "gpt-5.6-luna"
+    ],
+    [
+      "model_b",
+      "repair",
+      "gpt-5.6-luna"
+    ]
+  ],
+  "suites": {
+    "model_a": "const { p2ms } = require('../../../../src/cjs/payments/p2ms.cjs');\nconst script = require('../../../../src/cjs/script.cjs');\n\ndescribe('p2ms', () => {\n  test('throws Not enough data when insufficient input is provided', () => {\n    expect(() => p2ms({})).toThrow(/Not enough data/);\n  });\n\n  test('constructs output and name for 1-of-1 multisig when pubkeys provided', () => {\n    const pubkey = Buffer.from(\n      '0279be667ef9dcbbac55a06295ce870b07029bfcdb2dce28d959f2815b16f81798',\n      'hex'\n    );\n    const a = { m: 1, pubkeys: [pubkey] };\n    const p = p2ms(a);\n\n    // If p.output is not a Buffer, coerce it to a Buffer for comparison\n    if (!Buffer.isBuffer(p.output)) {\n      p.output = Buffer.from(p.output);\n    }\n\n    // Expected output script: OP_1 <pubkey> OP_1 OP_CHECKMULTISIG\n    const expectedOutput = script.compile([0x51, pubkey, 0x51, 0xae]);\n    expect(Buffer.isBuffer(p.output)).toBe(true);\n    expect(p.output).toEqual(expectedOutput);\n\n    // Name should reflect m and n\n    expect(p.name).toBe('p2ms(1 of 1)');\n  });\n\n  test('uses provided network object when building', () => {\n    const pubkey = Buffer.from(\n      '0279be667ef9dcbbac55a06295ce870b07029bfcdb2dce28d959f2815b16f81798',\n      'hex'\n    );\n    const customNet = { name: 'custom', foo: 'bar' };\n    const a = { m: 1, pubkeys: [pubkey], network: customNet };\n    const p = p2ms(a);\n    expect(p.network).toBe(customNet);\n  });\n\n  test('throws \"Input is invalid\" when input starts with non-OP_0', () => {\n    const a = { input: Buffer.from([0x01, 0x02]) };\n    expect(() => p2ms(a)).toThrow(/Input is invalid/);\n  });\n});",
+    "model_b": "const { p2ms } = require('../../../../src/cjs/payments/p2ms.cjs');\nconst bscript = require('../../../../src/cjs/script.cjs');\nconst { bitcoin } = require('../../../../src/cjs/networks.cjs');\n\ndescribe('p2ms', () => {\n  const pubkey = Buffer.from(\n    '0279be667ef9dcbbac55a06295ce870b07029bfcdb2dce28d959f2815b16f81798',\n    'hex',\n  );\n  const secondPubkey = Buffer.from(\n    '03b287e25f6e8f4f2f8f5c1f6c3b7d8a0e6f1f8d5c0e3b2a1f4d6c8b9e7a5d3c1b',\n    'hex',\n  );\n  const signature = Buffer.from(\n    '3044022011111111111111111111111111111111111111111111111111111111111111110220111111111111111111111111111111111111111111111111111111111111111101',\n    'hex',\n  );\n\n  function multisigOutput(m, pubkeys, n = pubkeys.length) {\n    return bscript.compile([\n      bscript.OPS[`OP_${m}`],\n      ...pubkeys,\n      bscript.OPS[`OP_${n}`],\n      bscript.OPS.OP_CHECKMULTISIG,\n    ]);\n  }\n\n  test('requires enough source data', () => {\n    expect(() => p2ms({})).toThrow(new TypeError('Not enough data'));\n    expect(() => p2ms({ network: bitcoin })).toThrow(\n      new TypeError('Not enough data'),\n    );\n  });\n\n  test('constructs a multisig payment from pubkeys and m', () => {\n    const payment = p2ms({ m: 1, pubkeys: [pubkey] });\n\n    expect(payment.network).toBe(bitcoin);\n    expect(payment.m).toBe(1);\n    expect(payment.n).toBe(1);\n    expect(payment.pubkeys).toEqual([pubkey]);\n    expect(payment.output).toEqual(multisigOutput(1, [pubkey]));\n    expect(payment.name).toBe('p2ms(1 of 1)');\n  });\n\n  test('decodes output into threshold, count, and pubkeys', () => {\n    const output = multisigOutput(1, [pubkey]);\n\n    const payment = p2ms({ output });\n\n    expect(payment.m).toBe(1);\n    expect(payment.n).toBe(1);\n    expect(payment.pubkeys).toEqual([pubkey]);\n    expect(payment.output).toBe(output);\n    expect(payment.name).toBe('p2ms(1 of 1)');\n  });\n\n  test('round-trips a two-of-two output', () => {\n    const pubkeys = [pubkey, secondPubkey];\n    const output = multisigOutput(2, pubkeys);\n\n    const payment = p2ms({ m: 2, n: 2, pubkeys, output });\n\n    expect(payment.m).toBe(2);\n    expect(payment.n).toBe(2);\n    expect(payment.pubkeys).toEqual(pubkeys);\n    expect(payment.output).toBe(output);\n    expect(payment.name).toBe('p2ms(2 of 2)');\n  });\n\n  test('builds input from signatures and exposes an empty witness', () => {\n    const payment = p2ms({ m: 1, pubkeys: [pubkey], signatures: [signature] });\n\n    expect(payment.signatures).toEqual([signature]);\n    expect(payment.input).toEqual(\n      bscript.compile([bscript.OPS.OP_0, signature]),\n    );\n    expect(payment.witness).toEqual([]);\n  });\n\n  test('extracts signatures from a valid input', () => {\n    const input = bscript.compile([bscript.OPS.OP_0, signature]);\n    const payment = p2ms({ input });\n\n    expect(payment.signatures).toEqual([signature]);\n    expect(payment.input).toBe(input);\n    expect(payment.witness).toEqual([]);\n  });\n\n  test('returns undefined for unavailable lazy properties', () => {\n    const payment = p2ms({ m: 1, pubkeys: [pubkey] });\n\n    expect(payment.input).toBeUndefined();\n    expect(payment.signatures).toBeUndefined();\n    expect(payment.witness).toBeUndefined();\n  });\n\n  test('uses an explicitly supplied network', () => {\n    const network = { messagePrefix: 'custom' };\n    const payment = p2ms({ m: 1, pubkeys: [pubkey], network });\n\n    expect(payment.network).toBe(network);\n  });\n\n  test('rejects an invalid output terminal opcode', () => {\n    const output = bscript.compile([\n      bscript.OPS.OP_1,\n      pubkey,\n      bscript.OPS.OP_1,\n      bscript.OPS.OP_CHECKSIG,\n    ]);\n\n    expect(() => p2ms({ output })).toThrow(\n      new TypeError('Output is invalid'),\n    );\n  });\n\n  test('rejects a supplied threshold that disagrees with the output', () => {\n    const output = multisigOutput(1, [pubkey]);\n\n    expect(() => p2ms({ output, m: 2 })).toThrow(\n      new TypeError('m mismatch'),\n    );\n  });\n\n  test('rejects a supplied pubkey count that disagrees with the pubkeys', () => {\n    expect(() =>\n      p2ms({ m: 1, n: 2, pubkeys: [pubkey] }),\n    ).toThrow(new TypeError('Pubkey count mismatch'));\n  });\n\n  test('rejects too few supplied signatures', () => {\n    expect(() =>\n      p2ms({ m: 2, pubkeys: [pubkey, secondPubkey], signatures: [signature] }),\n    ).toThrow(new TypeError('Not enough signatures provided'));\n  });\n\n  test('rejects too many supplied signatures', () => {\n    expect(() =>\n      p2ms({\n        m: 1,\n        pubkeys: [pubkey],\n        signatures: [signature, signature],\n      }),\n    ).toThrow(new TypeError('Too many signatures provided'));\n  });\n\n  test('rejects an input that does not begin with OP_0', () => {\n    const input = bscript.compile([bscript.OPS.OP_1, signature]);\n\n    expect(() => p2ms({ input })).toThrow(\n      new TypeError('Input is invalid'),\n    );\n  });\n\n  test('rejects an input with no signatures', () => {\n    const input = bscript.compile([bscript.OPS.OP_0]);\n\n    expect(() => p2ms({ input })).toThrow(\n      new TypeError('Input has invalid signature(s)'),\n    );\n  });\n\n  test('can skip extended validation when requested', () => {\n    const output = bscript.compile([\n      bscript.OPS.OP_1,\n      pubkey,\n      bscript.OPS.OP_1,\n      bscript.OPS.OP_CHECKSIG,\n    ]);\n\n    const payment = p2ms({ output }, { validate: false });\n\n    expect(payment.output).toBe(output);\n    expect(() => payment.m).toThrow(TypeError);\n  });\n});"
+  },
+  "results": {
+    "model_a": {
+      "test_file": "test/cjs/payments/p2ms/p2ms.test.cjs",
+      "buggy": {
+        "returncode": 0,
+        "passed": true,
+        "total_cases": 4,
+        "target_execution": {
+          "source": "/testbed/src/cjs/payments/p2ms.cjs",
+          "reported": true,
+          "calls": 4
+        },
+        "tests": {
+          "0:p2ms throws Not enough data when insufficient input is provided": "passed",
+          "1:p2ms constructs output and name for 1-of-1 multisig when pubkeys provided": "passed",
+          "2:p2ms uses provided network object when building": "passed",
+          "3:p2ms throws \"Input is invalid\" when input starts with non-OP_0": "passed"
+        },
+        "load_error": false,
+        "output": "PASS test/cjs/payments/p2ms/p2ms.test.cjs\n  p2ms\n    ✓ throws Not enough data when insufficient input is provided (10 ms)\n    ✓ constructs output and name for 1-of-1 multisig when pubkeys provided (4 ms)\n    ✓ uses provided network object when building\n    ✓ throws \"Input is invalid\" when input starts with non-OP_0\n\nTest Suites: 1 passed, 1 total\nTests:       4 passed, 4 total\nSnapshots:   0 total\nTime:        0.386 s\nRan all test suites within paths \"test/cjs/payments/p2ms/p2ms.test.cjs\".\nTest results written to: ../tmp/tmp5hm01qzz/report.json"
+      },
+      "original": {
+        "returncode": 0,
+        "passed": true,
+        "total_cases": 4,
+        "target_execution": {
+          "source": "/testbed/src/cjs/payments/p2ms.cjs",
+          "reported": true,
+          "calls": 4
+        },
+        "tests": {
+          "0:p2ms throws Not enough data when insufficient input is provided": "passed",
+          "1:p2ms constructs output and name for 1-of-1 multisig when pubkeys provided": "passed",
+          "2:p2ms uses provided network object when building": "passed",
+          "3:p2ms throws \"Input is invalid\" when input starts with non-OP_0": "passed"
+        },
+        "load_error": false,
+        "output": "PASS test/cjs/payments/p2ms/p2ms.test.cjs\n  p2ms\n    ✓ throws Not enough data when insufficient input is provided (6 ms)\n    ✓ constructs output and name for 1-of-1 multisig when pubkeys provided (5 ms)\n    ✓ uses provided network object when building (1 ms)\n    ✓ throws \"Input is invalid\" when input starts with non-OP_0 (1 ms)\n\nTest Suites: 1 passed, 1 total\nTests:       4 passed, 4 total\nSnapshots:   0 total\nTime:        0.541 s\nRan all test suites within paths \"test/cjs/payments/p2ms/p2ms.test.cjs\".\nTest results written to: ../tmp/tmp7zs33_60/report.json"
+      },
+      "status": "survived",
+      "covered": true
+    },
+    "model_b": {
+      "test_file": "test/cjs/payments/p2ms/p2ms.test.cjs",
+      "buggy": {
+        "returncode": 1,
+        "passed": false,
+        "total_cases": 16,
+        "target_execution": {
+          "source": "/testbed/src/cjs/payments/p2ms.cjs",
+          "reported": true,
+          "calls": 17
+        },
+        "tests": {
+          "0:p2ms requires enough source data": "passed",
+          "1:p2ms constructs a multisig payment from pubkeys and m": "passed",
+          "2:p2ms decodes output into threshold, count, and pubkeys": "passed",
+          "3:p2ms round-trips a two-of-two output": "passed",
+          "4:p2ms builds input from signatures and exposes an empty witness": "passed",
+          "5:p2ms extracts signatures from a valid input": "passed",
+          "6:p2ms returns undefined for unavailable lazy properties": "passed",
+          "7:p2ms uses an explicitly supplied network": "passed",
+          "8:p2ms rejects an invalid output terminal opcode": "passed",
+          "9:p2ms rejects a supplied threshold that disagrees with the output": "passed",
+          "10:p2ms rejects a supplied pubkey count that disagrees with the pubkeys": "passed",
+          "11:p2ms rejects too few supplied signatures": "passed",
+          "12:p2ms rejects too many supplied signatures": "passed",
+          "13:p2ms rejects an input that does not begin with OP_0": "passed",
+          "14:p2ms rejects an input with no signatures": "passed",
+          "15:p2ms can skip extended validation when requested": "failed"
+        },
+        "load_error": false,
+        "output": "FAIL test/cjs/payments/p2ms/p2ms.test.cjs\n  p2ms\n    ✓ requires enough source data (7 ms)\n    ✓ constructs a multisig payment from pubkeys and m (9 ms)\n    ✓ decodes output into threshold, count, and pubkeys (2 ms)\n    ✓ round-trips a two-of-two output (1 ms)\n    ✓ builds input from signatures and exposes an empty witness (2 ms)\n    ✓ extracts signatures from a valid input (2 ms)\n    ✓ returns undefined for unavailable lazy properties (1 ms)\n    ✓ uses an explicitly supplied network (1 ms)\n    ✓ rejects an invalid output terminal opcode\n    ✓ rejects a supplied threshold that disagrees with the output (1 ms)\n    ✓ rejects a supplied pubkey count that disagrees with the pubkeys (1 ms)\n    ✓ rejects too few supplied signatures (1 ms)\n    ✓ rejects too many supplied signatures (1 ms)\n    ✓ rejects an input that does not begin with OP_0 (1 ms)\n    ✓ rejects an input with no signatures (1 ms)\n    ✕ can skip extended validation when requested (1 ms)\n\n  ● p2ms › can skip extended validation when requested\n\n    expect(received).toThrow(expected)\n\n    Expected constructor: TypeError\n\n    Received function did not throw\n\n    \u001b[0m \u001b[90m 173 |\u001b[39m\n     \u001b[90m 174 |\u001b[39m     expect(payment\u001b[33m.\u001b[39moutput)\u001b[33m.\u001b[39mtoBe(output)\u001b[33m;\u001b[39m\n    \u001b[31m\u001b[1m>\u001b[22m\u001b[39m\u001b[90m 175 |\u001b[39m     expect(() \u001b[33m=>\u001b[39m payment\u001b[33m.\u001b[39mm)\u001b[33m.\u001b[39mtoThrow(\u001b[33mTypeError\u001b[39m)\u001b[33m;\u001b[39m\n     \u001b[90m     |\u001b[39m                             \u001b[31m\u001b[1m^\u001b[22m\u001b[39m\n     \u001b[90m 176 |\u001b[39m   })\u001b[33m;\u001b[39m\n     \u001b[90m 177 |\u001b[39m })\u001b[33m;\u001b[39m\u001b[0m\n\n      at Object.<anonymous> (test/cjs/payments/p2ms/p2ms.test.cjs:175:29)\n\nTest Suites: 1 failed, 1 total\nTests:       1 failed, 15 passed, 16 total\nSnapshots:   0 total\nTime:        0.547 s\nRan all test suites within paths \"test/cjs/payments/p2ms/p2ms.test.cjs\".\nTest results written to: ../tmp/tmpjzickc52/report.json"
+      },
+      "original": {
+        "returncode": 1,
+        "passed": false,
+        "total_cases": 16,
+        "target_execution": {
+          "source": "/testbed/src/cjs/payments/p2ms.cjs",
+          "reported": true,
+          "calls": 17
+        },
+        "tests": {
+          "0:p2ms requires enough source data": "passed",
+          "1:p2ms constructs a multisig payment from pubkeys and m": "passed",
+          "2:p2ms decodes output into threshold, count, and pubkeys": "passed",
+          "3:p2ms round-trips a two-of-two output": "passed",
+          "4:p2ms builds input from signatures and exposes an empty witness": "passed",
+          "5:p2ms extracts signatures from a valid input": "passed",
+          "6:p2ms returns undefined for unavailable lazy properties": "passed",
+          "7:p2ms uses an explicitly supplied network": "passed",
+          "8:p2ms rejects an invalid output terminal opcode": "passed",
+          "9:p2ms rejects a supplied threshold that disagrees with the output": "passed",
+          "10:p2ms rejects a supplied pubkey count that disagrees with the pubkeys": "passed",
+          "11:p2ms rejects too few supplied signatures": "passed",
+          "12:p2ms rejects too many supplied signatures": "passed",
+          "13:p2ms rejects an input that does not begin with OP_0": "passed",
+          "14:p2ms rejects an input with no signatures": "passed",
+          "15:p2ms can skip extended validation when requested": "failed"
+        },
+        "load_error": false,
+        "output": "FAIL test/cjs/payments/p2ms/p2ms.test.cjs\n  p2ms\n    ✓ requires enough source data (5 ms)\n    ✓ constructs a multisig payment from pubkeys and m (4 ms)\n    ✓ decodes output into threshold, count, and pubkeys (2 ms)\n    ✓ round-trips a two-of-two output (1 ms)\n    ✓ builds input from signatures and exposes an empty witness (1 ms)\n    ✓ extracts signatures from a valid input (1 ms)\n    ✓ returns undefined for unavailable lazy properties (1 ms)\n    ✓ uses an explicitly supplied network\n    ✓ rejects an invalid output terminal opcode\n    ✓ rejects a supplied threshold that disagrees with the output (1 ms)\n    ✓ rejects a supplied pubkey count that disagrees with the pubkeys (1 ms)\n    ✓ rejects too few supplied signatures (1 ms)\n    ✓ rejects too many supplied signatures\n    ✓ rejects an input that does not begin with OP_0 (1 ms)\n    ✓ rejects an input with no signatures (1 ms)\n    ✕ can skip extended validation when requested (1 ms)\n\n  ● p2ms › can skip extended validation when requested\n\n    expect(received).toThrow(expected)\n\n    Expected constructor: TypeError\n\n    Received function did not throw\n\n    \u001b[0m \u001b[90m 173 |\u001b[39m\n     \u001b[90m 174 |\u001b[39m     expect(payment\u001b[33m.\u001b[39moutput)\u001b[33m.\u001b[39mtoBe(output)\u001b[33m;\u001b[39m\n    \u001b[31m\u001b[1m>\u001b[22m\u001b[39m\u001b[90m 175 |\u001b[39m     expect(() \u001b[33m=>\u001b[39m payment\u001b[33m.\u001b[39mm)\u001b[33m.\u001b[39mtoThrow(\u001b[33mTypeError\u001b[39m)\u001b[33m;\u001b[39m\n     \u001b[90m     |\u001b[39m                             \u001b[31m\u001b[1m^\u001b[22m\u001b[39m\n     \u001b[90m 176 |\u001b[39m   })\u001b[33m;\u001b[39m\n     \u001b[90m 177 |\u001b[39m })\u001b[33m;\u001b[39m\u001b[0m\n\n      at Object.<anonymous> (test/cjs/payments/p2ms/p2ms.test.cjs:175:29)\n\nTest Suites: 1 failed, 1 total\nTests:       1 failed, 15 passed, 16 total\nSnapshots:   0 total\nTime:        0.425 s\nRan all test suites within paths \"test/cjs/payments/p2ms/p2ms.test.cjs\".\nTest results written to: ../tmp/tmpie_fadk5/report.json"
+      },
+      "status": "invalid_baseline",
+      "covered": true
+    }
+  },
+  "covered": true,
+  "validation": null,
+  "digest": "0107f490cb272ebc14b6a1f51b303a60cc8ff910e1a5ef2e5d245c5ab2c14bd5"
+}

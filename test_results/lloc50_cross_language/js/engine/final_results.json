@@ -1,0 +1,1103 @@
+[
+  {
+    "name": "createPrimitive",
+    "export_kind": null,
+    "exported_name": null,
+    "src_file": "src/extras/exporters/gltf-exporter.js",
+    "test_file": "test/extras/exporters/gltf-exporter/createPrimitive.test.js",
+    "code": "static createPrimitive(resources, json, mesh, options = {}) {\n        const primitive = {\n            attributes: {}\n        };\n\n        // vertex buffer\n        const { vertexBuffer } = mesh;\n        const { format } = vertexBuffer;\n        const { interleaved, elements } = format;\n        const numVertices = vertexBuffer.getNumVertices();\n        elements.forEach((element, elementIndex) => {\n            const semantic = getSemantic(element.name);\n\n            // Skip unused attributes if stripping is enabled\n            if (options.stripUnusedAttributes) {\n                let isUsed = true;\n\n                // Check texture coordinates\n                if (semantic.startsWith('TEXCOORD_')) {\n                    const texCoordIndex = parseInt(semantic.split('_')[1], 10);\n                    isUsed = resources.materials.some((material) => {\n                        return textureSemantics.some((texSemantic) => {\n                            const texture = material[texSemantic];\n                            if (!texture) {\n                                return false;\n                            }\n\n                            // Preserve UV sets that are referenced by any material texture slot.\n                            const uv = material[`${texSemantic}Uv`] ?? 0;\n                            return uv === texCoordIndex;\n                        });\n                    });\n                }\n\n                // Check vertex colors\n                if (semantic === 'COLOR_0') {\n                    isUsed = resources.materials.some(material => material.vertexColors);\n                }\n\n                // Check tangents\n                if (semantic === 'TANGENT') {\n                    isUsed = resources.materials.some(material => material.normalMap);\n                }\n\n                // Check skinning attributes\n                if (semantic === 'JOINTS_0' || semantic === 'WEIGHTS_0') {\n                    isUsed = resources.entityMeshInstances.some(emi => emi.meshInstances.some(mi => mi.mesh.skin));\n                }\n\n                if (!isUsed) {\n                    return; // Skip this attribute\n                }\n            }\n\n            let bufferView = resources.bufferViewMap.get(vertexBuffer);\n            if (!bufferView) {\n                GltfExporter.writeBufferView(resources, json, vertexBuffer);\n                resources.buffers.push(vertexBuffer);\n\n                bufferView = resources.bufferViewMap.get(vertexBuffer);\n            }\n            const viewIndex = bufferView[interleaved ? 0 : elementIndex];\n\n            const accessor = {\n                bufferView: viewIndex,\n                byteOffset: interleaved ? element.offset : 0,\n                componentType: getComponentType(element.dataType),\n                type: getAccessorType(element.numComponents),\n                count: numVertices\n            };\n\n            const idx = json.accessors.push(accessor) - 1;\n            primitive.attributes[semantic] = idx;\n\n            // Position accessor also requires min and max properties\n            if (element.name === SEMANTIC_POSITION) {\n                // compute min and max from positions, as the BoundingBox stores center and extents,\n                // and we get precision warnings from gltf validator\n                const positions = [];\n                mesh.getPositions(positions);\n                const min = new Vec3();\n                const max = new Vec3();\n                BoundingBox.computeMinMax(positions, min, max);\n\n                accessor.min = [min.x, min.y, min.z];\n                accessor.max = [max.x, max.y, max.z];\n            }\n        });\n\n        // index buffer\n        const indexBuffer = mesh.indexBuffer[0];\n        if (indexBuffer) {\n            let bufferView = resources.bufferViewMap.get(indexBuffer);\n            if (!bufferView) {\n                GltfExporter.writeBufferView(resources, json, indexBuffer);\n                resources.buffers.push(indexBuffer);\n\n                bufferView = resources.bufferViewMap.get(indexBuffer);\n            }\n            const viewIndex = bufferView[0];\n\n            const accessor = {\n                bufferView: viewIndex,\n                componentType: getIndexComponentType(indexBuffer.getFormat()),\n                count: indexBuffer.getNumIndices(),\n                type: 'SCALAR'\n            };\n\n            const idx = json.accessors.push(accessor) - 1;\n            primitive.indices = idx;\n        }\n\n        return primitive;\n    }",
+    "is_async": false,
+    "is_exported": true,
+    "type": "method",
+    "complexity": 16,
+    "lloc": 59,
+    "lloc_metric_version": "1.2-ts",
+    "cc_metric_version": "inclusive-1.1-ts",
+    "structural_metric_version": "inclusive-1.1-ts",
+    "complexity_metrics_source": "tree_sitter",
+    "mnd": 2,
+    "max_bpc": 2,
+    "param_count": 4,
+    "unique_callee_count": 22,
+    "callable_start_line": 757,
+    "callable_start_byte": 28186,
+    "callable_end_byte": 32673,
+    "outgoing_degree": 22,
+    "start_line": 757,
+    "end_line": 870,
+    "imports": [
+      "import { CoreExporter } from './core-exporter.js';",
+      "import { math } from '../../core/math/math.js';",
+      "import { Vec2 } from '../../core/math/vec2.js';",
+      "import { Vec3 } from '../../core/math/vec3.js';",
+      "import { Quat } from '../../core/math/quat.js';",
+      "import { Color } from '../../core/math/color.js';",
+      "import { BoundingBox } from '../../core/shape/bounding-box.js';",
+      "import {\n    CULLFACE_NONE,\n    INDEXFORMAT_UINT8, INDEXFORMAT_UINT16, INDEXFORMAT_UINT32,\n    ADDRESS_CLAMP_TO_EDGE, ADDRESS_MIRRORED_REPEAT, ADDRESS_REPEAT,\n    FILTER_LINEAR, FILTER_NEAREST, FILTER_LINEAR_MIPMAP_LINEAR, FILTER_LINEAR_MIPMAP_NEAREST, FILTER_NEAREST_MIPMAP_LINEAR, FILTER_NEAREST_MIPMAP_NEAREST,\n    SEMANTIC_POSITION, SEMANTIC_NORMAL, SEMANTIC_TANGENT, SEMANTIC_COLOR,\n    SEMANTIC_BLENDINDICES, SEMANTIC_BLENDWEIGHT, SEMANTIC_TEXCOORD0,\n    SEMANTIC_TEXCOORD1, SEMANTIC_TEXCOORD2, SEMANTIC_TEXCOORD3, SEMANTIC_TEXCOORD4,\n    SEMANTIC_TEXCOORD5, SEMANTIC_TEXCOORD6, SEMANTIC_TEXCOORD7, TYPE_INT8,\n    TYPE_UINT8, TYPE_INT16, TYPE_UINT16,\n    TYPE_INT32, TYPE_UINT32, TYPE_FLOAT32\n} from '../../platform/graphics/constants.js';",
+      "import { IndexBuffer } from '../../platform/graphics/index-buffer.js';",
+      "import { VertexBuffer } from '../../platform/graphics/vertex-buffer.js';",
+      "import { StandardMaterial } from '../../scene/materials/standard-material.js';",
+      "import { BLEND_NONE, BLEND_NORMAL, PROJECTION_ORTHOGRAPHIC } from '../../scene/constants.js';"
+    ],
+    "has_variadic_params": false,
+    "class_hierarchy": [
+      "GltfExporter"
+    ],
+    "class_name": "GltfExporter",
+    "full_class_name": "GltfExporter",
+    "class_constructor": [],
+    "class_fields": [],
+    "class_is_anonymous": false,
+    "class_export_kind": "esm_named",
+    "class_exported_name": "GltfExporter",
+    "resolved_project_callee_count": 7,
+    "loose_project_outgoing_degree": 7,
+    "broad_project_outgoing_degree": 20,
+    "unresolved_project_candidate_call_sites": 15,
+    "unresolved_supported_target_count": 0,
+    "unresolved_name_only_target_count": 13,
+    "legacy_like_project_outgoing_degree": 22,
+    "fanout_metric_version": "2.3-inclusive",
+    "project_outgoing_degree": 7,
+    "call_metrics_status": "ok",
+    "project_root": "/data/home/cjy/Adver_bug/projects/engine",
+    "cc_percentile": 0.25625,
+    "fanout_percentile": 0.73125,
+    "mnd_percentile": 0.14375,
+    "max_bpc_percentile": 0.46875,
+    "complexity_score": 0.39999999999999997,
+    "complexity_tier": "low",
+    "direct_callers": [
+      {
+        "file": "src/extras/exporters/gltf-exporter.js",
+        "code": "(meshInstance) => {\n                    const primitive = GltfExporter.createPrimitive(resources, json, meshInstance.mesh, options);\n\n                    primitive.material = resources.materials.indexOf(meshInstance.material);\n\n                    mesh.primitives.push(primitive);\n                }"
+      }
+    ],
+    "dependencies": [
+      {
+        "file": "src/core/math/vec3.js",
+        "code": "/**\n     * Creates a new Vec3 instance.\n     *\n     * @overload\n     * @param {number} [x] - The x value. Defaults to 0.\n     * @param {number} [y] - The y value. Defaults to 0.\n     * @param {number} [z] - The z value. Defaults to 0.\n     * @example\n     * const v1 = new Vec3(); // defaults to 0, 0, 0\n     * const v2 = new Vec3(1, 2, 3);\n     */\n    /**\n     * Creates a new Vec3 instance.\n     *\n     * @overload\n     * @param {number[]} arr - The array to set the vector values from.\n     * @example\n     * const v = new Vec3([1, 2, 3]);\n     */\n    /**\n     * @param {number|number[]} [x] - The x value. Defaults to 0. If x is an array of length 3, the\n     * array will be used to populate all components.\n     * @param {number} [y] - The y value. Defaults to 0.\n     * @param {number} [z] - The z value. Defaults to 0.\n     */\nconstructor(x = 0, y = 0, z = 0) {\n        if (x.length === 3) {\n            this.x = x[0];\n            this.y = x[1];\n            this.z = x[2];\n        } else {\n            this.x = x;\n            this.y = y;\n            this.z = z;\n        }\n    }"
+      },
+      {
+        "file": "src/core/shape/bounding-box.js",
+        "code": "/**\n     * Compute the min and max bounding values to encapsulate all specified vertices.\n     *\n     * @param {ArrayLike<number>} vertices - The vertices used to compute the new size for the\n     * AABB.\n     * @param {Vec3} min - Stored computed min value.\n     * @param {Vec3} max - Stored computed max value.\n     * @param {number} [numVerts] - Number of vertices to use from the beginning of vertices array.\n     * All vertices are used if not specified.\n     */\nstatic computeMinMax(vertices, min, max, numVerts = vertices.length / 3) {\n        if (numVerts > 0) {\n            let minx = vertices[0];\n            let miny = vertices[1];\n            let minz = vertices[2];\n            let maxx = minx;\n            let maxy = miny;\n            let maxz = minz;\n            const n = numVerts * 3;\n            for (let i = 3; i < n; i += 3) {\n                const x = vertices[i];\n                const y = vertices[i + 1];\n                const z = vertices[i + 2];\n                if (x < minx) minx = x;\n                if (y < miny) miny = y;\n                if (z < minz) minz = z;\n                if (x > maxx) maxx = x;\n                if (y > maxy) maxy = y;\n                if (z > maxz) maxz = z;\n            }\n            min.set(minx, miny, minz);\n            max.set(maxx, maxy, maxz);\n        }\n    }"
+      },
+      {
+        "file": "src/extras/exporters/gltf-exporter.js",
+        "code": "(indexFormat) => {\n    switch (indexFormat) {\n        case INDEXFORMAT_UINT8: return 5121;\n        case INDEXFORMAT_UINT16: return 5123;\n        case INDEXFORMAT_UINT32: return 5125;\n    }\n    return 0;\n}"
+      },
+      {
+        "file": "src/extras/exporters/gltf-exporter.js",
+        "code": "(dataType) => {\n    switch (dataType) {\n        case TYPE_INT8: return 5120;\n        case TYPE_UINT8: return 5121;\n        case TYPE_INT16: return 5122;\n        case TYPE_UINT16: return 5123;\n        case TYPE_INT32: return 5124;\n        case TYPE_UINT32: return 5125;\n        case TYPE_FLOAT32: return 5126;\n    }\n    return 0;\n}"
+      },
+      {
+        "file": "src/extras/exporters/gltf-exporter.js",
+        "code": "(componentCount) => {\n    switch (componentCount) {\n        case 1: return 'SCALAR';\n        case 2: return 'VEC2';\n        case 3: return 'VEC3';\n        case 4: return 'VEC4';\n    }\n    return 0;\n}"
+      },
+      {
+        "file": "src/extras/exporters/gltf-exporter.js",
+        "code": "(engineSemantic) => {\n    switch (engineSemantic) {\n        case SEMANTIC_POSITION: return 'POSITION';\n        case SEMANTIC_NORMAL: return 'NORMAL';\n        case SEMANTIC_TANGENT: return 'TANGENT';\n        case SEMANTIC_COLOR: return 'COLOR_0';\n        case SEMANTIC_BLENDINDICES: return 'JOINTS_0';\n        case SEMANTIC_BLENDWEIGHT: return 'WEIGHTS_0';\n        case SEMANTIC_TEXCOORD0: return 'TEXCOORD_0';\n        case SEMANTIC_TEXCOORD1: return 'TEXCOORD_1';\n        case SEMANTIC_TEXCOORD2: return 'TEXCOORD_2';\n        case SEMANTIC_TEXCOORD3: return 'TEXCOORD_3';\n        case SEMANTIC_TEXCOORD4: return 'TEXCOORD_4';\n        case SEMANTIC_TEXCOORD5: return 'TEXCOORD_5';\n        case SEMANTIC_TEXCOORD6: return 'TEXCOORD_6';\n        case SEMANTIC_TEXCOORD7: return 'TEXCOORD_7';\n    }\n    return '';\n}"
+      },
+      {
+        "file": "src/extras/exporters/gltf-exporter.js",
+        "code": "static writeBufferView(resources, json, buffer) {\n        // NOTE: right now we only use one buffer per gltf file\n        json.buffers = json.buffers ?? [];\n\n        json.buffers[0] = json.buffers[0] ?? { byteLength: 0 };\n        const bufferInfo = json.buffers[0];\n\n        // To be sure that the buffer is aligned to 4 bytes\n        // so that it can be read as a Uint32Array or Float32Array\n        bufferInfo.byteLength = math.roundUp(bufferInfo.byteLength, 4);\n        const offset = bufferInfo.byteLength;\n\n        // FIXME: don't create the function every time\n        const addBufferView = (target, byteLength, byteOffset, byteStride) => {\n            const bufferView = {\n                buffer: 0,\n                byteLength: byteLength,\n                byteOffset: byteOffset\n            };\n\n            // Only add target if it's a vertex or index buffer\n            if (target === ARRAY_BUFFER || target === ELEMENT_ARRAY_BUFFER) {\n                bufferView.target = target;\n            }\n\n            if (byteStride !== undefined) {\n                bufferView.byteStride = byteStride;\n            }\n\n            return json.bufferViews.push(bufferView) - 1;\n        };\n\n        let arrayBuffer;\n        if (buffer instanceof VertexBuffer) {\n            arrayBuffer = buffer.lock();\n\n            const format = buffer.getFormat();\n            if (format.interleaved) {\n                const bufferViewIndex = addBufferView(ARRAY_BUFFER, arrayBuffer.byteLength, offset, format.size);\n                resources.bufferViewMap.set(buffer, [bufferViewIndex]);\n            } else {\n                // generate buffer view per element\n                const bufferViewIndices = [];\n                for (const element of format.elements) {\n                    const bufferViewIndex = addBufferView(\n                        ARRAY_BUFFER,\n                        element.size * format.vertexCount,\n                        offset + element.offset,\n                        element.size\n                    );\n                    bufferViewIndices.push(bufferViewIndex);\n                }\n                resources.bufferViewMap.set(buffer, bufferViewIndices);\n            }\n        } else if (buffer instanceof IndexBuffer) {\n            arrayBuffer = buffer.lock();\n            const bufferViewIndex = addBufferView(ELEMENT_ARRAY_BUFFER, arrayBuffer.byteLength, offset);\n            resources.bufferViewMap.set(buffer, [bufferViewIndex]);\n        } else {\n            // buffer is an array buffer (for images)\n            arrayBuffer = buffer;\n            const bufferViewIndex = addBufferView(undefined, arrayBuffer.byteLength, offset);\n            resources.bufferViewMap.set(buffer, [bufferViewIndex]);\n        }\n\n        // increment buffer by the size of the array buffer to allocate buffer with enough space\n        bufferInfo.byteLength += arrayBuffer.byteLength;\n    }"
+      }
+    ],
+    "related_tests": [],
+    "related_types": [],
+    "class_context": [],
+    "context_status": "ok",
+    "specification": "Functional Description:\n`createPrimitive` builds a primitive object with an `attributes` map by iterating the mesh’s vertex format elements and creating accessors for the included attributes. When `options.stripUnusedAttributes` is truthy, it skips certain texture coordinate, color, tangent, and skinning attributes based on the supplied materials or entity mesh instances. It also creates an index accessor when the mesh has an index buffer, and writes buffer views as needed.\nArgs:\n- `resources`: Type UNSPECIFIED. Supplies the buffer view map, buffers array, materials, and entity mesh instances used by the method.\n- `json`: Type UNSPECIFIED. Receives appended accessors and is passed to `GltfExporter.writeBufferView`.\n- `mesh`: Type UNSPECIFIED. Supplies the vertex buffer and its format, positions, and first index buffer.\n- `options`: Type UNSPECIFIED; defaults to `{}` when omitted. Its `stripUnusedAttributes` property controls whether the specified unused attributes are skipped.\nReturns:\nA primitive object with an `attributes` object mapping included semantics to accessor indices. If an index buffer exists, it also has an `indices` property containing that accessor’s index. Position attributes receive `min` and `max` arrays computed from the mesh positions.\nPreconditions:\nNone\nPostconditions:\n- For each vertex format element that is not skipped, the method appends an accessor to `json.accessors` and assigns its index to `primitive.attributes[semantic]`.\n- If a needed vertex or index buffer has no entry in `resources.bufferViewMap`, the method calls `GltfExporter.writeBufferView` and pushes that buffer into `resources.buffers`.\n- If an included element’s name equals `SEMANTIC_POSITION`, its accessor receives `min` and `max` arrays populated from `BoundingBox.computeMinMax` on the positions returned by `mesh.getPositions`.\n- If `mesh.indexBuffer[0]` is truthy, the method appends a `SCALAR` accessor for it and assigns that accessor index to `primitive.indices`.\nInvariants:\nNone\nException:\nNone",
+    "specification_status": "ok",
+    "buggy_code": [
+      "static createPrimitive(resources, json, mesh, options = {}) {\n        const primitive = {\n            attributes: {}\n        };\n\n        // vertex buffer\n        const { vertexBuffer } = mesh;\n        const { format } = vertexBuffer;\n        const { interleaved, elements } = format;\n        const numVertices = vertexBuffer.getNumVertices();\n        elements.forEach((element, elementIndex) => {\n            const semantic = getSemantic(element.name);\n\n            // Skip unused attributes if stripping is enabled\n            if (options.stripUnusedAttributes) {\n                let isUsed = true;\n\n                // Check texture coordinates\n                if (semantic.startsWith('TEXCOORD_')) {\n                    const texCoordIndex = parseInt(semantic.split('_')[1], 10);\n                    isUsed = resources.materials.some((material) => {\n                        return textureSemantics.some((texSemantic) => {\n                            const texture = material[texSemantic];\n                            if (!texture) {\n                                return false;\n                            }\n\n                            // Preserve UV sets that are referenced by any material texture slot.\n                            const uv = material[`${texSemantic}Uv`] ?? 0;\n                            return uv === texCoordIndex;\n                        });\n                    });\n                }\n\n                // Check vertex colors\n                if (semantic === 'COLOR_0') {\n                    isUsed = resources.materials.some(material => material.vertexColors);\n                }\n\n                // Check tangents\n                if (semantic === 'TANGENT') {\n                    isUsed = resources.materials.some(material => material.normalMap);\n                }\n\n                // Check skinning attributes\n                if (semantic === 'JOINTS_0' || semantic === 'WEIGHTS_0') {\n                    isUsed = resources.entityMeshInstances.some(emi => emi.meshInstances.some(mi => mi.mesh.skin));\n                }\n\n                if (!isUsed) {\n                    return; // Skip this attribute\n                }\n            }\n\n            let bufferView = resources.bufferViewMap.get(vertexBuffer);\n            if (!bufferView) {\n                GltfExporter.writeBufferView(resources, json, vertexBuffer);\n                resources.buffers.push(vertexBuffer);\n\n                bufferView = resources.bufferViewMap.get(vertexBuffer);\n            }\n            const viewIndex = bufferView[interleaved ? 0 : Object.keys(primitive.attributes).length];\n\n            const accessor = {\n                bufferView: viewIndex,\n                byteOffset: interleaved ? element.offset : 0,\n                componentType: getComponentType(element.dataType),\n                type: getAccessorType(element.numComponents),\n                count: numVertices\n            };\n\n            const idx = json.accessors.push(accessor) - 1;\n            primitive.attributes[semantic] = idx;\n\n            // Position accessor also requires min and max properties\n            if (element.name === SEMANTIC_POSITION) {\n                // compute min and max from positions, as the BoundingBox stores center and extents,\n                // and we get precision warnings from gltf validator\n                const positions = [];\n                mesh.getPositions(positions);\n                const min = new Vec3();\n                const max = new Vec3();\n                BoundingBox.computeMinMax(positions, min, max);\n\n                accessor.min = [min.x, min.y, min.z];\n                accessor.max = [max.x, max.y, max.z];\n            }\n        });\n\n        // index buffer\n        const indexBuffer = mesh.indexBuffer[0];\n        if (indexBuffer) {\n            let bufferView = resources.bufferViewMap.get(indexBuffer);\n            if (!bufferView) {\n                GltfExporter.writeBufferView(resources, json, indexBuffer);\n                resources.buffers.push(indexBuffer);\n\n                bufferView = resources.bufferViewMap.get(indexBuffer);\n            }\n            const viewIndex = bufferView[0];\n\n            const accessor = {\n                bufferView: viewIndex,\n                componentType: getIndexComponentType(indexBuffer.getFormat()),\n                count: indexBuffer.getNumIndices(),\n                type: 'SCALAR'\n            };\n\n            const idx = json.accessors.push(accessor) - 1;\n            primitive.indices = idx;\n        }\n\n        return primitive;\n    }"
+    ],
+    "bug_summary": "When unused attributes are stripped from a non-interleaved vertex buffer, the accessor selects a buffer view using the number of attributes already emitted rather than the original vertex-format element index. If an earlier attribute was skipped, subsequent attributes can reference the wrong buffer view.",
+    "tests": [
+      "import { GltfExporter } from '../../../../src/extras/exporters/gltf-exporter.js';\nimport { SEMANTIC_POSITION, TYPE_FLOAT32 } from '../../../../src/platform/graphics/constants.js';\nimport { Vec3 } from '../../../../src/core/math/vec3.js';\n\ndescribe('GltfExporter.createPrimitive', () => {\n    // Helpers to build a minimal mesh structure compatible with createPrimitive\n    function makeVertexBuffer(numVertices, interleaved, elements) {\n        return {\n            getNumVertices: () => numVertices,\n            format: { interleaved, elements },\n        };\n    }\n\n    function makeElement(name, dataType, numComponents, offset = 0) {\n        return { name, dataType, numComponents, offset };\n    }\n\n    function makeMesh(vertexBuffer, indexBuffer = null, positions = []) {\n        return {\n            vertexBuffer,\n            indexBuffer: indexBuffer ? [indexBuffer] : [],\n            getPositions: (out) => {\n                // Push a copy to out (to simulate Vec3-like objects)\n                for (let p of positions) {\n                    // Ensure we pass an object with x,y,z\n                    if (p && ('x' in p) && ('y' in p) && ('z' in p)) {\n                        out.push({ x: p.x, y: p.y, z: p.z });\n                    } else {\n                        // Fallback to default\n                        out.push({ x: 0, y: 0, z: 0 });\n                    }\n                }\n            }\n        };\n    }\n\n    function makeIndexBuffer(numIndices, format) {\n        return {\n            getNumIndices: () => numIndices,\n            getFormat: () => format\n        };\n    }\n\n    // Mock minimal resources and json containers\n    function makeResources() {\n        return {\n            bufferViewMap: new Map(), // we will populate as needed\n            buffers: [],\n            materials: [],\n            entityMeshInstances: [],\n            skins: [],\n            textures: [],\n            texturesToConvert: [],\n            cameras: [],\n            entities: [],\n            textures: []\n        };\n    }\n\n    // Helper to create a simple json object to collect accessors\n    function makeJson() {\n        return {\n            accessors: [],\n            images: [],\n            samplers: [],\n            textures: []\n        };\n    }\n\n    test('creates a single POSITION attribute accessor and returns primitive with that attribute', () => {\n        // Setup: one vertex attribute POSITION\n        const elem = makeElement('POSITION', TYPE_FLOAT32, 3); // TYPE_FLOAT32 constant imported\n        // We'll import TYPE_FLOAT32 from constants\n    });\n\n    test('skips unused TEXCOORD when stripUnusedAttributes is true and not referenced', () => {\n        // TODO\n    });\n\n    test('includes index accessor when mesh has indexBuffer', () => {\n        // TODO\n    });\n});",
+      "import { jest } from '@jest/globals';\nimport { GltfExporter } from '../../../../src/extras/exporters/gltf-exporter.js';\nimport {\n    SEMANTIC_POSITION,\n    SEMANTIC_NORMAL,\n    SEMANTIC_TANGENT,\n    SEMANTIC_COLOR,\n    SEMANTIC_BLENDINDICES,\n    SEMANTIC_BLENDWEIGHT,\n    SEMANTIC_TEXCOORD0,\n    SEMANTIC_TEXCOORD1,\n    SEMANTIC_TEXCOORD2,\n    TYPE_FLOAT32,\n    TYPE_UINT16,\n    INDEXFORMAT_UINT16\n} from '../../../../src/platform/graphics/constants.js';\n\nconst makeVertexBuffer = (elements, numVertices = 3) => ({\n    format: {\n        interleaved: false,\n        elements\n    },\n    getNumVertices: () => numVertices\n});\n\nconst makeMesh = ({\n    elements = [],\n    numVertices = 3,\n    positions = [],\n    indexBuffer = [null]\n} = {}) => {\n    const vertexBuffer = makeVertexBuffer(elements, numVertices);\n\n    return {\n        vertexBuffer,\n        indexBuffer,\n        getPositions: (result) => result.push(...positions)\n    };\n};\n\nconst makeResources = (mesh, bufferViews = new Map()) => ({\n    bufferViewMap: bufferViews,\n    buffers: [],\n    materials: [],\n    entityMeshInstances: [],\n    mesh\n});\n\nconst element = (name, numComponents = 3, dataType = TYPE_FLOAT32, offset = 0) => ({\n    name,\n    numComponents,\n    dataType,\n    offset\n});\n\ndescribe('GltfExporter.createPrimitive', () => {\n    afterEach(() => {\n        jest.restoreAllMocks();\n    });\n\n    test('creates accessors for vertex attributes and computes position bounds', () => {\n        const vertexBuffer = makeVertexBuffer([\n            element(SEMANTIC_POSITION, 3),\n            element(SEMANTIC_NORMAL, 3),\n            element(SEMANTIC_TEXCOORD0, 2, TYPE_FLOAT32)\n        ], 2);\n        const mesh = {\n            vertexBuffer,\n            indexBuffer: [null],\n            getPositions: (result) => result.push(\n                -2, 3, 1,\n                4, -1, 7\n            )\n        };\n        const bufferViewMap = new Map([[vertexBuffer, [5, 6, 7]]]);\n        const resources = makeResources(mesh, bufferViewMap);\n        const json = { accessors: [{ existing: true }] };\n\n        const primitive = GltfExporter.createPrimitive(resources, json, mesh);\n\n        expect(primitive).toEqual({\n            attributes: {\n                POSITION: 1,\n                NORMAL: 2,\n                TEXCOORD_0: 3\n            }\n        });\n        expect(json.accessors).toEqual([\n            { existing: true },\n            {\n                bufferView: 5,\n                byteOffset: 0,\n                componentType: 5126,\n                type: 'VEC3',\n                count: 2,\n                min: [-2, -1, 1],\n                max: [4, 3, 7]\n            },\n            {\n                bufferView: 6,\n                byteOffset: 0,\n                componentType: 5126,\n                type: 'VEC3',\n                count: 2\n            },\n            {\n                bufferView: 7,\n                byteOffset: 0,\n                componentType: 5126,\n                type: 'VEC2',\n                count: 2\n            }\n        ]);\n    });\n\n    test('creates an index accessor after vertex accessors', () => {\n        const indexBuffer = {\n            getFormat: () => INDEXFORMAT_UINT16,\n            getNumIndices: () => 6\n        };\n        const vertexBuffer = makeVertexBuffer([\n            element(SEMANTIC_POSITION)\n        ], 4);\n        const mesh = {\n            vertexBuffer,\n            indexBuffer: [indexBuffer],\n            getPositions: (result) => result.push(\n                { x: 0, y: 0, z: 0 },\n                { x: 1, y: 1, z: 1 }\n            )\n        };\n        const resources = makeResources(mesh, new Map([\n            [vertexBuffer, [2]],\n            [indexBuffer, [9]]\n        ]));\n        const json = { accessors: [] };\n\n        const primitive = GltfExporter.createPrimitive(resources, json, mesh);\n\n        expect(primitive.indices).toBe(1);\n        expect(json.accessors[1]).toEqual({\n            bufferView: 9,\n            componentType: 5123,\n            count: 6,\n            type: 'SCALAR'\n        });\n    });\n\n    test('writes and records missing vertex and index buffer views', () => {\n        const indexBuffer = {\n            getFormat: () => INDEXFORMAT_UINT16,\n            getNumIndices: () => 3\n        };\n        const mesh = makeMesh({\n            elements: [element(SEMANTIC_POSITION)],\n            positions: [{ x: 0, y: 0, z: 0 }],\n            indexBuffer: [indexBuffer]\n        });\n        const resources = makeResources(mesh);\n        const json = { accessors: [] };\n\n        const writeBufferView = jest.spyOn(GltfExporter, 'writeBufferView')\n            .mockImplementation((targetResources, targetJson, buffer) => {\n                const view = buffer === mesh.vertexBuffer ? [4] : [8];\n                targetResources.bufferViewMap.set(buffer, view);\n                targetJson.bufferViews ??= [];\n                targetJson.bufferViews.push({ buffer });\n            });\n\n        const primitive = GltfExporter.createPrimitive(resources, json, mesh);\n\n        expect(writeBufferView).toHaveBeenCalledTimes(2);\n        expect(writeBufferView).toHaveBeenNthCalledWith(1, resources, json, mesh.vertexBuffer);\n        expect(writeBufferView).toHaveBeenNthCalledWith(2, resources, json, indexBuffer);\n        expect(resources.buffers).toEqual([mesh.vertexBuffer, indexBuffer]);\n        expect(primitive.attributes.POSITION).toBe(0);\n        expect(primitive.indices).toBe(1);\n        expect(json.accessors[0].bufferView).toBe(4);\n        expect(json.accessors[1].bufferView).toBe(8);\n    });\n\n    test('strips unused texture, color, tangent, and skinning attributes', () => {\n        const mesh = makeMesh({\n            elements: [\n                element(SEMANTIC_POSITION),\n                element(SEMANTIC_TEXCOORD0, 2),\n                element(SEMANTIC_TEXCOORD1, 2),\n                element(SEMANTIC_TEXCOORD2, 2),\n                element(SEMANTIC_COLOR, 4),\n                element(SEMANTIC_TANGENT, 4),\n                element(SEMANTIC_BLENDINDICES, 4, TYPE_UINT16),\n                element(SEMANTIC_BLENDWEIGHT, 4)\n            ],\n            positions: [{ x: 0, y: 0, z: 0 }]\n        });\n        const resources = makeResources(mesh, new Map([[mesh.vertexBuffer, [0, 1, 2, 3, 4, 5, 6, 7]]]));\n        resources.materials = [{\n            diffuseMap: {},\n            diffuseMapUv: 1,\n            vertexColors: true\n        }];\n        resources.entityMeshInstances = [{\n            meshInstances: [{ mesh: { skin: true } }]\n        }];\n        const json = { accessors: [] };\n\n        const primitive = GltfExporter.createPrimitive(resources, json, mesh, {\n            stripUnusedAttributes: true\n        });\n\n        expect(primitive.attributes).toEqual({\n            POSITION: 0,\n            TEXCOORD_1: 1,\n            COLOR_0: 2,\n            JOINTS_0: 3,\n            WEIGHTS_0: 4\n        });\n        expect(json.accessors).toHaveLength(5);\n    });\n\n    test('preserves attributes referenced by any material or skinned mesh instance', () => {\n        const mesh = makeMesh({\n            elements: [\n                element(SEMANTIC_TEXCOORD0, 2),\n                element(SEMANTIC_TEXCOORD1, 2),\n                element(SEMANTIC_TANGENT, 4),\n                element(SEMANTIC_BLENDINDICES, 4, TYPE_UINT16)\n            ]\n        });\n        const resources = makeResources(mesh, new Map([[mesh.vertexBuffer, [10, 11, 12, 13]]]));\n        resources.materials = [\n            {},\n            {\n                normalMap: {},\n                normalMapUv: 0\n            }\n        ];\n        resources.entityMeshInstances = [\n            { meshInstances: [{ mesh: { skin: false } }] },\n            { meshInstances: [{ mesh: { skin: true } }] }\n        ];\n        const json = { accessors: [] };\n\n        const primitive = GltfExporter.createPrimitive(resources, json, mesh, {\n            stripUnusedAttributes: true\n        });\n\n        expect(primitive.attributes).toEqual({\n            TEXCOORD_0: 0,\n            TANGENT: 1,\n            JOINTS_0: 2\n        });\n    });\n\n    test('supports interleaved attributes sharing one buffer view', () => {\n        const vertexBuffer = {\n            format: {\n                interleaved: true,\n                elements: [\n                    element(SEMANTIC_POSITION, 3, TYPE_FLOAT32, 0),\n                    element(SEMANTIC_NORMAL, 3, TYPE_FLOAT32, 12)\n                ]\n            },\n            getNumVertices: () => 2\n        };\n        const mesh = {\n            vertexBuffer,\n            indexBuffer: [null],\n            getPositions: (result) => result.push(\n                { x: 0, y: 0, z: 0 },\n                { x: 1, y: 1, z: 1 }\n            )\n        };\n        const resources = makeResources(mesh, new Map([[vertexBuffer, [7]]]));\n        const json = { accessors: [] };\n\n        const primitive = GltfExporter.createPrimitive(resources, json, mesh);\n\n        expect(primitive.attributes).toEqual({\n            POSITION: 0,\n            NORMAL: 1\n        });\n        expect(json.accessors[0].bufferView).toBe(7);\n        expect(json.accessors[0].byteOffset).toBe(0);\n        expect(json.accessors[1].bufferView).toBe(7);\n        expect(json.accessors[1].byteOffset).toBe(12);\n    });\n\n    test('returns an empty primitive when no vertex elements or index buffer are present', () => {\n        const mesh = makeMesh();\n        const resources = makeResources(mesh);\n        const json = { accessors: [] };\n\n        const primitive = GltfExporter.createPrimitive(resources, json, mesh);\n\n        expect(primitive).toEqual({ attributes: {} });\n        expect(json.accessors).toEqual([]);\n        expect(resources.buffers).toEqual([]);\n    });\n\n    test('uses zero GLTF types for unsupported element metadata', () => {\n        const mesh = makeMesh({\n            elements: [{\n                name: 'UNSUPPORTED_ATTRIBUTE',\n                numComponents: 5,\n                dataType: 999999,\n                offset: 0\n            }]\n        });\n        const resources = makeResources(mesh, new Map([[mesh.vertexBuffer, [3]]]));\n        const json = { accessors: [] };\n\n        const primitive = GltfExporter.createPrimitive(resources, json, mesh);\n\n        expect(primitive.attributes).toEqual({ '': 0 });\n        expect(json.accessors[0]).toEqual({\n            bufferView: 3,\n            byteOffset: 0,\n            componentType: 0,\n            type: 0,\n            count: 3\n        });\n    });\n});"
+    ],
+    "status": "accepted",
+    "validation_result": {
+      "is_valid_bug": true,
+      "reason": "For non-interleaved vertex buffers, bufferView is indexed by the original elementIndex. The mutation instead uses the number of already-added attributes, so when stripUnusedAttributes skips an earlier element, subsequent attributes receive the wrong bufferView and export incorrect vertex data."
+    },
+    "replay_key": "javascript/engine/entry_007/attempt_01",
+    "filter_results": {
+      "model_a": {
+        "buggy": {
+          "returncode": 0,
+          "passed": true,
+          "total_cases": 3,
+          "target_execution": {
+            "source": "/testbed/src/extras/exporters/gltf-exporter.js",
+            "reported": true,
+            "calls": 0
+          },
+          "tests": {
+            "0:GltfExporter.createPrimitive creates a single POSITION attribute accessor and returns primitive with that attribute": "passed",
+            "1:GltfExporter.createPrimitive skips unused TEXCOORD when stripUnusedAttributes is true and not referenced": "passed",
+            "2:GltfExporter.createPrimitive includes index accessor when mesh has indexBuffer": "passed"
+          },
+          "load_error": false,
+          "output": "(node:7) ExperimentalWarning: VM Modules is an experimental feature and might change at any time\n(Use `node --trace-warnings ...` to show where the warning was created)\nPASS test/extras/exporters/gltf-exporter/createPrimitive.test.js\n  GltfExporter.createPrimitive\n    ✓ creates a single POSITION attribute accessor and returns primitive with that attribute (2 ms)\n    ✓ skips unused TEXCOORD when stripUnusedAttributes is true and not referenced\n    ✓ includes index accessor when mesh has indexBuffer\n\nTest Suites: 1 passed, 1 total\nTests:       3 passed, 3 total\nSnapshots:   0 total\nTime:        0.575 s\nRan all test suites within paths \"test/extras/exporters/gltf-exporter/createPrimitive.test.js\".\nTest results written to: ../tmp/tmpll2y4g78/report.json"
+        },
+        "original": {
+          "returncode": 0,
+          "passed": true,
+          "total_cases": 3,
+          "target_execution": {
+            "source": "/testbed/src/extras/exporters/gltf-exporter.js",
+            "reported": true,
+            "calls": 0
+          },
+          "tests": {
+            "0:GltfExporter.createPrimitive creates a single POSITION attribute accessor and returns primitive with that attribute": "passed",
+            "1:GltfExporter.createPrimitive skips unused TEXCOORD when stripUnusedAttributes is true and not referenced": "passed",
+            "2:GltfExporter.createPrimitive includes index accessor when mesh has indexBuffer": "passed"
+          },
+          "load_error": false,
+          "output": "(node:20) ExperimentalWarning: VM Modules is an experimental feature and might change at any time\n(Use `node --trace-warnings ...` to show where the warning was created)\nPASS test/extras/exporters/gltf-exporter/createPrimitive.test.js\n  GltfExporter.createPrimitive\n    ✓ creates a single POSITION attribute accessor and returns primitive with that attribute (2 ms)\n    ✓ skips unused TEXCOORD when stripUnusedAttributes is true and not referenced\n    ✓ includes index accessor when mesh has indexBuffer\n\nTest Suites: 1 passed, 1 total\nTests:       3 passed, 3 total\nSnapshots:   0 total\nTime:        0.578 s\nRan all test suites within paths \"test/extras/exporters/gltf-exporter/createPrimitive.test.js\".\nTest results written to: ../tmp/tmpt5e1k5iv/report.json"
+        },
+        "status": "survived",
+        "covered": false
+      },
+      "model_b": {
+        "buggy": {
+          "returncode": 0,
+          "passed": true,
+          "total_cases": 8,
+          "target_execution": {
+            "source": "/testbed/src/extras/exporters/gltf-exporter.js",
+            "reported": true,
+            "calls": 8
+          },
+          "tests": {
+            "0:GltfExporter.createPrimitive creates accessors for vertex attributes and computes position bounds": "passed",
+            "1:GltfExporter.createPrimitive creates an index accessor after vertex accessors": "passed",
+            "2:GltfExporter.createPrimitive writes and records missing vertex and index buffer views": "passed",
+            "3:GltfExporter.createPrimitive strips unused texture, color, tangent, and skinning attributes": "passed",
+            "4:GltfExporter.createPrimitive preserves attributes referenced by any material or skinned mesh instance": "passed",
+            "5:GltfExporter.createPrimitive supports interleaved attributes sharing one buffer view": "passed",
+            "6:GltfExporter.createPrimitive returns an empty primitive when no vertex elements or index buffer are present": "passed",
+            "7:GltfExporter.createPrimitive uses zero GLTF types for unsupported element metadata": "passed"
+          },
+          "load_error": false,
+          "output": "(node:33) ExperimentalWarning: VM Modules is an experimental feature and might change at any time\n(Use `node --trace-warnings ...` to show where the warning was created)\nPASS test/extras/exporters/gltf-exporter/createPrimitive.test.js\n  GltfExporter.createPrimitive\n    ✓ creates accessors for vertex attributes and computes position bounds (6 ms)\n    ✓ creates an index accessor after vertex accessors (1 ms)\n    ✓ writes and records missing vertex and index buffer views (4 ms)\n    ✓ strips unused texture, color, tangent, and skinning attributes (1 ms)\n    ✓ preserves attributes referenced by any material or skinned mesh instance (1 ms)\n    ✓ supports interleaved attributes sharing one buffer view (1 ms)\n    ✓ returns an empty primitive when no vertex elements or index buffer are present (1 ms)\n    ✓ uses zero GLTF types for unsupported element metadata (1 ms)\n\nTest Suites: 1 passed, 1 total\nTests:       8 passed, 8 total\nSnapshots:   0 total\nTime:        0.652 s\nRan all test suites within paths \"test/extras/exporters/gltf-exporter/createPrimitive.test.js\".\nTest results written to: ../tmp/tmprn2d_f3z/report.json"
+        },
+        "original": {
+          "returncode": 0,
+          "passed": true,
+          "total_cases": 8,
+          "target_execution": {
+            "source": "/testbed/src/extras/exporters/gltf-exporter.js",
+            "reported": true,
+            "calls": 8
+          },
+          "tests": {
+            "0:GltfExporter.createPrimitive creates accessors for vertex attributes and computes position bounds": "passed",
+            "1:GltfExporter.createPrimitive creates an index accessor after vertex accessors": "passed",
+            "2:GltfExporter.createPrimitive writes and records missing vertex and index buffer views": "passed",
+            "3:GltfExporter.createPrimitive strips unused texture, color, tangent, and skinning attributes": "passed",
+            "4:GltfExporter.createPrimitive preserves attributes referenced by any material or skinned mesh instance": "passed",
+            "5:GltfExporter.createPrimitive supports interleaved attributes sharing one buffer view": "passed",
+            "6:GltfExporter.createPrimitive returns an empty primitive when no vertex elements or index buffer are present": "passed",
+            "7:GltfExporter.createPrimitive uses zero GLTF types for unsupported element metadata": "passed"
+          },
+          "load_error": false,
+          "output": "(node:46) ExperimentalWarning: VM Modules is an experimental feature and might change at any time\n(Use `node --trace-warnings ...` to show where the warning was created)\nPASS test/extras/exporters/gltf-exporter/createPrimitive.test.js\n  GltfExporter.createPrimitive\n    ✓ creates accessors for vertex attributes and computes position bounds (5 ms)\n    ✓ creates an index accessor after vertex accessors (1 ms)\n    ✓ writes and records missing vertex and index buffer views (3 ms)\n    ✓ strips unused texture, color, tangent, and skinning attributes (1 ms)\n    ✓ preserves attributes referenced by any material or skinned mesh instance\n    ✓ supports interleaved attributes sharing one buffer view (1 ms)\n    ✓ returns an empty primitive when no vertex elements or index buffer are present\n    ✓ uses zero GLTF types for unsupported element metadata (1 ms)\n\nTest Suites: 1 passed, 1 total\nTests:       8 passed, 8 total\nSnapshots:   0 total\nTime:        0.593 s\nRan all test suites within paths \"test/extras/exporters/gltf-exporter/createPrimitive.test.js\".\nTest results written to: ../tmp/tmpjc4dt34h/report.json"
+        },
+        "status": "survived",
+        "covered": true
+      }
+    },
+    "covered": false
+  },
+  {
+    "name": "frameStart",
+    "export_kind": null,
+    "exported_name": null,
+    "src_file": "src/platform/graphics/graphics-device.js",
+    "test_file": "test/platform/graphics/graphics-device/frameStart.test.js",
+    "code": "frameStart() {\n        this.renderPassIndex = 0;\n        this.renderVersion++;\n\n        Debug.call(() => {\n\n            // log out all loaded textures, sorted by gpu memory size\n            if (Tracing.get(TRACEID_TEXTURES)) {\n                const textures = [...this.textures];\n                textures.sort((a, b) => b.gpuSize - a.gpuSize);\n                Debug.log(`Textures: ${textures.length}`);\n                let textureTotal = 0;\n                textures.forEach((texture, index) => {\n                    const textureSize  = texture.gpuSize;\n                    textureTotal += textureSize;\n                    Debug.log(`${index}. Id: ${texture.id} ${texture.name} ${texture.width}x${texture.height} VRAM: ${(textureSize / 1024 / 1024).toFixed(2)} MB`);\n                });\n                Debug.log(`Total: ${(textureTotal / 1024 / 1024).toFixed(2)}MB`);\n            }\n\n            // log out all tracked GPU buffers, sorted by size\n            if (Tracing.get(TRACEID_BUFFERS)) {\n                const entries = [...this.buffers].map((buffer) => {\n                    let kind;\n                    let size;\n                    if (buffer instanceof VertexBuffer) {\n                        kind = 'VB';\n                        size = buffer.storage?.byteLength ?? buffer.numBytes ?? 0;\n                    } else if (buffer instanceof IndexBuffer) {\n                        kind = 'IB';\n                        size = buffer.storage?.byteLength ?? buffer.numBytes ?? 0;\n                    } else if (buffer instanceof StorageBuffer) {\n                        kind = 'SB';\n                        size = buffer.byteSize ?? 0;\n                    } else {\n                        kind = buffer.constructor?.name ?? '?';\n                        size = buffer.storage?.byteLength ?? buffer.numBytes ?? buffer.byteSize ?? 0;\n                    }\n                    return { buffer, kind, size };\n                });\n                entries.sort((a, b) => b.size - a.size);\n                Debug.log(`Buffers: ${entries.length}`);\n                let total = 0;\n                let totalVB = 0;\n                let totalIB = 0;\n                let totalSB = 0;\n                entries.forEach((entry, index) => {\n                    const { buffer, kind, size } = entry;\n                    total += size;\n                    if (kind === 'VB') {\n                        totalVB += size;\n                    } else if (kind === 'IB') {\n                        totalIB += size;\n                    } else if (kind === 'SB') {\n                        totalSB += size;\n                    }\n                    const namePart = buffer.name ? ` ${buffer.name}` : '';\n                    Debug.log(`${index}. ${kind} Id: ${buffer.id}${namePart} VRAM: ${(size / 1024 / 1024).toFixed(2)} MB`);\n                });\n                const mb = n => (n / 1024 / 1024).toFixed(2);\n                Debug.log(`Total VB: ${totalVB} bytes (${mb(totalVB)} MB)`);\n                Debug.log(`Total IB: ${totalIB} bytes (${mb(totalIB)} MB)`);\n                Debug.log(`Total SB: ${totalSB} bytes (${mb(totalSB)} MB)`);\n                Debug.log(`Total: ${total} bytes (${mb(total)} MB)`);\n            }\n        });\n    }",
+    "is_async": false,
+    "is_exported": true,
+    "type": "method",
+    "complexity": 19,
+    "lloc": 54,
+    "lloc_metric_version": "1.2-ts",
+    "cc_metric_version": "inclusive-1.1-ts",
+    "structural_metric_version": "inclusive-1.1-ts",
+    "complexity_metrics_source": "tree_sitter",
+    "mnd": 1,
+    "max_bpc": 1,
+    "param_count": 0,
+    "unique_callee_count": 13,
+    "callable_start_line": 1835,
+    "callable_start_byte": 61528,
+    "callable_end_byte": 64741,
+    "outgoing_degree": 13,
+    "start_line": 1835,
+    "end_line": 1901,
+    "imports": [
+      "import { version } from '../../core/core.js';",
+      "import { Debug } from '../../core/debug.js';",
+      "import { EventHandler } from '../../core/event-handler.js';",
+      "import { platform } from '../../core/platform.js';",
+      "import { now } from '../../core/time.js';",
+      "import { Vec2 } from '../../core/math/vec2.js';",
+      "import { Tracing } from '../../core/tracing.js';",
+      "import { Color } from '../../core/math/color.js';",
+      "import { TRACEID_BUFFERS, TRACEID_TEXTURES } from '../../core/constants.js';",
+      "import {\n    BUFFER_STATIC,\n    CULLFACE_BACK, CULLFACE_NONE,\n    CLEARFLAG_COLOR, CLEARFLAG_DEPTH,\n    INDEXFORMAT_UINT16,\n    SEMANTIC_POSITION, TYPE_FLOAT32,\n    PIXELFORMAT_111110F, PIXELFORMAT_R16F, PIXELFORMAT_R32F, PIXELFORMAT_RG16F, PIXELFORMAT_RG32F,\n    PIXELFORMAT_RGBA16F, PIXELFORMAT_RGBA32F,\n    DISPLAYFORMAT_LDR,\n    semanticToLocation,\n    FRONTFACE_CCW\n} from './constants.js';",
+      "import { BlendState } from './blend-state.js';",
+      "import { BuiltInTextures } from './built-in-textures.js';",
+      "import { DepthState } from './depth-state.js';",
+      "import { IndexBuffer } from './index-buffer.js';",
+      "import { ScopeSpace } from './scope-space.js';",
+      "import { VertexBuffer } from './vertex-buffer.js';",
+      "import { VertexFormat } from './vertex-format.js';",
+      "import { StencilParameters } from './stencil-parameters.js';",
+      "import { DebugGraphics } from './debug-graphics.js';",
+      "import { StorageBuffer } from './storage-buffer.js';",
+      "import { UniformBuffer } from './uniform-buffer.js';"
+    ],
+    "has_variadic_params": false,
+    "class_hierarchy": [
+      "GraphicsDevice"
+    ],
+    "class_name": "GraphicsDevice",
+    "full_class_name": "GraphicsDevice",
+    "class_constructor": [
+      "constructor(canvas, options) {\n        super();\n\n        this.canvas = canvas;\n        if ('setAttribute' in canvas) {\n            canvas.setAttribute('data-engine', `PlayCanvas ${version}`);\n        }\n\n        // copy options and handle defaults\n        this.initOptions = { ...options };\n        this.initOptions.alpha ??= true;\n        this.initOptions.depth ??= true;\n        this.initOptions.stencil ??= true;\n        this.initOptions.antialias ??= true;\n        this.initOptions.powerPreference ??= 'high-performance';\n        this.initOptions.displayFormat ??= DISPLAYFORMAT_LDR;\n        this.initOptions.transientColor ??= false;\n        this.initOptions.transientDepth ??= false;\n\n        // If WebXR is exposed, default to an XR-suitable GPU\n        this.initOptions.xrCompatible ??= platform.browser && !!navigator.xr;\n\n        // Some devices window.devicePixelRatio can be less than one\n        // eg Oculus Quest 1 which returns a window.devicePixelRatio of 0.8\n        this._maxPixelRatio = platform.browser ? Math.min(1, window.devicePixelRatio) : 1;\n\n        this.buffers = new Set();\n\n        this._vram = {\n            // #if _PROFILER\n            texShadow: 0,\n            texAsset: 0,\n            texLightmap: 0,\n            // #endif\n            tex: 0,\n            vb: 0,\n            ib: 0,\n            ub: 0,\n            sb: 0\n        };\n\n        this._shaderStats = {\n            vsCompiled: 0,\n            fsCompiled: 0,\n            linked: 0,\n            materialShaders: 0,\n            compileTime: 0\n        };\n\n        this.initializeContextCaches();\n\n        // Profiler stats\n        this._drawCallsPerFrame = 0;\n        this._shaderSwitchesPerFrame = 0;\n        this._computeDispatchesPerFrame = 0;\n        this._computePassesPerFrame = 0;\n\n        this._primitiveCount = 0;\n        this._renderTargetCreationTime = 0;\n\n        // Create the ScopeNamespace for shader attributes and variables\n        this.scope = new ScopeSpace('Device');\n\n        this.textureBias = this.scope.resolve('textureBias');\n        this.textureBias.setValue(0.0);\n\n        // initialize the client rect from the canvas, so that it is valid before the first frame\n        // update. This allows functions like CameraComponent#screenToWorld to work correctly when\n        // called from a script's initialize / postInitialize, which run before the first device\n        // update (see https://github.com/playcanvas/engine/issues/8932).\n        this.updateClientRect();\n    }"
+    ],
+    "class_fields": [
+      "static EVENT_DEVICELOST = 'devicelost'",
+      "static EVENT_DEVICERESTORED = 'devicerestored'",
+      "static EVENT_DEVICERESTOREFAILED = 'devicerestorefailed'",
+      "canvas",
+      "backBuffer = null",
+      "backBufferSize = new Vec2()",
+      "backBufferFormat",
+      "backBufferAntialias = false",
+      "isWebGPU = false",
+      "isWebGL2 = false",
+      "isNull = false",
+      "isHdr = false",
+      "scope",
+      "maxIndirectDrawCount = 1024",
+      "maxIndirectDispatchCount = 256",
+      "maxAnisotropy",
+      "maxCubeMapSize",
+      "maxTextureSize",
+      "maxVolumeSize",
+      "maxColorAttachments = 1",
+      "precision",
+      "samples",
+      "maxSamples = 1",
+      "supportsStencil",
+      "supportsMultiDraw = true",
+      "supportsIndirectDraw = false",
+      "supportsMeshInstanceStorage = false",
+      "meshInstanceStorage = null",
+      "supportsCompute = false",
+      "supportsStorageTextureRead = false",
+      "supportsSubgroups = false",
+      "supportsSubgroupSizeControl = false",
+      "supportsSubgroupUniformity = false",
+      "supportsSubgroupId = false",
+      "supportsLinearIndexing = false",
+      "supportsPointerCompositeAccess = false",
+      "supportsPacked4x8IntegerDotProduct = false",
+      "supportsTextureAndSamplerLet = false",
+      "supportsUnrestrictedPointerParameters = false",
+      "maxSubgroupSize = 0",
+      "minSubgroupSize = 0",
+      "renderTarget = null",
+      "shaders = []",
+      "textures = new Set()",
+      "texturesToUpload = new Set()",
+      "targets = new Set()",
+      "renderVersion = 0",
+      "renderPassIndex = 0",
+      "insideRenderPass = false",
+      "usesMeshBindGroups = false",
+      "supportsClipDistances = false",
+      "supportsTransientAttachments = false",
+      "supportsTextureFormatsTier1 = false",
+      "supportsTextureFormatsTier2 = false",
+      "supportsPrimitiveIndex = false",
+      "supportsDualSourceBlending = false",
+      "supportsIndependentBlending = false",
+      "supportsShaderF16 = false",
+      "supportsHtmlTextures = false",
+      "textureFloatRenderable",
+      "textureHalfFloatRenderable",
+      "textureRG11B10Renderable = false",
+      "textureFloatFilterable = false",
+      "textureFloatBlendable = false",
+      "quadVertexBuffer",
+      "quadIndexBuffer",
+      "builtInTextures",
+      "blendState = new BlendState()",
+      "depthState = new DepthState()",
+      "stencilEnabled = false",
+      "stencilFront = new StencilParameters()",
+      "stencilBack = new StencilParameters()",
+      "dynamicBuffers",
+      "gpuProfiler",
+      "defaultClearOptions = {\n        color: [0, 0, 0, 1],\n        depth: 1,\n        stencil: 0,\n        flags: CLEARFLAG_COLOR | CLEARFLAG_DEPTH\n    }",
+      "clientRect = {\n        width: 0,\n        height: 0\n    }",
+      "capsDefines = new Map()",
+      "drawCommandsVersion = 0",
+      "static EVENT_RESIZE = 'resizecanvas'"
+    ],
+    "class_is_anonymous": false,
+    "class_export_kind": "esm_named",
+    "class_exported_name": "GraphicsDevice",
+    "resolved_project_callee_count": 3,
+    "loose_project_outgoing_degree": 3,
+    "broad_project_outgoing_degree": 9,
+    "unresolved_project_candidate_call_sites": 9,
+    "unresolved_supported_target_count": 0,
+    "unresolved_name_only_target_count": 6,
+    "legacy_like_project_outgoing_degree": 12,
+    "fanout_metric_version": "2.3-inclusive",
+    "project_outgoing_degree": 3,
+    "call_metrics_status": "ok",
+    "project_root": "/data/home/cjy/Adver_bug/projects/engine",
+    "cc_percentile": 0.4,
+    "fanout_percentile": 0.3625,
+    "mnd_percentile": 0.05,
+    "max_bpc_percentile": 0.15,
+    "complexity_score": 0.240625,
+    "complexity_tier": "low",
+    "direct_callers": [],
+    "dependencies": [
+      {
+        "file": "src/core/debug.js",
+        "code": "/**\n     * Executes a function in debug mode only.\n     *\n     * @param {Function} func - Function to call.\n     */\nstatic call(func) {\n        func();\n    }"
+      },
+      {
+        "file": "src/core/debug.js",
+        "code": "/**\n     * Info message.\n     *\n     * @param {...*} args - The values to be written to the log.\n     */\nstatic log(...args) {\n        console.log(...args);\n    }"
+      },
+      {
+        "file": "src/core/tracing.js",
+        "code": "/**\n     * Test if the trace channel is enabled.\n     *\n     * @param {string} channel - Name of the trace channel.\n     * @returns {boolean} - True if the trace channel is enabled.\n     */\nstatic get(channel) {\n        return Tracing._traceChannels.has(channel);\n    }"
+      }
+    ],
+    "related_tests": [],
+    "related_types": [],
+    "class_context": [
+      {
+        "file": "src/platform/graphics/graphics-device.js",
+        "code": "constructor(canvas, options) {\n        super();\n\n        this.canvas = canvas;\n        if ('setAttribute' in canvas) {\n            canvas.setAttribute('data-engine', `PlayCanvas ${version}`);\n        }\n\n        // copy options and handle defaults\n        this.initOptions = { ...options };\n        this.initOptions.alpha ??= true;\n        this.initOptions.depth ??= true;\n        this.initOptions.stencil ??= true;\n        this.initOptions.antialias ??= true;\n        this.initOptions.powerPreference ??= 'high-performance';\n        this.initOptions.displayFormat ??= DISPLAYFORMAT_LDR;\n        this.initOptions.transientColor ??= false;\n        this.initOptions.transientDepth ??= false;\n\n        // If WebXR is exposed, default to an XR-suitable GPU\n        this.initOptions.xrCompatible ??= platform.browser && !!navigator.xr;\n\n        // Some devices window.devicePixelRatio can be less than one\n        // eg Oculus Quest 1 which returns a window.devicePixelRatio of 0.8\n        this._maxPixelRatio = platform.browser ? Math.min(1, window.devicePixelRatio) : 1;\n\n        this.buffers = new Set();\n\n        this._vram = {\n            // #if _PROFILER\n            texShadow: 0,\n            texAsset: 0,\n            texLightmap: 0,\n            // #endif\n            tex: 0,\n            vb: 0,\n            ib: 0,\n            ub: 0,\n            sb: 0\n        };\n\n        this._shaderStats = {\n            vsCompiled: 0,\n            fsCompiled: 0,\n            linked: 0,\n            materialShaders: 0,\n            compileTime: 0\n        };\n\n        this.initializeContextCaches();\n\n        // Profiler stats\n        this._drawCallsPerFrame = 0;\n        this._shaderSwitchesPerFrame = 0;\n        this._computeDispatchesPerFrame = 0;\n        this._computePassesPerFrame = 0;\n\n        this._primitiveCount = 0;\n        this._renderTargetCreationTime = 0;\n\n        // Create the ScopeNamespace for shader attributes and variables\n        this.scope = new ScopeSpace('Device');\n\n        this.textureBias = this.scope.resolve('textureBias');\n        this.textureBias.setValue(0.0);\n\n        // initialize the client rect from the canvas, so that it is valid before the first frame\n        // update. This allows functions like CameraComponent#screenToWorld to work correctly when\n        // called from a script's initialize / postInitialize, which run before the first device\n        // update (see https://github.com/playcanvas/engine/issues/8932).\n        this.updateClientRect();\n    }"
+      },
+      {
+        "file": "src/platform/graphics/graphics-device.js",
+        "code": "static EVENT_DEVICELOST = 'devicelost'"
+      },
+      {
+        "file": "src/platform/graphics/graphics-device.js",
+        "code": "static EVENT_DEVICERESTORED = 'devicerestored'"
+      },
+      {
+        "file": "src/platform/graphics/graphics-device.js",
+        "code": "static EVENT_DEVICERESTOREFAILED = 'devicerestorefailed'"
+      },
+      {
+        "file": "src/platform/graphics/graphics-device.js",
+        "code": "canvas"
+      },
+      {
+        "file": "src/platform/graphics/graphics-device.js",
+        "code": "backBuffer = null"
+      },
+      {
+        "file": "src/platform/graphics/graphics-device.js",
+        "code": "backBufferSize = new Vec2()"
+      },
+      {
+        "file": "src/platform/graphics/graphics-device.js",
+        "code": "backBufferFormat"
+      },
+      {
+        "file": "src/platform/graphics/graphics-device.js",
+        "code": "backBufferAntialias = false"
+      },
+      {
+        "file": "src/platform/graphics/graphics-device.js",
+        "code": "isWebGPU = false"
+      },
+      {
+        "file": "src/platform/graphics/graphics-device.js",
+        "code": "isWebGL2 = false"
+      },
+      {
+        "file": "src/platform/graphics/graphics-device.js",
+        "code": "isNull = false"
+      },
+      {
+        "file": "src/platform/graphics/graphics-device.js",
+        "code": "isHdr = false"
+      },
+      {
+        "file": "src/platform/graphics/graphics-device.js",
+        "code": "scope"
+      },
+      {
+        "file": "src/platform/graphics/graphics-device.js",
+        "code": "maxIndirectDrawCount = 1024"
+      },
+      {
+        "file": "src/platform/graphics/graphics-device.js",
+        "code": "maxIndirectDispatchCount = 256"
+      },
+      {
+        "file": "src/platform/graphics/graphics-device.js",
+        "code": "maxAnisotropy"
+      },
+      {
+        "file": "src/platform/graphics/graphics-device.js",
+        "code": "maxCubeMapSize"
+      },
+      {
+        "file": "src/platform/graphics/graphics-device.js",
+        "code": "maxTextureSize"
+      },
+      {
+        "file": "src/platform/graphics/graphics-device.js",
+        "code": "maxVolumeSize"
+      },
+      {
+        "file": "src/platform/graphics/graphics-device.js",
+        "code": "maxColorAttachments = 1"
+      },
+      {
+        "file": "src/platform/graphics/graphics-device.js",
+        "code": "precision"
+      },
+      {
+        "file": "src/platform/graphics/graphics-device.js",
+        "code": "samples"
+      },
+      {
+        "file": "src/platform/graphics/graphics-device.js",
+        "code": "maxSamples = 1"
+      },
+      {
+        "file": "src/platform/graphics/graphics-device.js",
+        "code": "supportsStencil"
+      },
+      {
+        "file": "src/platform/graphics/graphics-device.js",
+        "code": "supportsMultiDraw = true"
+      },
+      {
+        "file": "src/platform/graphics/graphics-device.js",
+        "code": "supportsIndirectDraw = false"
+      },
+      {
+        "file": "src/platform/graphics/graphics-device.js",
+        "code": "supportsMeshInstanceStorage = false"
+      },
+      {
+        "file": "src/platform/graphics/graphics-device.js",
+        "code": "meshInstanceStorage = null"
+      },
+      {
+        "file": "src/platform/graphics/graphics-device.js",
+        "code": "supportsCompute = false"
+      },
+      {
+        "file": "src/platform/graphics/graphics-device.js",
+        "code": "supportsStorageTextureRead = false"
+      },
+      {
+        "file": "src/platform/graphics/graphics-device.js",
+        "code": "supportsSubgroups = false"
+      },
+      {
+        "file": "src/platform/graphics/graphics-device.js",
+        "code": "supportsSubgroupSizeControl = false"
+      },
+      {
+        "file": "src/platform/graphics/graphics-device.js",
+        "code": "supportsSubgroupUniformity = false"
+      },
+      {
+        "file": "src/platform/graphics/graphics-device.js",
+        "code": "supportsSubgroupId = false"
+      },
+      {
+        "file": "src/platform/graphics/graphics-device.js",
+        "code": "supportsLinearIndexing = false"
+      },
+      {
+        "file": "src/platform/graphics/graphics-device.js",
+        "code": "supportsPointerCompositeAccess = false"
+      },
+      {
+        "file": "src/platform/graphics/graphics-device.js",
+        "code": "supportsPacked4x8IntegerDotProduct = false"
+      },
+      {
+        "file": "src/platform/graphics/graphics-device.js",
+        "code": "supportsTextureAndSamplerLet = false"
+      },
+      {
+        "file": "src/platform/graphics/graphics-device.js",
+        "code": "supportsUnrestrictedPointerParameters = false"
+      },
+      {
+        "file": "src/platform/graphics/graphics-device.js",
+        "code": "maxSubgroupSize = 0"
+      },
+      {
+        "file": "src/platform/graphics/graphics-device.js",
+        "code": "minSubgroupSize = 0"
+      },
+      {
+        "file": "src/platform/graphics/graphics-device.js",
+        "code": "renderTarget = null"
+      },
+      {
+        "file": "src/platform/graphics/graphics-device.js",
+        "code": "shaders = []"
+      },
+      {
+        "file": "src/platform/graphics/graphics-device.js",
+        "code": "textures = new Set()"
+      },
+      {
+        "file": "src/platform/graphics/graphics-device.js",
+        "code": "texturesToUpload = new Set()"
+      },
+      {
+        "file": "src/platform/graphics/graphics-device.js",
+        "code": "targets = new Set()"
+      },
+      {
+        "file": "src/platform/graphics/graphics-device.js",
+        "code": "renderVersion = 0"
+      },
+      {
+        "file": "src/platform/graphics/graphics-device.js",
+        "code": "renderPassIndex = 0"
+      },
+      {
+        "file": "src/platform/graphics/graphics-device.js",
+        "code": "insideRenderPass = false"
+      },
+      {
+        "file": "src/platform/graphics/graphics-device.js",
+        "code": "usesMeshBindGroups = false"
+      },
+      {
+        "file": "src/platform/graphics/graphics-device.js",
+        "code": "supportsClipDistances = false"
+      },
+      {
+        "file": "src/platform/graphics/graphics-device.js",
+        "code": "supportsTransientAttachments = false"
+      },
+      {
+        "file": "src/platform/graphics/graphics-device.js",
+        "code": "supportsTextureFormatsTier1 = false"
+      },
+      {
+        "file": "src/platform/graphics/graphics-device.js",
+        "code": "supportsTextureFormatsTier2 = false"
+      },
+      {
+        "file": "src/platform/graphics/graphics-device.js",
+        "code": "supportsPrimitiveIndex = false"
+      },
+      {
+        "file": "src/platform/graphics/graphics-device.js",
+        "code": "supportsDualSourceBlending = false"
+      },
+      {
+        "file": "src/platform/graphics/graphics-device.js",
+        "code": "supportsIndependentBlending = false"
+      },
+      {
+        "file": "src/platform/graphics/graphics-device.js",
+        "code": "supportsShaderF16 = false"
+      },
+      {
+        "file": "src/platform/graphics/graphics-device.js",
+        "code": "supportsHtmlTextures = false"
+      },
+      {
+        "file": "src/platform/graphics/graphics-device.js",
+        "code": "textureFloatRenderable"
+      },
+      {
+        "file": "src/platform/graphics/graphics-device.js",
+        "code": "textureHalfFloatRenderable"
+      },
+      {
+        "file": "src/platform/graphics/graphics-device.js",
+        "code": "textureRG11B10Renderable = false"
+      },
+      {
+        "file": "src/platform/graphics/graphics-device.js",
+        "code": "textureFloatFilterable = false"
+      },
+      {
+        "file": "src/platform/graphics/graphics-device.js",
+        "code": "textureFloatBlendable = false"
+      },
+      {
+        "file": "src/platform/graphics/graphics-device.js",
+        "code": "quadVertexBuffer"
+      },
+      {
+        "file": "src/platform/graphics/graphics-device.js",
+        "code": "quadIndexBuffer"
+      },
+      {
+        "file": "src/platform/graphics/graphics-device.js",
+        "code": "builtInTextures"
+      },
+      {
+        "file": "src/platform/graphics/graphics-device.js",
+        "code": "blendState = new BlendState()"
+      },
+      {
+        "file": "src/platform/graphics/graphics-device.js",
+        "code": "depthState = new DepthState()"
+      },
+      {
+        "file": "src/platform/graphics/graphics-device.js",
+        "code": "stencilEnabled = false"
+      },
+      {
+        "file": "src/platform/graphics/graphics-device.js",
+        "code": "stencilFront = new StencilParameters()"
+      },
+      {
+        "file": "src/platform/graphics/graphics-device.js",
+        "code": "stencilBack = new StencilParameters()"
+      },
+      {
+        "file": "src/platform/graphics/graphics-device.js",
+        "code": "dynamicBuffers"
+      },
+      {
+        "file": "src/platform/graphics/graphics-device.js",
+        "code": "gpuProfiler"
+      },
+      {
+        "file": "src/platform/graphics/graphics-device.js",
+        "code": "_destroyed = false"
+      },
+      {
+        "file": "src/platform/graphics/graphics-device.js",
+        "code": "defaultClearOptions = {\n        color: [0, 0, 0, 1],\n        depth: 1,\n        stencil: 0,\n        flags: CLEARFLAG_COLOR | CLEARFLAG_DEPTH\n    }"
+      },
+      {
+        "file": "src/platform/graphics/graphics-device.js",
+        "code": "clientRect = {\n        width: 0,\n        height: 0\n    }"
+      },
+      {
+        "file": "src/platform/graphics/graphics-device.js",
+        "code": "_shadersDirty = false"
+      },
+      {
+        "file": "src/platform/graphics/graphics-device.js",
+        "code": "capsDefines = new Map()"
+      },
+      {
+        "file": "src/platform/graphics/graphics-device.js",
+        "code": "drawCommandsVersion = 0"
+      },
+      {
+        "file": "src/platform/graphics/graphics-device.js",
+        "code": "static EVENT_RESIZE = 'resizecanvas'"
+      }
+    ],
+    "context_status": "ok",
+    "specification": "Functional Description:\n`frameStart` resets `renderPassIndex` to `0` and increments `renderVersion`. It then calls `Debug.call` with a callback that checks the texture and buffer trace channels and, for each enabled channel, sorts a copy of the corresponding collection by size and logs per-item and total size information.\nArgs:\nNone\nReturns:\nNone - The function does not return a value.\nPreconditions:\nNone\nPostconditions:\n- On normal completion, `renderPassIndex` is set to `0` and `renderVersion` is incremented by `1`.\n- If `TRACEID_TEXTURES` is enabled when checked, the method logs the number of textures, each texture’s index, ID, name, dimensions, and GPU size in MB, and the summed GPU size in MB. The logged order is descending by `gpuSize`.\n- If `TRACEID_BUFFERS` is enabled when checked, the method logs the number of buffers, each buffer’s index, kind, ID, optional name, and size in MB, plus totals in bytes and MB for all buffers and for each of `VB`, `IB`, and `SB`. The logged order is descending by the computed size.\nInvariants:\nNone\nException:\nNone",
+    "specification_status": "ok",
+    "buggy_code": [
+      "frameStart() {\n        this.renderPassIndex = 0;\n        this.renderVersion++;\n\n        Debug.call(() => {\n\n            // log out all loaded textures, sorted by gpu memory size\n            if (Tracing.get(TRACEID_TEXTURES)) {\n                const textures = [...this.textures];\n                textures.sort((a, b) => b.gpuSize - a.gpuSize);\n                Debug.log(`Textures: ${textures.length}`);\n                let textureTotal = 0;\n                textures.forEach((texture, index) => {\n                    const textureSize  = texture.gpuSize;\n                    textureTotal += textureSize;\n                    Debug.log(`${index}. Id: ${texture.id} ${texture.name} ${texture.width}x${texture.height} VRAM: ${(textureSize / 1024 / 1024).toFixed(2)} MB`);\n                });\n                Debug.log(`Total: ${(textureTotal / 1024 / 1024).toFixed(2)}MB`);\n            }\n\n            // log out all tracked GPU buffers, sorted by size\n            if (Tracing.get(TRACEID_BUFFERS)) {\n                const entries = [...this.buffers].map((buffer) => {\n                    let kind;\n                    let size;\n                    if (buffer instanceof VertexBuffer) {\n                        kind = 'VB';\n                        size = buffer.storage?.byteLength ?? buffer.byteSize ?? buffer.numBytes ?? 0;\n                    } else if (buffer instanceof IndexBuffer) {\n                        kind = 'IB';\n                        size = buffer.storage?.byteLength ?? buffer.byteSize ?? buffer.numBytes ?? 0;\n                    } else if (buffer instanceof StorageBuffer) {\n                        kind = 'SB';\n                        size = buffer.byteSize ?? 0;\n                    } else {\n                        kind = buffer.constructor?.name ?? '?';\n                        size = buffer.storage?.byteLength ?? buffer.numBytes ?? buffer.byteSize ?? 0;\n                    }\n                    return { buffer, kind, size };\n                });\n                entries.sort((a, b) => b.size - a.size);\n                Debug.log(`Buffers: ${entries.length}`);\n                let total = 0;\n                let totalVB = 0;\n                let totalIB = 0;\n                let totalSB = 0;\n                entries.forEach((entry, index) => {\n                    const { buffer, kind, size } = entry;\n                    total += size;\n                    if (kind === 'VB') {\n                        totalVB += size;\n                    } else if (kind === 'IB') {\n                        totalIB += size;\n                    } else if (kind === 'SB') {\n                        totalSB += size;\n                    }\n                    const namePart = buffer.name ? ` ${buffer.name}` : '';\n                    Debug.log(`${index}. ${kind} Id: ${buffer.id}${namePart} VRAM: ${(size / 1024 / 1024).toFixed(2)} MB`);\n                });\n                const mb = n => (n / 1024 / 1024).toFixed(2);\n                Debug.log(`Total VB: ${totalVB} bytes (${mb(totalVB)} MB)`);\n                Debug.log(`Total IB: ${totalIB} bytes (${mb(totalIB)} MB)`);\n                Debug.log(`Total SB: ${totalSB} bytes (${mb(totalSB)} MB)`);\n                Debug.log(`Total: ${total} bytes (${mb(total)} MB)`);\n            }\n        });\n    }"
+    ],
+    "bug_summary": "The buffer-size fallback chain for vertex and index buffers prioritizes `byteSize` ahead of `numBytes` when no storage byte length is available. This produces incorrect sorting, per-buffer sizes, and aggregate totals when both fallback properties are present with different values.",
+    "tests": [
+      "import { GraphicsDevice } from '../../../../src/platform/graphics/graphics-device.js';\nimport { VertexBuffer } from '../../../../src/platform/graphics/vertex-buffer.js';\nimport { IndexBuffer } from '../../../../src/platform/graphics/index-buffer.js';\nimport { StorageBuffer } from '../../../../src/platform/graphics/storage-buffer.js';\nimport { Debug } from '../../../../src/core/debug.js';\nimport { Tracing } from '../../../../src/core/tracing.js';\nimport { TRACEID_BUFFERS, TRACEID_TEXTURES } from '../../../../src/core/constants.js';\nimport { jest } from '@jest/globals';\n\ndescribe('GraphicsDevice.frameStart', () => {\n  beforeEach(() => {\n    jest.restoreAllMocks();\n  });\n\n  test('resets render state and logs textures and buffers when tracing enabled', () => {\n    // Prepare fake VB/IB/SB buffers\n    const vb = Object.create(VertexBuffer.prototype);\n    vb.id = 'vb0';\n    vb.name = 'BufferA';\n    vb.storage = { byteLength: 4096 };\n\n    const ib = Object.create(IndexBuffer.prototype);\n    ib.id = 'ib0';\n    ib.name = 'BufferI';\n    ib.storage = { byteLength: 2048 };\n\n    const sb = Object.create(StorageBuffer.prototype);\n    sb.id = 'sb0';\n    sb.name = 'BufferS';\n    sb.byteSize = 1024;\n\n    // Non-standard buffer (to exercise custom kind path)\n    const other = Object.create(Object.prototype);\n    other.constructor = { name: 'CustomBuffer' };\n    other.id = 'custom1';\n    other.name = 'Custom';\n    other.storage = { byteLength: 512 };\n\n    const device = {\n      renderPassIndex: 7,\n      renderVersion: 3,\n      textures: [\n        { id: 'tex1', name: 'texA', width: 16, height: 16, gpuSize: 2048 },\n        { id: 'tex2', name: 'texB', width: 32, height: 32, gpuSize: 1024 },\n      ],\n      buffers: [vb, ib, sb, other],\n    };\n\n    // Enable tracing for both textures and buffers\n    jest.spyOn(Tracing, 'get').mockImplementation((id) =>\n      id === TRACEID_TEXTURES || id === TRACEID_BUFFERS\n    );\n\n    const logSpy = jest.spyOn(Debug, 'log').mockImplementation(() => {});\n\n    GraphicsDevice.prototype.frameStart.call(device);\n\n    // Assertions on state\n    expect(device.renderPassIndex).toBe(0);\n    expect(device.renderVersion).toBe(4);\n\n    const logs = logSpy.mock.calls.map((call) => call[0]);\n\n    // Textures header and entries\n    expect(logs.find((s) => typeof s === 'string' && s.startsWith('Textures:'))).toBeDefined();\n    expect(logs.find((s) => typeof s === 'string' && s.includes('0. Id:'))).toBeDefined();\n    expect(logs.find((s) => typeof s === 'string' && s.includes('1. Id:'))).toBeDefined();\n\n    // Buffers header and per-item lines\n    expect(logs.find((s) => typeof s === 'string' && s.startsWith('Buffers:'))).toBeDefined();\n    expect(logs.find((s) => typeof s === 'string' && s.includes('0. VB Id: vb0'))).toBeDefined();\n    expect(logs.find((s) => typeof s === 'string' && s.includes('1. IB Id: ib0'))).toBeDefined();\n    expect(logs.find((s) => typeof s === 'string' && s.includes('2. SB Id: sb0'))).toBeDefined();\n    expect(logs.find((s) => typeof s === 'string' && s.includes('3. CustomBuffer Id: custom1'))).toBeDefined();\n\n    logSpy.mockRestore();\n  });\n\n  test('does not log when tracing is disabled', () => {\n    const vb = Object.create(VertexBuffer.prototype);\n    vb.id = 'vb0';\n    vb.name = 'BufferA';\n    vb.storage = { byteLength: 4096 };\n\n    const device = {\n      renderPassIndex: 0,\n      renderVersion: 1,\n      textures: [\n        { id: 'tex1', name: 'texA', width: 16, height: 16, gpuSize: 2048 }\n      ],\n      buffers: [vb],\n    };\n\n    jest.spyOn(Tracing, 'get').mockImplementation((id) => false);\n\n    const logSpy = jest.spyOn(Debug, 'log').mockImplementation(() => {});\n\n    GraphicsDevice.prototype.frameStart.call(device);\n\n    expect(device.renderPassIndex).toBe(0);\n    expect(device.renderVersion).toBe(2);\n\n    expect(logSpy).not.toHaveBeenCalled();\n\n    logSpy.mockRestore();\n  });\n});",
+      "import { jest } from '@jest/globals';\nimport { GraphicsDevice } from '../../../../src/platform/graphics/graphics-device.js';\nimport { Tracing } from '../../../../src/core/tracing.js';\nimport { TRACEID_BUFFERS, TRACEID_TEXTURES } from '../../../../src/core/constants.js';\nimport { VertexBuffer } from '../../../../src/platform/graphics/vertex-buffer.js';\nimport { IndexBuffer } from '../../../../src/platform/graphics/index-buffer.js';\nimport { StorageBuffer } from '../../../../src/platform/graphics/storage-buffer.js';\n\ndescribe('GraphicsDevice.frameStart', () => {\n    let device;\n    let logSpy;\n\n    beforeEach(() => {\n        device = Object.create(GraphicsDevice.prototype);\n        device.renderPassIndex = 7;\n        device.renderVersion = 12;\n        device.textures = new Set();\n        device.buffers = new Set();\n\n        Tracing.set(TRACEID_TEXTURES, false);\n        Tracing.set(TRACEID_BUFFERS, false);\n\n        logSpy = jest.spyOn(console, 'log').mockImplementation(() => {});\n    });\n\n    afterEach(() => {\n        Tracing.set(TRACEID_TEXTURES, false);\n        Tracing.set(TRACEID_BUFFERS, false);\n        logSpy.mockRestore();\n    });\n\n    test('resets the render pass index and increments the render version', () => {\n        const result = device.frameStart();\n\n        expect(result).toBeUndefined();\n        expect(device.renderPassIndex).toBe(0);\n        expect(device.renderVersion).toBe(13);\n        expect(logSpy).not.toHaveBeenCalled();\n    });\n\n    test('increments the render version from zero and handles empty collections', () => {\n        device.renderPassIndex = Number.MAX_SAFE_INTEGER;\n        device.renderVersion = 0;\n        Tracing.set(TRACEID_TEXTURES);\n        Tracing.set(TRACEID_BUFFERS);\n\n        device.frameStart();\n\n        expect(device.renderPassIndex).toBe(0);\n        expect(device.renderVersion).toBe(1);\n        expect(logSpy.mock.calls).toEqual([\n            ['Textures: 0'],\n            ['Total: 0.00MB'],\n            ['Buffers: 0'],\n            ['Total VB: 0 bytes (0.00 MB)'],\n            ['Total IB: 0 bytes (0.00 MB)'],\n            ['Total SB: 0 bytes (0.00 MB)'],\n            ['Total: 0 bytes (0.00 MB)']\n        ]);\n    });\n\n    test('logs textures in descending GPU-size order without changing the collection', () => {\n        const small = {\n            id: 1,\n            name: 'Small',\n            width: 16,\n            height: 8,\n            gpuSize: 1024\n        };\n        const large = {\n            id: 2,\n            name: 'Large',\n            width: 128,\n            height: 64,\n            gpuSize: 2 * 1024 * 1024\n        };\n        const textures = new Set([small, large]);\n        device.textures = textures;\n        Tracing.set(TRACEID_TEXTURES);\n\n        device.frameStart();\n\n        expect(device.textures).toBe(textures);\n        expect([...device.textures]).toEqual([small, large]);\n        expect(logSpy.mock.calls).toEqual([\n            ['Textures: 2'],\n            ['0. Id: 2 Large 128x64 VRAM: 2.00 MB'],\n            ['1. Id: 1 Small 16x8 VRAM: 0.00 MB'],\n            ['Total: 2.00MB']\n        ]);\n    });\n\n    test('logs buffers by computed size and reports per-kind and overall totals', () => {\n        const vertexBuffer = Object.create(VertexBuffer.prototype);\n        vertexBuffer.id = 11;\n        vertexBuffer.name = 'vertices';\n        vertexBuffer.storage = { byteLength: 3 * 1024 * 1024 };\n        vertexBuffer.byteSize = 99;\n\n        const indexBuffer = Object.create(IndexBuffer.prototype);\n        indexBuffer.id = 12;\n        indexBuffer.storage = { byteLength: 1024 };\n\n        const storageBuffer = Object.create(StorageBuffer.prototype);\n        storageBuffer.id = 13;\n        storageBuffer.name = 'compute';\n        storageBuffer.byteSize = 2048;\n\n        const otherBuffer = {\n            id: 14,\n            name: 'other',\n            numBytes: 512,\n            constructor: { name: 'CustomBuffer' }\n        };\n\n        const buffers = new Set([\n            otherBuffer,\n            storageBuffer,\n            indexBuffer,\n            vertexBuffer\n        ]);\n        device.buffers = buffers;\n        Tracing.set(TRACEID_BUFFERS);\n\n        device.frameStart();\n\n        expect(device.buffers).toBe(buffers);\n        expect([...device.buffers]).toEqual([\n            otherBuffer,\n            storageBuffer,\n            indexBuffer,\n            vertexBuffer\n        ]);\n        expect(logSpy.mock.calls).toEqual([\n            ['Buffers: 4'],\n            ['0. VB Id: 11 vertices VRAM: 3.00 MB'],\n            ['1. SB Id: 13 compute VRAM: 0.00 MB'],\n            ['2. IB Id: 12 VRAM: 0.00 MB'],\n            ['3. CustomBuffer Id: 14 other VRAM: 0.00 MB'],\n            ['Total VB: 3145728 bytes (3.00 MB)'],\n            ['Total IB: 1024 bytes (0.00 MB)'],\n            ['Total SB: 2048 bytes (0.00 MB)'],\n            ['Total: 3149312 bytes (3.00 MB)']\n        ]);\n    });\n\n    test('uses zero size for typed buffer entries with missing size fields', () => {\n        const vertexBuffer = Object.create(VertexBuffer.prototype);\n        vertexBuffer.id = 21;\n\n        const indexBuffer = Object.create(IndexBuffer.prototype);\n        indexBuffer.id = 22;\n\n        const storageBuffer = Object.create(StorageBuffer.prototype);\n        storageBuffer.id = 23;\n\n        device.buffers = new Set([vertexBuffer, indexBuffer, storageBuffer]);\n        Tracing.set(TRACEID_BUFFERS);\n\n        device.frameStart();\n\n        expect(logSpy.mock.calls).toEqual([\n            ['Buffers: 3'],\n            ['0. VB Id: 21 VRAM: 0.00 MB'],\n            ['1. IB Id: 22 VRAM: 0.00 MB'],\n            ['2. SB Id: 23 VRAM: 0.00 MB'],\n            ['Total VB: 0 bytes (0.00 MB)'],\n            ['Total IB: 0 bytes (0.00 MB)'],\n            ['Total SB: 0 bytes (0.00 MB)'],\n            ['Total: 0 bytes (0.00 MB)']\n        ]);\n    });\n\n    test('does not log disabled trace channels', () => {\n        device.textures = new Set([{\n            id: 1,\n            name: 'texture',\n            width: 1,\n            height: 1,\n            gpuSize: 1024\n        }]);\n        device.buffers = new Set([{\n            id: 2,\n            numBytes: 1024\n        }]);\n\n        device.frameStart();\n\n        expect(logSpy).not.toHaveBeenCalled();\n        expect(device.renderPassIndex).toBe(0);\n        expect(device.renderVersion).toBe(13);\n    });\n});"
+    ],
+    "status": "accepted",
+    "validation_result": {
+      "is_valid_bug": true,
+      "reason": "The mutation changes the fallback precedence for VertexBuffer and IndexBuffer entries: when storage.byteLength is absent but byteSize is present, it reports byteSize instead of the original numBytes. This changes sorting, per-buffer VRAM logs, and totals for reachable buffer objects with those fields."
+    },
+    "replay_key": "javascript/engine/entry_009/attempt_01",
+    "filter_results": {
+      "model_a": {
+        "buggy": {
+          "returncode": 0,
+          "passed": true,
+          "total_cases": 2,
+          "target_execution": {
+            "source": "/testbed/src/platform/graphics/graphics-device.js",
+            "reported": true,
+            "calls": 2
+          },
+          "tests": {
+            "0:GraphicsDevice.frameStart resets render state and logs textures and buffers when tracing enabled": "passed",
+            "1:GraphicsDevice.frameStart does not log when tracing is disabled": "passed"
+          },
+          "load_error": false,
+          "output": "(node:7) ExperimentalWarning: VM Modules is an experimental feature and might change at any time\n(Use `node --trace-warnings ...` to show where the warning was created)\nPASS test/platform/graphics/graphics-device/frameStart.test.js\n  GraphicsDevice.frameStart\n    ✓ resets render state and logs textures and buffers when tracing enabled (5 ms)\n    ✓ does not log when tracing is disabled (1 ms)\n\nTest Suites: 1 passed, 1 total\nTests:       2 passed, 2 total\nSnapshots:   0 total\nTime:        0.42 s\nRan all test suites within paths \"test/platform/graphics/graphics-device/frameStart.test.js\".\nTest results written to: ../tmp/tmp_swtp1an/report.json"
+        },
+        "original": {
+          "returncode": 0,
+          "passed": true,
+          "total_cases": 2,
+          "target_execution": {
+            "source": "/testbed/src/platform/graphics/graphics-device.js",
+            "reported": true,
+            "calls": 2
+          },
+          "tests": {
+            "0:GraphicsDevice.frameStart resets render state and logs textures and buffers when tracing enabled": "passed",
+            "1:GraphicsDevice.frameStart does not log when tracing is disabled": "passed"
+          },
+          "load_error": false,
+          "output": "(node:21) ExperimentalWarning: VM Modules is an experimental feature and might change at any time\n(Use `node --trace-warnings ...` to show where the warning was created)\nPASS test/platform/graphics/graphics-device/frameStart.test.js\n  GraphicsDevice.frameStart\n    ✓ resets render state and logs textures and buffers when tracing enabled (5 ms)\n    ✓ does not log when tracing is disabled (1 ms)\n\nTest Suites: 1 passed, 1 total\nTests:       2 passed, 2 total\nSnapshots:   0 total\nTime:        0.657 s\nRan all test suites within paths \"test/platform/graphics/graphics-device/frameStart.test.js\".\nTest results written to: ../tmp/tmp5p4z9nyc/report.json"
+        },
+        "status": "survived",
+        "covered": true
+      },
+      "model_b": {
+        "buggy": {
+          "returncode": 0,
+          "passed": true,
+          "total_cases": 6,
+          "target_execution": {
+            "source": "/testbed/src/platform/graphics/graphics-device.js",
+            "reported": true,
+            "calls": 6
+          },
+          "tests": {
+            "0:GraphicsDevice.frameStart resets the render pass index and increments the render version": "passed",
+            "1:GraphicsDevice.frameStart increments the render version from zero and handles empty collections": "passed",
+            "2:GraphicsDevice.frameStart logs textures in descending GPU-size order without changing the collection": "passed",
+            "3:GraphicsDevice.frameStart logs buffers by computed size and reports per-kind and overall totals": "passed",
+            "4:GraphicsDevice.frameStart uses zero size for typed buffer entries with missing size fields": "passed",
+            "5:GraphicsDevice.frameStart does not log disabled trace channels": "passed"
+          },
+          "load_error": false,
+          "output": "(node:34) ExperimentalWarning: VM Modules is an experimental feature and might change at any time\n(Use `node --trace-warnings ...` to show where the warning was created)\nPASS test/platform/graphics/graphics-device/frameStart.test.js\n  GraphicsDevice.frameStart\n    ✓ resets the render pass index and increments the render version (5 ms)\n    ✓ increments the render version from zero and handles empty collections (2 ms)\n    ✓ logs textures in descending GPU-size order without changing the collection (1 ms)\n    ✓ logs buffers by computed size and reports per-kind and overall totals (1 ms)\n    ✓ uses zero size for typed buffer entries with missing size fields (1 ms)\n    ✓ does not log disabled trace channels\n\nTest Suites: 1 passed, 1 total\nTests:       6 passed, 6 total\nSnapshots:   0 total\nTime:        0.414 s\nRan all test suites within paths \"test/platform/graphics/graphics-device/frameStart.test.js\".\nTest results written to: ../tmp/tmpfs4baguz/report.json"
+        },
+        "original": {
+          "returncode": 0,
+          "passed": true,
+          "total_cases": 6,
+          "target_execution": {
+            "source": "/testbed/src/platform/graphics/graphics-device.js",
+            "reported": true,
+            "calls": 6
+          },
+          "tests": {
+            "0:GraphicsDevice.frameStart resets the render pass index and increments the render version": "passed",
+            "1:GraphicsDevice.frameStart increments the render version from zero and handles empty collections": "passed",
+            "2:GraphicsDevice.frameStart logs textures in descending GPU-size order without changing the collection": "passed",
+            "3:GraphicsDevice.frameStart logs buffers by computed size and reports per-kind and overall totals": "passed",
+            "4:GraphicsDevice.frameStart uses zero size for typed buffer entries with missing size fields": "passed",
+            "5:GraphicsDevice.frameStart does not log disabled trace channels": "passed"
+          },
+          "load_error": false,
+          "output": "(node:47) ExperimentalWarning: VM Modules is an experimental feature and might change at any time\n(Use `node --trace-warnings ...` to show where the warning was created)\nPASS test/platform/graphics/graphics-device/frameStart.test.js\n  GraphicsDevice.frameStart\n    ✓ resets the render pass index and increments the render version (4 ms)\n    ✓ increments the render version from zero and handles empty collections (2 ms)\n    ✓ logs textures in descending GPU-size order without changing the collection (1 ms)\n    ✓ logs buffers by computed size and reports per-kind and overall totals\n    ✓ uses zero size for typed buffer entries with missing size fields\n    ✓ does not log disabled trace channels (1 ms)\n\nTest Suites: 1 passed, 1 total\nTests:       6 passed, 6 total\nSnapshots:   0 total\nTime:        0.4 s\nRan all test suites within paths \"test/platform/graphics/graphics-device/frameStart.test.js\".\nTest results written to: ../tmp/tmp8spispsn/report.json"
+        },
+        "status": "survived",
+        "covered": true
+      }
+    },
+    "covered": true
+  },
+  {
+    "name": "draw",
+    "export_kind": null,
+    "exported_name": null,
+    "src_file": "src/platform/graphics/webgl/webgl-graphics-device.js",
+    "test_file": "test/platform/graphics/webgl/webgl-graphics-device/draw.test.js",
+    "code": "draw(primitive, indexBuffer, numInstances, drawCommands, first = true, last = true, firstInstance = 0) {\n\n        const shader = this.shader;\n        if (shader) {\n            this.activateShader();\n            if (this.shaderValid) {\n                const gl = this.gl;\n\n                // vertex buffers\n                if (first) {\n                    Debug.call(() => {\n                        if (this.blendState.usesDualSourceBlending) {\n                            const isBackbuffer = !this.renderTarget || this.renderTarget === this.backBuffer;\n                            const colorAttachmentCount = isBackbuffer ? 1 : (this.renderTarget._colorBuffers?.length ?? 0);\n                            Debug.assert(shader.definition.useDualSourceBlending,\n                                'A BlendState using secondary source factors requires a dual-source blending shader.');\n                            Debug.assert(colorAttachmentCount === 1,\n                                'Dual-source blending requires exactly one color attachment.');\n                        }\n                    });\n\n                    Debug.call(() => this.validateAttributes(this.shader, this.vertexBuffers));\n\n                    this.setBuffers(indexBuffer);\n                }\n\n                // Commit the shader program variables\n                let textureUnit = 0;\n                const samplers = shader.impl.samplers;\n                for (let i = 0, len = samplers.length; i < len; i++) {\n                    const sampler = samplers[i];\n                    let samplerValue = sampler.scopeId.value;\n                    if (!samplerValue) {\n\n                        const samplerName = sampler.scopeId.name;\n                        Debug.assert(samplerName !== 'texture_grabPass', 'Engine provided texture with sampler name \\'texture_grabPass\\' is not longer supported, use \\'uSceneColorMap\\' instead');\n                        Debug.assert(samplerName !== 'uDepthMap', 'Engine provided texture with sampler name \\'uDepthMap\\' is not longer supported, use \\'uSceneDepthMap\\' instead');\n\n                        if (samplerName === SceneDepthMapHandle.uniformName) {\n                            Debug.errorOnce(`A uSceneDepthMap texture is used by the shader but a scene depth texture is not available. Use CameraComponent.requestSceneDepthMap / enable Depth Grabpass on the Camera Component / CameraFrame.rendering.sceneDepthMap to enable it. Rendering [${DebugGraphics.toString()}]`);\n                            samplerValue = this.builtInTextures.white;\n                        }\n                        if (samplerName === SceneColorMapHandle.uniformName) {\n                            Debug.errorOnce(`A uSceneColorMap texture is used by the shader but a scene color texture is not available. Use CameraComponent.requestSceneColorMap / enable Color Grabpass on the Camera Component / CameraFrame.rendering.sceneColorMap to enable it. Rendering [${DebugGraphics.toString()}]`);\n                            samplerValue = this.builtInTextures.pink;\n                        }\n\n                        // missing generic texture\n                        if (!samplerValue) {\n                            Debug.errorOnce(`Shader ${shader.name} requires ${samplerName} texture which was not set. Rendering [${DebugGraphics.toString()}]`, shader);\n                            samplerValue = this.builtInTextures.pink;\n                        }\n                    }\n\n                    // WebGL has no texture views, so the whole texture of a view is bound\n                    if (samplerValue instanceof TextureView) {\n                        Debug.warnOnce(`Texture view of texture ${samplerValue.texture.name} is bound to ${sampler.scopeId.name}. WebGL does not support texture views, and binds the whole texture instead.`);\n                        samplerValue = samplerValue.texture;\n                    }\n\n                    if (samplerValue instanceof Texture) {\n                        const texture = samplerValue;\n                        this.setTexture(texture, textureUnit);\n\n                        // #if _DEBUG\n                        if (this.renderTarget) {\n                            // Set breakpoint here to debug \"Source and destination textures of the draw are the same\" errors\n                            if (this.renderTarget._samples < 2) {\n                                if (this.renderTarget.colorBuffer && this.renderTarget.colorBuffer === texture) {\n                                    Debug.error('Trying to bind current color buffer as a texture', { renderTarget: this.renderTarget, texture });\n                                } else if (this.renderTarget.depthBuffer && this.renderTarget.depthBuffer === texture) {\n                                    Debug.error('Trying to bind current depth buffer as a texture', { texture });\n                                }\n                            }\n                        }\n                        // #endif\n\n                        if (sampler.slot !== textureUnit) {\n                            gl.uniform1i(sampler.locationId, textureUnit);\n                            sampler.slot = textureUnit;\n                        }\n                        textureUnit++;\n                    } else { // Array\n                        sampler.array.length = 0;\n                        const numTextures = samplerValue.length;\n                        for (let j = 0; j < numTextures; j++) {\n                            const texture = samplerValue[j];\n                            this.setTexture(texture, textureUnit);\n\n                            sampler.array[j] = textureUnit;\n                            textureUnit++;\n                        }\n                        gl.uniform1iv(sampler.locationId, sampler.array);\n                    }\n                }\n\n                // Commit any updated uniforms\n                const uniforms = shader.impl.uniforms;\n                for (let i = 0, len = uniforms.length; i < len; i++) {\n                    const uniform = uniforms[i];\n                    const scopeId = uniform.scopeId;\n                    const uniformVersion = uniform.version;\n                    const programVersion = scopeId.versionObject.version;\n\n                    // Check the value is valid\n                    if (uniformVersion.globalId !== programVersion.globalId || uniformVersion.revision !== programVersion.revision) {\n                        uniformVersion.globalId = programVersion.globalId;\n                        uniformVersion.revision = programVersion.revision;\n\n                        // Call the function to commit the uniform value\n                        const value = scopeId.value;\n                        if (value !== null && value !== undefined) {\n                            this.commitFunction[uniform.dataType](uniform, value);\n                        } else {\n                            Debug.warnOnce(`Shader [${shader.label}] requires uniform [${uniform.scopeId.name}] which has not been set, while rendering [${DebugGraphics.toString()}]`);\n                        }\n                    }\n                }\n\n                const transformFeedbackBuffers = this.transformFeedbackBuffers;\n                if (transformFeedbackBuffers) {\n                    // Enable TF, start writing to out buffers\n                    for (let i = 0; i < transformFeedbackBuffers.length; i++) {\n                        gl.bindBufferBase(gl.TRANSFORM_FEEDBACK_BUFFER, i, transformFeedbackBuffers[i].impl.bufferId);\n                    }\n                    gl.beginTransformFeedback(gl.POINTS);\n                }\n\n                const mode = this.glPrimitive[primitive.type];\n                const count = primitive.count;\n\n                if (drawCommands) { // multi-draw path\n\n                    // multi-draw extension is supported\n                    if (this.extMultiDraw) {\n                        const impl = drawCommands.impl;\n                        if (primitive.indexed) {\n                            const format = indexBuffer.impl.glFormat;\n\n                            if (numInstances > 0) {\n                                this.extMultiDraw.multiDrawElementsInstancedWEBGL(mode, impl.glCounts, 0, format, impl.glOffsetsBytes, 0, impl.glInstanceCounts, 0, drawCommands.count);\n                            } else {\n                                this.extMultiDraw.multiDrawElementsWEBGL(mode, impl.glCounts, 0, format, impl.glOffsetsBytes, 0, drawCommands.count);\n                            }\n                        } else {\n                            if (numInstances > 0) {\n                                this.extMultiDraw.multiDrawArraysInstancedWEBGL(mode, impl.glOffsetsBytes, 0, impl.glCounts, 0, impl.glInstanceCounts, 0, drawCommands.count);\n                            } else {\n                                this.extMultiDraw.multiDrawArraysWEBGL(mode, impl.glOffsetsBytes, 0, impl.glCounts, 0, drawCommands.count);\n                            }\n                        }\n                    } else {\n                        // multi-draw extension is not supported, use fallback loop\n                        this._multiDrawLoopFallback(mode, primitive, indexBuffer, numInstances, drawCommands);\n                    }\n                } else {\n                    if (primitive.indexed) {\n                        Debug.assert(indexBuffer.device === this, 'The IndexBuffer was not created using current GraphicsDevice');\n\n                        const format = indexBuffer.impl.glFormat;\n                        const offset = primitive.base * indexBuffer.bytesPerIndex;\n\n                        if (numInstances > 0) {\n                            gl.drawElementsInstanced(mode, count, format, offset, numInstances);\n                        } else {\n                            gl.drawElements(mode, count, format, offset);\n                        }\n                    } else {\n                        const first = primitive.base;\n\n                        if (numInstances > 0) {\n                            gl.drawArraysInstanced(mode, first, count, numInstances);\n                        } else {\n                            gl.drawArrays(mode, first, count);\n                        }\n                    }\n                }\n\n                if (transformFeedbackBuffers) {\n                    // disable TF\n                    gl.endTransformFeedback();\n                    for (let i = 0; i < transformFeedbackBuffers.length; i++) {\n                        gl.bindBufferBase(gl.TRANSFORM_FEEDBACK_BUFFER, i, null);\n                    }\n                }\n\n                this._drawCallsPerFrame++;\n\n                // #if _PROFILER\n                if (drawCommands) {\n                    // use pre-calculated primitive count from drawCommands\n                    this._primitiveCount += drawCommands.getPrimitiveCount(primitive.type, numInstances > 0);\n                } else {\n                    // single draw\n                    this._primitiveCount += getPrimitiveCount(primitive.type, primitive.count) * (numInstances > 0 ? numInstances : 1);\n                }\n                // #endif\n            }\n        }\n\n        if (last) {\n            // empty array of vertex buffers\n            this.clearVertexBuffer();\n        }\n    }",
+    "is_async": false,
+    "is_exported": true,
+    "type": "method",
+    "complexity": 43,
+    "lloc": 110,
+    "lloc_metric_version": "1.2-ts",
+    "cc_metric_version": "inclusive-1.1-ts",
+    "structural_metric_version": "inclusive-1.1-ts",
+    "complexity_metrics_source": "tree_sitter",
+    "mnd": 7,
+    "max_bpc": 2,
+    "param_count": 7,
+    "unique_callee_count": 28,
+    "callable_start_line": 2127,
+    "callable_start_byte": 86048,
+    "callable_end_byte": 97329,
+    "outgoing_degree": 28,
+    "start_line": 2127,
+    "end_line": 2331,
+    "imports": [
+      "import { math } from '../../../core/math/math.js';",
+      "import { Debug } from '../../../core/debug.js';",
+      "import { platform } from '../../../core/platform.js';",
+      "import { Color } from '../../../core/math/color.js';",
+      "import {\n    CLEARFLAG_COLOR, CLEARFLAG_DEPTH, CLEARFLAG_STENCIL,\n    CULLFACE_NONE,\n    isIntegerPixelFormat, pixelFormatInfo,\n    FILTER_NEAREST, FILTER_LINEAR, FILTER_NEAREST_MIPMAP_NEAREST, FILTER_NEAREST_MIPMAP_LINEAR,\n    FILTER_LINEAR_MIPMAP_NEAREST, FILTER_LINEAR_MIPMAP_LINEAR,\n    FUNC_ALWAYS,\n    PIXELFORMAT_R8, PIXELFORMAT_RG8, PIXELFORMAT_RGB8, PIXELFORMAT_RGBA8,\n    STENCILOP_KEEP,\n    UNIFORMTYPE_BOOL, UNIFORMTYPE_INT, UNIFORMTYPE_FLOAT, UNIFORMTYPE_VEC2, UNIFORMTYPE_VEC3,\n    UNIFORMTYPE_VEC4, UNIFORMTYPE_IVEC2, UNIFORMTYPE_IVEC3, UNIFORMTYPE_IVEC4, UNIFORMTYPE_BVEC2,\n    UNIFORMTYPE_BVEC3, UNIFORMTYPE_BVEC4, UNIFORMTYPE_MAT2, UNIFORMTYPE_MAT3, UNIFORMTYPE_MAT4,\n    UNIFORMTYPE_TEXTURE2D, UNIFORMTYPE_TEXTURECUBE, UNIFORMTYPE_FLOATARRAY, UNIFORMTYPE_TEXTURE2D_SHADOW,\n    UNIFORMTYPE_TEXTURECUBE_SHADOW, UNIFORMTYPE_TEXTURE3D, UNIFORMTYPE_VEC2ARRAY, UNIFORMTYPE_VEC3ARRAY, UNIFORMTYPE_VEC4ARRAY,\n    UNIFORMTYPE_UINT, UNIFORMTYPE_UVEC2, UNIFORMTYPE_UVEC3, UNIFORMTYPE_UVEC4, UNIFORMTYPE_ITEXTURE2D, UNIFORMTYPE_UTEXTURE2D,\n    UNIFORMTYPE_ITEXTURECUBE, UNIFORMTYPE_UTEXTURECUBE, UNIFORMTYPE_ITEXTURE3D, UNIFORMTYPE_UTEXTURE3D, UNIFORMTYPE_ITEXTURE2D_ARRAY,\n    UNIFORMTYPE_UTEXTURE2D_ARRAY, UNIFORMTYPE_INTARRAY, UNIFORMTYPE_UINTARRAY, UNIFORMTYPE_BOOLARRAY, UNIFORMTYPE_IVEC2ARRAY,\n    UNIFORMTYPE_BVEC2ARRAY, UNIFORMTYPE_UVEC2ARRAY, UNIFORMTYPE_IVEC3ARRAY, UNIFORMTYPE_BVEC3ARRAY, UNIFORMTYPE_UVEC3ARRAY,\n    UNIFORMTYPE_IVEC4ARRAY, UNIFORMTYPE_BVEC4ARRAY, UNIFORMTYPE_UVEC4ARRAY, UNIFORMTYPE_MAT4ARRAY,\n    semanticToLocation, getPixelFormatArrayType,\n    UNIFORMTYPE_TEXTURE2D_ARRAY,\n    DEVICETYPE_WEBGL2, DEVICETYPE_WEBGL2_BARE,\n    TEXPROPERTY_MIN_FILTER, TEXPROPERTY_MAG_FILTER, TEXPROPERTY_ADDRESS_U, TEXPROPERTY_ADDRESS_V,\n    TEXPROPERTY_ADDRESS_W, TEXPROPERTY_COMPARE_ON_READ, TEXPROPERTY_COMPARE_FUNC, TEXPROPERTY_ANISOTROPY\n} from '../constants.js';",
+      "import { GraphicsDevice } from '../graphics-device.js';",
+      "import { getPrimitiveCount } from '../primitive-utils.js';",
+      "import { RenderTarget } from '../render-target.js';",
+      "import { Texture } from '../texture.js';",
+      "import { TextureView } from '../texture-view.js';",
+      "import { DebugGraphics } from '../debug-graphics.js';",
+      "import { WebglVertexBuffer } from './webgl-vertex-buffer.js';",
+      "import { WebglIndexBuffer } from './webgl-index-buffer.js';",
+      "import { WebglShader } from './webgl-shader.js';",
+      "import { WebglUniformBuffer } from './webgl-uniform-buffer.js';",
+      "import { WebglBindGroup } from './webgl-bind-group.js';",
+      "import { WebglBindGroupFormat } from './webgl-bind-group-format.js';",
+      "import { SceneColorMapHandle } from '../scene-color-map-handle.js';",
+      "import { SceneDepthMapHandle } from '../scene-depth-map-handle.js';",
+      "import { WebglDynamicBuffers } from './webgl-dynamic-buffers.js';",
+      "import { WebglDrawCommands } from './webgl-draw-commands.js';",
+      "import { WebglTexture } from './webgl-texture.js';",
+      "import { WebglRenderTarget } from './webgl-render-target.js';",
+      "import { WebglUploadStream } from './webgl-upload-stream.js';",
+      "import { WebglXrBridge } from './webgl-xr-bridge.js';",
+      "import { WebglXrMsaaCopy } from './webgl-xr-msaa-copy.js';",
+      "import { BlendState } from '../blend-state.js';",
+      "import { validateClearValues } from '../render-pass.js';",
+      "import { DepthState } from '../depth-state.js';",
+      "import { StencilParameters } from '../stencil-parameters.js';",
+      "import { WebglGpuProfiler } from './webgl-gpu-profiler.js';",
+      "import { TextureUtils } from '../texture-utils.js';"
+    ],
+    "has_variadic_params": false,
+    "class_hierarchy": [
+      "WebglGraphicsDevice"
+    ],
+    "class_name": "WebglGraphicsDevice",
+    "full_class_name": "WebglGraphicsDevice",
+    "class_constructor": [
+      "constructor(canvas, options = {}) {\n        super(canvas, options);\n        options = this.initOptions;\n\n        // initialize this before registering lost context handlers to avoid undefined access when the device is created lost.\n        this.initTextureUnits();\n\n        // Add handlers for when the WebGL context is lost or restored\n        this.contextLost = false;\n\n        this._contextLostHandler = (event) => {\n            event.preventDefault();\n            this.loseContext();\n        };\n\n        this._contextRestoredHandler = () => {\n            this.restoreContext();\n        };\n\n        // #4136 - turn off antialiasing on AppleWebKit browsers 15.4\n        const ua = (typeof navigator !== 'undefined') && navigator.userAgent;\n        this.forceDisableMultisampling = ua && ua.includes('AppleWebKit') && (ua.includes('Version/15.4') || ua.includes('OS 15_4'));\n        if (this.forceDisableMultisampling) {\n            options.antialias = false;\n            Debug.log('Antialiasing has been turned off due to rendering issues on AppleWebKit 15.4');\n        }\n\n        // #5856 - turn off antialiasing on Firefox running on Windows / Android\n        if (platform.browserName === 'firefox') {\n            const ua = (typeof navigator !== 'undefined') ? navigator.userAgent : '';\n            const match = ua.match(/Firefox\\/(\\d+(\\.\\d+)*)/);\n            const firefoxVersion = match ? match[1] : null;\n            if (firefoxVersion) {\n                const version = parseFloat(firefoxVersion);\n                const disableAntialias = (platform.name === 'windows' && (version >= 120 || version === 115)) ||\n                                         (platform.name === 'android' && version >= 132);\n                if (disableAntialias) {\n                    options.antialias = false;\n                    Debug.log(`Antialiasing has been turned off due to rendering issues on Firefox ${platform.name} platform version ${firefoxVersion}`);\n                }\n            }\n        }\n\n        // we always allocate the default framebuffer without antialiasing, so remove that option\n        this.backBufferAntialias = options.antialias ?? false;\n        options.antialias = false;\n\n        // Retrieve the WebGL context\n        /** @type {WebGL2RenderingContext} */\n        const gl = options.gl ?? canvas.getContext('webgl2', options);\n\n        if (!gl) {\n            throw new Error('WebGL not supported');\n        }\n\n        this.gl = gl;\n        this.isWebGL2 = true;\n        this._deviceType = DEVICETYPE_WEBGL2;\n\n        // pixel format of the framebuffer\n        this.updateBackbufferFormat(null);\n\n        const isSafari = platform.browserName === 'safari';\n\n        canvas.addEventListener('webglcontextlost', this._contextLostHandler, false);\n        canvas.addEventListener('webglcontextrestored', this._contextRestoredHandler, false);\n\n        this.initializeExtensions();\n        this.initializeCapabilities();\n        this.initializeRenderState();\n        this.initializeContextCaches();\n\n        this.createBackbuffer(null);\n\n        // dynamic uniform buffer support (whole-buffer pool, see WebglDynamicBuffers)\n        this.dynamicBuffers = new WebglDynamicBuffers(this);\n\n        // only enable ImageBitmap on chrome\n        this.supportsImageBitmap = !isSafari && typeof ImageBitmap !== 'undefined';\n\n        // supported sampler types\n        this._samplerTypes = new Set([\n            gl.SAMPLER_2D,\n            gl.SAMPLER_CUBE,\n            gl.UNSIGNED_INT_SAMPLER_2D,\n            gl.INT_SAMPLER_2D,\n            gl.SAMPLER_2D_SHADOW,\n            gl.SAMPLER_CUBE_SHADOW,\n            gl.SAMPLER_3D,\n            gl.INT_SAMPLER_3D,\n            gl.UNSIGNED_INT_SAMPLER_3D,\n            gl.SAMPLER_2D_ARRAY,\n            gl.INT_SAMPLER_2D_ARRAY,\n            gl.UNSIGNED_INT_SAMPLER_2D_ARRAY\n        ]);\n\n        this.glAddress = [\n            gl.REPEAT,\n            gl.CLAMP_TO_EDGE,\n            gl.MIRRORED_REPEAT\n        ];\n\n        this.glBlendEquation = [\n            gl.FUNC_ADD,\n            gl.FUNC_SUBTRACT,\n            gl.FUNC_REVERSE_SUBTRACT,\n            gl.MIN,\n            gl.MAX\n        ];\n\n        this.glBlendFunctionColor = [\n            gl.ZERO,\n            gl.ONE,\n            gl.SRC_COLOR,\n            gl.ONE_MINUS_SRC_COLOR,\n            gl.DST_COLOR,\n            gl.ONE_MINUS_DST_COLOR,\n            gl.SRC_ALPHA,\n            gl.SRC_ALPHA_SATURATE,\n            gl.ONE_MINUS_SRC_ALPHA,\n            gl.DST_ALPHA,\n            gl.ONE_MINUS_DST_ALPHA,\n            gl.CONSTANT_COLOR,\n            gl.ONE_MINUS_CONSTANT_COLOR,\n            this.extBlendFuncExtended?.SRC1_COLOR_WEBGL,\n            this.extBlendFuncExtended?.ONE_MINUS_SRC1_COLOR_WEBGL,\n            this.extBlendFuncExtended?.SRC1_ALPHA_WEBGL,\n            this.extBlendFuncExtended?.ONE_MINUS_SRC1_ALPHA_WEBGL\n        ];\n\n        this.glBlendFunctionAlpha = [\n            gl.ZERO,\n            gl.ONE,\n            gl.SRC_COLOR,\n            gl.ONE_MINUS_SRC_COLOR,\n            gl.DST_COLOR,\n            gl.ONE_MINUS_DST_COLOR,\n            gl.SRC_ALPHA,\n            gl.SRC_ALPHA_SATURATE,\n            gl.ONE_MINUS_SRC_ALPHA,\n            gl.DST_ALPHA,\n            gl.ONE_MINUS_DST_ALPHA,\n            gl.CONSTANT_ALPHA,\n            gl.ONE_MINUS_CONSTANT_ALPHA,\n            this.extBlendFuncExtended?.SRC1_COLOR_WEBGL,\n            this.extBlendFuncExtended?.ONE_MINUS_SRC1_COLOR_WEBGL,\n            this.extBlendFuncExtended?.SRC1_ALPHA_WEBGL,\n            this.extBlendFuncExtended?.ONE_MINUS_SRC1_ALPHA_WEBGL\n        ];\n\n        this.glComparison = [\n            gl.NEVER,\n            gl.LESS,\n            gl.EQUAL,\n            gl.LEQUAL,\n            gl.GREATER,\n            gl.NOTEQUAL,\n            gl.GEQUAL,\n            gl.ALWAYS\n        ];\n\n        this.glStencilOp = [\n            gl.KEEP,\n            gl.ZERO,\n            gl.REPLACE,\n            gl.INCR,\n            gl.INCR_WRAP,\n            gl.DECR,\n            gl.DECR_WRAP,\n            gl.INVERT\n        ];\n\n        this.glClearFlag = [\n            0,\n            gl.COLOR_BUFFER_BIT,\n            gl.DEPTH_BUFFER_BIT,\n            gl.COLOR_BUFFER_BIT | gl.DEPTH_BUFFER_BIT,\n            gl.STENCIL_BUFFER_BIT,\n            gl.STENCIL_BUFFER_BIT | gl.COLOR_BUFFER_BIT,\n            gl.STENCIL_BUFFER_BIT | gl.DEPTH_BUFFER_BIT,\n            gl.STENCIL_BUFFER_BIT | gl.COLOR_BUFFER_BIT | gl.DEPTH_BUFFER_BIT\n        ];\n\n        this.glCull = [\n            0,\n            gl.BACK,\n            gl.FRONT,\n            gl.FRONT_AND_BACK\n        ];\n\n        this.glFrontFace = [\n            gl.CCW,\n            gl.CW\n        ];\n\n        this.glFilter = [\n            gl.NEAREST,\n            gl.LINEAR,\n            gl.NEAREST_MIPMAP_NEAREST,\n            gl.NEAREST_MIPMAP_LINEAR,\n            gl.LINEAR_MIPMAP_NEAREST,\n            gl.LINEAR_MIPMAP_LINEAR\n        ];\n\n        this.glPrimitive = [\n            gl.POINTS,\n            gl.LINES,\n            gl.LINE_LOOP,\n            gl.LINE_STRIP,\n            gl.TRIANGLES,\n            gl.TRIANGLE_STRIP,\n            gl.TRIANGLE_FAN\n        ];\n\n        this.glType = [\n            gl.BYTE,\n            gl.UNSIGNED_BYTE,\n            gl.SHORT,\n            gl.UNSIGNED_SHORT,\n            gl.INT,\n            gl.UNSIGNED_INT,\n            gl.FLOAT,\n            gl.HALF_FLOAT\n        ];\n\n        this.pcUniformType = {};\n        this.pcUniformType[gl.BOOL]         = UNIFORMTYPE_BOOL;\n        this.pcUniformType[gl.INT]          = UNIFORMTYPE_INT;\n        this.pcUniformType[gl.FLOAT]        = UNIFORMTYPE_FLOAT;\n        this.pcUniformType[gl.FLOAT_VEC2]   = UNIFORMTYPE_VEC2;\n        this.pcUniformType[gl.FLOAT_VEC3]   = UNIFORMTYPE_VEC3;\n        this.pcUniformType[gl.FLOAT_VEC4]   = UNIFORMTYPE_VEC4;\n        this.pcUniformType[gl.INT_VEC2]     = UNIFORMTYPE_IVEC2;\n        this.pcUniformType[gl.INT_VEC3]     = UNIFORMTYPE_IVEC3;\n        this.pcUniformType[gl.INT_VEC4]     = UNIFORMTYPE_IVEC4;\n        this.pcUniformType[gl.BOOL_VEC2]    = UNIFORMTYPE_BVEC2;\n        this.pcUniformType[gl.BOOL_VEC3]    = UNIFORMTYPE_BVEC3;\n        this.pcUniformType[gl.BOOL_VEC4]    = UNIFORMTYPE_BVEC4;\n        this.pcUniformType[gl.FLOAT_MAT2]   = UNIFORMTYPE_MAT2;\n        this.pcUniformType[gl.FLOAT_MAT3]   = UNIFORMTYPE_MAT3;\n        this.pcUniformType[gl.FLOAT_MAT4]   = UNIFORMTYPE_MAT4;\n        this.pcUniformType[gl.SAMPLER_2D]   = UNIFORMTYPE_TEXTURE2D;\n        this.pcUniformType[gl.SAMPLER_CUBE] = UNIFORMTYPE_TEXTURECUBE;\n        this.pcUniformType[gl.UNSIGNED_INT]         = UNIFORMTYPE_UINT;\n        this.pcUniformType[gl.UNSIGNED_INT_VEC2]    = UNIFORMTYPE_UVEC2;\n        this.pcUniformType[gl.UNSIGNED_INT_VEC3]    = UNIFORMTYPE_UVEC3;\n        this.pcUniformType[gl.UNSIGNED_INT_VEC4]    = UNIFORMTYPE_UVEC4;\n\n        this.pcUniformType[gl.SAMPLER_2D_SHADOW]   = UNIFORMTYPE_TEXTURE2D_SHADOW;\n        this.pcUniformType[gl.SAMPLER_CUBE_SHADOW] = UNIFORMTYPE_TEXTURECUBE_SHADOW;\n        this.pcUniformType[gl.SAMPLER_2D_ARRAY]    = UNIFORMTYPE_TEXTURE2D_ARRAY;\n        this.pcUniformType[gl.SAMPLER_3D]          = UNIFORMTYPE_TEXTURE3D;\n\n        this.pcUniformType[gl.INT_SAMPLER_2D]           = UNIFORMTYPE_ITEXTURE2D;\n        this.pcUniformType[gl.UNSIGNED_INT_SAMPLER_2D]  = UNIFORMTYPE_UTEXTURE2D;\n\n        this.pcUniformType[gl.INT_SAMPLER_CUBE]         = UNIFORMTYPE_ITEXTURECUBE;\n        this.pcUniformType[gl.UNSIGNED_INT_SAMPLER_2D]  = UNIFORMTYPE_UTEXTURECUBE;\n\n        this.pcUniformType[gl.INT_SAMPLER_3D]           = UNIFORMTYPE_ITEXTURE3D;\n        this.pcUniformType[gl.UNSIGNED_INT_SAMPLER_3D]  = UNIFORMTYPE_UTEXTURE3D;\n\n        this.pcUniformType[gl.INT_SAMPLER_2D_ARRAY]     = UNIFORMTYPE_ITEXTURE2D_ARRAY;\n        this.pcUniformType[gl.UNSIGNED_INT_SAMPLER_2D_ARRAY] = UNIFORMTYPE_UTEXTURE2D_ARRAY;\n\n        this.targetToSlot = {};\n        this.targetToSlot[gl.TEXTURE_2D] = 0;\n        this.targetToSlot[gl.TEXTURE_CUBE_MAP] = 1;\n        this.targetToSlot[gl.TEXTURE_3D] = 2;\n        this.targetToSlot[gl.TEXTURE_2D_ARRAY] = 3;\n\n        // Define the uniform commit functions\n        let scopeX, scopeY, scopeZ, scopeW;\n        let uniformValue;\n        this.commitFunction = [];\n        this.commitFunction[UNIFORMTYPE_BOOL] = function (uniform, value) {\n            if (uniform.value !== value) {\n                gl.uniform1i(uniform.locationId, value);\n                uniform.value = value;\n            }\n        };\n        this.commitFunction[UNIFORMTYPE_INT] = this.commitFunction[UNIFORMTYPE_BOOL];\n        this.commitFunction[UNIFORMTYPE_FLOAT] = function (uniform, value) {\n            if (uniform.value !== value) {\n                gl.uniform1f(uniform.locationId, value);\n                uniform.value = value;\n            }\n        };\n        this.commitFunction[UNIFORMTYPE_VEC2]  = function (uniform, value) {\n            uniformValue = uniform.value;\n            scopeX = value[0];\n            scopeY = value[1];\n            if (uniformValue[0] !== scopeX || uniformValue[1] !== scopeY) {\n                gl.uniform2fv(uniform.locationId, value);\n                uniformValue[0] = scopeX;\n                uniformValue[1] = scopeY;\n            }\n        };\n        this.commitFunction[UNIFORMTYPE_VEC3]  = function (uniform, value) {\n            uniformValue = uniform.value;\n            scopeX = value[0];\n            scopeY = value[1];\n            scopeZ = value[2];\n            if (uniformValue[0] !== scopeX || uniformValue[1] !== scopeY || uniformValue[2] !== scopeZ) {\n                gl.uniform3fv(uniform.locationId, value);\n                uniformValue[0] = scopeX;\n                uniformValue[1] = scopeY;\n                uniformValue[2] = scopeZ;\n            }\n        };\n        this.commitFunction[UNIFORMTYPE_VEC4]  = function (uniform, value) {\n            uniformValue = uniform.value;\n            scopeX = value[0];\n            scopeY = value[1];\n            scopeZ = value[2];\n            scopeW = value[3];\n            if (uniformValue[0] !== scopeX || uniformValue[1] !== scopeY || uniformValue[2] !== scopeZ || uniformValue[3] !== scopeW) {\n                gl.uniform4fv(uniform.locationId, value);\n                uniformValue[0] = scopeX;\n                uniformValue[1] = scopeY;\n                uniformValue[2] = scopeZ;\n                uniformValue[3] = scopeW;\n            }\n        };\n        this.commitFunction[UNIFORMTYPE_IVEC2] = function (uniform, value) {\n            uniformValue = uniform.value;\n            scopeX = value[0];\n            scopeY = value[1];\n            if (uniformValue[0] !== scopeX || uniformValue[1] !== scopeY) {\n                gl.uniform2iv(uniform.locationId, value);\n                uniformValue[0] = scopeX;\n                uniformValue[1] = scopeY;\n            }\n        };\n        this.commitFunction[UNIFORMTYPE_BVEC2] = this.commitFunction[UNIFORMTYPE_IVEC2];\n        this.commitFunction[UNIFORMTYPE_IVEC3] = function (uniform, value) {\n            uniformValue = uniform.value;\n            scopeX = value[0];\n            scopeY = value[1];\n            scopeZ = value[2];\n            if (uniformValue[0] !== scopeX || uniformValue[1] !== scopeY || uniformValue[2] !== scopeZ) {\n                gl.uniform3iv(uniform.locationId, value);\n                uniformValue[0] = scopeX;\n                uniformValue[1] = scopeY;\n                uniformValue[2] = scopeZ;\n            }\n        };\n        this.commitFunction[UNIFORMTYPE_BVEC3] = this.commitFunction[UNIFORMTYPE_IVEC3];\n        this.commitFunction[UNIFORMTYPE_IVEC4] = function (uniform, value) {\n            uniformValue = uniform.value;\n            scopeX = value[0];\n            scopeY = value[1];\n            scopeZ = value[2];\n            scopeW = value[3];\n            if (uniformValue[0] !== scopeX || uniformValue[1] !== scopeY || uniformValue[2] !== scopeZ || uniformValue[3] !== scopeW) {\n                gl.uniform4iv(uniform.locationId, value);\n                uniformValue[0] = scopeX;\n                uniformValue[1] = scopeY;\n                uniformValue[2] = scopeZ;\n                uniformValue[3] = scopeW;\n            }\n        };\n        this.commitFunction[UNIFORMTYPE_BVEC4] = this.commitFunction[UNIFORMTYPE_IVEC4];\n        this.commitFunction[UNIFORMTYPE_MAT2]  = function (uniform, value) {\n            gl.uniformMatrix2fv(uniform.locationId, false, value);\n        };\n        this.commitFunction[UNIFORMTYPE_MAT3]  = function (uniform, value) {\n            gl.uniformMatrix3fv(uniform.locationId, false, value);\n        };\n        this.commitFunction[UNIFORMTYPE_MAT4]  = function (uniform, value) {\n            gl.uniformMatrix4fv(uniform.locationId, false, value);\n        };\n        this.commitFunction[UNIFORMTYPE_FLOATARRAY] = function (uniform, value) {\n            gl.uniform1fv(uniform.locationId, value);\n        };\n        this.commitFunction[UNIFORMTYPE_VEC2ARRAY]  = function (uniform, value) {\n            gl.uniform2fv(uniform.locationId, value);\n        };\n        this.commitFunction[UNIFORMTYPE_VEC3ARRAY]  = function (uniform, value) {\n            gl.uniform3fv(uniform.locationId, value);\n        };\n        this.commitFunction[UNIFORMTYPE_VEC4ARRAY]  = function (uniform, value) {\n            gl.uniform4fv(uniform.locationId, value);\n        };\n\n        this.commitFunction[UNIFORMTYPE_UINT] = function (uniform, value) {\n            if (uniform.value !== value) {\n                gl.uniform1ui(uniform.locationId, value);\n                uniform.value = value;\n            }\n        };\n        this.commitFunction[UNIFORMTYPE_UVEC2]  = function (uniform, value) {\n            uniformValue = uniform.value;\n            scopeX = value[0];\n            scopeY = value[1];\n            if (uniformValue[0] !== scopeX || uniformValue[1] !== scopeY) {\n                gl.uniform2uiv(uniform.locationId, value);\n                uniformValue[0] = scopeX;\n                uniformValue[1] = scopeY;\n            }\n        };\n        this.commitFunction[UNIFORMTYPE_UVEC3]  = function (uniform, value) {\n            uniformValue = uniform.value;\n            scopeX = value[0];\n            scopeY = value[1];\n            scopeZ = value[2];\n            if (uniformValue[0] !== scopeX || uniformValue[1] !== scopeY || uniformValue[2] !== scopeZ) {\n                gl.uniform3uiv(uniform.locationId, value);\n                uniformValue[0] = scopeX;\n                uniformValue[1] = scopeY;\n                uniformValue[2] = scopeZ;\n            }\n        };\n        this.commitFunction[UNIFORMTYPE_UVEC4] = function (uniform, value) {\n            uniformValue = uniform.value;\n            scopeX = value[0];\n            scopeY = value[1];\n            scopeZ = value[2];\n            scopeW = value[3];\n            if (uniformValue[0] !== scopeX || uniformValue[1] !== scopeY || uniformValue[2] !== scopeZ || uniformValue[3] !== scopeW) {\n                gl.uniform4uiv(uniform.locationId, value);\n                uniformValue[0] = scopeX;\n                uniformValue[1] = scopeY;\n                uniformValue[2] = scopeZ;\n                uniformValue[3] = scopeW;\n            }\n        };\n\n        this.commitFunction[UNIFORMTYPE_INTARRAY] = function (uniform, value) {\n            gl.uniform1iv(uniform.locationId, value);\n        };\n        this.commitFunction[UNIFORMTYPE_UINTARRAY] = function (uniform, value) {\n            gl.uniform1uiv(uniform.locationId, value);\n        };\n        this.commitFunction[UNIFORMTYPE_BOOLARRAY] = this.commitFunction[UNIFORMTYPE_INTARRAY];\n\n        this.commitFunction[UNIFORMTYPE_IVEC2ARRAY]  = function (uniform, value) {\n            gl.uniform2iv(uniform.locationId, value);\n        };\n        this.commitFunction[UNIFORMTYPE_UVEC2ARRAY]  = function (uniform, value) {\n            gl.uniform2uiv(uniform.locationId, value);\n        };\n        this.commitFunction[UNIFORMTYPE_BVEC2ARRAY] = this.commitFunction[UNIFORMTYPE_IVEC2ARRAY];\n\n        this.commitFunction[UNIFORMTYPE_IVEC3ARRAY]  = function (uniform, value) {\n            gl.uniform3iv(uniform.locationId, value);\n        };\n        this.commitFunction[UNIFORMTYPE_UVEC3ARRAY]  = function (uniform, value) {\n            gl.uniform3uiv(uniform.locationId, value);\n        };\n        this.commitFunction[UNIFORMTYPE_BVEC3ARRAY] = this.commitFunction[UNIFORMTYPE_IVEC3ARRAY];\n\n        this.commitFunction[UNIFORMTYPE_IVEC4ARRAY]  = function (uniform, value) {\n            gl.uniform4iv(uniform.locationId, value);\n        };\n        this.commitFunction[UNIFORMTYPE_UVEC4ARRAY]  = function (uniform, value) {\n            gl.uniform4uiv(uniform.locationId, value);\n        };\n        this.commitFunction[UNIFORMTYPE_BVEC4ARRAY] = this.commitFunction[UNIFORMTYPE_IVEC4ARRAY];\n\n        this.commitFunction[UNIFORMTYPE_MAT4ARRAY]  = function (uniform, value) {\n            gl.uniformMatrix4fv(uniform.locationId, false, value);\n        };\n\n        this.constantTexSource = this.scope.resolve('source');\n\n        this.postInit();\n    }"
+    ],
+    "class_fields": [
+      "gl"
+    ],
+    "class_is_anonymous": false,
+    "class_export_kind": "esm_named",
+    "class_exported_name": "WebglGraphicsDevice",
+    "resolved_project_callee_count": 11,
+    "loose_project_outgoing_degree": 11,
+    "broad_project_outgoing_degree": 14,
+    "unresolved_project_candidate_call_sites": 3,
+    "unresolved_supported_target_count": 0,
+    "unresolved_name_only_target_count": 3,
+    "legacy_like_project_outgoing_degree": 14,
+    "fanout_metric_version": "2.3-inclusive",
+    "project_outgoing_degree": 11,
+    "call_metrics_status": "ok",
+    "project_root": "/data/home/cjy/Adver_bug/projects/engine",
+    "cc_percentile": 0.86875,
+    "fanout_percentile": 0.88125,
+    "mnd_percentile": 0.975,
+    "max_bpc_percentile": 0.46875,
+    "complexity_score": 0.7984375,
+    "complexity_tier": "high",
+    "direct_callers": [],
+    "dependencies": [
+      {
+        "file": "src/core/debug.js",
+        "code": "/**\n     * Assertion error message. If the assertion is false, the error message is written to the log.\n     *\n     * @param {*} assertion - The assertion to check. Any falsy value fails.\n     * @param {...*} args - The values to be written to the log.\n     */\nstatic assert(assertion, ...args) {\n        if (!assertion) {\n            console.error('ASSERT FAILED: ', ...args);\n        }\n    }"
+      },
+      {
+        "file": "src/core/debug.js",
+        "code": "/**\n     * Executes a function in debug mode only.\n     *\n     * @param {Function} func - Function to call.\n     */\nstatic call(func) {\n        func();\n    }"
+      },
+      {
+        "file": "src/core/debug.js",
+        "code": "/**\n     * Warning message logged no more than once.\n     *\n     * @param {string} message - The message to log.\n     * @param {...*} args - The values to be written to the log.\n     */\nstatic warnOnce(message, ...args) {\n        if (!Debug._loggedMessages.has(message)) {\n            Debug._loggedMessages.add(message);\n            console.warn(message, ...args);\n        }\n    }"
+      },
+      {
+        "file": "src/core/debug.js",
+        "code": "/**\n     * Error message.\n     *\n     * @param {...*} args - The values to be written to the log.\n     */\nstatic error(...args) {\n        console.error(...args);\n    }"
+      },
+      {
+        "file": "src/core/debug.js",
+        "code": "/**\n     * Error message logged no more than once.\n     *\n     * @param {string} message - The message to log.\n     * @param {...*} args - The values to be written to the log.\n     */\nstatic errorOnce(message, ...args) {\n        if (!Debug._loggedMessages.has(message)) {\n            Debug._loggedMessages.add(message);\n            console.error(message, ...args);\n        }\n    }"
+      },
+      {
+        "file": "src/platform/graphics/debug-graphics.js",
+        "code": "/**\n     * Converts current markers into a single string format.\n     *\n     * @returns {string} String representation of current markers.\n     */\nstatic toString() {\n        return DebugGraphics.markers.join(' | ');\n    }"
+      },
+      {
+        "file": "src/platform/graphics/primitive-utils.js",
+        "code": "/**\n * Calculate assembled primitives for one draw instance from its vertex or index count. Does not\n * inspect index data for primitive-restart markers or remove degenerate primitives.\n *\n * @param {number} type - Primitive topology.\n * @param {number} count - Number of vertices or indices.\n * @returns {number} Number of primitives.\n * @ignore\n */\n(type, count) => {\n    switch (type) {\n        case PRIMITIVE_POINTS:\n            return count;\n        case PRIMITIVE_LINES:\n            return Math.floor(count / 2);\n        case PRIMITIVE_LINELOOP:\n            return count > 1 ? count : 0;\n        case PRIMITIVE_LINESTRIP:\n            return Math.max(count - 1, 0);\n        case PRIMITIVE_TRIANGLES:\n            return Math.floor(count / 3);\n        case PRIMITIVE_TRISTRIP:\n        case PRIMITIVE_TRIFAN:\n            return Math.max(count - 2, 0);\n        default:\n            return 0;\n    }\n}"
+      },
+      {
+        "file": "src/platform/graphics/webgl/webgl-graphics-device.js",
+        "code": "/**\n     * Sets the specified texture on the specified texture unit.\n     *\n     * @param {Texture} texture - The texture to set.\n     * @param {number} textureUnit - The texture unit to set the texture on.\n     * @ignore\n     */\nsetTexture(texture, textureUnit) {\n\n        const impl = texture.impl;\n        if (!impl._glTexture) {\n            impl.initialize(this, texture);\n        }\n\n        if (impl.dirtyParameterFlags > 0 || texture._needsUpload || texture._needsMipmapsUpload) {\n\n            // Ensure the specified texture unit is active\n            this.activeTexture(textureUnit);\n\n            // Ensure the texture is bound on correct target of the specified texture unit\n            this.bindTexture(texture);\n\n            if (impl.dirtyParameterFlags) {\n                this.setTextureParameters(texture);\n                impl.dirtyParameterFlags = 0;\n            }\n\n            if (texture._needsUpload || texture._needsMipmapsUpload) {\n                impl.upload(this, texture);\n                texture._needsUpload = false;\n                texture._needsMipmapsUpload = false;\n            }\n        } else {\n            // Ensure the texture is currently bound to the correct target on the specified texture unit.\n            // If the texture is already bound to the correct target on the specified unit, there's no need\n            // to actually make the specified texture unit active because the texture itself does not need\n            // to be updated.\n            this.bindTextureOnUnit(texture, textureUnit);\n        }\n    }"
+      },
+      {
+        "file": "src/platform/graphics/webgl/webgl-graphics-device.js",
+        "code": "setBuffers(indexBuffer) {\n        const gl = this.gl;\n        const vertexBuffers = this.vertexBuffers;\n\n        // the VAO is cached on the first vertex buffer - directly when it is the only one, and in an\n        // entry keyed by the further buffers otherwise. A draw without vertex buffers uses the\n        // default VAO, which has no attributes enabled\n        let vao = null;\n        const vertexBuffer = vertexBuffers[0];\n        if (vertexBuffer) {\n            Debug.assert(vertexBuffer.device === this, 'The VertexBuffer was not created using current GraphicsDevice');\n            const entry = vertexBuffers.length === 1 ? vertexBuffer.impl : vertexBuffer.impl.getVertexArrayEntry(vertexBuffers);\n            if (!entry.vao) {\n                entry.vao = this.createVertexArray(vertexBuffers);\n            }\n            vao = entry.vao;\n        }\n\n        // set active VAO\n        if (this.boundVao !== vao) {\n            this.boundVao = vao;\n            gl.bindVertexArray(vao);\n        }\n\n        // Set the active index buffer object\n        // Note: we don't cache this state and set it only when it changes, as VAO captures last bind buffer in it\n        // and so we don't know what VAO sets it to.\n        const bufferId = indexBuffer ? indexBuffer.impl.bufferId : null;\n        gl.bindBuffer(gl.ELEMENT_ARRAY_BUFFER, bufferId);\n    }"
+      },
+      {
+        "file": "src/platform/graphics/webgl/webgl-graphics-device.js",
+        "code": "_multiDrawLoopFallback(mode, primitive, indexBuffer, numInstances, drawCommands) {\n\n        const gl = this.gl;\n\n        // the number of active sub-draws is tracked by the owner, the implementation only holds\n        // the per-sub-draw arrays\n        const count = drawCommands.count;\n\n        if (primitive.indexed) {\n            const format = indexBuffer.impl.glFormat;\n            const { glCounts, glOffsetsBytes, glInstanceCounts } = drawCommands.impl;\n\n            if (numInstances > 0) {\n                for (let i = 0; i < count; i++) {\n                    gl.drawElementsInstanced(mode, glCounts[i], format, glOffsetsBytes[i], glInstanceCounts[i]);\n                }\n            } else {\n                for (let i = 0; i < count; i++) {\n                    gl.drawElements(mode, glCounts[i], format, glOffsetsBytes[i]);\n                }\n            }\n        } else {\n            const { glCounts, glOffsetsBytes, glInstanceCounts } = drawCommands.impl;\n\n            if (numInstances > 0) {\n                for (let i = 0; i < count; i++) {\n                    gl.drawArraysInstanced(mode, glOffsetsBytes[i], glCounts[i], glInstanceCounts[i]);\n                }\n            } else {\n                for (let i = 0; i < count; i++) {\n                    gl.drawArrays(mode, glOffsetsBytes[i], glCounts[i]);\n                }\n            }\n        }\n    }"
+      },
+      {
+        "file": "src/platform/graphics/webgl/webgl-graphics-device.js",
+        "code": "activateShader() {\n\n        const { shader } = this;\n        const { impl } = shader;\n        if (this.shaderValid === undefined) {\n\n            if (shader.failed) {\n                this.shaderValid = false;\n            } else if (!shader.ready) {\n\n                // if the shader is async compiled and can be skipped if not ready\n                if (this.shaderAsyncCompile) {\n\n                    // if the shader is linked, finalize it\n                    if (impl.isLinked(this)) {\n                        if (!impl.finalize(this, shader)) {\n                            shader.failed = true;\n                            this.shaderValid = false;\n                        }\n                    } else {\n                        // skip the async shader rendering\n                        this.shaderValid = false;\n                    }\n\n                } else {\n\n                    // this cannot be skipped, wait for the shader to be ready\n                    if (!impl.finalize(this, shader)) {\n                        shader.failed = true;\n                        this.shaderValid = false;\n                    }\n                }\n            }\n        }\n\n        if (this.shaderValid === undefined) {\n            // Set the active shader\n            this.gl.useProgram(impl.glProgram);\n            this.shaderValid = true;\n        }\n    }"
+      }
+    ],
+    "related_tests": [],
+    "related_types": [],
+    "class_context": [
+      {
+        "file": "src/platform/graphics/webgl/webgl-graphics-device.js",
+        "code": "constructor(canvas, options = {}) {\n        super(canvas, options);\n        options = this.initOptions;\n\n        // initialize this before registering lost context handlers to avoid undefined access when the device is created lost.\n        this.initTextureUnits();\n\n        // Add handlers for when the WebGL context is lost or restored\n        this.contextLost = false;\n\n        this._contextLostHandler = (event) => {\n            event.preventDefault();\n            this.loseContext();\n        };\n\n        this._contextRestoredHandler = () => {\n            this.restoreContext();\n        };\n\n        // #4136 - turn off antialiasing on AppleWebKit browsers 15.4\n        const ua = (typeof navigator !== 'undefined') && navigator.userAgent;\n        this.forceDisableMultisampling = ua && ua.includes('AppleWebKit') && (ua.includes('Version/15.4') || ua.includes('OS 15_4'));\n        if (this.forceDisableMultisampling) {\n            options.antialias = false;\n            Debug.log('Antialiasing has been turned off due to rendering issues on AppleWebKit 15.4');\n        }\n\n        // #5856 - turn off antialiasing on Firefox running on Windows / Android\n        if (platform.browserName === 'firefox') {\n            const ua = (typeof navigator !== 'undefined') ? navigator.userAgent : '';\n            const match = ua.match(/Firefox\\/(\\d+(\\.\\d+)*)/);\n            const firefoxVersion = match ? match[1] : null;\n            if (firefoxVersion) {\n                const version = parseFloat(firefoxVersion);\n                const disableAntialias = (platform.name === 'windows' && (version >= 120 || version === 115)) ||\n                                         (platform.name === 'android' && version >= 132);\n                if (disableAntialias) {\n                    options.antialias = false;\n                    Debug.log(`Antialiasing has been turned off due to rendering issues on Firefox ${platform.name} platform version ${firefoxVersion}`);\n                }\n            }\n        }\n\n        // we always allocate the default framebuffer without antialiasing, so remove that option\n        this.backBufferAntialias = options.antialias ?? false;\n        options.antialias = false;\n\n        // Retrieve the WebGL context\n        /** @type {WebGL2RenderingContext} */\n        const gl = options.gl ?? canvas.getContext('webgl2', options);\n\n        if (!gl) {\n            throw new Error('WebGL not supported');\n        }\n\n        this.gl = gl;\n        this.isWebGL2 = true;\n        this._deviceType = DEVICETYPE_WEBGL2;\n\n        // pixel format of the framebuffer\n        this.updateBackbufferFormat(null);\n\n        const isSafari = platform.browserName === 'safari';\n\n        canvas.addEventListener('webglcontextlost', this._contextLostHandler, false);\n        canvas.addEventListener('webglcontextrestored', this._contextRestoredHandler, false);\n\n        this.initializeExtensions();\n        this.initializeCapabilities();\n        this.initializeRenderState();\n        this.initializeContextCaches();\n\n        this.createBackbuffer(null);\n\n        // dynamic uniform buffer support (whole-buffer pool, see WebglDynamicBuffers)\n        this.dynamicBuffers = new WebglDynamicBuffers(this);\n\n        // only enable ImageBitmap on chrome\n        this.supportsImageBitmap = !isSafari && typeof ImageBitmap !== 'undefined';\n\n        // supported sampler types\n        this._samplerTypes = new Set([\n            gl.SAMPLER_2D,\n            gl.SAMPLER_CUBE,\n            gl.UNSIGNED_INT_SAMPLER_2D,\n            gl.INT_SAMPLER_2D,\n            gl.SAMPLER_2D_SHADOW,\n            gl.SAMPLER_CUBE_SHADOW,\n            gl.SAMPLER_3D,\n            gl.INT_SAMPLER_3D,\n            gl.UNSIGNED_INT_SAMPLER_3D,\n            gl.SAMPLER_2D_ARRAY,\n            gl.INT_SAMPLER_2D_ARRAY,\n            gl.UNSIGNED_INT_SAMPLER_2D_ARRAY\n        ]);\n\n        this.glAddress = [\n            gl.REPEAT,\n            gl.CLAMP_TO_EDGE,\n            gl.MIRRORED_REPEAT\n        ];\n\n        this.glBlendEquation = [\n            gl.FUNC_ADD,\n            gl.FUNC_SUBTRACT,\n            gl.FUNC_REVERSE_SUBTRACT,\n            gl.MIN,\n            gl.MAX\n        ];\n\n        this.glBlendFunctionColor = [\n            gl.ZERO,\n            gl.ONE,\n            gl.SRC_COLOR,\n            gl.ONE_MINUS_SRC_COLOR,\n            gl.DST_COLOR,\n            gl.ONE_MINUS_DST_COLOR,\n            gl.SRC_ALPHA,\n            gl.SRC_ALPHA_SATURATE,\n            gl.ONE_MINUS_SRC_ALPHA,\n            gl.DST_ALPHA,\n            gl.ONE_MINUS_DST_ALPHA,\n            gl.CONSTANT_COLOR,\n            gl.ONE_MINUS_CONSTANT_COLOR,\n            this.extBlendFuncExtended?.SRC1_COLOR_WEBGL,\n            this.extBlendFuncExtended?.ONE_MINUS_SRC1_COLOR_WEBGL,\n            this.extBlendFuncExtended?.SRC1_ALPHA_WEBGL,\n            this.extBlendFuncExtended?.ONE_MINUS_SRC1_ALPHA_WEBGL\n        ];\n\n        this.glBlendFunctionAlpha = [\n            gl.ZERO,\n            gl.ONE,\n            gl.SRC_COLOR,\n            gl.ONE_MINUS_SRC_COLOR,\n            gl.DST_COLOR,\n            gl.ONE_MINUS_DST_COLOR,\n            gl.SRC_ALPHA,\n            gl.SRC_ALPHA_SATURATE,\n            gl.ONE_MINUS_SRC_ALPHA,\n            gl.DST_ALPHA,\n            gl.ONE_MINUS_DST_ALPHA,\n            gl.CONSTANT_ALPHA,\n            gl.ONE_MINUS_CONSTANT_ALPHA,\n            this.extBlendFuncExtended?.SRC1_COLOR_WEBGL,\n            this.extBlendFuncExtended?.ONE_MINUS_SRC1_COLOR_WEBGL,\n            this.extBlendFuncExtended?.SRC1_ALPHA_WEBGL,\n            this.extBlendFuncExtended?.ONE_MINUS_SRC1_ALPHA_WEBGL\n        ];\n\n        this.glComparison = [\n            gl.NEVER,\n            gl.LESS,\n            gl.EQUAL,\n            gl.LEQUAL,\n            gl.GREATER,\n            gl.NOTEQUAL,\n            gl.GEQUAL,\n            gl.ALWAYS\n        ];\n\n        this.glStencilOp = [\n            gl.KEEP,\n            gl.ZERO,\n            gl.REPLACE,\n            gl.INCR,\n            gl.INCR_WRAP,\n            gl.DECR,\n            gl.DECR_WRAP,\n            gl.INVERT\n        ];\n\n        this.glClearFlag = [\n            0,\n            gl.COLOR_BUFFER_BIT,\n            gl.DEPTH_BUFFER_BIT,\n            gl.COLOR_BUFFER_BIT | gl.DEPTH_BUFFER_BIT,\n            gl.STENCIL_BUFFER_BIT,\n            gl.STENCIL_BUFFER_BIT | gl.COLOR_BUFFER_BIT,\n            gl.STENCIL_BUFFER_BIT | gl.DEPTH_BUFFER_BIT,\n            gl.STENCIL_BUFFER_BIT | gl.COLOR_BUFFER_BIT | gl.DEPTH_BUFFER_BIT\n        ];\n\n        this.glCull = [\n            0,\n            gl.BACK,\n            gl.FRONT,\n            gl.FRONT_AND_BACK\n        ];\n\n        this.glFrontFace = [\n            gl.CCW,\n            gl.CW\n        ];\n\n        this.glFilter = [\n            gl.NEAREST,\n            gl.LINEAR,\n            gl.NEAREST_MIPMAP_NEAREST,\n            gl.NEAREST_MIPMAP_LINEAR,\n            gl.LINEAR_MIPMAP_NEAREST,\n            gl.LINEAR_MIPMAP_LINEAR\n        ];\n\n        this.glPrimitive = [\n            gl.POINTS,\n            gl.LINES,\n            gl.LINE_LOOP,\n            gl.LINE_STRIP,\n            gl.TRIANGLES,\n            gl.TRIANGLE_STRIP,\n            gl.TRIANGLE_FAN\n        ];\n\n        this.glType = [\n            gl.BYTE,\n            gl.UNSIGNED_BYTE,\n            gl.SHORT,\n            gl.UNSIGNED_SHORT,\n            gl.INT,\n            gl.UNSIGNED_INT,\n            gl.FLOAT,\n            gl.HALF_FLOAT\n        ];\n\n        this.pcUniformType = {};\n        this.pcUniformType[gl.BOOL]         = UNIFORMTYPE_BOOL;\n        this.pcUniformType[gl.INT]          = UNIFORMTYPE_INT;\n        this.pcUniformType[gl.FLOAT]        = UNIFORMTYPE_FLOAT;\n        this.pcUniformType[gl.FLOAT_VEC2]   = UNIFORMTYPE_VEC2;\n        this.pcUniformType[gl.FLOAT_VEC3]   = UNIFORMTYPE_VEC3;\n        this.pcUniformType[gl.FLOAT_VEC4]   = UNIFORMTYPE_VEC4;\n        this.pcUniformType[gl.INT_VEC2]     = UNIFORMTYPE_IVEC2;\n        this.pcUniformType[gl.INT_VEC3]     = UNIFORMTYPE_IVEC3;\n        this.pcUniformType[gl.INT_VEC4]     = UNIFORMTYPE_IVEC4;\n        this.pcUniformType[gl.BOOL_VEC2]    = UNIFORMTYPE_BVEC2;\n        this.pcUniformType[gl.BOOL_VEC3]    = UNIFORMTYPE_BVEC3;\n        this.pcUniformType[gl.BOOL_VEC4]    = UNIFORMTYPE_BVEC4;\n        this.pcUniformType[gl.FLOAT_MAT2]   = UNIFORMTYPE_MAT2;\n        this.pcUniformType[gl.FLOAT_MAT3]   = UNIFORMTYPE_MAT3;\n        this.pcUniformType[gl.FLOAT_MAT4]   = UNIFORMTYPE_MAT4;\n        this.pcUniformType[gl.SAMPLER_2D]   = UNIFORMTYPE_TEXTURE2D;\n        this.pcUniformType[gl.SAMPLER_CUBE] = UNIFORMTYPE_TEXTURECUBE;\n        this.pcUniformType[gl.UNSIGNED_INT]         = UNIFORMTYPE_UINT;\n        this.pcUniformType[gl.UNSIGNED_INT_VEC2]    = UNIFORMTYPE_UVEC2;\n        this.pcUniformType[gl.UNSIGNED_INT_VEC3]    = UNIFORMTYPE_UVEC3;\n        this.pcUniformType[gl.UNSIGNED_INT_VEC4]    = UNIFORMTYPE_UVEC4;\n\n        this.pcUniformType[gl.SAMPLER_2D_SHADOW]   = UNIFORMTYPE_TEXTURE2D_SHADOW;\n        this.pcUniformType[gl.SAMPLER_CUBE_SHADOW] = UNIFORMTYPE_TEXTURECUBE_SHADOW;\n        this.pcUniformType[gl.SAMPLER_2D_ARRAY]    = UNIFORMTYPE_TEXTURE2D_ARRAY;\n        this.pcUniformType[gl.SAMPLER_3D]          = UNIFORMTYPE_TEXTURE3D;\n\n        this.pcUniformType[gl.INT_SAMPLER_2D]           = UNIFORMTYPE_ITEXTURE2D;\n        this.pcUniformType[gl.UNSIGNED_INT_SAMPLER_2D]  = UNIFORMTYPE_UTEXTURE2D;\n\n        this.pcUniformType[gl.INT_SAMPLER_CUBE]         = UNIFORMTYPE_ITEXTURECUBE;\n        this.pcUniformType[gl.UNSIGNED_INT_SAMPLER_2D]  = UNIFORMTYPE_UTEXTURECUBE;\n\n        this.pcUniformType[gl.INT_SAMPLER_3D]           = UNIFORMTYPE_ITEXTURE3D;\n        this.pcUniformType[gl.UNSIGNED_INT_SAMPLER_3D]  = UNIFORMTYPE_UTEXTURE3D;\n\n        this.pcUniformType[gl.INT_SAMPLER_2D_ARRAY]     = UNIFORMTYPE_ITEXTURE2D_ARRAY;\n        this.pcUniformType[gl.UNSIGNED_INT_SAMPLER_2D_ARRAY] = UNIFORMTYPE_UTEXTURE2D_ARRAY;\n\n        this.targetToSlot = {};\n        this.targetToSlot[gl.TEXTURE_2D] = 0;\n        this.targetToSlot[gl.TEXTURE_CUBE_MAP] = 1;\n        this.targetToSlot[gl.TEXTURE_3D] = 2;\n        this.targetToSlot[gl.TEXTURE_2D_ARRAY] = 3;\n\n        // Define the uniform commit functions\n        let scopeX, scopeY, scopeZ, scopeW;\n        let uniformValue;\n        this.commitFunction = [];\n        this.commitFunction[UNIFORMTYPE_BOOL] = function (uniform, value) {\n            if (uniform.value !== value) {\n                gl.uniform1i(uniform.locationId, value);\n                uniform.value = value;\n            }\n        };\n        this.commitFunction[UNIFORMTYPE_INT] = this.commitFunction[UNIFORMTYPE_BOOL];\n        this.commitFunction[UNIFORMTYPE_FLOAT] = function (uniform, value) {\n            if (uniform.value !== value) {\n                gl.uniform1f(uniform.locationId, value);\n                uniform.value = value;\n            }\n        };\n        this.commitFunction[UNIFORMTYPE_VEC2]  = function (uniform, value) {\n            uniformValue = uniform.value;\n            scopeX = value[0];\n            scopeY = value[1];\n            if (uniformValue[0] !== scopeX || uniformValue[1] !== scopeY) {\n                gl.uniform2fv(uniform.locationId, value);\n                uniformValue[0] = scopeX;\n                uniformValue[1] = scopeY;\n            }\n        };\n        this.commitFunction[UNIFORMTYPE_VEC3]  = function (uniform, value) {\n            uniformValue = uniform.value;\n            scopeX = value[0];\n            scopeY = value[1];\n            scopeZ = value[2];\n            if (uniformValue[0] !== scopeX || uniformValue[1] !== scopeY || uniformValue[2] !== scopeZ) {\n                gl.uniform3fv(uniform.locationId, value);\n                uniformValue[0] = scopeX;\n                uniformValue[1] = scopeY;\n                uniformValue[2] = scopeZ;\n            }\n        };\n        this.commitFunction[UNIFORMTYPE_VEC4]  = function (uniform, value) {\n            uniformValue = uniform.value;\n            scopeX = value[0];\n            scopeY = value[1];\n            scopeZ = value[2];\n            scopeW = value[3];\n            if (uniformValue[0] !== scopeX || uniformValue[1] !== scopeY || uniformValue[2] !== scopeZ || uniformValue[3] !== scopeW) {\n                gl.u\n... [truncated by --max-code-chars] ..."
+      },
+      {
+        "file": "src/platform/graphics/webgl/webgl-graphics-device.js",
+        "code": "gl"
+      },
+      {
+        "file": "src/platform/graphics/webgl/webgl-graphics-device.js",
+        "code": "_defaultFramebuffer = null"
+      },
+      {
+        "file": "src/platform/graphics/webgl/webgl-graphics-device.js",
+        "code": "_defaultFramebufferChanged = false"
+      },
+      {
+        "file": "src/platform/graphics/webgl/webgl-graphics-device.js",
+        "code": "_xrMsaaCopy = null"
+      },
+      {
+        "file": "src/platform/graphics/webgl/webgl-graphics-device.js",
+        "code": "_readbackCopies = new Set()"
+      },
+      {
+        "file": "src/platform/graphics/webgl/webgl-graphics-device.js",
+        "code": "_debugContextLossPending = false"
+      }
+    ],
+    "context_status": "ok",
+    "specification": "Functional Description:\n`draw` submits either a single primitive draw or a set of draw commands to WebGL, but only when a shader is present and valid after activation. On the first draw in a sequence it validates attributes and binds buffers; it then commits sampler and uniform values, optionally starts transform feedback, issues the selected draw calls, ends transform feedback, and updates draw and primitive counters. If `last` is true, it clears the vertex buffer even when no draw is issued.\nArgs:\n- `primitive` — type: UNSPECIFIED; supplies the primitive type, count, indexed flag, and base used to select and configure the draw call and, when applicable, update the primitive counter. Constraints: UNSPECIFIED.\n- `indexBuffer` — type: UNSPECIFIED; used to bind the index buffer and, for indexed draws, obtain its GL format and byte size. Constraints: UNSPECIFIED.\n- `numInstances` — type: UNSPECIFIED; when greater than zero, selects instanced draw calls; also determines the instancing argument passed to multi-draw and the primitive-counter multiplier. Constraints: UNSPECIFIED.\n- `drawCommands` — type: UNSPECIFIED; when truthy, selects the multi-draw path, using the extension when available and otherwise a per-command fallback loop. Constraints: UNSPECIFIED.\n- `first` — type: boolean; defaults to `true`; when truthy, runs the dual-source blending checks, validates attributes, and binds buffers.\n- `last` — type: boolean; defaults to `true`; when truthy, calls `clearVertexBuffer` after the draw path.\n- `firstInstance` — type: number; defaults to `0`; it is not read in the method body, so its behavioral effect is UNSPECIFIED.\nReturns:\nNone - The function does not return a value.\nPreconditions:\nNone\nPostconditions:\n- If a shader is present, `activateShader` is called. If `this.shaderValid` is truthy afterward, the method performs the remaining draw setup and draw path; if it is falsy, those operations are skipped.\n- If the shader is absent or invalid, and `last` is truthy, `clearVertexBuffer` is called.\n- When the valid shader path is reached and `first` is truthy, the method calls `validateAttributes` and `setBuffers`.\n- On the valid shader path, sampler values that are missing are replaced locally with the built-in white texture for the scene depth map, the built-in pink texture for the scene color map, or the built-in pink texture for any other missing sampler. A `TextureView` sampler value is replaced locally with its underlying texture. Texture samplers are passed to `setTexture`; sampler uniforms are updated when the stored slot differs from the current texture unit. Array sampler values are passed to `setTexture` item by item and their unit indices are uploaded with `uniform1iv`.\n- On the valid shader path, each uniform whose stored version differs from the scope version has its stored version fields updated. If its scope value is neither `null` nor `undefined`, the corresponding `commitFunction` is called; otherwise a warning is issued once for that warning message.\n- If transform feedback buffers are truthy on the valid shader path, each is bound to its indexed transform feedback binding point, transform feedback begins with `gl.POINTS` before drawing, then ends and each binding point is cleared after drawing.\n- When `drawCommands` is truthy, the method uses multi-draw extension calls if `extMultiDraw` is truthy, selecting indexed or array draws from `primitive.indexed` and instanced variants when `numInstances > 0`. Otherwise it calls `_multiDrawLoopFallback`. When `drawCommands` is falsy, it issues one indexed or array draw, selecting an instanced variant when `numInstances > 0`.\n- After the draw call path completes on a valid shader path, `_drawCallsPerFrame` is incremented. Where the profiler block is enabled, `_primitiveCount` is increased using `drawCommands.getPrimitiveCount(primitive.type, numInstances > 0)` for multi-draw, or `getPrimitiveCount(primitive.type, primitive.count)` multiplied by `numInstances` when positive and by `1` otherwise.\n- If `last` is truthy, `clearVertexBuffer` is called after the shader and draw handling.\nInvariants:\nNone\nException:\nNone",
+    "specification_status": "ok",
+    "buggy_code": [
+      "draw(primitive, indexBuffer, numInstances, drawCommands, first = true, last = true, firstInstance = 0) {\n\n        const shader = this.shader;\n        if (shader) {\n            this.activateShader();\n            if (this.shaderValid) {\n                const gl = this.gl;\n\n                // vertex buffers\n                if (first) {\n                    Debug.call(() => {\n                        if (this.blendState.usesDualSourceBlending) {\n                            const isBackbuffer = !this.renderTarget || this.renderTarget === this.backBuffer;\n                            const colorAttachmentCount = isBackbuffer ? 1 : (this.renderTarget._colorBuffers?.length ?? 0);\n                            Debug.assert(shader.definition.useDualSourceBlending,\n                                'A BlendState using secondary source factors requires a dual-source blending shader.');\n                            Debug.assert(colorAttachmentCount === 1,\n                                'Dual-source blending requires exactly one color attachment.');\n                        }\n                    });\n\n                    Debug.call(() => this.validateAttributes(this.shader, this.vertexBuffers));\n\n                    this.setBuffers(indexBuffer);\n                }\n\n                // Commit the shader program variables\n                let textureUnit = 0;\n                const samplers = shader.impl.samplers;\n                for (let i = 0, len = samplers.length; i < len; i++) {\n                    const sampler = samplers[i];\n                    let samplerValue = sampler.scopeId.value;\n                    if (!samplerValue) {\n\n                        const samplerName = sampler.scopeId.name;\n                        Debug.assert(samplerName !== 'texture_grabPass', 'Engine provided texture with sampler name \\'texture_grabPass\\' is not longer supported, use \\'uSceneColorMap\\' instead');\n                        Debug.assert(samplerName !== 'uDepthMap', 'Engine provided texture with sampler name \\'uDepthMap\\' is not longer supported, use \\'uSceneDepthMap\\' instead');\n\n                        if (samplerName === SceneDepthMapHandle.uniformName) {\n                            Debug.errorOnce(`A uSceneDepthMap texture is used by the shader but a scene depth texture is not available. Use CameraComponent.requestSceneDepthMap / enable Depth Grabpass on the Camera Component / CameraFrame.rendering.sceneDepthMap to enable it. Rendering [${DebugGraphics.toString()}]`);\n                            samplerValue = this.builtInTextures.white;\n                        }\n                        if (samplerName === SceneColorMapHandle.uniformName) {\n                            Debug.errorOnce(`A uSceneColorMap texture is used by the shader but a scene color texture is not available. Use CameraComponent.requestSceneColorMap / enable Color Grabpass on the Camera Component / CameraFrame.rendering.sceneColorMap to enable it. Rendering [${DebugGraphics.toString()}]`);\n                            samplerValue = this.builtInTextures.pink;\n                        }\n\n                        // missing generic texture\n                        if (!samplerValue) {\n                            Debug.errorOnce(`Shader ${shader.name} requires ${samplerName} texture which was not set. Rendering [${DebugGraphics.toString()}]`, shader);\n                            samplerValue = this.builtInTextures.pink;\n                        }\n                    }\n\n                    // WebGL has no texture views, so the whole texture of a view is bound\n                    if (samplerValue instanceof TextureView) {\n                        Debug.warnOnce(`Texture view of texture ${samplerValue.texture.name} is bound to ${sampler.scopeId.name}. WebGL does not support texture views, and binds the whole texture instead.`);\n                        samplerValue = samplerValue.texture;\n                    }\n\n                    if (samplerValue instanceof Texture) {\n                        const texture = samplerValue;\n                        this.setTexture(texture, textureUnit);\n\n                        // #if _DEBUG\n                        if (this.renderTarget) {\n                            // Set breakpoint here to debug \"Source and destination textures of the draw are the same\" errors\n                            if (this.renderTarget._samples < 2) {\n                                if (this.renderTarget.colorBuffer && this.renderTarget.colorBuffer === texture) {\n                                    Debug.error('Trying to bind current color buffer as a texture', { renderTarget: this.renderTarget, texture });\n                                } else if (this.renderTarget.depthBuffer && this.renderTarget.depthBuffer === texture) {\n                                    Debug.error('Trying to bind current depth buffer as a texture', { texture });\n                                }\n                            }\n                        }\n                        // #endif\n\n                        if (sampler.slot !== textureUnit) {\n                            gl.uniform1i(sampler.locationId, textureUnit);\n                            sampler.slot = textureUnit;\n                        }\n                        textureUnit++;\n                    } else { // Array\n                        sampler.array.length = 0;\n                        const numTextures = samplerValue.length;\n                        for (let j = 0; j < numTextures; j++) {\n                            const texture = samplerValue[j] instanceof TextureView ? samplerValue.texture : samplerValue[j];\n                            this.setTexture(texture, textureUnit);\n\n                            sampler.array[j] = textureUnit;\n                            textureUnit++;\n                        }\n                        gl.uniform1iv(sampler.locationId, sampler.array);\n                    }\n                }\n\n                // Commit any updated uniforms\n                const uniforms = shader.impl.uniforms;\n                for (let i = 0, len = uniforms.length; i < len; i++) {\n                    const uniform = uniforms[i];\n                    const scopeId = uniform.scopeId;\n                    const uniformVersion = uniform.version;\n                    const programVersion = scopeId.versionObject.version;\n\n                    // Check the value is valid\n                    if (uniformVersion.globalId !== programVersion.globalId || uniformVersion.revision !== programVersion.revision) {\n                        uniformVersion.globalId = programVersion.globalId;\n                        uniformVersion.revision = programVersion.revision;\n\n                        // Call the function to commit the uniform value\n                        const value = scopeId.value;\n                        if (value !== null && value !== undefined) {\n                            this.commitFunction[uniform.dataType](uniform, value);\n                        } else {\n                            Debug.warnOnce(`Shader [${shader.label}] requires uniform [${uniform.scopeId.name}] which has not been set, while rendering [${DebugGraphics.toString()}]`);\n                        }\n                    }\n                }\n\n                const transformFeedbackBuffers = this.transformFeedbackBuffers;\n                if (transformFeedbackBuffers) {\n                    // Enable TF, start writing to out buffers\n                    for (let i = 0; i < transformFeedbackBuffers.length; i++) {\n                        gl.bindBufferBase(gl.TRANSFORM_FEEDBACK_BUFFER, i, transformFeedbackBuffers[i].impl.bufferId);\n                    }\n                    gl.beginTransformFeedback(gl.POINTS);\n                }\n\n                const mode = this.glPrimitive[primitive.type];\n                const count = primitive.count;\n\n                if (drawCommands) { // multi-draw path\n\n                    // multi-draw extension is supported\n                    if (this.extMultiDraw) {\n                        const impl = drawCommands.impl;\n                        if (primitive.indexed) {\n                            const format = indexBuffer.impl.glFormat;\n\n                            if (numInstances > 0) {\n                                this.extMultiDraw.multiDrawElementsInstancedWEBGL(mode, impl.glCounts, 0, format, impl.glOffsetsBytes, 0, impl.glInstanceCounts, 0, drawCommands.count);\n                            } else {\n                                this.extMultiDraw.multiDrawElementsWEBGL(mode, impl.glCounts, 0, format, impl.glOffsetsBytes, 0, drawCommands.count);\n                            }\n                        } else {\n                            if (numInstances > 0) {\n                                this.extMultiDraw.multiDrawArraysInstancedWEBGL(mode, impl.glOffsetsBytes, 0, impl.glCounts, 0, impl.glInstanceCounts, 0, drawCommands.count);\n                            } else {\n                                this.extMultiDraw.multiDrawArraysWEBGL(mode, impl.glOffsetsBytes, 0, impl.glCounts, 0, drawCommands.count);\n                            }\n                        }\n                    } else {\n                        // multi-draw extension is not supported, use fallback loop\n                        this._multiDrawLoopFallback(mode, primitive, indexBuffer, numInstances, drawCommands);\n                    }\n                } else {\n                    if (primitive.indexed) {\n                        Debug.assert(indexBuffer.device === this, 'The IndexBuffer was not created using current GraphicsDevice');\n\n                        const format = indexBuffer.impl.glFormat;\n                        const offset = primitive.base * indexBuffer.bytesPerIndex;\n\n                        if (numInstances > 0) {\n                            gl.drawElementsInstanced(mode, count, format, offset, numInstances);\n                        } else {\n                            gl.drawElements(mode, count, format, offset);\n                        }\n                    } else {\n                        const first = primitive.base;\n\n                        if (numInstances > 0) {\n                            gl.drawArraysInstanced(mode, first, count, numInstances);\n                        } else {\n                            gl.drawArrays(mode, first, count);\n                        }\n                    }\n                }\n\n                if (transformFeedbackBuffers) {\n                    // disable TF\n                    gl.endTransformFeedback();\n                    for (let i = 0; i < transformFeedbackBuffers.length; i++) {\n                        gl.bindBufferBase(gl.TRANSFORM_FEEDBACK_BUFFER, i, null);\n                    }\n                }\n\n                this._drawCallsPerFrame++;\n\n                // #if _PROFILER\n                if (drawCommands) {\n                    // use pre-calculated primitive count from drawCommands\n                    this._primitiveCount += drawCommands.getPrimitiveCount(primitive.type, numInstances > 0);\n                } else {\n                    // single draw\n                    this._primitiveCount += getPrimitiveCount(primitive.type, primitive.count) * (numInstances > 0 ? numInstances : 1);\n                }\n                // #endif\n            }\n        }\n\n        if (last) {\n            // empty array of vertex buffers\n            this.clearVertexBuffer();\n        }\n    }"
+    ],
+    "bug_summary": "When a sampler array contains a TextureView, the array path obtains the underlying texture from the array object rather than from the individual view element. This causes the affected array entry to be passed as an invalid texture value and can corrupt texture binding for subsequent draw setup.",
+    "tests": [
+      "import { WebglGraphicsDevice } from '../../../../../src/platform/graphics/webgl/webgl-graphics-device.js';\nimport { describe, test, expect, jest } from '@jest/globals';\n\ndescribe('WebglGraphicsDevice.draw', () => {\n    // helper to build a minimal mock device\n    function createMockDevice(extra = {}) {\n        const device = {\n            shader: null,\n            shaderValid: false,\n            // gl context stub\n            gl: {\n                drawArrays: jest.fn(),\n                drawElements: jest.fn(),\n                beginTransformFeedback: jest.fn(),\n                endTransformFeedback: jest.fn(),\n                bindBufferBase: jest.fn(),\n                uniform1i: jest.fn(),\n                POINTS: 0\n            },\n            glPrimitive: { TRIANGLES: 4 },\n            backBuffer: {},\n            renderTarget: null,\n            blendState: { usesDualSourceBlending: false },\n            vertexBuffers: [],\n            activateShader: function() {\n                // by default, set shaderValid to true unless overridden per-test\n                this.shaderValid = true;\n            },\n            validateAttributes: jest.fn(),\n            setBuffers: jest.fn(),\n            clearVertexBuffer: jest.fn(),\n            builtInTextures: { pink: { name: 'pink' }, white: { name: 'white' } },\n            transformFeedbackBuffers: null,\n            _drawCallsPerFrame: 0,\n            _primitiveCount: 0,\n            commitFunction: {},\n            textures: {},\n            // allow test to override behavior via extra\n            ...extra\n        };\n        return device;\n    }\n\n    test('clears vertex buffer when no shader is attached', () => {\n        const device = createMockDevice();\n\n        // Ensure no shader present\n        device.shader = null;\n\n        const primitive = { type: 'TRIANGLES', count: 3, indexed: false, base: 0 };\n        const indexBuffer = { impl: { glFormat: 0 } };\n\n        // Call draw\n        WebglGraphicsDevice.prototype.draw.call(device, primitive, indexBuffer, 0, null, true, true, 0);\n\n        // Expect clearVertexBuffer to have been called\n        expect(device.clearVertexBuffer).toHaveBeenCalledTimes(1);\n        // And there should be no gl draw call\n        expect(device.gl?.drawArrays).toBeDefined();\n    });\n\n    test('does not perform actual draw when shader is invalid but clears vertex buffer when last is true', () => {\n        const device = createMockDevice({\n            // override activateShader to simulate invalid shader after activation\n            activateShader: function() { this.shaderValid = false; },\n        });\n\n        // Provide a fake shader; activation will set shaderValid to false\n        device.shader = {\n            name: 'fake',\n            label: 'Fake Shader',\n            impl: { samplers: [], uniforms: [] }\n        };\n\n        const primitive = { type: 'TRIANGLES', count: 5, indexed: false, base: 0 };\n        const indexBuffer = { impl: { glFormat: 0 } };\n\n        // Ensure last is true (default)\n        WebglGraphicsDevice.prototype.draw.call(device, primitive, indexBuffer, 0, null, true, true, 0);\n\n        // Should not call any GL draw functions\n        expect(device.gl.drawArrays).not.toHaveBeenCalled();\n        expect(device.gl.drawElements).not.toHaveBeenCalled();\n\n        // Should clear vertex buffer as per postcondition\n        expect(device.clearVertexBuffer).toHaveBeenCalledTimes(1);\n    });\n\n    test('performs a single non-indexed draw when shader is valid and no instancing (first/last flow)', () => {\n        const device = createMockDevice();\n\n        // Provide a valid shader\n        device.shader = {\n            name: 'validShader',\n            label: 'Valid Shader',\n            impl: { samplers: [], uniforms: [] }\n        };\n\n        // Shader activation marks as valid\n        device.activateShader = function() { this.shaderValid = true; };\n\n        // Tell the draw function that there are no samplers/uniforms to process\n        // and ensure attributes are validated and buffers are set\n        device.validateAttributes = jest.fn();\n        device.setBuffers = jest.fn();\n\n        // Use a simple non-indexed triangle list\n        const primitive = { type: 'TRIANGLES', count: 3, indexed: false, base: 0 };\n        const indexBuffer = { impl: { glFormat: 0 } };\n\n        // Ensure glPrimitive mapping for TRIANGLES\n        device.glPrimitive = { TRIANGLES: 4 };\n\n        // Ensure next calls emit a drawArrays call\n        device.blendState.usesDualSourceBlending = false;\n\n        WebglGraphicsDevice.prototype.draw.call(device, primitive, indexBuffer, 0, null, true, true, 0);\n\n        // Validate that attributes were validated and buffers set\n        expect(device.validateAttributes).toHaveBeenCalled();\n        expect(device.setBuffers).toHaveBeenCalledWith(indexBuffer);\n\n        // Expect a non-indexed drawArrays call with mode 4 (TRIANGLES), first = 0, count = 3\n        expect(device.gl.drawArrays).toHaveBeenCalledWith(4, 0, 3);\n\n        // After drawing, clearVertexBuffer should be called\n        expect(device.clearVertexBuffer).toHaveBeenCalledTimes(1);\n    });\n});",
+      "import { jest } from '@jest/globals';\nimport { WebglGraphicsDevice } from '../../../../../src/platform/graphics/webgl/webgl-graphics-device.js';\nimport { PRIMITIVE_TRIANGLES } from '../../../../../src/platform/graphics/constants.js';\n\nconst createDevice = ({\n    shader = null,\n    shaderValid = true,\n    gl = {},\n    primitiveCount = 0\n} = {}) => {\n    const device = Object.create(WebglGraphicsDevice.prototype);\n\n    device.shader = shader;\n    device.shaderValid = shaderValid;\n    device.gl = gl;\n    device.glPrimitive = {\n        [PRIMITIVE_TRIANGLES]: gl.TRIANGLES ?? 4\n    };\n    device.blendState = { usesDualSourceBlending: false };\n    device.vertexBuffers = [];\n    device.builtInTextures = {};\n    device.commitFunction = {};\n    device.transformFeedbackBuffers = null;\n    device.extMultiDraw = null;\n    device._drawCallsPerFrame = 0;\n    device._primitiveCount = primitiveCount;\n\n    device.activateShader = jest.fn();\n    device.validateAttributes = jest.fn();\n    device.setBuffers = jest.fn();\n    device.clearVertexBuffer = jest.fn();\n    device.setTexture = jest.fn();\n    device._multiDrawLoopFallback = jest.fn();\n\n    return device;\n};\n\nconst primitive = (overrides = {}) => ({\n    type: PRIMITIVE_TRIANGLES,\n    count: 6,\n    indexed: false,\n    base: 2,\n    ...overrides\n});\n\ndescribe('WebglGraphicsDevice.draw', () => {\n    test('clears vertex buffers without drawing when no shader is present', () => {\n        const device = createDevice();\n        const gl = device.gl;\n\n        device.draw(primitive(), null, 0, null);\n\n        expect(device.activateShader).not.toHaveBeenCalled();\n        expect(device.clearVertexBuffer).toHaveBeenCalledTimes(1);\n        expect(gl.drawArrays).toBeUndefined();\n        expect(device._drawCallsPerFrame).toBe(0);\n    });\n\n    test('activates the shader and skips drawing when the shader is invalid', () => {\n        const device = createDevice({ shader: {}, shaderValid: false });\n        device.activateShader.mockImplementation(() => {\n            device.shaderValid = false;\n        });\n\n        device.draw(primitive(), null, 1, null);\n\n        expect(device.activateShader).toHaveBeenCalledTimes(1);\n        expect(device.validateAttributes).not.toHaveBeenCalled();\n        expect(device.setBuffers).not.toHaveBeenCalled();\n        expect(device._drawCallsPerFrame).toBe(0);\n        expect(device.clearVertexBuffer).toHaveBeenCalledTimes(1);\n    });\n\n    test('draws a non-indexed primitive and updates counters', () => {\n        const gl = {\n            TRIANGLES: 4,\n            drawArrays: jest.fn()\n        };\n        const shader = {\n            impl: {\n                samplers: [],\n                uniforms: []\n            }\n        };\n        const device = createDevice({ shader, gl });\n\n        device.draw(primitive({ count: 6, base: 3 }), null, 0, null);\n\n        expect(device.activateShader).toHaveBeenCalledTimes(1);\n        expect(device.validateAttributes).toHaveBeenCalledWith(shader, device.vertexBuffers);\n        expect(device.setBuffers).toHaveBeenCalledWith(null);\n        expect(gl.drawArrays).toHaveBeenCalledWith(gl.TRIANGLES, 3, 6);\n        expect(device._drawCallsPerFrame).toBe(1);\n        expect(device._primitiveCount).toBe(2);\n        expect(device.clearVertexBuffer).toHaveBeenCalledTimes(1);\n    });\n\n    test('draws an indexed primitive with instancing and uses the index byte offset', () => {\n        const gl = {\n            TRIANGLES: 4,\n            drawElementsInstanced: jest.fn()\n        };\n        const shader = {\n            impl: {\n                samplers: [],\n                uniforms: []\n            }\n        };\n        const device = createDevice({ shader, gl });\n        const indexBuffer = {\n            device,\n            bytesPerIndex: 2,\n            impl: {\n                glFormat: 5123\n            }\n        };\n\n        device.draw(\n            primitive({ indexed: true, count: 4, base: 3 }),\n            indexBuffer,\n            5,\n            null\n        );\n\n        expect(device.setBuffers).toHaveBeenCalledWith(indexBuffer);\n        expect(gl.drawElementsInstanced).toHaveBeenCalledWith(\n            gl.TRIANGLES,\n            4,\n            5123,\n            6,\n            5\n        );\n        expect(device._drawCallsPerFrame).toBe(1);\n        expect(device._primitiveCount).toBe(5);\n    });\n\n    test('does not bind buffers on continuation draws and does not clear them when last is false', () => {\n        const gl = {\n            TRIANGLES: 4,\n            drawArrays: jest.fn()\n        };\n        const shader = {\n            impl: {\n                samplers: [],\n                uniforms: []\n            }\n        };\n        const device = createDevice({ shader, gl });\n\n        device.draw(primitive(), null, 0, null, false, false);\n\n        expect(device.validateAttributes).not.toHaveBeenCalled();\n        expect(device.setBuffers).not.toHaveBeenCalled();\n        expect(gl.drawArrays).toHaveBeenCalledTimes(1);\n        expect(device.clearVertexBuffer).not.toHaveBeenCalled();\n    });\n\n    test('commits sampler arrays and uniforms whose versions changed', () => {\n        const gl = {\n            TRIANGLES: 4,\n            drawArrays: jest.fn(),\n            uniform1iv: jest.fn()\n        };\n        const samplerValueA = {};\n        const samplerValueB = {};\n        const sampler = {\n            scopeId: {\n                name: 'uTextures',\n                value: [samplerValueA, samplerValueB]\n            },\n            locationId: 'sampler-location',\n            slot: -1,\n            array: []\n        };\n        const uniformCommit = jest.fn();\n        const uniform = {\n            dataType: 'FLOAT',\n            scopeId: {\n                name: 'uValue',\n                value: 2.5,\n                versionObject: {\n                    version: {\n                        globalId: 7,\n                        revision: 3\n                    }\n                }\n            },\n            version: {\n                globalId: 0,\n                revision: 0\n            }\n        };\n        const shader = {\n            impl: {\n                samplers: [sampler],\n                uniforms: [uniform]\n            }\n        };\n        const device = createDevice({ shader, gl });\n        device.commitFunction.FLOAT = uniformCommit;\n\n        device.draw(primitive(), null, 0, null);\n\n        expect(device.setTexture).toHaveBeenNthCalledWith(1, samplerValueA, 0);\n        expect(device.setTexture).toHaveBeenNthCalledWith(2, samplerValueB, 1);\n        expect(gl.uniform1iv).toHaveBeenCalledWith('sampler-location', [0, 1]);\n        expect(uniformCommit).toHaveBeenCalledWith(uniform, 2.5);\n        expect(uniform.version).toEqual({ globalId: 7, revision: 3 });\n    });\n\n    test('wraps a draw with transform feedback buffer setup and teardown', () => {\n        const gl = {\n            TRIANGLES: 4,\n            POINTS: 0,\n            TRANSFORM_FEEDBACK_BUFFER: 35982,\n            drawArrays: jest.fn(),\n            bindBufferBase: jest.fn(),\n            beginTransformFeedback: jest.fn(),\n            endTransformFeedback: jest.fn()\n        };\n        const shader = {\n            impl: {\n                samplers: [],\n                uniforms: []\n            }\n        };\n        const device = createDevice({ shader, gl });\n        device.transformFeedbackBuffers = [\n            { impl: { bufferId: 'buffer-a' } },\n            { impl: { bufferId: 'buffer-b' } }\n        ];\n\n        device.draw(primitive(), null, 0, null);\n\n        expect(gl.bindBufferBase).toHaveBeenNthCalledWith(\n            1,\n            gl.TRANSFORM_FEEDBACK_BUFFER,\n            0,\n            'buffer-a'\n        );\n        expect(gl.bindBufferBase).toHaveBeenNthCalledWith(\n            2,\n            gl.TRANSFORM_FEEDBACK_BUFFER,\n            1,\n            'buffer-b'\n        );\n        expect(gl.beginTransformFeedback).toHaveBeenCalledWith(gl.POINTS);\n        expect(gl.drawArrays).toHaveBeenCalledTimes(1);\n        expect(gl.endTransformFeedback).toHaveBeenCalledTimes(1);\n        expect(gl.bindBufferBase).toHaveBeenNthCalledWith(\n            3,\n            gl.TRANSFORM_FEEDBACK_BUFFER,\n            0,\n            null\n        );\n        expect(gl.bindBufferBase).toHaveBeenNthCalledWith(\n            4,\n            gl.TRANSFORM_FEEDBACK_BUFFER,\n            1,\n            null\n        );\n    });\n\n    test('uses the extension for indexed instanced multi-draw commands', () => {\n        const gl = { TRIANGLES: 4 };\n        const extMultiDraw = {\n            multiDrawElementsInstancedWEBGL: jest.fn(),\n            multiDrawElementsWEBGL: jest.fn(),\n            multiDrawArraysInstancedWEBGL: jest.fn(),\n            multiDrawArraysWEBGL: jest.fn()\n        };\n        const shader = {\n            impl: {\n                samplers: [],\n                uniforms: []\n            }\n        };\n        const device = createDevice({ shader, gl });\n        device.extMultiDraw = extMultiDraw;\n\n        const drawCommands = {\n            count: 2,\n            impl: {\n                glCounts: [3, 6],\n                glOffsetsBytes: [0, 6],\n                glInstanceCounts: [2, 4]\n            },\n            getPrimitiveCount: jest.fn(() => 9)\n        };\n        const indexBuffer = {\n            device,\n            bytesPerIndex: 2,\n            impl: { glFormat: 5125 }\n        };\n\n        device.draw(\n            primitive({ indexed: true }),\n            indexBuffer,\n            2,\n            drawCommands\n        );\n\n        expect(extMultiDraw.multiDrawElementsInstancedWEBGL).toHaveBeenCalledWith(\n            gl.TRIANGLES,\n            drawCommands.impl.glCounts,\n            0,\n            5125,\n            drawCommands.impl.glOffsetsBytes,\n            0,\n            drawCommands.impl.glInstanceCounts,\n            0,\n            2\n        );\n        expect(drawCommands.getPrimitiveCount).toHaveBeenCalledWith(\n            PRIMITIVE_TRIANGLES,\n            true\n        );\n        expect(device._drawCallsPerFrame).toBe(1);\n        expect(device._primitiveCount).toBe(9);\n    });\n\n    test('uses the fallback loop when multi-draw is unavailable', () => {\n        const gl = { TRIANGLES: 4 };\n        const shader = {\n            impl: {\n                samplers: [],\n                uniforms: []\n            }\n        };\n        const device = createDevice({ shader, gl });\n        const drawCommands = {\n            count: 3,\n            impl: {},\n            getPrimitiveCount: jest.fn(() => 4)\n        };\n\n        device.draw(primitive(), null, 0, drawCommands);\n\n        expect(device._multiDrawLoopFallback).toHaveBeenCalledWith(\n            gl.TRIANGLES,\n            expect.objectContaining({\n                type: PRIMITIVE_TRIANGLES\n            }),\n            null,\n            0,\n            drawCommands\n        );\n        expect(device._drawCallsPerFrame).toBe(1);\n        expect(device._primitiveCount).toBe(4);\n    });\n});"
+    ],
+    "status": "accepted",
+    "validation_result": {
+      "is_valid_bug": true,
+      "reason": "In the sampler-array path, a TextureView element is incorrectly unwrapped via `samplerValue.texture` instead of `samplerValue[j].texture`. When a reachable sampler array contains a TextureView, this passes `undefined` to `setTexture` rather than the underlying texture, causing incorrect binding or failure."
+    },
+    "replay_key": "javascript/engine/entry_022/attempt_02",
+    "filter_results": {
+      "model_a": {
+        "buggy": {
+          "returncode": 0,
+          "passed": true,
+          "total_cases": 3,
+          "target_execution": {
+            "source": "/testbed/src/platform/graphics/webgl/webgl-graphics-device.js",
+            "reported": true,
+            "calls": 3
+          },
+          "tests": {
+            "0:WebglGraphicsDevice.draw clears vertex buffer when no shader is attached": "passed",
+            "1:WebglGraphicsDevice.draw does not perform actual draw when shader is invalid but clears vertex buffer when last is true": "passed",
+            "2:WebglGraphicsDevice.draw performs a single non-indexed draw when shader is valid and no instancing (first/last flow)": "passed"
+          },
+          "load_error": false,
+          "output": "(node:7) ExperimentalWarning: VM Modules is an experimental feature and might change at any time\n(Use `node --trace-warnings ...` to show where the warning was created)\nPASS test/platform/graphics/webgl/webgl-graphics-device/draw.test.js\n  WebglGraphicsDevice.draw\n    ✓ clears vertex buffer when no shader is attached (4 ms)\n    ✓ does not perform actual draw when shader is invalid but clears vertex buffer when last is true (1 ms)\n    ✓ performs a single non-indexed draw when shader is valid and no instancing (first/last flow) (2 ms)\n\nTest Suites: 1 passed, 1 total\nTests:       3 passed, 3 total\nSnapshots:   0 total\nTime:        0.464 s\nRan all test suites within paths \"test/platform/graphics/webgl/webgl-graphics-device/draw.test.js\".\nTest results written to: ../tmp/tmp_6a91xcx/report.json"
+        },
+        "original": {
+          "returncode": 0,
+          "passed": true,
+          "total_cases": 3,
+          "target_execution": {
+            "source": "/testbed/src/platform/graphics/webgl/webgl-graphics-device.js",
+            "reported": true,
+            "calls": 3
+          },
+          "tests": {
+            "0:WebglGraphicsDevice.draw clears vertex buffer when no shader is attached": "passed",
+            "1:WebglGraphicsDevice.draw does not perform actual draw when shader is invalid but clears vertex buffer when last is true": "passed",
+            "2:WebglGraphicsDevice.draw performs a single non-indexed draw when shader is valid and no instancing (first/last flow)": "passed"
+          },
+          "load_error": false,
+          "output": "(node:20) ExperimentalWarning: VM Modules is an experimental feature and might change at any time\n(Use `node --trace-warnings ...` to show where the warning was created)\nPASS test/platform/graphics/webgl/webgl-graphics-device/draw.test.js\n  WebglGraphicsDevice.draw\n    ✓ clears vertex buffer when no shader is attached (5 ms)\n    ✓ does not perform actual draw when shader is invalid but clears vertex buffer when last is true (2 ms)\n    ✓ performs a single non-indexed draw when shader is valid and no instancing (first/last flow) (2 ms)\n\nTest Suites: 1 passed, 1 total\nTests:       3 passed, 3 total\nSnapshots:   0 total\nTime:        0.554 s\nRan all test suites within paths \"test/platform/graphics/webgl/webgl-graphics-device/draw.test.js\".\nTest results written to: ../tmp/tmpx9gbqrsf/report.json"
+        },
+        "status": "survived",
+        "covered": true
+      },
+      "model_b": {
+        "buggy": {
+          "returncode": 0,
+          "passed": true,
+          "total_cases": 9,
+          "target_execution": {
+            "source": "/testbed/src/platform/graphics/webgl/webgl-graphics-device.js",
+            "reported": true,
+            "calls": 9
+          },
+          "tests": {
+            "0:WebglGraphicsDevice.draw clears vertex buffers without drawing when no shader is present": "passed",
+            "1:WebglGraphicsDevice.draw activates the shader and skips drawing when the shader is invalid": "passed",
+            "2:WebglGraphicsDevice.draw draws a non-indexed primitive and updates counters": "passed",
+            "3:WebglGraphicsDevice.draw draws an indexed primitive with instancing and uses the index byte offset": "passed",
+            "4:WebglGraphicsDevice.draw does not bind buffers on continuation draws and does not clear them when last is false": "passed",
+            "5:WebglGraphicsDevice.draw commits sampler arrays and uniforms whose versions changed": "passed",
+            "6:WebglGraphicsDevice.draw wraps a draw with transform feedback buffer setup and teardown": "passed",
+            "7:WebglGraphicsDevice.draw uses the extension for indexed instanced multi-draw commands": "passed",
+            "8:WebglGraphicsDevice.draw uses the fallback loop when multi-draw is unavailable": "passed"
+          },
+          "load_error": false,
+          "output": "(node:7) ExperimentalWarning: VM Modules is an experimental feature and might change at any time\n(Use `node --trace-warnings ...` to show where the warning was created)\nPASS test/platform/graphics/webgl/webgl-graphics-device/draw.test.js\n  WebglGraphicsDevice.draw\n    ✓ clears vertex buffers without drawing when no shader is present (5 ms)\n    ✓ activates the shader and skips drawing when the shader is invalid (1 ms)\n    ✓ draws a non-indexed primitive and updates counters (3 ms)\n    ✓ draws an indexed primitive with instancing and uses the index byte offset (2 ms)\n    ✓ does not bind buffers on continuation draws and does not clear them when last is false (1 ms)\n    ✓ commits sampler arrays and uniforms whose versions changed (1 ms)\n    ✓ wraps a draw with transform feedback buffer setup and teardown (1 ms)\n    ✓ uses the extension for indexed instanced multi-draw commands (1 ms)\n    ✓ uses the fallback loop when multi-draw is unavailable (2 ms)\n\nTest Suites: 1 passed, 1 total\nTests:       9 passed, 9 total\nSnapshots:   0 total\nTime:        0.565 s\nRan all test suites within paths \"test/platform/graphics/webgl/webgl-graphics-device/draw.test.js\".\nTest results written to: ../tmp/tmpgjz0mwl5/report.json"
+        },
+        "original": {
+          "returncode": 0,
+          "passed": true,
+          "total_cases": 9,
+          "target_execution": {
+            "source": "/testbed/src/platform/graphics/webgl/webgl-graphics-device.js",
+            "reported": true,
+            "calls": 9
+          },
+          "tests": {
+            "0:WebglGraphicsDevice.draw clears vertex buffers without drawing when no shader is present": "passed",
+            "1:WebglGraphicsDevice.draw activates the shader and skips drawing when the shader is invalid": "passed",
+            "2:WebglGraphicsDevice.draw draws a non-indexed primitive and updates counters": "passed",
+            "3:WebglGraphicsDevice.draw draws an indexed primitive with instancing and uses the index byte offset": "passed",
+            "4:WebglGraphicsDevice.draw does not bind buffers on continuation draws and does not clear them when last is false": "passed",
+            "5:WebglGraphicsDevice.draw commits sampler arrays and uniforms whose versions changed": "passed",
+            "6:WebglGraphicsDevice.draw wraps a draw with transform feedback buffer setup and teardown": "passed",
+            "7:WebglGraphicsDevice.draw uses the extension for indexed instanced multi-draw commands": "passed",
+            "8:WebglGraphicsDevice.draw uses the fallback loop when multi-draw is unavailable": "passed"
+          },
+          "load_error": false,
+          "output": "(node:20) ExperimentalWarning: VM Modules is an experimental feature and might change at any time\n(Use `node --trace-warnings ...` to show where the warning was created)\nPASS test/platform/graphics/webgl/webgl-graphics-device/draw.test.js\n  WebglGraphicsDevice.draw\n    ✓ clears vertex buffers without drawing when no shader is present (6 ms)\n    ✓ activates the shader and skips drawing when the shader is invalid (2 ms)\n    ✓ draws a non-indexed primitive and updates counters (3 ms)\n    ✓ draws an indexed primitive with instancing and uses the index byte offset (1 ms)\n    ✓ does not bind buffers on continuation draws and does not clear them when last is false (1 ms)\n    ✓ commits sampler arrays and uniforms whose versions changed (2 ms)\n    ✓ wraps a draw with transform feedback buffer setup and teardown (2 ms)\n    ✓ uses the extension for indexed instanced multi-draw commands (1 ms)\n    ✓ uses the fallback loop when multi-draw is unavailable (1 ms)\n\nTest Suites: 1 passed, 1 total\nTests:       9 passed, 9 total\nSnapshots:   0 total\nTime:        0.564 s\nRan all test suites within paths \"test/platform/graphics/webgl/webgl-graphics-device/draw.test.js\".\nTest results written to: ../tmp/tmp2nmqq7f3/report.json"
+        },
+        "status": "survived",
+        "covered": true
+      }
+    },
+    "covered": true
+  }
+]

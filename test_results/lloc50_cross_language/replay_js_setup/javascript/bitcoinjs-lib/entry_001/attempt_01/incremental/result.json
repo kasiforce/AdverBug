@@ -1,0 +1,142 @@
+{
+  "status": "confirmed",
+  "key": "javascript/bitcoinjs-lib/entry_001/attempt_01",
+  "actions": [
+    [
+      "model_b",
+      "generate",
+      "gpt-5.6-luna"
+    ],
+    [
+      "model_b",
+      "repair",
+      "gpt-5.6-luna"
+    ],
+    [
+      "judge",
+      "validate",
+      "gpt-5.6-luna"
+    ]
+  ],
+  "suites": {
+    "model_a": "const { p2wpkh } = require(\"../../../../src/cjs/payments/index.cjs\");\nconst bech32Module = require('bech32');\nconst bech32 = bech32Module.bech32;\n\ndescribe('p2wpkh', () => {\n  function makeAddressFromHash(hash) {\n    const words = bech32.toWords(hash);\n    words.unshift(0);\n    return bech32.encode('bc', words);\n  }\n\n  test('throws Not enough data when no fields provided', () => {\n    expect(() => p2wpkh({})).toThrow('Not enough data');\n  });\n\n  test('basic: address-derived hash and output formatting', () => {\n    const hash = new Uint8Array(20).fill(1);\n    const address = makeAddressFromHash(hash);\n    const payment = p2wpkh({ address, network: { bech32: 'bc' } });\n\n    expect(Array.from(payment.hash)).toEqual(Array.from(hash));\n\n    const output = payment.output;\n    expect(output.length).toBe(22);\n    expect(output[0]).toBe(0x00);\n    expect(output[1]).toBe(0x14);\n  });\n\n  test('hash mismatch when address present and hash provided', () => {\n    const hash = new Uint8Array(20).fill(1);\n    const address = makeAddressFromHash(hash);\n    const otherHash = new Uint8Array(20).fill(2);\n    expect(() => p2wpkh({ address, hash: otherHash, network: { bech32: 'bc' } })).toThrow('Hash mismatch');\n  });\n\n  test('Output invalid when provided invalid output', () => {\n    const bad = new Uint8Array(22);\n    bad[0] = 0;\n    bad[1] = 0x13;\n    expect(() => p2wpkh({ output: bad })).toThrow('Output is invalid');\n  });\n\n  test('Witness invalid when provided bad witness', () => {\n    expect(() => p2wpkh({ witness: [Buffer.alloc(0)] })).toThrow('Witness is invalid');\n  });\n\n  test('public fields override by a properties', () => {\n    const hash = new Uint8Array(20).fill(1);\n    const address = makeAddressFromHash(hash);\n    const payment = p2wpkh({ address, name: 'custom', network: { bech32: 'bc' }, foo: 'bar' });\n    expect(payment.name).toBe('custom');\n    expect(payment.foo).toBe('bar');\n  });\n\n  test('address-derived hash equals input hash and address can be retrieved', () => {\n    const hash = new Uint8Array(20).fill(1);\n    const address = makeAddressFromHash(hash);\n    const payment = p2wpkh({ address, network: { bech32: 'bc' } });\n\n    // Force compute hash\n    expect(Array.from(payment.hash)).toEqual(Array.from(hash));\n\n    // Now compute address from hash\n    const addrFromHash = payment.address;\n    expect(addrFromHash).toBe(address);\n  });\n});",
+    "model_b": "const { p2wpkh } = require('../../../../src/cjs/payments/p2wpkh.cjs');\nconst { bitcoin } = require('../../../../src/cjs/networks.cjs');\nconst { bech32 } = require('bech32');\n\nconst hash = Buffer.from('751e76e8199196d454941c45d1b3a323f1433bd6', 'hex');\nconst pubkey = Buffer.from(\n  '0279be667ef9dcbbac55a06295ce870b07029bfcdb2dce28d959f2815b16f81798',\n  'hex',\n);\nconst signature = Buffer.from('300602010102010101', 'hex');\n\nfunction addressFor(prefix, value, version = 0) {\n  return bech32.encode(prefix, [\n    version,\n    ...bech32.toWords(value),\n  ]);\n}\n\ndescribe('p2wpkh', () => {\n  test('throws when no payment data is supplied', () => {\n    expect(() => p2wpkh({})).toThrow('Not enough data');\n  });\n\n  test('derives address, hash, and output from a valid hash', () => {\n    const payment = p2wpkh({ hash });\n\n    expect(payment.name).toBe('p2wpkh');\n    expect(payment.network).toBe(bitcoin);\n    expect(Buffer.from(payment.hash)).toEqual(hash);\n    expect(payment.address).toBe(addressFor(bitcoin.bech32, hash));\n    expect(Buffer.from(payment.output)).toEqual(\n      Buffer.concat([Buffer.from([0x00, 0x14]), hash]),\n    );\n  });\n\n  test('decodes a valid address and derives its output', () => {\n    const address = addressFor(bitcoin.bech32, hash);\n    const payment = p2wpkh({ address });\n\n    expect(payment.address).toBe(address);\n    expect(Buffer.from(payment.hash)).toEqual(hash);\n    expect(Buffer.from(payment.output)).toEqual(\n      Buffer.concat([Buffer.from([0x00, 0x14]), hash]),\n    );\n  });\n\n  test('uses a supplied network when deriving the address', () => {\n    const testnet = { bech32: 'tb' };\n    const payment = p2wpkh({ hash, network: testnet });\n\n    expect(payment.network).toBe(testnet);\n    expect(payment.address).toBe(addressFor('tb', hash));\n  });\n\n  test('derives witness data from a public key and signature', () => {\n    const payment = p2wpkh({ pubkey, signature });\n\n    expect(Buffer.from(payment.pubkey)).toEqual(pubkey);\n    expect(Buffer.from(payment.signature)).toEqual(signature);\n    expect(payment.witness).toEqual([signature, pubkey]);\n    expect(Buffer.from(payment.hash)).toEqual(hash);\n    expect(Buffer.from(payment.output)).toEqual(\n      Buffer.concat([Buffer.from([0x00, 0x14]), hash]),\n    );\n  });\n\n  test('derives public key, signature, input, and hash from a witness', () => {\n    const payment = p2wpkh({ witness: [signature, pubkey] });\n\n    expect(Buffer.from(payment.pubkey)).toEqual(pubkey);\n    expect(Buffer.from(payment.signature)).toEqual(signature);\n    expect(Buffer.from(payment.input)).toEqual(Buffer.alloc(0));\n    expect(Buffer.from(payment.hash)).toEqual(hash);\n    expect(Buffer.from(payment.output)).toEqual(\n      Buffer.concat([Buffer.from([0x00, 0x14]), hash]),\n    );\n  });\n\n  test('copies enumerable input properties onto the returned payment', () => {\n    const payment = p2wpkh({\n      hash,\n      name: 'custom-name',\n      marker: 'preserved',\n    });\n\n    expect(payment.name).toBe('custom-name');\n    expect(payment.marker).toBe('preserved');\n  });\n\n  test('rejects hashes with an invalid length', () => {\n    expect(() => p2wpkh({ hash: Buffer.alloc(19) })).toThrow();\n    expect(() => p2wpkh({ hash: Buffer.alloc(21) })).toThrow();\n  });\n\n  test('rejects inconsistent hash and output data', () => {\n    const output = Buffer.concat([\n      Buffer.from([0x00, 0x14]),\n      Buffer.alloc(20, 0x01),\n    ]);\n\n    expect(() => p2wpkh({ hash, output })).toThrow('Hash mismatch');\n  });\n\n  test('rejects malformed witness programs', () => {\n    expect(() =>\n      p2wpkh({ output: Buffer.concat([Buffer.from([0x00, 0x13]), hash]) }),\n    ).toThrow('Output is invalid');\n\n    expect(() =>\n      p2wpkh({ output: Buffer.concat([Buffer.from([0x01, 0x14]), hash]) }),\n    ).toThrow('Output is invalid');\n  });\n\n  test('rejects an address for a different network', () => {\n    const address = addressFor('tb', hash);\n\n    expect(() => p2wpkh({ address })).toThrow(\n      'Invalid prefix or Network mismatch',\n    );\n  });\n\n  test('rejects a non-v0 witness address', () => {\n    const address = addressFor(bitcoin.bech32, hash, 1);\n\n    expect(() => p2wpkh({ address })).toThrow('Invalid address version');\n  });\n\n  test('rejects inconsistent signature and witness data', () => {\n    const otherSignature = Buffer.from('300602010202010201', 'hex');\n\n    expect(() =>\n      p2wpkh({\n        signature: otherSignature,\n        witness: [signature, pubkey],\n      }),\n    ).toThrow('Signature mismatch');\n  });\n\n  test('skips extended consistency checks when validation is disabled', () => {\n    const otherHash = Buffer.alloc(20, 0x01);\n    const address = addressFor(bitcoin.bech32, hash);\n\n    expect(() =>\n      p2wpkh({ address, hash: otherHash }, { validate: false }),\n    ).not.toThrow();\n  });\n});"
+  },
+  "results": {
+    "model_a": {
+      "prepared_tests": "const { p2wpkh } = require(\"../../../../src/cjs/payments/index.cjs\");\nconst bech32Module = require('bech32');\nconst bech32 = bech32Module.bech32;\n\ndescribe('p2wpkh', () => {\n  function makeAddressFromHash(hash) {\n    const words = bech32.toWords(hash);\n    words.unshift(0);\n    return bech32.encode('bc', words);\n  }\n\n  test('throws Not enough data when no fields provided', () => {\n    expect(() => p2wpkh({})).toThrow('Not enough data');\n  });\n\n  test('basic: address-derived hash and output formatting', () => {\n    const hash = new Uint8Array(20).fill(1);\n    const address = makeAddressFromHash(hash);\n    const payment = p2wpkh({ address, network: { bech32: 'bc' } });\n\n    expect(Array.from(payment.hash)).toEqual(Array.from(hash));\n\n    const output = payment.output;\n    expect(output.length).toBe(22);\n    expect(output[0]).toBe(0x00);\n    expect(output[1]).toBe(0x14);\n  });\n\n  test('hash mismatch when address present and hash provided', () => {\n    const hash = new Uint8Array(20).fill(1);\n    const address = makeAddressFromHash(hash);\n    const otherHash = new Uint8Array(20).fill(2);\n    expect(() => p2wpkh({ address, hash: otherHash, network: { bech32: 'bc' } })).toThrow('Hash mismatch');\n  });\n\n  test('Output invalid when provided invalid output', () => {\n    const bad = new Uint8Array(22);\n    bad[0] = 0;\n    bad[1] = 0x13;\n    expect(() => p2wpkh({ output: bad })).toThrow('Output is invalid');\n  });\n\n  test('Witness invalid when provided bad witness', () => {\n    expect(() => p2wpkh({ witness: [Buffer.alloc(0)] })).toThrow('Witness is invalid');\n  });\n\n  test('public fields override by a properties', () => {\n    const hash = new Uint8Array(20).fill(1);\n    const address = makeAddressFromHash(hash);\n    const payment = p2wpkh({ address, name: 'custom', network: { bech32: 'bc' }, foo: 'bar' });\n    expect(payment.name).toBe('custom');\n    expect(payment.foo).toBe('bar');\n  });\n\n  test('address-derived hash equals input hash and address can be retrieved', () => {\n    const hash = new Uint8Array(20).fill(1);\n    const address = makeAddressFromHash(hash);\n    const payment = p2wpkh({ address, network: { bech32: 'bc' } });\n\n    // Force compute hash\n    expect(Array.from(payment.hash)).toEqual(Array.from(hash));\n\n    // Now compute address from hash\n    const addrFromHash = payment.address;\n    expect(addrFromHash).toBe(address);\n  });\n});",
+      "test_file": "test/cjs/payments/p2wpkh/p2wpkh.test.cjs",
+      "buggy": {
+        "returncode": 0,
+        "passed": true,
+        "total_cases": 7,
+        "target_execution": {
+          "source": "/testbed/src/cjs/payments/p2wpkh.cjs",
+          "reported": true,
+          "calls": 7
+        },
+        "tests": {
+          "0:p2wpkh throws Not enough data when no fields provided": "passed",
+          "1:p2wpkh basic: address-derived hash and output formatting": "passed",
+          "2:p2wpkh hash mismatch when address present and hash provided": "passed",
+          "3:p2wpkh Output invalid when provided invalid output": "passed",
+          "4:p2wpkh Witness invalid when provided bad witness": "passed",
+          "5:p2wpkh public fields override by a properties": "passed",
+          "6:p2wpkh address-derived hash equals input hash and address can be retrieved": "passed"
+        },
+        "load_error": false,
+        "output": "PASS test/cjs/payments/p2wpkh/p2wpkh.test.cjs\n  p2wpkh\n    ✓ throws Not enough data when no fields provided (5 ms)\n    ✓ basic: address-derived hash and output formatting (4 ms)\n    ✓ hash mismatch when address present and hash provided (1 ms)\n    ✓ Output invalid when provided invalid output (1 ms)\n    ✓ Witness invalid when provided bad witness (1 ms)\n    ✓ public fields override by a properties\n    ✓ address-derived hash equals input hash and address can be retrieved (1 ms)\n\nTest Suites: 1 passed, 1 total\nTests:       7 passed, 7 total\nSnapshots:   0 total\nTime:        0.416 s\nRan all test suites within paths \"test/cjs/payments/p2wpkh/p2wpkh.test.cjs\".\nTest results written to: ../tmp/tmphkuwskcf/report.json"
+      },
+      "original": {
+        "returncode": 0,
+        "passed": true,
+        "total_cases": 7,
+        "target_execution": {
+          "source": "/testbed/src/cjs/payments/p2wpkh.cjs",
+          "reported": true,
+          "calls": 7
+        },
+        "tests": {
+          "0:p2wpkh throws Not enough data when no fields provided": "passed",
+          "1:p2wpkh basic: address-derived hash and output formatting": "passed",
+          "2:p2wpkh hash mismatch when address present and hash provided": "passed",
+          "3:p2wpkh Output invalid when provided invalid output": "passed",
+          "4:p2wpkh Witness invalid when provided bad witness": "passed",
+          "5:p2wpkh public fields override by a properties": "passed",
+          "6:p2wpkh address-derived hash equals input hash and address can be retrieved": "passed"
+        },
+        "load_error": false,
+        "output": "PASS test/cjs/payments/p2wpkh/p2wpkh.test.cjs\n  p2wpkh\n    ✓ throws Not enough data when no fields provided (5 ms)\n    ✓ basic: address-derived hash and output formatting (4 ms)\n    ✓ hash mismatch when address present and hash provided (2 ms)\n    ✓ Output invalid when provided invalid output (1 ms)\n    ✓ Witness invalid when provided bad witness (1 ms)\n    ✓ public fields override by a properties\n    ✓ address-derived hash equals input hash and address can be retrieved\n\nTest Suites: 1 passed, 1 total\nTests:       7 passed, 7 total\nSnapshots:   0 total\nTime:        0.506 s\nRan all test suites within paths \"test/cjs/payments/p2wpkh/p2wpkh.test.cjs\".\nTest results written to: ../tmp/tmphx99ldew/report.json"
+      },
+      "status": "survived",
+      "covered": true
+    },
+    "model_b": {
+      "test_file": "test/cjs/payments/p2wpkh/p2wpkh.test.cjs",
+      "buggy": {
+        "returncode": 0,
+        "passed": true,
+        "total_cases": 14,
+        "target_execution": {
+          "source": "/testbed/src/cjs/payments/p2wpkh.cjs",
+          "reported": true,
+          "calls": 16
+        },
+        "tests": {
+          "0:p2wpkh throws when no payment data is supplied": "passed",
+          "1:p2wpkh derives address, hash, and output from a valid hash": "passed",
+          "2:p2wpkh decodes a valid address and derives its output": "passed",
+          "3:p2wpkh uses a supplied network when deriving the address": "passed",
+          "4:p2wpkh derives witness data from a public key and signature": "passed",
+          "5:p2wpkh derives public key, signature, input, and hash from a witness": "passed",
+          "6:p2wpkh copies enumerable input properties onto the returned payment": "passed",
+          "7:p2wpkh rejects hashes with an invalid length": "passed",
+          "8:p2wpkh rejects inconsistent hash and output data": "passed",
+          "9:p2wpkh rejects malformed witness programs": "passed",
+          "10:p2wpkh rejects an address for a different network": "passed",
+          "11:p2wpkh rejects a non-v0 witness address": "passed",
+          "12:p2wpkh rejects inconsistent signature and witness data": "passed",
+          "13:p2wpkh skips extended consistency checks when validation is disabled": "passed"
+        },
+        "load_error": false,
+        "output": "PASS test/cjs/payments/p2wpkh/p2wpkh.test.cjs\n  p2wpkh\n    ✓ throws when no payment data is supplied (5 ms)\n    ✓ derives address, hash, and output from a valid hash (4 ms)\n    ✓ decodes a valid address and derives its output (1 ms)\n    ✓ uses a supplied network when deriving the address\n    ✓ derives witness data from a public key and signature (4 ms)\n    ✓ derives public key, signature, input, and hash from a witness (3 ms)\n    ✓ copies enumerable input properties onto the returned payment\n    ✓ rejects hashes with an invalid length (3 ms)\n    ✓ rejects inconsistent hash and output data\n    ✓ rejects malformed witness programs (1 ms)\n    ✓ rejects an address for a different network (1 ms)\n    ✓ rejects a non-v0 witness address (1 ms)\n    ✓ rejects inconsistent signature and witness data\n    ✓ skips extended consistency checks when validation is disabled\n\nTest Suites: 1 passed, 1 total\nTests:       14 passed, 14 total\nSnapshots:   0 total\nTime:        0.493 s\nRan all test suites within paths \"test/cjs/payments/p2wpkh/p2wpkh.test.cjs\".\nTest results written to: ../tmp/tmpo_yc779t/report.json"
+      },
+      "original": {
+        "returncode": 0,
+        "passed": true,
+        "total_cases": 14,
+        "target_execution": {
+          "source": "/testbed/src/cjs/payments/p2wpkh.cjs",
+          "reported": true,
+          "calls": 16
+        },
+        "tests": {
+          "0:p2wpkh throws when no payment data is supplied": "passed",
+          "1:p2wpkh derives address, hash, and output from a valid hash": "passed",
+          "2:p2wpkh decodes a valid address and derives its output": "passed",
+          "3:p2wpkh uses a supplied network when deriving the address": "passed",
+          "4:p2wpkh derives witness data from a public key and signature": "passed",
+          "5:p2wpkh derives public key, signature, input, and hash from a witness": "passed",
+          "6:p2wpkh copies enumerable input properties onto the returned payment": "passed",
+          "7:p2wpkh rejects hashes with an invalid length": "passed",
+          "8:p2wpkh rejects inconsistent hash and output data": "passed",
+          "9:p2wpkh rejects malformed witness programs": "passed",
+          "10:p2wpkh rejects an address for a different network": "passed",
+          "11:p2wpkh rejects a non-v0 witness address": "passed",
+          "12:p2wpkh rejects inconsistent signature and witness data": "passed",
+          "13:p2wpkh skips extended consistency checks when validation is disabled": "passed"
+        },
+        "load_error": false,
+        "output": "PASS test/cjs/payments/p2wpkh/p2wpkh.test.cjs\n  p2wpkh\n    ✓ throws when no payment data is supplied (6 ms)\n    ✓ derives address, hash, and output from a valid hash (5 ms)\n    ✓ decodes a valid address and derives its output (2 ms)\n    ✓ uses a supplied network when deriving the address\n    ✓ derives witness data from a public key and signature (3 ms)\n    ✓ derives public key, signature, input, and hash from a witness (2 ms)\n    ✓ copies enumerable input properties onto the returned payment (1 ms)\n    ✓ rejects hashes with an invalid length (2 ms)\n    ✓ rejects inconsistent hash and output data (1 ms)\n    ✓ rejects malformed witness programs (1 ms)\n    ✓ rejects an address for a different network (1 ms)\n    ✓ rejects a non-v0 witness address (1 ms)\n    ✓ rejects inconsistent signature and witness data (1 ms)\n    ✓ skips extended consistency checks when validation is disabled\n\nTest Suites: 1 passed, 1 total\nTests:       14 passed, 14 total\nSnapshots:   0 total\nTime:        0.488 s\nRan all test suites within paths \"test/cjs/payments/p2wpkh/p2wpkh.test.cjs\".\nTest results written to: ../tmp/tmplp0st_o_/report.json"
+      },
+      "status": "survived",
+      "covered": true
+    }
+  },
+  "covered": true,
+  "validation": {
+    "is_valid_bug": true,
+    "reason": "With validation enabled, supplying a hash and a witness without address, output, or pubkey exposes the bug: the original compares the supplied hash against the witness pubkey hash and throws on mismatch, while the mutation compares o.hash, which is lazily derived from that same witness pubkey, so inconsistent hash/witness data is incorrectly accepted."
+  },
+  "digest": "7553af1aee7ddfffabaad790ecd674c53b97c285db1db8ae534b68bd024d2e73"
+}

@@ -1,0 +1,146 @@
+{
+  "status": "confirmed",
+  "key": "javascript/bitcoinjs-lib/entry_009/attempt_01",
+  "actions": [
+    [
+      "model_a",
+      "discard_invalid_saved_suite"
+    ],
+    [
+      "model_a",
+      "generate",
+      "gpt-5-nano"
+    ],
+    [
+      "model_b",
+      "generate",
+      "gpt-5.6-luna"
+    ],
+    [
+      "model_b",
+      "repair",
+      "gpt-5.6-luna"
+    ],
+    [
+      "judge",
+      "validate",
+      "gpt-5.6-luna"
+    ]
+  ],
+  "suites": {
+    "model_a": "import { p2pkh } from '../../../../src/esm/payments/p2pkh.js';\nimport { bitcoin as BITCOIN_NETWORK } from '../../../../src/esm/networks.js';\nimport bs58check from 'bs58check';\n\nfunction makeAddressFromHash(hash, version) {\n  const payload = new Uint8Array(1 + hash.length);\n  payload[0] = version;\n  payload.set(hash, 1);\n  return bs58check.encode(payload);\n}\n\ndescribe('p2pkh payment (esm, p2pkh.js)', () => {\n  test('Not enough data: should throw Not enough data', () => {\n    expect(() => p2pkh({})).toThrow('Not enough data');\n  });\n\n  test('Valid with address only: computes hash, address, and output correctly', () => {\n    // Create a deterministic 20-byte hash\n    const hash = new Uint8Array(20).fill(0x01);\n    const address = makeAddressFromHash(hash, BITCOIN_NETWORK.pubKeyHash);\n\n    const a = { address };\n    const res = p2pkh(a);\n\n    // Basic object shape\n    expect(res).toHaveProperty('name', 'p2pkh');\n    expect(res.network).toBe(BITCOIN_NETWORK);\n\n    // Address round-trips from hash\n    expect(res.address).toBe(address);\n    // Hash from address\n    const decoded = bs58check.decode(address);\n    const expectedHash = decoded.slice(1);\n    expect(Buffer.from(res.hash)).toEqual(Buffer.from(expectedHash));\n\n    // Output should be a valid P2PKH script for the given hash\n    expect(res.output).toBeTruthy();\n    expect(res.output.length).toBe(25);\n    // Script opcodes for P2PKH: OP_DUP OP_HASH160 <20-byte-hash> OP_EQUALVERIFY OP_CHECKSIG\n    expect(res.output[0]).toBe(0x76); // OP_DUP\n    expect(res.output[1]).toBe(0xa9); // OP_HASH160\n    expect(res.output[2]).toBe(0x14); // Push 20 bytes\n    expect(res.output[23]).toBe(0x88); // OP_EQUALVERIFY\n    expect(res.output[24]).toBe(0xac); // OP_CHECKSIG\n\n    // No pubkey, signature, input, or witness when not provided\n    expect(res.pubkey).toBeUndefined();\n    expect(res.signature).toBeUndefined();\n    expect(res.input).toBeUndefined();\n    expect(res.witness).toBeUndefined();\n  });\n\n  test('Hash mismatch: when providing explicit hash different from address hash', () => {\n    const hash = new Uint8Array(20).fill(0x01);\n    const address = makeAddressFromHash(hash, BITCOIN_NETWORK.pubKeyHash);\n\n    // Create a different hash to force mismatch\n    const differentHash = new Uint8Array(20).fill(0x02);\n    const a = { address, hash: differentHash };\n\n    expect(() => p2pkh(a)).toThrow('Hash mismatch');\n  });\n\n  test('Invalid version: address version mismatches network', () => {\n    const hash = new Uint8Array(20).fill(0x03);\n    // Version 0x01 which should differ from bitcoing network pubKeyHash\n    const addressWrongVersion = makeAddressFromHash(hash, 0x01);\n\n    expect(() => p2pkh({ address: addressWrongVersion })).toThrow(\n      'Invalid version or Network mismatch',\n    );\n  });\n\n  test('Invalid address: decoded payload length not equal to 20', () => {\n    // Build an address with only 10 hash bytes (payload length 11)\n    const shortHash = new Uint8Array(10).fill(0xff);\n    const shortPayload = new Uint8Array(1 + shortHash.length);\n    shortPayload[0] = BITCOIN_NETWORK.pubKeyHash;\n    shortPayload.set(shortHash, 1);\n    const invalidAddress = bs58check.encode(shortPayload);\n\n    expect(() => p2pkh({ address: invalidAddress })).toThrow('Invalid address');\n  });\n\n  test('Output invalid: wrong opcodes should throw Output is invalid', () => {\n    const validHash = new Uint8Array(20).fill(0x0a);\n    const address = makeAddressFromHash(validHash, BITCOIN_NETWORK.pubKeyHash);\n\n    // 25-byte output with wrong first opcode to trigger Output is invalid\n    const badOutput = new Uint8Array(25).fill(0x00);\n    const a = { address, output: badOutput };\n\n    expect(() => p2pkh(a)).toThrow('Output is invalid');\n  });\n});",
+    "model_b": "import { describe, expect, test } from '@jest/globals';\nimport { p2pkh } from '../../../../src/esm/payments/p2pkh.js';\nimport * as bcrypto from '../../../../src/esm/crypto.js';\nimport { bitcoin as BITCOIN_NETWORK } from '../../../../src/esm/networks.js';\n\nconst publicKey = Uint8Array.from([\n  0x02, 0x79, 0xbe, 0x66, 0x7e, 0xf9, 0xdc, 0xbb, 0xac, 0x55, 0xa0,\n  0x62, 0x95, 0xce, 0x87, 0x0b, 0x07, 0x02, 0x9b, 0xfc, 0xdb, 0x2d,\n  0xce, 0x28, 0xd9, 0x59, 0xf2, 0x81, 0x5b, 0x16, 0xf8, 0x17, 0x98,\n]);\n\nconst signature = Uint8Array.from([\n  0x30, 0x44, 0x02, 0x20, 0x79, 0xbe, 0x66, 0x7e, 0xf9, 0xdc, 0xbb,\n  0xac, 0x55, 0xa0, 0x62, 0x95, 0xce, 0x87, 0x0b, 0x07, 0x02, 0x9b,\n  0xfc, 0xdb, 0x2d, 0xce, 0x28, 0xd9, 0x59, 0xf2, 0x81, 0x5b, 0x16,\n  0xf8, 0x17, 0x98, 0x02, 0x20, 0x48, 0x3a, 0xda, 0x77, 0x26, 0xa3,\n  0xc4, 0x65, 0x5d, 0xa4, 0xfb, 0xfc, 0x0e, 0x11, 0x08, 0xa8, 0xfd,\n  0x17, 0xb4, 0x48, 0xa6, 0x85, 0x54, 0x19, 0x9c, 0x47, 0xd0, 0x8f,\n  0xfb, 0x10, 0xd4, 0xb8, 0x01,\n]);\n\nconst hash = Uint8Array.from([\n  0x75, 0x1e, 0x76, 0xe8, 0x19, 0x91, 0x96, 0xd4, 0x54, 0x94,\n  0x1c, 0x45, 0xd1, 0xb3, 0xa3, 0x23, 0xf1, 0x43, 0x3b, 0xd6,\n]);\n\nconst output = Uint8Array.from([\n  0x76, 0xa9, 0x14, ...hash, 0x88, 0xac,\n]);\n\nconst input = Uint8Array.from([\n  signature.length,\n  ...signature,\n  publicKey.length,\n  ...publicKey,\n]);\n\ndescribe('p2pkh', () => {\n  test('constructs a payment from a valid hash and derives its properties', () => {\n    const payment = p2pkh({ hash, witness: [] });\n\n    expect(payment.name).toBe('p2pkh');\n    expect(payment.network).toBe(BITCOIN_NETWORK);\n    expect(payment.hash).toBe(hash);\n    expect(payment.address).toBe('1BgGZ9tcN4rm9KBzDn7KprQz87SZ26SAMH');\n    expect(payment.output).toEqual(output);\n    expect(payment.witness).toEqual([]);\n  });\n\n  test('constructs equivalent properties from a valid address', () => {\n    const payment = p2pkh({\n      address: '1BgGZ9tcN4rm9KBzDn7KprQz87SZ26SAMH',\n    });\n\n    expect(payment.address).toBe('1BgGZ9tcN4rm9KBzDn7KprQz87SZ26SAMH');\n    expect(payment.hash).toEqual(hash);\n    expect(payment.output).toEqual(output);\n  });\n\n  test('derives the hash and output from a valid public key', () => {\n    const payment = p2pkh({ pubkey: publicKey });\n\n    expect(payment.pubkey).toBe(publicKey);\n    expect(payment.hash).toEqual(bcrypto.hash160(publicKey));\n    expect(payment.hash).toEqual(hash);\n    expect(payment.output).toEqual(output);\n  });\n\n  test('accepts a valid output and derives its hash', () => {\n    const payment = p2pkh({ output });\n\n    expect(payment.output).toBe(output);\n    expect(payment.hash).toEqual(hash);\n    expect(payment.address).toBe('1BgGZ9tcN4rm9KBzDn7KprQz87SZ26SAMH');\n  });\n\n  test('derives signature, public key, and witness from a valid input', () => {\n    const payment = p2pkh({ input });\n\n    expect(payment.input).toBe(input);\n    expect(payment.signature).toEqual(signature);\n    expect(payment.pubkey).toEqual(publicKey);\n    expect(payment.hash).toEqual(hash);\n    expect(payment.witness).toEqual([]);\n  });\n\n  test('copies supplied properties onto the returned object', () => {\n    const network = { ...BITCOIN_NETWORK, pubKeyHash: 0x6f };\n    const payment = p2pkh({ hash, network, marker: 'preserved' });\n\n    expect(payment.network).toBe(network);\n    expect(payment.marker).toBe('preserved');\n    expect(payment.hash).toBe(hash);\n  });\n\n  test('allows extended validation to be disabled', () => {\n    const mismatchedHash = Uint8Array.from(hash);\n    mismatchedHash[0] ^= 0xff;\n\n    const payment = p2pkh(\n      {\n        hash: mismatchedHash,\n        address: '1BgGZ9tcN4rm9KBzDn7KprQz87SZ26SAMH',\n      },\n      { validate: false },\n    );\n\n    expect(payment.address).toBe('1BgGZ9tcN4rm9KBzDn7KprQz87SZ26SAMH');\n    expect(payment.hash).toBe(mismatchedHash);\n  });\n\n  test('rejects an object without any payment data', () => {\n    expect(() => p2pkh({})).toThrow(\n      new TypeError('Not enough data'),\n    );\n  });\n\n  test('rejects a hash with an invalid length', () => {\n    expect(() => p2pkh({ hash: new Uint8Array(19) })).toThrow();\n  });\n\n  test('rejects an address for a different network', () => {\n    const testnet = { ...BITCOIN_NETWORK, pubKeyHash: 0x6f };\n\n    expect(() =>\n      p2pkh({\n        address: '1BgGZ9tcN4rm9KBzDn7KprQz87SZ26SAMH',\n        network: testnet,\n      }),\n    ).toThrow(new TypeError('Invalid version or Network mismatch'));\n  });\n\n  test('rejects an invalid output script', () => {\n    const invalidOutput = Uint8Array.from(output);\n    invalidOutput[0] = 0x00;\n\n    expect(() => p2pkh({ output: invalidOutput })).toThrow(\n      new TypeError('Output is invalid'),\n    );\n  });\n\n  test('rejects inconsistent hash and public key data', () => {\n    const mismatchedHash = Uint8Array.from(hash);\n    mismatchedHash[0] ^= 0xff;\n\n    expect(() =>\n      p2pkh({\n        hash: mismatchedHash,\n        pubkey: publicKey,\n      }),\n    ).toThrow(new TypeError('Hash mismatch'));\n  });\n\n  test('rejects an input that does not contain exactly two chunks', () => {\n    expect(() => p2pkh({ input: new Uint8Array() })).toThrow(\n      new TypeError('Input is invalid'),\n    );\n  });\n});"
+  },
+  "results": {
+    "model_a": {
+      "test_file": "test/esm/payments/p2pkh/p2pkh.test.js",
+      "buggy": {
+        "returncode": 0,
+        "passed": true,
+        "total_cases": 6,
+        "target_execution": {
+          "source": "/testbed/src/esm/payments/p2pkh.js",
+          "reported": true,
+          "calls": 6
+        },
+        "tests": {
+          "0:p2pkh payment (esm, p2pkh.js) Not enough data: should throw Not enough data": "passed",
+          "1:p2pkh payment (esm, p2pkh.js) Valid with address only: computes hash, address, and output correctly": "passed",
+          "2:p2pkh payment (esm, p2pkh.js) Hash mismatch: when providing explicit hash different from address hash": "passed",
+          "3:p2pkh payment (esm, p2pkh.js) Invalid version: address version mismatches network": "passed",
+          "4:p2pkh payment (esm, p2pkh.js) Invalid address: decoded payload length not equal to 20": "passed",
+          "5:p2pkh payment (esm, p2pkh.js) Output invalid: wrong opcodes should throw Output is invalid": "passed"
+        },
+        "load_error": false,
+        "output": "(node:14) ExperimentalWarning: VM Modules is an experimental feature and might change at any time\n(Use `node --trace-warnings ...` to show where the warning was created)\nPASS test/esm/payments/p2pkh/p2pkh.test.js\n  p2pkh payment (esm, p2pkh.js)\n    ✓ Not enough data: should throw Not enough data (5 ms)\n    ✓ Valid with address only: computes hash, address, and output correctly (6 ms)\n    ✓ Hash mismatch: when providing explicit hash different from address hash (3 ms)\n    ✓ Invalid version: address version mismatches network (1 ms)\n    ✓ Invalid address: decoded payload length not equal to 20 (1 ms)\n    ✓ Output invalid: wrong opcodes should throw Output is invalid (1 ms)\n\nTest Suites: 1 passed, 1 total\nTests:       6 passed, 6 total\nSnapshots:   0 total\nTime:        0.443 s\nRan all test suites within paths \"test/esm/payments/p2pkh/p2pkh.test.js\".\nTest results written to: ../tmp/tmpvlgwd57e/report.json"
+      },
+      "original": {
+        "returncode": 0,
+        "passed": true,
+        "total_cases": 6,
+        "target_execution": {
+          "source": "/testbed/src/esm/payments/p2pkh.js",
+          "reported": true,
+          "calls": 6
+        },
+        "tests": {
+          "0:p2pkh payment (esm, p2pkh.js) Not enough data: should throw Not enough data": "passed",
+          "1:p2pkh payment (esm, p2pkh.js) Valid with address only: computes hash, address, and output correctly": "passed",
+          "2:p2pkh payment (esm, p2pkh.js) Hash mismatch: when providing explicit hash different from address hash": "passed",
+          "3:p2pkh payment (esm, p2pkh.js) Invalid version: address version mismatches network": "passed",
+          "4:p2pkh payment (esm, p2pkh.js) Invalid address: decoded payload length not equal to 20": "passed",
+          "5:p2pkh payment (esm, p2pkh.js) Output invalid: wrong opcodes should throw Output is invalid": "passed"
+        },
+        "load_error": false,
+        "output": "(node:27) ExperimentalWarning: VM Modules is an experimental feature and might change at any time\n(Use `node --trace-warnings ...` to show where the warning was created)\nPASS test/esm/payments/p2pkh/p2pkh.test.js\n  p2pkh payment (esm, p2pkh.js)\n    ✓ Not enough data: should throw Not enough data (6 ms)\n    ✓ Valid with address only: computes hash, address, and output correctly (8 ms)\n    ✓ Hash mismatch: when providing explicit hash different from address hash (2 ms)\n    ✓ Invalid version: address version mismatches network (1 ms)\n    ✓ Invalid address: decoded payload length not equal to 20 (1 ms)\n    ✓ Output invalid: wrong opcodes should throw Output is invalid (2 ms)\n\nTest Suites: 1 passed, 1 total\nTests:       6 passed, 6 total\nSnapshots:   0 total\nTime:        0.46 s\nRan all test suites within paths \"test/esm/payments/p2pkh/p2pkh.test.js\".\nTest results written to: ../tmp/tmpquk9j9or/report.json"
+      },
+      "status": "survived",
+      "covered": true
+    },
+    "model_b": {
+      "test_file": "test/esm/payments/p2pkh/p2pkh.test.js",
+      "buggy": {
+        "returncode": 0,
+        "passed": true,
+        "total_cases": 13,
+        "target_execution": {
+          "source": "/testbed/src/esm/payments/p2pkh.js",
+          "reported": true,
+          "calls": 13
+        },
+        "tests": {
+          "0:p2pkh constructs a payment from a valid hash and derives its properties": "passed",
+          "1:p2pkh constructs equivalent properties from a valid address": "passed",
+          "2:p2pkh derives the hash and output from a valid public key": "passed",
+          "3:p2pkh accepts a valid output and derives its hash": "passed",
+          "4:p2pkh derives signature, public key, and witness from a valid input": "passed",
+          "5:p2pkh copies supplied properties onto the returned object": "passed",
+          "6:p2pkh allows extended validation to be disabled": "passed",
+          "7:p2pkh rejects an object without any payment data": "passed",
+          "8:p2pkh rejects a hash with an invalid length": "passed",
+          "9:p2pkh rejects an address for a different network": "passed",
+          "10:p2pkh rejects an invalid output script": "passed",
+          "11:p2pkh rejects inconsistent hash and public key data": "passed",
+          "12:p2pkh rejects an input that does not contain exactly two chunks": "passed"
+        },
+        "load_error": false,
+        "output": "(node:14) ExperimentalWarning: VM Modules is an experimental feature and might change at any time\n(Use `node --trace-warnings ...` to show where the warning was created)\nPASS test/esm/payments/p2pkh/p2pkh.test.js\n  p2pkh\n    ✓ constructs a payment from a valid hash and derives its properties (6 ms)\n    ✓ constructs equivalent properties from a valid address (2 ms)\n    ✓ derives the hash and output from a valid public key (2 ms)\n    ✓ accepts a valid output and derives its hash (1 ms)\n    ✓ derives signature, public key, and witness from a valid input (2 ms)\n    ✓ copies supplied properties onto the returned object\n    ✓ allows extended validation to be disabled (1 ms)\n    ✓ rejects an object without any payment data (3 ms)\n    ✓ rejects a hash with an invalid length (1 ms)\n    ✓ rejects an address for a different network (1 ms)\n    ✓ rejects an invalid output script (1 ms)\n    ✓ rejects inconsistent hash and public key data\n    ✓ rejects an input that does not contain exactly two chunks\n\nTest Suites: 1 passed, 1 total\nTests:       13 passed, 13 total\nSnapshots:   0 total\nTime:        0.395 s\nRan all test suites within paths \"test/esm/payments/p2pkh/p2pkh.test.js\".\nTest results written to: ../tmp/tmp2w0h_h1g/report.json"
+      },
+      "original": {
+        "returncode": 0,
+        "passed": true,
+        "total_cases": 13,
+        "target_execution": {
+          "source": "/testbed/src/esm/payments/p2pkh.js",
+          "reported": true,
+          "calls": 13
+        },
+        "tests": {
+          "0:p2pkh constructs a payment from a valid hash and derives its properties": "passed",
+          "1:p2pkh constructs equivalent properties from a valid address": "passed",
+          "2:p2pkh derives the hash and output from a valid public key": "passed",
+          "3:p2pkh accepts a valid output and derives its hash": "passed",
+          "4:p2pkh derives signature, public key, and witness from a valid input": "passed",
+          "5:p2pkh copies supplied properties onto the returned object": "passed",
+          "6:p2pkh allows extended validation to be disabled": "passed",
+          "7:p2pkh rejects an object without any payment data": "passed",
+          "8:p2pkh rejects a hash with an invalid length": "passed",
+          "9:p2pkh rejects an address for a different network": "passed",
+          "10:p2pkh rejects an invalid output script": "passed",
+          "11:p2pkh rejects inconsistent hash and public key data": "passed",
+          "12:p2pkh rejects an input that does not contain exactly two chunks": "passed"
+        },
+        "load_error": false,
+        "output": "(node:27) ExperimentalWarning: VM Modules is an experimental feature and might change at any time\n(Use `node --trace-warnings ...` to show where the warning was created)\nPASS test/esm/payments/p2pkh/p2pkh.test.js\n  p2pkh\n    ✓ constructs a payment from a valid hash and derives its properties (8 ms)\n    ✓ constructs equivalent properties from a valid address (1 ms)\n    ✓ derives the hash and output from a valid public key (2 ms)\n    ✓ accepts a valid output and derives its hash (2 ms)\n    ✓ derives signature, public key, and witness from a valid input (2 ms)\n    ✓ copies supplied properties onto the returned object (1 ms)\n    ✓ allows extended validation to be disabled (1 ms)\n    ✓ rejects an object without any payment data (3 ms)\n    ✓ rejects a hash with an invalid length (2 ms)\n    ✓ rejects an address for a different network (1 ms)\n    ✓ rejects an invalid output script (1 ms)\n    ✓ rejects inconsistent hash and public key data (1 ms)\n    ✓ rejects an input that does not contain exactly two chunks\n\nTest Suites: 1 passed, 1 total\nTests:       13 passed, 13 total\nSnapshots:   0 total\nTime:        0.472 s\nRan all test suites within paths \"test/esm/payments/p2pkh/p2pkh.test.js\".\nTest results written to: ../tmp/tmpreqwlh1k/report.json"
+      },
+      "status": "survived",
+      "covered": true
+    }
+  },
+  "covered": true,
+  "validation": {
+    "is_valid_bug": true,
+    "reason": "The mutation changes hash derivation precedence from output to address. With validate:false and both address and output supplied, the original derives hash from the output while the candidate derives it from the address, producing different observable hash, address, and output properties."
+  },
+  "digest": "93f9179fde8faa1a9bbeab951ab33b7be7859f487fc42c40a169d79f19376478"
+}

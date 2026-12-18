@@ -1,0 +1,136 @@
+{
+  "status": "confirmed",
+  "key": "javascript/bitcoinjs-lib/entry_008/attempt_01",
+  "actions": [
+    [
+      "model_b",
+      "generate",
+      "gpt-5.6-luna"
+    ],
+    [
+      "model_b",
+      "repair",
+      "gpt-5.6-luna"
+    ],
+    [
+      "judge",
+      "validate",
+      "gpt-5.6-luna"
+    ]
+  ],
+  "suites": {
+    "model_a": "const { p2wsh } = require(\"../../../../src/cjs/payments/p2wsh.cjs\");\nconst networks = require(\"../../../../src/cjs/networks.cjs\");\n\ndescribe('p2wsh', () => {\n  test('throws \"Not enough data\" when no input data provided', () => {\n    expect(() => p2wsh({})).toThrow('Not enough data');\n  });\n\n  test('constructs from hash and exposes lazy properties', () => {\n    // 32-byte hash\n    const hash = new Uint8Array(32).fill(0x01);\n    const a = { hash };\n\n    const res = p2wsh(a);\n\n    // network should default to bitcoin when not provided\n    expect(res.network).toBe(networks.bitcoin);\n\n    // hash should be carried over\n    expect(res.hash).toEqual(hash);\n\n    // output should be OP_0, push 32-byte hash\n    const expectedOutput = Buffer.concat([Buffer.from([0x00, 0x20]), Buffer.from(hash)]);\n    expect(res.output).toEqual(expectedOutput);\n\n    // name should be 'p2wsh'\n    expect(res.name).toBe('p2wsh');\n  });\n});",
+    "model_b": "const { p2wsh } = require('../../../../src/cjs/payments/p2wsh.cjs');\nconst networks = require('../../../../src/cjs/networks.cjs');\nconst script = require('../../../../src/cjs/script.cjs');\nconst { bech32 } = require('bech32');\nconst { sha256 } = require('@noble/hashes/sha256');\n\ndescribe('p2wsh', () => {\n  const { bitcoin, testnet } = networks;\n  const hash = Buffer.alloc(32, 0x11);\n  const output = Buffer.concat([Buffer.from([0x00, 0x20]), hash]);\n  const redeemOutput = Buffer.from([0x51]);\n\n  test('throws when no source data is provided', () => {\n    expect(() => p2wsh({})).toThrow(\n      new TypeError('Not enough data'),\n    );\n  });\n\n  test('constructs address, output, and metadata from a hash', () => {\n    const payment = p2wsh({ hash });\n\n    expect(payment.network).toBe(bitcoin);\n    expect(payment.hash).toEqual(hash);\n    expect(payment.output).toEqual(output);\n    expect(payment.address).toBe(\n      bech32.encode(\n        bitcoin.bech32,\n        bech32.toWords(hash).reduce(\n          (words, word) => words.concat(word),\n          [0],\n        ),\n      ),\n    );\n    expect(payment.name).toBe('p2wsh');\n  });\n\n  test('derives the hash and address from a valid output', () => {\n    const payment = p2wsh({ output });\n\n    expect(payment.hash).toEqual(hash);\n    expect(payment.output).toEqual(output);\n    expect(payment.address).toBe(\n      bech32.encode(\n        bitcoin.bech32,\n        bech32.toWords(hash).reduce(\n          (words, word) => words.concat(word),\n          [0],\n        ),\n      ),\n    );\n  });\n\n  test('decodes a valid address into its hash and output', () => {\n    const address = bech32.encode(\n      bitcoin.bech32,\n      bech32.toWords(hash).reduce(\n        (words, word) => words.concat(word),\n        [0],\n      ),\n    );\n    const payment = p2wsh({ address });\n\n    expect(payment.address).toBe(address);\n    expect(payment.hash).toEqual(hash);\n    expect(payment.output).toEqual(output);\n  });\n\n  test('uses the redeem network when no top-level network is supplied', () => {\n    const payment = p2wsh({\n      redeem: {\n        network: testnet,\n        output: redeemOutput,\n      },\n    });\n\n    expect(payment.network).toBe(testnet);\n    expect(payment.hash).toEqual(Buffer.from(sha256(redeemOutput)));\n    expect(payment.name).toBe('p2wsh');\n  });\n\n  test('derives redeem data, input, and witness from a witness stack', () => {\n    const witnessItem = Buffer.from([0x02, 0x03]);\n    const witness = [witnessItem, redeemOutput];\n    const payment = p2wsh({ witness });\n\n    expect(payment.redeem).toEqual({\n      output: redeemOutput,\n      input: Buffer.alloc(0),\n      witness: [witnessItem],\n    });\n    expect(payment.input).toEqual(Buffer.alloc(0));\n    expect(payment.witness).toEqual(witness);\n    expect(payment.hash).toEqual(Buffer.from(sha256(redeemOutput)));\n    expect(payment.output).toEqual(\n      Buffer.concat([\n        Buffer.from([0x00, 0x20]),\n        Buffer.from(sha256(redeemOutput)),\n      ]),\n    );\n  });\n\n  test('combines redeem witness data and appends the redeem output', () => {\n    const witnessItem = Buffer.from([0x02, 0x03]);\n    const payment = p2wsh({\n      redeem: {\n        output: redeemOutput,\n        witness: [witnessItem],\n        name: 'script',\n      },\n    });\n\n    expect(payment.witness).toEqual([witnessItem, redeemOutput]);\n    expect(payment.name).toBe('p2wsh-script');\n  });\n\n  test('rejects a hash with an invalid length', () => {\n    expect(() => p2wsh({ hash: Buffer.alloc(31) })).toThrow();\n  });\n\n  test('rejects an output with an invalid witness version or program length', () => {\n    const invalidOutput = Buffer.concat([\n      Buffer.from([0x01, 0x20]),\n      Buffer.alloc(32),\n    ]);\n\n    expect(() => p2wsh({ output: invalidOutput })).toThrow(\n      new TypeError('Output is invalid'),\n    );\n  });\n\n  test('rejects mismatched hash and output sources', () => {\n    const otherOutput = Buffer.concat([\n      Buffer.from([0x00, 0x20]),\n      Buffer.alloc(32, 0x22),\n    ]);\n\n    expect(() => p2wsh({ hash, output: otherOutput })).toThrow(\n      new TypeError('Hash mismatch'),\n    );\n  });\n\n  test('rejects an address from a different network', () => {\n    const address = bech32.encode(\n      testnet.bech32,\n      bech32.toWords(hash).reduce(\n        (words, word) => words.concat(word),\n        [0],\n      ),\n    );\n\n    expect(() => p2wsh({ address })).toThrow(\n      new TypeError('Invalid prefix or Network mismatch'),\n    );\n  });\n\n  test('can skip extended validation when requested', () => {\n    const invalidOutput = Buffer.concat([\n      Buffer.from([0x01, 0x20]),\n      Buffer.alloc(32),\n    ]);\n\n    const payment = p2wsh({ output: invalidOutput }, { validate: false });\n\n    expect(payment.output).toEqual(invalidOutput);\n  });\n\n  test('rejects conflicting redeem and witness outputs', () => {\n    const otherScript = Buffer.from([0x52]);\n\n    expect(() =>\n      p2wsh({\n        redeem: { output: redeemOutput },\n        witness: [Buffer.from([0x01]), otherScript],\n      }),\n    ).toThrow(new TypeError('Witness and redeem.output mismatch'));\n  });\n\n  test('rejects ambiguous redeem input and witness sources', () => {\n    expect(() =>\n      p2wsh({\n        redeem: {\n          input: Buffer.from([0x01, 0x01]),\n          output: redeemOutput,\n          witness: [Buffer.from([0x01])],\n        },\n      }),\n    ).toThrow(new TypeError('Ambiguous witness source'));\n  });\n\n  test('rejects mismatched witness and redeem witness stacks', () => {\n    expect(() =>\n      p2wsh({\n        redeem: {\n          output: redeemOutput,\n          witness: [Buffer.from([0x01])],\n        },\n        witness: [Buffer.from([0x02]), redeemOutput],\n      }),\n    ).toThrow(new TypeError('Witness and redeem.witness mismatch'));\n  });\n\n  test('rejects a redeem output containing too many non-push operations', () => {\n    const oversizedScript = Buffer.alloc(202, script.OPS.OP_CHECKSIG);\n\n    expect(() =>\n      p2wsh({\n        redeem: { output: oversizedScript },\n      }),\n    ).toThrow();\n  });\n});"
+  },
+  "results": {
+    "model_a": {
+      "prepared_tests": "const { p2wsh } = require(\"../../../../src/cjs/payments/p2wsh.cjs\");\nconst networks = require(\"../../../../src/cjs/networks.cjs\");\n\ndescribe('p2wsh', () => {\n  test('throws \"Not enough data\" when no input data provided', () => {\n    expect(() => p2wsh({})).toThrow('Not enough data');\n  });\n\n  test('constructs from hash and exposes lazy properties', () => {\n    // 32-byte hash\n    const hash = new Uint8Array(32).fill(0x01);\n    const a = { hash };\n\n    const res = p2wsh(a);\n\n    // network should default to bitcoin when not provided\n    expect(res.network).toBe(networks.bitcoin);\n\n    // hash should be carried over\n    expect(res.hash).toEqual(hash);\n\n    // output should be OP_0, push 32-byte hash\n    const expectedOutput = Buffer.concat([Buffer.from([0x00, 0x20]), Buffer.from(hash)]);\n    expect(res.output).toEqual(expectedOutput);\n\n    // name should be 'p2wsh'\n    expect(res.name).toBe('p2wsh');\n  });\n});",
+      "test_file": "test/cjs/payments/p2wsh/p2wsh.test.cjs",
+      "buggy": {
+        "returncode": 0,
+        "passed": true,
+        "total_cases": 2,
+        "target_execution": {
+          "source": "/testbed/src/cjs/payments/p2wsh.cjs",
+          "reported": true,
+          "calls": 2
+        },
+        "tests": {
+          "0:p2wsh throws \"Not enough data\" when no input data provided": "passed",
+          "1:p2wsh constructs from hash and exposes lazy properties": "passed"
+        },
+        "load_error": false,
+        "output": "PASS test/cjs/payments/p2wsh/p2wsh.test.cjs\n  p2wsh\n    ✓ throws \"Not enough data\" when no input data provided (6 ms)\n    ✓ constructs from hash and exposes lazy properties (4 ms)\n\nTest Suites: 1 passed, 1 total\nTests:       2 passed, 2 total\nSnapshots:   0 total\nTime:        0.455 s\nRan all test suites within paths \"test/cjs/payments/p2wsh/p2wsh.test.cjs\".\nTest results written to: ../tmp/tmprk8em70y/report.json"
+      },
+      "original": {
+        "returncode": 0,
+        "passed": true,
+        "total_cases": 2,
+        "target_execution": {
+          "source": "/testbed/src/cjs/payments/p2wsh.cjs",
+          "reported": true,
+          "calls": 2
+        },
+        "tests": {
+          "0:p2wsh throws \"Not enough data\" when no input data provided": "passed",
+          "1:p2wsh constructs from hash and exposes lazy properties": "passed"
+        },
+        "load_error": false,
+        "output": "PASS test/cjs/payments/p2wsh/p2wsh.test.cjs\n  p2wsh\n    ✓ throws \"Not enough data\" when no input data provided (8 ms)\n    ✓ constructs from hash and exposes lazy properties (5 ms)\n\nTest Suites: 1 passed, 1 total\nTests:       2 passed, 2 total\nSnapshots:   0 total\nTime:        0.516 s\nRan all test suites within paths \"test/cjs/payments/p2wsh/p2wsh.test.cjs\".\nTest results written to: ../tmp/tmpb302x3m_/report.json"
+      },
+      "status": "survived",
+      "covered": true
+    },
+    "model_b": {
+      "test_file": "test/cjs/payments/p2wsh/p2wsh.test.cjs",
+      "buggy": {
+        "returncode": 0,
+        "passed": true,
+        "total_cases": 16,
+        "target_execution": {
+          "source": "/testbed/src/cjs/payments/p2wsh.cjs",
+          "reported": true,
+          "calls": 16
+        },
+        "tests": {
+          "0:p2wsh throws when no source data is provided": "passed",
+          "1:p2wsh constructs address, output, and metadata from a hash": "passed",
+          "2:p2wsh derives the hash and address from a valid output": "passed",
+          "3:p2wsh decodes a valid address into its hash and output": "passed",
+          "4:p2wsh uses the redeem network when no top-level network is supplied": "passed",
+          "5:p2wsh derives redeem data, input, and witness from a witness stack": "passed",
+          "6:p2wsh combines redeem witness data and appends the redeem output": "passed",
+          "7:p2wsh rejects a hash with an invalid length": "passed",
+          "8:p2wsh rejects an output with an invalid witness version or program length": "passed",
+          "9:p2wsh rejects mismatched hash and output sources": "passed",
+          "10:p2wsh rejects an address from a different network": "passed",
+          "11:p2wsh can skip extended validation when requested": "passed",
+          "12:p2wsh rejects conflicting redeem and witness outputs": "passed",
+          "13:p2wsh rejects ambiguous redeem input and witness sources": "passed",
+          "14:p2wsh rejects mismatched witness and redeem witness stacks": "passed",
+          "15:p2wsh rejects a redeem output containing too many non-push operations": "passed"
+        },
+        "load_error": false,
+        "output": "PASS test/cjs/payments/p2wsh/p2wsh.test.cjs\n  p2wsh\n    ✓ throws when no source data is provided (6 ms)\n    ✓ constructs address, output, and metadata from a hash (5 ms)\n    ✓ derives the hash and address from a valid output (1 ms)\n    ✓ decodes a valid address into its hash and output (1 ms)\n    ✓ uses the redeem network when no top-level network is supplied (2 ms)\n    ✓ derives redeem data, input, and witness from a witness stack (2 ms)\n    ✓ combines redeem witness data and appends the redeem output (1 ms)\n    ✓ rejects a hash with an invalid length (2 ms)\n    ✓ rejects an output with an invalid witness version or program length (1 ms)\n    ✓ rejects mismatched hash and output sources (1 ms)\n    ✓ rejects an address from a different network (1 ms)\n    ✓ can skip extended validation when requested\n    ✓ rejects conflicting redeem and witness outputs\n    ✓ rejects ambiguous redeem input and witness sources\n    ✓ rejects mismatched witness and redeem witness stacks (1 ms)\n    ✓ rejects a redeem output containing too many non-push operations (2 ms)\n\nTest Suites: 1 passed, 1 total\nTests:       16 passed, 16 total\nSnapshots:   0 total\nTime:        0.517 s\nRan all test suites within paths \"test/cjs/payments/p2wsh/p2wsh.test.cjs\".\nTest results written to: ../tmp/tmpth0ni3u5/report.json"
+      },
+      "original": {
+        "returncode": 0,
+        "passed": true,
+        "total_cases": 16,
+        "target_execution": {
+          "source": "/testbed/src/cjs/payments/p2wsh.cjs",
+          "reported": true,
+          "calls": 16
+        },
+        "tests": {
+          "0:p2wsh throws when no source data is provided": "passed",
+          "1:p2wsh constructs address, output, and metadata from a hash": "passed",
+          "2:p2wsh derives the hash and address from a valid output": "passed",
+          "3:p2wsh decodes a valid address into its hash and output": "passed",
+          "4:p2wsh uses the redeem network when no top-level network is supplied": "passed",
+          "5:p2wsh derives redeem data, input, and witness from a witness stack": "passed",
+          "6:p2wsh combines redeem witness data and appends the redeem output": "passed",
+          "7:p2wsh rejects a hash with an invalid length": "passed",
+          "8:p2wsh rejects an output with an invalid witness version or program length": "passed",
+          "9:p2wsh rejects mismatched hash and output sources": "passed",
+          "10:p2wsh rejects an address from a different network": "passed",
+          "11:p2wsh can skip extended validation when requested": "passed",
+          "12:p2wsh rejects conflicting redeem and witness outputs": "passed",
+          "13:p2wsh rejects ambiguous redeem input and witness sources": "passed",
+          "14:p2wsh rejects mismatched witness and redeem witness stacks": "passed",
+          "15:p2wsh rejects a redeem output containing too many non-push operations": "passed"
+        },
+        "load_error": false,
+        "output": "PASS test/cjs/payments/p2wsh/p2wsh.test.cjs\n  p2wsh\n    ✓ throws when no source data is provided (7 ms)\n    ✓ constructs address, output, and metadata from a hash (5 ms)\n    ✓ derives the hash and address from a valid output (1 ms)\n    ✓ decodes a valid address into its hash and output (2 ms)\n    ✓ uses the redeem network when no top-level network is supplied (3 ms)\n    ✓ derives redeem data, input, and witness from a witness stack (2 ms)\n    ✓ combines redeem witness data and appends the redeem output (2 ms)\n    ✓ rejects a hash with an invalid length (2 ms)\n    ✓ rejects an output with an invalid witness version or program length (1 ms)\n    ✓ rejects mismatched hash and output sources (1 ms)\n    ✓ rejects an address from a different network (1 ms)\n    ✓ can skip extended validation when requested (1 ms)\n    ✓ rejects conflicting redeem and witness outputs (1 ms)\n    ✓ rejects ambiguous redeem input and witness sources (1 ms)\n    ✓ rejects mismatched witness and redeem witness stacks (1 ms)\n    ✓ rejects a redeem output containing too many non-push operations (2 ms)\n\nTest Suites: 1 passed, 1 total\nTests:       16 passed, 16 total\nSnapshots:   0 total\nTime:        0.491 s\nRan all test suites within paths \"test/cjs/payments/p2wsh/p2wsh.test.cjs\".\nTest results written to: ../tmp/tmpdxnhj8cm/report.json"
+      },
+      "status": "survived",
+      "covered": true
+    }
+  },
+  "covered": true,
+  "validation": {
+    "is_valid_bug": true,
+    "reason": "The candidate reverses hash derivation precedence between address and output. With validation disabled and both fields supplied with different valid hashes, the original derives hash from output, while the candidate derives it from address, producing different observable hash/address behavior."
+  },
+  "digest": "558150a2c50d2bb26f52a5f320ceac211fe8717de11ae71f78a6265d1b852d7f"
+}
