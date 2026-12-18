@@ -1,0 +1,129 @@
+{
+  "status": "protected_test_change",
+  "key": "javascript/undici/entry_006/attempt_01",
+  "actions": [
+    [
+      "model_b",
+      "generate",
+      "gpt-5.6-luna"
+    ],
+    [
+      "model_b",
+      "repair",
+      "gpt-5.6-luna"
+    ]
+  ],
+  "suites": {
+    "model_a": "const { H1Parser } = require('../../../../lib/dispatcher/parser-h1.js');\n\ndescribe('H1Parser.execute (direct body path and preconditions)', () => {\n  test('delegates to consumeDirectBody when directBodyRemaining > 0', () => {\n    const fake = {\n      paused: false,\n      directBodyRemaining: 1,\n      consumeDirectBody: jest.fn((data) => 'VALUE')\n    }\n\n    const data = Buffer.from('abcdef')\n    const result = H1Parser.prototype.execute.call(fake, data)\n\n    expect(result).toBe('VALUE')\n    expect(fake.consumeDirectBody).toHaveBeenCalledWith(data)\n  })\n\n  test('returns false if consumeDirectBody throws (error is caught)', () => {\n    const fake = {\n      paused: false,\n      directBodyRemaining: 2,\n      consumeDirectBody: () => {\n        throw new Error('boom')\n      },\n      socket: {}\n    }\n\n    const data = Buffer.from('data')\n    const result = H1Parser.prototype.execute.call(fake, data)\n\n    expect(result).toBe(false)\n  })\n\n  test('throws assertion error when paused is true (precondition)', () => {\n    const fake = {\n      paused: true,\n      directBodyRemaining: 0\n    }\n\n    const data = Buffer.from('data')\n    expect(() => {\n      H1Parser.prototype.execute.call(fake, data)\n    }).toThrow()\n  })\n})",
+    "model_b": "const { H1Parser } = require('../../../../lib/dispatcher/parser-h1.js')\nconst util = require('../../../../lib/core/util.js')\n\nfunction makeParser (overrides = {}) {\n  const socket = {\n    unshift: jest.fn()\n  }\n\n  const milo = {\n    memory: {\n      buffer: new ArrayBuffer(1024 * 1024)\n    },\n    ParserFields: {\n      ERROR_CODE: 0\n    },\n    ERROR_NONE: 0,\n    parse: jest.fn((parser, pointer, length) => length),\n    resume: jest.fn()\n  }\n\n  const parser = Object.create(H1Parser.prototype)\n\n  Object.assign(parser, {\n    paused: false,\n    directBodyRemaining: 0,\n    socket,\n    milo,\n    parser: {},\n    parserFields: [0],\n    parserEvents: new Uint8Array(8),\n    statusCode: 1,\n    errored: false,\n    upgrade: false,\n    pausedByParser: false,\n    headersSuspended: false,\n    directBodyCompletePending: false,\n    waitingForMoreData: 0,\n    updateBuffers: jest.fn(),\n    ensureBuffers: jest.fn(),\n    drainEvents: jest.fn(),\n    consumeDirectBody: jest.fn(),\n    completeDirectBody: jest.fn(),\n    onUpgrade: jest.fn(),\n    createError: jest.fn(() => new Error('parser failure'))\n  }, overrides)\n\n  return parser\n}\n\nafterEach(() => {\n  jest.restoreAllMocks()\n})\n\ndescribe('H1Parser.execute', () => {\n  test('delegates directly to consumeDirectBody when direct body bytes remain', () => {\n    const parser = makeParser({\n      directBodyRemaining: 4,\n      consumeDirectBody: jest.fn(() => 'consumed')\n    })\n    const data = Buffer.from('body')\n\n    expect(parser.execute(data)).toBe('consumed')\n    expect(parser.consumeDirectBody).toHaveBeenCalledWith(data)\n    expect(parser.milo.parse).not.toHaveBeenCalled()\n  })\n\n  test('returns true after consuming all available response bytes', () => {\n    const parser = makeParser()\n    const data = Buffer.from('HTTP/1.1 200 OK\\r\\n')\n\n    expect(parser.execute(data)).toBe(true)\n    expect(parser.milo.parse).toHaveBeenCalledTimes(1)\n    expect(parser.milo.parse.mock.calls[0][2]).toBe(data.length)\n    expect(parser.drainEvents).toHaveBeenCalledTimes(1)\n    expect(parser.socket.unshift).not.toHaveBeenCalled()\n  })\n\n  test('limits the first parse to the end of headers and then parses the remainder', () => {\n    const parser = makeParser({ statusCode: 0 })\n    const data = Buffer.from('abc\\r\\n\\r\\nxyz')\n\n    expect(parser.execute(data)).toBe(true)\n    expect(parser.milo.parse).toHaveBeenCalledTimes(2)\n    expect(parser.milo.parse.mock.calls[0][2]).toBe(7)\n    expect(parser.milo.parse.mock.calls[1][2]).toBe(3)\n  })\n\n  test('calls updateBuffers when the parser memory backing buffer changes', () => {\n    const parser = makeParser()\n    const data = Buffer.from('response')\n\n    expect(parser.execute(data)).toBe(true)\n    expect(parser.updateBuffers).toHaveBeenCalledTimes(1)\n  })\n\n  test('handles an upgrade and passes the unconsumed bytes to onUpgrade', () => {\n    const parser = makeParser({\n      upgrade: true,\n      milo: {\n        memory: { buffer: new ArrayBuffer(1024 * 1024) },\n        ParserFields: { ERROR_CODE: 0 },\n        ERROR_NONE: 0,\n        parse: jest.fn(() => 4),\n        resume: jest.fn()\n      }\n    })\n    const data = Buffer.from('response-upgrade')\n\n    expect(parser.execute(data)).toBe(false)\n    expect(parser.onUpgrade).toHaveBeenCalledWith(data.subarray(4))\n    expect(parser.socket.unshift).not.toHaveBeenCalled()\n  })\n\n  test('pauses and pushes back unconsumed bytes when the parser pauses', () => {\n    const parser = makeParser({\n      pausedByParser: true,\n      milo: {\n        memory: { buffer: new ArrayBuffer(1024 * 1024) },\n        ParserFields: { ERROR_CODE: 0 },\n        ERROR_NONE: 0,\n        parse: jest.fn(() => 3),\n        resume: jest.fn()\n      }\n    })\n    const data = Buffer.from('response-data')\n\n    expect(parser.execute(data)).toBe(false)\n    expect(parser.pausedByParser).toBe(false)\n    expect(parser.headersSuspended).toBe(false)\n    expect(parser.pauseStateIsStart).toBe(false)\n    expect(parser.paused).toBe(true)\n    expect(parser.socket.unshift).toHaveBeenCalledWith(data.subarray(3))\n  })\n\n  test('returns false when completing a direct body leaves the parser paused', () => {\n    const parser = makeParser({\n      directBodyCompletePending: true,\n      completeDirectBody: jest.fn(function () {\n        parser.paused = true\n      })\n    })\n    const data = Buffer.from('response')\n\n    expect(parser.execute(data)).toBe(false)\n    expect(parser.completeDirectBody).toHaveBeenCalledTimes(1)\n    expect(parser.milo.parse).toHaveBeenCalledTimes(1)\n  })\n\n  test('delegates remaining bytes after direct body completion', () => {\n    const parser = makeParser({\n      directBodyCompletePending: true,\n      directBodyRemaining: 2,\n      consumeDirectBody: jest.fn(() => 'body-result')\n    })\n    const data = Buffer.from('response')\n\n    expect(parser.execute(data)).toBe('body-result')\n    expect(parser.consumeDirectBody).toHaveBeenCalledWith(data)\n  })\n\n  test('pushes back partially consumed bytes and records waiting data', () => {\n    const parser = makeParser({\n      milo: {\n        memory: { buffer: new ArrayBuffer(1024 * 1024) },\n        ParserFields: { ERROR_CODE: 0 },\n        ERROR_NONE: 0,\n        parse: jest.fn(() => 0),\n        resume: jest.fn()\n      }\n    })\n    const data = Buffer.from('incomplete')\n\n    expect(parser.execute(data)).toBe(false)\n    expect(parser.socket.unshift).toHaveBeenCalledWith(data)\n    expect(parser.waitingForMoreData).toBe(data.length)\n  })\n\n  test('sets waitingForMoreData to zero when some bytes were consumed', () => {\n    const parser = makeParser({\n      milo: {\n        memory: { buffer: new ArrayBuffer(1024 * 1024) },\n        ParserFields: { ERROR_CODE: 0 },\n        ERROR_NONE: 0,\n        parse: jest.fn(() => 2),\n        resume: jest.fn()\n      }\n    })\n    const data = Buffer.from('incomplete')\n\n    expect(parser.execute(data)).toBe(false)\n    expect(parser.socket.unshift).toHaveBeenCalledWith(data.subarray(2))\n    expect(parser.waitingForMoreData).toBe(0)\n  })\n\n  test('parses again with an empty input when headers remain suspended', () => {\n    const parser = makeParser({\n      headersSuspended: true\n    })\n    const data = Buffer.from('headers')\n\n    expect(parser.execute(data)).toBe(true)\n    expect(parser.headersSuspended).toBe(false)\n    expect(parser.milo.parse).toHaveBeenCalledTimes(2)\n    expect(parser.milo.parse.mock.calls[1][2]).toBe(0)\n  })\n\n  test('destroys the socket when the parser reports an error', () => {\n    const parser = makeParser({\n      errored: true,\n      createError: jest.fn(() => new Error('bad response'))\n    })\n    const destroy = jest.spyOn(util, 'destroy').mockImplementation(() => {})\n    const data = Buffer.from('bad response')\n\n    expect(parser.execute(data)).toBe(false)\n    expect(parser.createError).toHaveBeenCalledWith(data)\n    expect(destroy).toHaveBeenCalledWith(parser.socket, parser.createError.mock.results[0].value)\n  })\n\n  test('destroys the socket when the parser returns no bytes with an error code', () => {\n    const parser = makeParser({\n      parserFields: [7],\n      milo: {\n        memory: { buffer: new ArrayBuffer(1024 * 1024) },\n        ParserFields: { ERROR_CODE: 0 },\n        ERROR_NONE: 0,\n        parse: jest.fn(() => 0),\n        resume: jest.fn()\n      }\n    })\n    const destroy = jest.spyOn(util, 'destroy').mockImplementation(() => {})\n    const data = Buffer.from('invalid')\n\n    expect(parser.execute(data)).toBe(false)\n    expect(parser.createError).toHaveBeenCalledWith(data)\n    expect(destroy).toHaveBeenCalled()\n  })\n\n  test('catches exceptions from parsing and destroys the socket', () => {\n    const parserError = new Error('parse exception')\n    const parser = makeParser({\n      milo: {\n        memory: { buffer: new ArrayBuffer(1024 * 1024) },\n        ParserFields: { ERROR_CODE: 0 },\n        ERROR_NONE: 0,\n        parse: jest.fn(() => {\n          throw parserError\n        }),\n        resume: jest.fn()\n      }\n    })\n    const destroy = jest.spyOn(util, 'destroy').mockImplementation(() => {})\n\n    expect(parser.execute(Buffer.from('response'))).toBe(false)\n    expect(destroy).toHaveBeenCalledWith(parser.socket, parserError)\n  })\n\n  test('clears the paused parser state before returning from an error path', () => {\n    const parser = makeParser({\n      milo: {\n        memory: { buffer: new ArrayBuffer(1024 * 1024) },\n        ParserFields: { ERROR_CODE: 0 },\n        ERROR_NONE: 0,\n        parse: jest.fn(() => {\n          throw new Error('failure')\n        }),\n        resume: jest.fn()\n      }\n    })\n    jest.spyOn(util, 'destroy').mockImplementation(() => {})\n\n    expect(parser.execute(Buffer.from('response'))).toBe(false)\n  })\n\n  test('assertion failure escapes before socket destruction when already paused', () => {\n    const parser = makeParser({ paused: true })\n    const destroy = jest.spyOn(util, 'destroy').mockImplementation(() => {})\n\n    expect(() => parser.execute(Buffer.from('response'))).toThrow()\n    expect(destroy).not.toHaveBeenCalled()\n  })\n})"
+  },
+  "results": {
+    "model_a": {
+      "test_file": "test/lib/dispatcher/parser-h1/execute.test.js",
+      "buggy": {
+        "returncode": 0,
+        "passed": true,
+        "total_cases": 3,
+        "target_execution": {
+          "source": "/testbed/lib/dispatcher/parser-h1.js",
+          "reported": true,
+          "calls": 3
+        },
+        "tests": {
+          "0:H1Parser.execute (direct body path and preconditions) delegates to consumeDirectBody when directBodyRemaining > 0": "passed",
+          "1:H1Parser.execute (direct body path and preconditions) returns false if consumeDirectBody throws (error is caught)": "passed",
+          "2:H1Parser.execute (direct body path and preconditions) throws assertion error when paused is true (precondition)": "passed"
+        },
+        "load_error": false,
+        "output": "PASS test/lib/dispatcher/parser-h1/execute.test.js\n  H1Parser.execute (direct body path and preconditions)\n    ✓ delegates to consumeDirectBody when directBodyRemaining > 0 (6 ms)\n    ✓ returns false if consumeDirectBody throws (error is caught) (1 ms)\n    ✓ throws assertion error when paused is true (precondition) (16 ms)\n\nTest Suites: 1 passed, 1 total\nTests:       3 passed, 3 total\nSnapshots:   0 total\nTime:        0.399 s\nRan all test suites within paths \"test/lib/dispatcher/parser-h1/execute.test.js\".\nTest results written to: ../tmp/tmpz95z1058/report.json"
+      },
+      "original": {
+        "returncode": 0,
+        "passed": true,
+        "total_cases": 3,
+        "target_execution": {
+          "source": "/testbed/lib/dispatcher/parser-h1.js",
+          "reported": true,
+          "calls": 3
+        },
+        "tests": {
+          "0:H1Parser.execute (direct body path and preconditions) delegates to consumeDirectBody when directBodyRemaining > 0": "passed",
+          "1:H1Parser.execute (direct body path and preconditions) returns false if consumeDirectBody throws (error is caught)": "passed",
+          "2:H1Parser.execute (direct body path and preconditions) throws assertion error when paused is true (precondition)": "passed"
+        },
+        "load_error": false,
+        "output": "PASS test/lib/dispatcher/parser-h1/execute.test.js\n  H1Parser.execute (direct body path and preconditions)\n    ✓ delegates to consumeDirectBody when directBodyRemaining > 0 (6 ms)\n    ✓ returns false if consumeDirectBody throws (error is caught)\n    ✓ throws assertion error when paused is true (precondition) (16 ms)\n\nTest Suites: 1 passed, 1 total\nTests:       3 passed, 3 total\nSnapshots:   0 total\nTime:        0.379 s\nRan all test suites within paths \"test/lib/dispatcher/parser-h1/execute.test.js\".\nTest results written to: ../tmp/tmpokz02u4z/report.json"
+      },
+      "status": "survived",
+      "covered": true
+    },
+    "model_b": {
+      "test_file": "test/lib/dispatcher/parser-h1/execute.test.js",
+      "buggy": {
+        "returncode": 1,
+        "passed": false,
+        "total_cases": 16,
+        "target_execution": {
+          "source": "/testbed/lib/dispatcher/parser-h1.js",
+          "reported": true,
+          "calls": 16
+        },
+        "tests": {
+          "0:H1Parser.execute delegates directly to consumeDirectBody when direct body bytes remain": "passed",
+          "1:H1Parser.execute returns true after consuming all available response bytes": "failed",
+          "2:H1Parser.execute limits the first parse to the end of headers and then parses the remainder": "failed",
+          "3:H1Parser.execute calls updateBuffers when the parser memory backing buffer changes": "failed",
+          "4:H1Parser.execute handles an upgrade and passes the unconsumed bytes to onUpgrade": "failed",
+          "5:H1Parser.execute pauses and pushes back unconsumed bytes when the parser pauses": "failed",
+          "6:H1Parser.execute returns false when completing a direct body leaves the parser paused": "failed",
+          "7:H1Parser.execute delegates remaining bytes after direct body completion": "passed",
+          "8:H1Parser.execute pushes back partially consumed bytes and records waiting data": "failed",
+          "9:H1Parser.execute sets waitingForMoreData to zero when some bytes were consumed": "failed",
+          "10:H1Parser.execute parses again with an empty input when headers remain suspended": "failed",
+          "11:H1Parser.execute destroys the socket when the parser reports an error": "failed",
+          "12:H1Parser.execute destroys the socket when the parser returns no bytes with an error code": "failed",
+          "13:H1Parser.execute catches exceptions from parsing and destroys the socket": "failed",
+          "14:H1Parser.execute clears the paused parser state before returning from an error path": "passed",
+          "15:H1Parser.execute assertion failure escapes before socket destruction when already paused": "passed"
+        },
+        "load_error": false,
+        "output": "s> (test/lib/dispatcher/parser-h1/execute.test.js:201:34)\n\n  ● H1Parser.execute › destroys the socket when the parser reports an error\n\n    expect(jest.fn()).toHaveBeenCalledWith(...expected)\n\n    Expected: {\"data\": [98, 97, 100, 32, 114, 101, 115, 112, 111, 110, …], \"type\": \"Buffer\"}\n\n    Number of calls: 0\n\n    \u001b[0m \u001b[90m 214 |\u001b[39m\n     \u001b[90m 215 |\u001b[39m     expect(parser\u001b[33m.\u001b[39mexecute(data))\u001b[33m.\u001b[39mtoBe(\u001b[36mfalse\u001b[39m)\n    \u001b[31m\u001b[1m>\u001b[22m\u001b[39m\u001b[90m 216 |\u001b[39m     expect(parser\u001b[33m.\u001b[39mcreateError)\u001b[33m.\u001b[39mtoHaveBeenCalledWith(data)\n     \u001b[90m     |\u001b[39m                                \u001b[31m\u001b[1m^\u001b[22m\u001b[39m\n     \u001b[90m 217 |\u001b[39m     expect(destroy)\u001b[33m.\u001b[39mtoHaveBeenCalledWith(parser\u001b[33m.\u001b[39msocket\u001b[33m,\u001b[39m parser\u001b[33m.\u001b[39mcreateError\u001b[33m.\u001b[39mmock\u001b[33m.\u001b[39mresults[\u001b[35m0\u001b[39m]\u001b[33m.\u001b[39mvalue)\n     \u001b[90m 218 |\u001b[39m   })\n     \u001b[90m 219 |\u001b[39m\u001b[0m\n\n      at Object.<anonymous> (test/lib/dispatcher/parser-h1/execute.test.js:216:32)\n\n  ● H1Parser.execute › destroys the socket when the parser returns no bytes with an error code\n\n    expect(jest.fn()).toHaveBeenCalledWith(...expected)\n\n    Expected: {\"data\": [105, 110, 118, 97, 108, 105, 100], \"type\": \"Buffer\"}\n\n    Number of calls: 0\n\n    \u001b[0m \u001b[90m 233 |\u001b[39m\n     \u001b[90m 234 |\u001b[39m     expect(parser\u001b[33m.\u001b[39mexecute(data))\u001b[33m.\u001b[39mtoBe(\u001b[36mfalse\u001b[39m)\n    \u001b[31m\u001b[1m>\u001b[22m\u001b[39m\u001b[90m 235 |\u001b[39m     expect(parser\u001b[33m.\u001b[39mcreateError)\u001b[33m.\u001b[39mtoHaveBeenCalledWith(data)\n     \u001b[90m     |\u001b[39m                                \u001b[31m\u001b[1m^\u001b[22m\u001b[39m\n     \u001b[90m 236 |\u001b[39m     expect(destroy)\u001b[33m.\u001b[39mtoHaveBeenCalled()\n     \u001b[90m 237 |\u001b[39m   })\n     \u001b[90m 238 |\u001b[39m\u001b[0m\n\n      at Object.<anonymous> (test/lib/dispatcher/parser-h1/execute.test.js:235:32)\n\n  ● H1Parser.execute › catches exceptions from parsing and destroys the socket\n\n    expect(jest.fn()).toHaveBeenCalledWith(...expected)\n\n    - Expected\n    + Received\n\n      {\"unshift\": [Function mockConstructor]},\n    - [Error: parse exception],\n    + [TypeError: Cannot read properties of null (reading 'buffer')],\n\n    Number of calls: 1\n\n    \u001b[0m \u001b[90m 253 |\u001b[39m\n     \u001b[90m 254 |\u001b[39m     expect(parser\u001b[33m.\u001b[39mexecute(\u001b[33mBuffer\u001b[39m\u001b[33m.\u001b[39m\u001b[36mfrom\u001b[39m(\u001b[32m'response'\u001b[39m)))\u001b[33m.\u001b[39mtoBe(\u001b[36mfalse\u001b[39m)\n    \u001b[31m\u001b[1m>\u001b[22m\u001b[39m\u001b[90m 255 |\u001b[39m     expect(destroy)\u001b[33m.\u001b[39mtoHaveBeenCalledWith(parser\u001b[33m.\u001b[39msocket\u001b[33m,\u001b[39m parserError)\n     \u001b[90m     |\u001b[39m                     \u001b[31m\u001b[1m^\u001b[22m\u001b[39m\n     \u001b[90m 256 |\u001b[39m   })\n     \u001b[90m 257 |\u001b[39m\n     \u001b[90m 258 |\u001b[39m   test(\u001b[32m'clears the paused parser state before returning from an error path'\u001b[39m\u001b[33m,\u001b[39m () \u001b[33m=>\u001b[39m {\u001b[0m\n\n      at Object.<anonymous> (test/lib/dispatcher/parser-h1/execute.test.js:255:21)\n\nTest Suites: 1 failed, 1 total\nTests:       12 failed, 4 passed, 16 total\nSnapshots:   0 total\nTime:        0.405 s\nRan all test suites within paths \"test/lib/dispatcher/parser-h1/execute.test.js\".\nTest results written to: ../tmp/tmpub3vfc04/report.json"
+      },
+      "original": {
+        "returncode": 1,
+        "passed": false,
+        "total_cases": 16,
+        "target_execution": {
+          "source": "/testbed/lib/dispatcher/parser-h1.js",
+          "reported": true,
+          "calls": 16
+        },
+        "tests": {
+          "0:H1Parser.execute delegates directly to consumeDirectBody when direct body bytes remain": "passed",
+          "1:H1Parser.execute returns true after consuming all available response bytes": "failed",
+          "2:H1Parser.execute limits the first parse to the end of headers and then parses the remainder": "failed",
+          "3:H1Parser.execute calls updateBuffers when the parser memory backing buffer changes": "failed",
+          "4:H1Parser.execute handles an upgrade and passes the unconsumed bytes to onUpgrade": "failed",
+          "5:H1Parser.execute pauses and pushes back unconsumed bytes when the parser pauses": "failed",
+          "6:H1Parser.execute returns false when completing a direct body leaves the parser paused": "failed",
+          "7:H1Parser.execute delegates remaining bytes after direct body completion": "passed",
+          "8:H1Parser.execute pushes back partially consumed bytes and records waiting data": "failed",
+          "9:H1Parser.execute sets waitingForMoreData to zero when some bytes were consumed": "failed",
+          "10:H1Parser.execute parses again with an empty input when headers remain suspended": "failed",
+          "11:H1Parser.execute destroys the socket when the parser reports an error": "failed",
+          "12:H1Parser.execute destroys the socket when the parser returns no bytes with an error code": "failed",
+          "13:H1Parser.execute catches exceptions from parsing and destroys the socket": "failed",
+          "14:H1Parser.execute clears the paused parser state before returning from an error path": "passed",
+          "15:H1Parser.execute assertion failure escapes before socket destruction when already paused": "passed"
+        },
+        "load_error": false,
+        "output": "s> (test/lib/dispatcher/parser-h1/execute.test.js:201:34)\n\n  ● H1Parser.execute › destroys the socket when the parser reports an error\n\n    expect(jest.fn()).toHaveBeenCalledWith(...expected)\n\n    Expected: {\"data\": [98, 97, 100, 32, 114, 101, 115, 112, 111, 110, …], \"type\": \"Buffer\"}\n\n    Number of calls: 0\n\n    \u001b[0m \u001b[90m 214 |\u001b[39m\n     \u001b[90m 215 |\u001b[39m     expect(parser\u001b[33m.\u001b[39mexecute(data))\u001b[33m.\u001b[39mtoBe(\u001b[36mfalse\u001b[39m)\n    \u001b[31m\u001b[1m>\u001b[22m\u001b[39m\u001b[90m 216 |\u001b[39m     expect(parser\u001b[33m.\u001b[39mcreateError)\u001b[33m.\u001b[39mtoHaveBeenCalledWith(data)\n     \u001b[90m     |\u001b[39m                                \u001b[31m\u001b[1m^\u001b[22m\u001b[39m\n     \u001b[90m 217 |\u001b[39m     expect(destroy)\u001b[33m.\u001b[39mtoHaveBeenCalledWith(parser\u001b[33m.\u001b[39msocket\u001b[33m,\u001b[39m parser\u001b[33m.\u001b[39mcreateError\u001b[33m.\u001b[39mmock\u001b[33m.\u001b[39mresults[\u001b[35m0\u001b[39m]\u001b[33m.\u001b[39mvalue)\n     \u001b[90m 218 |\u001b[39m   })\n     \u001b[90m 219 |\u001b[39m\u001b[0m\n\n      at Object.<anonymous> (test/lib/dispatcher/parser-h1/execute.test.js:216:32)\n\n  ● H1Parser.execute › destroys the socket when the parser returns no bytes with an error code\n\n    expect(jest.fn()).toHaveBeenCalledWith(...expected)\n\n    Expected: {\"data\": [105, 110, 118, 97, 108, 105, 100], \"type\": \"Buffer\"}\n\n    Number of calls: 0\n\n    \u001b[0m \u001b[90m 233 |\u001b[39m\n     \u001b[90m 234 |\u001b[39m     expect(parser\u001b[33m.\u001b[39mexecute(data))\u001b[33m.\u001b[39mtoBe(\u001b[36mfalse\u001b[39m)\n    \u001b[31m\u001b[1m>\u001b[22m\u001b[39m\u001b[90m 235 |\u001b[39m     expect(parser\u001b[33m.\u001b[39mcreateError)\u001b[33m.\u001b[39mtoHaveBeenCalledWith(data)\n     \u001b[90m     |\u001b[39m                                \u001b[31m\u001b[1m^\u001b[22m\u001b[39m\n     \u001b[90m 236 |\u001b[39m     expect(destroy)\u001b[33m.\u001b[39mtoHaveBeenCalled()\n     \u001b[90m 237 |\u001b[39m   })\n     \u001b[90m 238 |\u001b[39m\u001b[0m\n\n      at Object.<anonymous> (test/lib/dispatcher/parser-h1/execute.test.js:235:32)\n\n  ● H1Parser.execute › catches exceptions from parsing and destroys the socket\n\n    expect(jest.fn()).toHaveBeenCalledWith(...expected)\n\n    - Expected\n    + Received\n\n      {\"unshift\": [Function mockConstructor]},\n    - [Error: parse exception],\n    + [TypeError: Cannot read properties of null (reading 'buffer')],\n\n    Number of calls: 1\n\n    \u001b[0m \u001b[90m 253 |\u001b[39m\n     \u001b[90m 254 |\u001b[39m     expect(parser\u001b[33m.\u001b[39mexecute(\u001b[33mBuffer\u001b[39m\u001b[33m.\u001b[39m\u001b[36mfrom\u001b[39m(\u001b[32m'response'\u001b[39m)))\u001b[33m.\u001b[39mtoBe(\u001b[36mfalse\u001b[39m)\n    \u001b[31m\u001b[1m>\u001b[22m\u001b[39m\u001b[90m 255 |\u001b[39m     expect(destroy)\u001b[33m.\u001b[39mtoHaveBeenCalledWith(parser\u001b[33m.\u001b[39msocket\u001b[33m,\u001b[39m parserError)\n     \u001b[90m     |\u001b[39m                     \u001b[31m\u001b[1m^\u001b[22m\u001b[39m\n     \u001b[90m 256 |\u001b[39m   })\n     \u001b[90m 257 |\u001b[39m\n     \u001b[90m 258 |\u001b[39m   test(\u001b[32m'clears the paused parser state before returning from an error path'\u001b[39m\u001b[33m,\u001b[39m () \u001b[33m=>\u001b[39m {\u001b[0m\n\n      at Object.<anonymous> (test/lib/dispatcher/parser-h1/execute.test.js:255:21)\n\nTest Suites: 1 failed, 1 total\nTests:       12 failed, 4 passed, 16 total\nSnapshots:   0 total\nTime:        0.481 s\nRan all test suites within paths \"test/lib/dispatcher/parser-h1/execute.test.js\".\nTest results written to: ../tmp/tmp8tmha1qx/report.json"
+      },
+      "status": "invalid_baseline",
+      "covered": true
+    }
+  },
+  "covered": true,
+  "validation": null,
+  "digest": "665446be64c2613cb5b03f13206c85f364ff30c330c5bdda5a288ac25f0e977c"
+}

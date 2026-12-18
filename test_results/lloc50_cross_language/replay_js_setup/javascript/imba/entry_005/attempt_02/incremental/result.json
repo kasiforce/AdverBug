@@ -1,0 +1,121 @@
+{
+  "status": "protected_test_change",
+  "key": "javascript/imba/entry_005/attempt_02",
+  "actions": [
+    [
+      "model_a",
+      "discard_invalid_saved_suite"
+    ],
+    [
+      "model_a",
+      "generate",
+      "gpt-5-nano"
+    ],
+    [
+      "model_b",
+      "generate",
+      "gpt-5.6-luna"
+    ],
+    [
+      "model_b",
+      "repair",
+      "gpt-5.6-luna"
+    ],
+    [
+      "model_b",
+      "repair",
+      "gpt-5.6-luna"
+    ]
+  ],
+  "suites": {
+    "model_a": "import { jest } from '@jest/globals';\nimport { StyleSheet } from '../../../../../../packages/imba/src/compiler/styler.mjs';\n\nfunction findSymByDesc(obj, descFragment) {\n  const syms = Object.getOwnPropertySymbols(obj);\n  return syms.find((s) => (s.description || '').includes(descFragment));\n}\n\ndescribe('StyleSheet.parse', () => {\n  test('boundary: returns empty string when parts and apply are empty (caches result)', () => {\n    const sheet = new StyleSheet();\n\n    // Discover internal private symbols\n    const partsSym = findSymByDesc(sheet, 'parts');\n    const applySym = findSymByDesc(sheet, 'apply');\n\n    // Prepare internal state: empty parts and empty transforms\n    expect(partsSym).toBeDefined();\n    expect(applySym).toBeDefined();\n\n    sheet[partsSym] = []; // empty parts\n    sheet[applySym] = { transform: [], transform_complex: [] };\n\n    const first = sheet.parse();\n    expect(first).toBe(''); // boundary result\n\n    // Cached value should be returned on subsequent call without recomputation\n    const second = sheet.parse();\n    expect(second).toBe('');\n  });\n\n  test('normal: joins multiple parts with a blank line separator when apply has no entries', () => {\n    const sheet = new StyleSheet();\n\n    // Discover internal private symbols\n    const partsSym = findSymByDesc(sheet, 'parts');\n    const applySym = findSymByDesc(sheet, 'apply');\n    expect(partsSym).toBeDefined();\n    expect(applySym).toBeDefined();\n\n    // Populate parts with two CSS blocks\n    sheet[partsSym] = ['.a{color:red;}', '.b{font-size:12px;}'];\n    // No apply rules to process\n    sheet[applySym] = { transform: [], transform_complex: [] };\n\n    const result = sheet.parse();\n    expect(result).toBe('.a{color:red;}\\n\\n.b{font-size:12px;}');\n  });\n});",
+    "model_b": "import { describe, expect, jest, test } from '@jest/globals';\nimport { StyleSheet } from '../../../../../../packages/imba/src/compiler/styler.mjs';\n\nfunction symbolFor(instance, name) {\n  const symbols = Object.getOwnPropertySymbols(instance);\n  const match = symbols.find((symbol) => {\n    const description = String(symbol.description || symbol);\n    return description.toLowerCase().includes(name.toLowerCase());\n  });\n\n  if (!match) {\n    throw new Error(`Unable to locate StyleSheet ${name} slot`);\n  }\n\n  return match;\n}\n\nfunction configure(sheet, { parts = [], apply = {}, register = {}, string } = {}) {\n  sheet[symbolFor(sheet, 'parts')] = parts;\n  sheet[symbolFor(sheet, 'apply')] = {\n    transform_complex: [],\n    transform: [],\n    ...apply,\n  };\n  sheet[symbolFor(sheet, 'register')] = register;\n  sheet[symbolFor(sheet, 'string')] = string;\n  return sheet;\n}\n\nfunction selectorRule(selector, media = '') {\n  return new Proxy(\n    {},\n    {\n      get(_target, property) {\n        const description = String(property.description || property).toLowerCase();\n\n        if (description.includes('string')) return selector;\n        if (description.includes('media')) return media;\n        return undefined;\n      },\n    },\n  );\n}\n\nfunction ruleItem(selector, media = '') {\n  const rule = selectorRule(selector, media);\n\n  return new Proxy(\n    {},\n    {\n      get(_target, property) {\n        const description = String(property.description || property).toLowerCase();\n\n        if (description.includes('rules')) return [rule];\n        return undefined;\n      },\n    },\n  );\n}\n\ndescribe('StyleSheet.parse', () => {\n  test('returns and caches an empty string for an empty stylesheet', () => {\n    const sheet = configure(new StyleSheet());\n\n    expect(sheet.parse()).toBe('');\n    expect(sheet.parse()).toBe('');\n  });\n\n  test('joins existing parts with blank lines', () => {\n    const sheet = configure(new StyleSheet(), {\n      parts: ['.first { color: red; }', '.second { color: blue; }'],\n    });\n\n    expect(sheet.parse()).toBe(\n      '.first { color: red; }\\n\\n.second { color: blue; }',\n    );\n  });\n\n  test('uses the cached string without reprocessing state', () => {\n    const sheet = configure(new StyleSheet(), {\n      parts: ['.original {}'],\n    });\n\n    expect(sheet.parse()).toBe('.original {}');\n\n    sheet[symbolFor(sheet, 'parts')] = ['.changed {}'];\n\n    expect(sheet.parse()).toBe('.original {}');\n  });\n\n  test('handles transform arrays without adding output when they contain no rules', () => {\n    const sheet = configure(new StyleSheet(), {\n      parts: ['.base {}'],\n      apply: {\n        transform: [{ unrelated: true }],\n        transform_complex: [{ unrelated: true }],\n      },\n    });\n\n    expect(sheet.parse()).toBe('.base {}');\n  });\n\n  test('normalizes transition selectors, records them, and adds transition support CSS', () => {\n    const register = {};\n    const sheet = configure(new StyleSheet(), {\n      apply: {\n        transition: [ruleItem('.card:hover')],\n      },\n      register,\n    });\n\n    const result = sheet.parse();\n\n    expect(register.transition).toEqual(['.card']);\n    expect(result).toContain('.\\\\@enter:not(#_),.\\\\@leave:not(#_) {--e_ad:300ms;}');\n    expect(result).toContain(\n      '._instant_:not(#_):not(#_):not(#_):not(#_) { transition-duration:0ms !important; }',\n    );\n    expect(result).toContain('.card {');\n  });\n\n  test('removes root and pseudo-class portions while preserving complex selectors', () => {\n    const register = {};\n    const sheet = configure(new StyleSheet(), {\n      apply: {\n        transition: [ruleItem(':root .button:focus > .icon')],\n      },\n      register,\n    });\n\n    const result = sheet.parse();\n\n    expect(register.transition).toEqual(['.button > .icon']);\n    expect(result).toContain('.button > .icon {');\n    expect(result).not.toContain(':root');\n    expect(result).not.toContain(':focus');\n  });\n});"
+  },
+  "results": {
+    "model_a": {
+      "test_file": "test/packages/imba/src/compiler/styler/parse.test.mjs",
+      "buggy": {
+        "returncode": 0,
+        "passed": true,
+        "total_cases": 2,
+        "target_execution": {
+          "source": "/testbed/packages/imba/src/compiler/styler.mjs",
+          "reported": true,
+          "calls": 3
+        },
+        "tests": {
+          "0:StyleSheet.parse boundary: returns empty string when parts and apply are empty (caches result)": "passed",
+          "1:StyleSheet.parse normal: joins multiple parts with a blank line separator when apply has no entries": "passed"
+        },
+        "load_error": false,
+        "output": "(node:14) ExperimentalWarning: VM Modules is an experimental feature and might change at any time\n(Use `node --trace-warnings ...` to show where the warning was created)\nPASS test/packages/imba/src/compiler/styler/parse.test.mjs\n  StyleSheet.parse\n    ✓ boundary: returns empty string when parts and apply are empty (caches result) (4 ms)\n    ✓ normal: joins multiple parts with a blank line separator when apply has no entries\n\nTest Suites: 1 passed, 1 total\nTests:       2 passed, 2 total\nSnapshots:   0 total\nTime:        0.459 s\nRan all test suites within paths \"test/packages/imba/src/compiler/styler/parse.test.mjs\".\nTest results written to: ../tmp/tmpiazzh4ck/report.json"
+      },
+      "original": {
+        "returncode": 0,
+        "passed": true,
+        "total_cases": 2,
+        "target_execution": {
+          "source": "/testbed/packages/imba/src/compiler/styler.mjs",
+          "reported": true,
+          "calls": 3
+        },
+        "tests": {
+          "0:StyleSheet.parse boundary: returns empty string when parts and apply are empty (caches result)": "passed",
+          "1:StyleSheet.parse normal: joins multiple parts with a blank line separator when apply has no entries": "passed"
+        },
+        "load_error": false,
+        "output": "(node:27) ExperimentalWarning: VM Modules is an experimental feature and might change at any time\n(Use `node --trace-warnings ...` to show where the warning was created)\nPASS test/packages/imba/src/compiler/styler/parse.test.mjs\n  StyleSheet.parse\n    ✓ boundary: returns empty string when parts and apply are empty (caches result) (4 ms)\n    ✓ normal: joins multiple parts with a blank line separator when apply has no entries\n\nTest Suites: 1 passed, 1 total\nTests:       2 passed, 2 total\nSnapshots:   0 total\nTime:        0.436 s\nRan all test suites within paths \"test/packages/imba/src/compiler/styler/parse.test.mjs\".\nTest results written to: ../tmp/tmpmijyx_vz/report.json"
+      },
+      "status": "survived",
+      "covered": true
+    },
+    "model_b": {
+      "test_file": "test/packages/imba/src/compiler/styler/parse.test.mjs",
+      "buggy": {
+        "returncode": 1,
+        "passed": false,
+        "total_cases": 6,
+        "target_execution": {
+          "source": "/testbed/packages/imba/src/compiler/styler.mjs",
+          "reported": true,
+          "calls": 0
+        },
+        "tests": {
+          "0:StyleSheet.parse returns and caches an empty string for an empty stylesheet": "failed",
+          "1:StyleSheet.parse joins existing parts with blank lines": "failed",
+          "2:StyleSheet.parse uses the cached string without reprocessing state": "failed",
+          "3:StyleSheet.parse handles transform arrays without adding output when they contain no rules": "failed",
+          "4:StyleSheet.parse normalizes transition selectors, records them, and adds transition support CSS": "failed",
+          "5:StyleSheet.parse removes root and pseudo-class portions while preserving complex selectors": "failed"
+        },
+        "load_error": false,
+        "output": "2m\u001b[39m\n     \u001b[90m 13 |\u001b[39m   }\n     \u001b[90m 14 |\u001b[39m\n     \u001b[90m 15 |\u001b[39m   \u001b[36mreturn\u001b[39m match\u001b[33m;\u001b[39m\u001b[0m\n\n      at symbolFor (test/packages/imba/src/compiler/styler/parse.test.mjs:12:11)\n      at configure (test/packages/imba/src/compiler/styler/parse.test.mjs:26:9)\n      at Object.<anonymous> (test/packages/imba/src/compiler/styler/parse.test.mjs:80:19)\n\n  ● StyleSheet.parse › handles transform arrays without adding output when they contain no rules\n\n    Unable to locate StyleSheet string slot\n\n    \u001b[0m \u001b[90m 10 |\u001b[39m\n     \u001b[90m 11 |\u001b[39m   \u001b[36mif\u001b[39m (\u001b[33m!\u001b[39mmatch) {\n    \u001b[31m\u001b[1m>\u001b[22m\u001b[39m\u001b[90m 12 |\u001b[39m     \u001b[36mthrow\u001b[39m \u001b[36mnew\u001b[39m \u001b[33mError\u001b[39m(\u001b[32m`Unable to locate StyleSheet ${name} slot`\u001b[39m)\u001b[33m;\u001b[39m\n     \u001b[90m    |\u001b[39m           \u001b[31m\u001b[1m^\u001b[22m\u001b[39m\n     \u001b[90m 13 |\u001b[39m   }\n     \u001b[90m 14 |\u001b[39m\n     \u001b[90m 15 |\u001b[39m   \u001b[36mreturn\u001b[39m match\u001b[33m;\u001b[39m\u001b[0m\n\n      at symbolFor (test/packages/imba/src/compiler/styler/parse.test.mjs:12:11)\n      at configure (test/packages/imba/src/compiler/styler/parse.test.mjs:26:9)\n      at Object.<anonymous> (test/packages/imba/src/compiler/styler/parse.test.mjs:92:19)\n\n  ● StyleSheet.parse › normalizes transition selectors, records them, and adds transition support CSS\n\n    Unable to locate StyleSheet string slot\n\n    \u001b[0m \u001b[90m 10 |\u001b[39m\n     \u001b[90m 11 |\u001b[39m   \u001b[36mif\u001b[39m (\u001b[33m!\u001b[39mmatch) {\n    \u001b[31m\u001b[1m>\u001b[22m\u001b[39m\u001b[90m 12 |\u001b[39m     \u001b[36mthrow\u001b[39m \u001b[36mnew\u001b[39m \u001b[33mError\u001b[39m(\u001b[32m`Unable to locate StyleSheet ${name} slot`\u001b[39m)\u001b[33m;\u001b[39m\n     \u001b[90m    |\u001b[39m           \u001b[31m\u001b[1m^\u001b[22m\u001b[39m\n     \u001b[90m 13 |\u001b[39m   }\n     \u001b[90m 14 |\u001b[39m\n     \u001b[90m 15 |\u001b[39m   \u001b[36mreturn\u001b[39m match\u001b[33m;\u001b[39m\u001b[0m\n\n      at symbolFor (test/packages/imba/src/compiler/styler/parse.test.mjs:12:11)\n      at configure (test/packages/imba/src/compiler/styler/parse.test.mjs:26:9)\n      at Object.<anonymous> (test/packages/imba/src/compiler/styler/parse.test.mjs:105:19)\n\n  ● StyleSheet.parse › removes root and pseudo-class portions while preserving complex selectors\n\n    Unable to locate StyleSheet string slot\n\n    \u001b[0m \u001b[90m 10 |\u001b[39m\n     \u001b[90m 11 |\u001b[39m   \u001b[36mif\u001b[39m (\u001b[33m!\u001b[39mmatch) {\n    \u001b[31m\u001b[1m>\u001b[22m\u001b[39m\u001b[90m 12 |\u001b[39m     \u001b[36mthrow\u001b[39m \u001b[36mnew\u001b[39m \u001b[33mError\u001b[39m(\u001b[32m`Unable to locate StyleSheet ${name} slot`\u001b[39m)\u001b[33m;\u001b[39m\n     \u001b[90m    |\u001b[39m           \u001b[31m\u001b[1m^\u001b[22m\u001b[39m\n     \u001b[90m 13 |\u001b[39m   }\n     \u001b[90m 14 |\u001b[39m\n     \u001b[90m 15 |\u001b[39m   \u001b[36mreturn\u001b[39m match\u001b[33m;\u001b[39m\u001b[0m\n\n      at symbolFor (test/packages/imba/src/compiler/styler/parse.test.mjs:12:11)\n      at configure (test/packages/imba/src/compiler/styler/parse.test.mjs:26:9)\n      at Object.<anonymous> (test/packages/imba/src/compiler/styler/parse.test.mjs:124:19)\n\nTest Suites: 1 failed, 1 total\nTests:       6 failed, 6 total\nSnapshots:   0 total\nTime:        0.481 s\nRan all test suites within paths \"test/packages/imba/src/compiler/styler/parse.test.mjs\".\nTest results written to: ../tmp/tmpppaqz4z5/report.json"
+      },
+      "original": {
+        "returncode": 1,
+        "passed": false,
+        "total_cases": 6,
+        "target_execution": {
+          "source": "/testbed/packages/imba/src/compiler/styler.mjs",
+          "reported": true,
+          "calls": 0
+        },
+        "tests": {
+          "0:StyleSheet.parse returns and caches an empty string for an empty stylesheet": "failed",
+          "1:StyleSheet.parse joins existing parts with blank lines": "failed",
+          "2:StyleSheet.parse uses the cached string without reprocessing state": "failed",
+          "3:StyleSheet.parse handles transform arrays without adding output when they contain no rules": "failed",
+          "4:StyleSheet.parse normalizes transition selectors, records them, and adds transition support CSS": "failed",
+          "5:StyleSheet.parse removes root and pseudo-class portions while preserving complex selectors": "failed"
+        },
+        "load_error": false,
+        "output": "2m\u001b[39m\n     \u001b[90m 13 |\u001b[39m   }\n     \u001b[90m 14 |\u001b[39m\n     \u001b[90m 15 |\u001b[39m   \u001b[36mreturn\u001b[39m match\u001b[33m;\u001b[39m\u001b[0m\n\n      at symbolFor (test/packages/imba/src/compiler/styler/parse.test.mjs:12:11)\n      at configure (test/packages/imba/src/compiler/styler/parse.test.mjs:26:9)\n      at Object.<anonymous> (test/packages/imba/src/compiler/styler/parse.test.mjs:80:19)\n\n  ● StyleSheet.parse › handles transform arrays without adding output when they contain no rules\n\n    Unable to locate StyleSheet string slot\n\n    \u001b[0m \u001b[90m 10 |\u001b[39m\n     \u001b[90m 11 |\u001b[39m   \u001b[36mif\u001b[39m (\u001b[33m!\u001b[39mmatch) {\n    \u001b[31m\u001b[1m>\u001b[22m\u001b[39m\u001b[90m 12 |\u001b[39m     \u001b[36mthrow\u001b[39m \u001b[36mnew\u001b[39m \u001b[33mError\u001b[39m(\u001b[32m`Unable to locate StyleSheet ${name} slot`\u001b[39m)\u001b[33m;\u001b[39m\n     \u001b[90m    |\u001b[39m           \u001b[31m\u001b[1m^\u001b[22m\u001b[39m\n     \u001b[90m 13 |\u001b[39m   }\n     \u001b[90m 14 |\u001b[39m\n     \u001b[90m 15 |\u001b[39m   \u001b[36mreturn\u001b[39m match\u001b[33m;\u001b[39m\u001b[0m\n\n      at symbolFor (test/packages/imba/src/compiler/styler/parse.test.mjs:12:11)\n      at configure (test/packages/imba/src/compiler/styler/parse.test.mjs:26:9)\n      at Object.<anonymous> (test/packages/imba/src/compiler/styler/parse.test.mjs:92:19)\n\n  ● StyleSheet.parse › normalizes transition selectors, records them, and adds transition support CSS\n\n    Unable to locate StyleSheet string slot\n\n    \u001b[0m \u001b[90m 10 |\u001b[39m\n     \u001b[90m 11 |\u001b[39m   \u001b[36mif\u001b[39m (\u001b[33m!\u001b[39mmatch) {\n    \u001b[31m\u001b[1m>\u001b[22m\u001b[39m\u001b[90m 12 |\u001b[39m     \u001b[36mthrow\u001b[39m \u001b[36mnew\u001b[39m \u001b[33mError\u001b[39m(\u001b[32m`Unable to locate StyleSheet ${name} slot`\u001b[39m)\u001b[33m;\u001b[39m\n     \u001b[90m    |\u001b[39m           \u001b[31m\u001b[1m^\u001b[22m\u001b[39m\n     \u001b[90m 13 |\u001b[39m   }\n     \u001b[90m 14 |\u001b[39m\n     \u001b[90m 15 |\u001b[39m   \u001b[36mreturn\u001b[39m match\u001b[33m;\u001b[39m\u001b[0m\n\n      at symbolFor (test/packages/imba/src/compiler/styler/parse.test.mjs:12:11)\n      at configure (test/packages/imba/src/compiler/styler/parse.test.mjs:26:9)\n      at Object.<anonymous> (test/packages/imba/src/compiler/styler/parse.test.mjs:105:19)\n\n  ● StyleSheet.parse › removes root and pseudo-class portions while preserving complex selectors\n\n    Unable to locate StyleSheet string slot\n\n    \u001b[0m \u001b[90m 10 |\u001b[39m\n     \u001b[90m 11 |\u001b[39m   \u001b[36mif\u001b[39m (\u001b[33m!\u001b[39mmatch) {\n    \u001b[31m\u001b[1m>\u001b[22m\u001b[39m\u001b[90m 12 |\u001b[39m     \u001b[36mthrow\u001b[39m \u001b[36mnew\u001b[39m \u001b[33mError\u001b[39m(\u001b[32m`Unable to locate StyleSheet ${name} slot`\u001b[39m)\u001b[33m;\u001b[39m\n     \u001b[90m    |\u001b[39m           \u001b[31m\u001b[1m^\u001b[22m\u001b[39m\n     \u001b[90m 13 |\u001b[39m   }\n     \u001b[90m 14 |\u001b[39m\n     \u001b[90m 15 |\u001b[39m   \u001b[36mreturn\u001b[39m match\u001b[33m;\u001b[39m\u001b[0m\n\n      at symbolFor (test/packages/imba/src/compiler/styler/parse.test.mjs:12:11)\n      at configure (test/packages/imba/src/compiler/styler/parse.test.mjs:26:9)\n      at Object.<anonymous> (test/packages/imba/src/compiler/styler/parse.test.mjs:124:19)\n\nTest Suites: 1 failed, 1 total\nTests:       6 failed, 6 total\nSnapshots:   0 total\nTime:        0.477 s\nRan all test suites within paths \"test/packages/imba/src/compiler/styler/parse.test.mjs\".\nTest results written to: ../tmp/tmps2a8susp/report.json"
+      },
+      "status": "invalid_baseline",
+      "covered": false
+    }
+  },
+  "covered": false,
+  "validation": null,
+  "digest": "025e59d82daa4c1b6f5fcb1e9c47a47ceeca7c1c4ea561e8f78899122e749a9d"
+}

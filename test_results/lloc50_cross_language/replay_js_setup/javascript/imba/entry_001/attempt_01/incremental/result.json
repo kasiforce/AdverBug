@@ -1,0 +1,125 @@
+{
+  "status": "protected_test_change",
+  "key": "javascript/imba/entry_001/attempt_01",
+  "actions": [
+    [
+      "model_a",
+      "discard_invalid_saved_suite"
+    ],
+    [
+      "model_a",
+      "generate",
+      "gpt-5-nano"
+    ],
+    [
+      "model_b",
+      "generate",
+      "gpt-5.6-luna"
+    ],
+    [
+      "model_b",
+      "repair",
+      "gpt-5.6-luna"
+    ],
+    [
+      "model_b",
+      "repair",
+      "gpt-5.6-luna"
+    ]
+  ],
+  "suites": {
+    "model_a": "import { VarOrAccess } from '../../../../../../packages/imba/src/compiler/nodes.mjs';\n\ndescribe('VarOrAccess.visit', () => {\n  test('declaring path with non-global variable leads to _isGlobal = true', () => {\n    // Mock scope with a register method and a lookup method (lookup not used in this path)\n    const scope = {\n      register: (value, node, opts) => {\n        // Return a plain object (not GlobalReference or _declarator)\n        return { _declarator: false };\n      },\n      lookup: (sym) => undefined\n    };\n\n    // Value node with a symbol, but not used in this path for decision\n    const value = { symbol: () => 'x' };\n\n    // Instantiate a VarOrAccess-like object without calling the real constructor\n    const node = Object.create(VarOrAccess.prototype);\n    node.scope__ = () => scope;\n    node.value = () => value;\n    node._identifier = { isCapitalized: () => true }; // ensures we may fall through to global path if needed\n    node._token = {};\n    node._value = undefined;\n\n    // Call visit with declaring state to trigger scope.register path\n    const result = node.visit(null, { declaring: 'varType' });\n\n    // Ensure the method returns the node itself and that it sets global-like access flag\n    expect(result).toBe(node);\n    expect(node._isGlobal).toBe(true);\n  });\n\n  test('no declaring, capitalized path leads to _isGlobal = true', () => {\n    // Mock scope that returns undefined for register and lookup\n    const scope = {\n      register: (value, node, opts) => undefined,\n      lookup: (sym) => undefined\n    };\n\n    // Value node with a symbol (not 'self')\n    const value = { symbol: () => 'someVar' };\n\n    const node = Object.create(VarOrAccess.prototype);\n    node.scope__ = () => scope;\n    node.value = () => value;\n    node._identifier = { isCapitalized: () => true }; // simulate capitalized identifier\n    node._token = {};\n    node._value = undefined;\n\n    // Call visit with undefined stack/state\n    const result = node.visit(null, undefined);\n\n    // Should resolve to a global-like reference due to capitalized identifier path\n    expect(result).toBe(node);\n    expect(node._isGlobal).toBe(true);\n  });\n});",
+    "model_b": "import { describe, test, expect, jest, beforeEach } from '@jest/globals';\nimport { VarOrAccess } from '../../../../../../packages/imba/src/compiler/nodes.mjs';\n\nfunction makeNode(symbol, capitalized = false) {\n  const node = Object.create(VarOrAccess.prototype);\n  const value = {\n    symbol: jest.fn(() => symbol),\n  };\n\n  node._value = value;\n  node._token = {};\n  node._identifier = {\n    isCapitalized: jest.fn(() => capitalized),\n  };\n  node.value = jest.fn(() => value);\n\n  return node;\n}\n\nfunction makeScope({\n  lookup = jest.fn(() => undefined),\n  context = { isGlobalContext: jest.fn(() => true) },\n  parent = { lookup: jest.fn(() => undefined) },\n  closure = {},\n  imba = { c: jest.fn(() => 'imba') },\n} = {}) {\n  const scope = {\n    lookup,\n    context: jest.fn(() => context),\n    closure: jest.fn(() => closure),\n    imba: jest.fn(() => imba),\n  };\n\n  scope.parent = jest.fn(() => parent);\n  return scope;\n}\n\nfunction makeStack({\n  tsc = false,\n  isNode = false,\n  up = jest.fn(),\n} = {}) {\n  return {\n    ROOT: globalThis.STACK.ROOT,\n    tsc: jest.fn(() => tsc),\n    isNode: jest.fn(() => isNode),\n    up,\n  };\n}\n\nbeforeEach(() => {\n  globalThis.STACK = {\n    ROOT: {},\n  };\n});\n\ndescribe('VarOrAccess.visit', () => {\n  test('returns the node and marks a capitalized unresolved identifier as global', () => {\n    const node = makeNode('Widget', true);\n    const scope = makeScope();\n    node.scope__ = jest.fn(() => scope);\n\n    const stack = makeStack();\n    const result = node.visit(stack, null);\n\n    expect(result).toBe(node);\n    expect(node._isGlobal).toBe(true);\n    expect(node._isSelf).toBeUndefined();\n    expect(node._includeType).toBeUndefined();\n    expect(scope.lookup).toHaveBeenCalledWith('Widget');\n  });\n\n  test('includes a lowercase unresolved identifier as a type in global context', () => {\n    const node = makeNode('widget');\n    const scope = makeScope({\n      context: {\n        isGlobalContext: jest.fn(() => true),\n      },\n    });\n    node.scope__ = jest.fn(() => scope);\n\n    const result = node.visit(makeStack(), undefined);\n\n    expect(result).toBe(node);\n    expect(node._includeType).toBe(true);\n    expect(node._isSelf).toBeUndefined();\n    expect(globalThis.STACK.ROOT._amperSelfRefs).toBeUndefined();\n  });\n\n  test('resolves self to the current scope context and records the reference', () => {\n    const context = { kind: 'class-context' };\n    const node = makeNode('self');\n    const scope = makeScope({\n      context: {\n        isGlobalContext: jest.fn(() => false),\n        value: context,\n      },\n    });\n    scope.context = jest.fn(() => context);\n    node.scope__ = jest.fn(() => scope);\n\n    const result = node.visit(makeStack(), {});\n\n    expect(result).toBe(node);\n    expect(node._value).toBe(context);\n    expect(node._isSelf).toBe(true);\n    expect(globalThis.STACK.ROOT._amperSelfRefs).toEqual([node]);\n  });\n\n  test('registers a declaration when declaring state is supplied', () => {\n    const variable = {\n      _declarator: {},\n      _initialized: true,\n      scope: jest.fn(),\n      addReference: jest.fn(),\n    };\n    const register = jest.fn(() => variable);\n    const node = makeNode('count');\n    const scope = makeScope({\n      lookup: jest.fn(),\n    });\n    scope.register = register;\n    node.scope__ = jest.fn(() => scope);\n\n    const result = node.visit(makeStack(), { declaring: 'number' });\n\n    expect(result).toBe(node);\n    expect(register).toHaveBeenCalledWith(\n      node.value(),\n      node,\n      { type: 'number' },\n    );\n    expect(scope.lookup).not.toHaveBeenCalled();\n    expect(node._variable).toBe(variable);\n    expect(node._value).toBe(variable);\n    expect(node._token._variable).toBe(variable);\n    expect(variable.addReference).toHaveBeenCalledWith(node);\n  });\n\n  test('resolves an initialized declared variable and records a reference', () => {\n    const closure = {};\n    const variable = {\n      _declarator: {},\n      _initialized: true,\n      scope: jest.fn(),\n      addReference: jest.fn(),\n    };\n    const scope = makeScope({\n      closure,\n      lookup: jest.fn(() => variable),\n    });\n    variable.scope.mockReturnValue(scope);\n\n    const node = makeNode('value');\n    node.scope__ = jest.fn(() => scope);\n\n    expect(node.visit(makeStack(), {})).toBe(node);\n    expect(node._variable).toBe(variable);\n    expect(node._value).toBe(variable);\n    expect(node._token._variable).toBe(variable);\n    expect(variable.addReference).toHaveBeenCalledWith(node);\n  });\n\n  test('uses an outer variable when an uninitialized declaration shadows it', () => {\n    const currentClosure = {};\n    const outerClosure = {};\n    const outerScope = makeScope({ closure: outerClosure });\n    const outerVariable = {\n      _declarator: {},\n      _initialized: true,\n      scope: jest.fn(() => outerScope),\n      addReference: jest.fn(),\n    };\n    const currentScope = makeScope({\n      closure: currentClosure,\n      lookup: jest.fn(() => {\n        const declaration = {\n          _declarator: {},\n          _initialized: false,\n          scope: jest.fn(() => currentScope),\n          addReference: jest.fn(),\n        };\n        return declaration;\n      }),\n      parent: outerScope,\n    });\n    outerScope.lookup = jest.fn(() => outerVariable);\n\n    const node = makeNode('value');\n    node.scope__ = jest.fn(() => currentScope);\n\n    node.visit(makeStack(), {});\n\n    const declaration = currentScope.lookup.mock.results[0].value;\n    expect(declaration._virtual).toBe(true);\n    expect(declaration._shadowing).toBe(outerVariable);\n    expect(node._variable).toBe(outerVariable);\n    expect(node._value).toBe(outerVariable);\n    expect(outerVariable.addReference).toHaveBeenCalledWith(node);\n  });\n\n  test('records an unresolved same-closure forward reference', () => {\n    const closure = {};\n    const scope = makeScope({ closure });\n    const variable = {\n      _declarator: {},\n      _initialized: false,\n      scope: jest.fn(() => scope),\n      addReference: jest.fn(),\n    };\n    scope.lookup = jest.fn(() => variable);\n\n    const node = makeNode('future');\n    node.scope__ = jest.fn(() => scope);\n\n    expect(node.visit(makeStack(), {})).toBe(node);\n    expect(globalThis.STACK.ROOT._amperUnresolved).toEqual([node]);\n    expect(node._variable).toBeUndefined();\n    expect(variable.addReference).not.toHaveBeenCalled();\n  });\n\n  test('creates an implicit self access for a lowercase identifier in a non-global context', () => {\n    const context = {\n      isGlobalContext: jest.fn(() => false),\n    };\n    const selfVariable = { name: 'self' };\n    const scope = makeScope({\n      context,\n      lookup: jest.fn((name) => (name === 'self' ? selfVariable : undefined)),\n    });\n    const node = makeNode('method');\n    const originalValue = node._value;\n    node.scope__ = jest.fn(() => scope);\n\n    expect(node.visit(makeStack(), {})).toBe(node);\n    expect(node._isSelf).toBe(true);\n    expect(node._value).not.toBe(originalValue);\n    expect(globalThis.STACK.ROOT._amperSelfRefs).toEqual([node]);\n    expect(scope.lookup).toHaveBeenCalledWith('self');\n  });\n});"
+  },
+  "results": {
+    "model_a": {
+      "test_file": "test/packages/imba/src/compiler/nodes/visit.test.mjs",
+      "buggy": {
+        "returncode": 0,
+        "passed": true,
+        "total_cases": 2,
+        "target_execution": {
+          "source": "/testbed/packages/imba/src/compiler/nodes.mjs",
+          "reported": true,
+          "calls": 2
+        },
+        "tests": {
+          "0:VarOrAccess.visit declaring path with non-global variable leads to _isGlobal = true": "passed",
+          "1:VarOrAccess.visit no declaring, capitalized path leads to _isGlobal = true": "passed"
+        },
+        "load_error": false,
+        "output": "(node:15) ExperimentalWarning: VM Modules is an experimental feature and might change at any time\n(Use `node --trace-warnings ...` to show where the warning was created)\nPASS test/packages/imba/src/compiler/nodes/visit.test.mjs\n  VarOrAccess.visit\n    ✓ declaring path with non-global variable leads to _isGlobal = true (4 ms)\n    ✓ no declaring, capitalized path leads to _isGlobal = true (1 ms)\n\nTest Suites: 1 passed, 1 total\nTests:       2 passed, 2 total\nSnapshots:   0 total\nTime:        0.571 s\nRan all test suites within paths \"test/packages/imba/src/compiler/nodes/visit.test.mjs\".\nTest results written to: ../tmp/tmp5jzil_bm/report.json"
+      },
+      "original": {
+        "returncode": 0,
+        "passed": true,
+        "total_cases": 2,
+        "target_execution": {
+          "source": "/testbed/packages/imba/src/compiler/nodes.mjs",
+          "reported": true,
+          "calls": 2
+        },
+        "tests": {
+          "0:VarOrAccess.visit declaring path with non-global variable leads to _isGlobal = true": "passed",
+          "1:VarOrAccess.visit no declaring, capitalized path leads to _isGlobal = true": "passed"
+        },
+        "load_error": false,
+        "output": "(node:28) ExperimentalWarning: VM Modules is an experimental feature and might change at any time\n(Use `node --trace-warnings ...` to show where the warning was created)\nPASS test/packages/imba/src/compiler/nodes/visit.test.mjs\n  VarOrAccess.visit\n    ✓ declaring path with non-global variable leads to _isGlobal = true (4 ms)\n    ✓ no declaring, capitalized path leads to _isGlobal = true (1 ms)\n\nTest Suites: 1 passed, 1 total\nTests:       2 passed, 2 total\nSnapshots:   0 total\nTime:        0.584 s\nRan all test suites within paths \"test/packages/imba/src/compiler/nodes/visit.test.mjs\".\nTest results written to: ../tmp/tmpjox2ferr/report.json"
+      },
+      "status": "survived",
+      "covered": true
+    },
+    "model_b": {
+      "test_file": "test/packages/imba/src/compiler/nodes/visit.test.mjs",
+      "buggy": {
+        "returncode": 1,
+        "passed": false,
+        "total_cases": 8,
+        "target_execution": {
+          "source": "/testbed/packages/imba/src/compiler/nodes.mjs",
+          "reported": true,
+          "calls": 8
+        },
+        "tests": {
+          "0:VarOrAccess.visit returns the node and marks a capitalized unresolved identifier as global": "passed",
+          "1:VarOrAccess.visit includes a lowercase unresolved identifier as a type in global context": "passed",
+          "2:VarOrAccess.visit resolves self to the current scope context and records the reference": "failed",
+          "3:VarOrAccess.visit registers a declaration when declaring state is supplied": "passed",
+          "4:VarOrAccess.visit resolves an initialized declared variable and records a reference": "passed",
+          "5:VarOrAccess.visit uses an outer variable when an uninitialized declaration shadows it": "passed",
+          "6:VarOrAccess.visit records an unresolved same-closure forward reference": "failed",
+          "7:VarOrAccess.visit creates an implicit self access for a lowercase identifier in a non-global context": "failed"
+        },
+        "load_error": false,
+        "output": "      \u001b[36mthis\u001b[39m\u001b[33m.\u001b[39m_value \u001b[33m=\u001b[39m scope\u001b[33m.\u001b[39mcontext()\u001b[33m;\u001b[39m\n     \u001b[90m 9930 |\u001b[39m       \u001b[36mthis\u001b[39m\u001b[33m.\u001b[39m_isSelf \u001b[33m=\u001b[39m \u001b[36mtrue\u001b[39m\u001b[33m;\u001b[39m\n    \u001b[31m\u001b[1m>\u001b[22m\u001b[39m\u001b[90m 9931 |\u001b[39m       (\u001b[33mSTACK\u001b[39m\u001b[33m.\u001b[39m\u001b[33mROOT\u001b[39m\u001b[33m.\u001b[39m_amperSelfRefs \u001b[33m||\u001b[39m (\u001b[33mSTACK\u001b[39m\u001b[33m.\u001b[39m\u001b[33mROOT\u001b[39m\u001b[33m.\u001b[39m_amperSelfRefs \u001b[33m=\u001b[39m []))\u001b[33m.\u001b[39mpush(\n     \u001b[90m      |\u001b[39m                   \u001b[31m\u001b[1m^\u001b[22m\u001b[39m\n     \u001b[90m 9932 |\u001b[39m         \u001b[36mthis\u001b[39m\u001b[33m,\u001b[39m\n     \u001b[90m 9933 |\u001b[39m       )\u001b[33m;\u001b[39m\n     \u001b[90m 9934 |\u001b[39m     } \u001b[36melse\u001b[39m \u001b[36mif\u001b[39m (\u001b[33m!\u001b[39m\u001b[36mthis\u001b[39m\u001b[33m.\u001b[39m_identifier\u001b[33m.\u001b[39misCapitalized()) {\u001b[0m\n\n      at VarOrAccess.visit (packages/imba/src/compiler/nodes.mjs:9931:19)\n      at Object.<anonymous> (test/packages/imba/src/compiler/nodes/visit.test.mjs:102:25)\n\n  ● VarOrAccess.visit › records an unresolved same-closure forward reference\n\n    TypeError: Cannot read properties of undefined (reading '_amperUnresolved')\n\n    \u001b[0m \u001b[90m 9922 |\u001b[39m       \u001b[90m// amperfunction analysis can refuse to memoize across it\u001b[39m\n     \u001b[90m 9923 |\u001b[39m       (\n    \u001b[31m\u001b[1m>\u001b[22m\u001b[39m\u001b[90m 9924 |\u001b[39m         \u001b[33mSTACK\u001b[39m\u001b[33m.\u001b[39m\u001b[33mROOT\u001b[39m\u001b[33m.\u001b[39m_amperUnresolved \u001b[33m||\u001b[39m (\u001b[33mSTACK\u001b[39m\u001b[33m.\u001b[39m\u001b[33mROOT\u001b[39m\u001b[33m.\u001b[39m_amperUnresolved \u001b[33m=\u001b[39m [])\n     \u001b[90m      |\u001b[39m                    \u001b[31m\u001b[1m^\u001b[22m\u001b[39m\n     \u001b[90m 9925 |\u001b[39m       )\u001b[33m.\u001b[39mpush(\u001b[36mthis\u001b[39m)\u001b[33m;\u001b[39m\n     \u001b[90m 9926 |\u001b[39m       \u001b[90m// FIX\u001b[39m\n     \u001b[90m 9927 |\u001b[39m       \u001b[90m// @value.safechain = safechain\u001b[39m\u001b[0m\n\n      at VarOrAccess.visit (packages/imba/src/compiler/nodes.mjs:9924:20)\n      at Object.<anonymous> (test/packages/imba/src/compiler/nodes/visit.test.mjs:216:17)\n\n  ● VarOrAccess.visit › creates an implicit self access for a lowercase identifier in a non-global context\n\n    TypeError: Cannot read properties of undefined (reading '_amperSelfRefs')\n\n    \u001b[0m \u001b[90m 9939 |\u001b[39m       } \u001b[36melse\u001b[39m {\n     \u001b[90m 9940 |\u001b[39m         \u001b[36mthis\u001b[39m\u001b[33m.\u001b[39m_isSelf \u001b[33m=\u001b[39m \u001b[36mtrue\u001b[39m\u001b[33m;\u001b[39m\n    \u001b[31m\u001b[1m>\u001b[22m\u001b[39m\u001b[90m 9941 |\u001b[39m         (\u001b[33mSTACK\u001b[39m\u001b[33m.\u001b[39m\u001b[33mROOT\u001b[39m\u001b[33m.\u001b[39m_amperSelfRefs \u001b[33m||\u001b[39m (\u001b[33mSTACK\u001b[39m\u001b[33m.\u001b[39m\u001b[33mROOT\u001b[39m\u001b[33m.\u001b[39m_amperSelfRefs \u001b[33m=\u001b[39m []))\u001b[33m.\u001b[39mpush(\n     \u001b[90m      |\u001b[39m                     \u001b[31m\u001b[1m^\u001b[22m\u001b[39m\n     \u001b[90m 9942 |\u001b[39m           \u001b[36mthis\u001b[39m\u001b[33m,\u001b[39m\n     \u001b[90m 9943 |\u001b[39m         )\u001b[33m;\u001b[39m\n     \u001b[90m 9944 |\u001b[39m\u001b[0m\n\n      at VarOrAccess.visit (packages/imba/src/compiler/nodes.mjs:9941:21)\n      at Object.<anonymous> (test/packages/imba/src/compiler/nodes/visit.test.mjs:235:17)\n\nTest Suites: 1 failed, 1 total\nTests:       3 failed, 5 passed, 8 total\nSnapshots:   0 total\nTime:        1.314 s\nRan all test suites within paths \"test/packages/imba/src/compiler/nodes/visit.test.mjs\".\nTest results written to: ../tmp/tmp_w7zykr9/report.json"
+      },
+      "original": {
+        "returncode": 1,
+        "passed": false,
+        "total_cases": 8,
+        "target_execution": {
+          "source": "/testbed/packages/imba/src/compiler/nodes.mjs",
+          "reported": true,
+          "calls": 8
+        },
+        "tests": {
+          "0:VarOrAccess.visit returns the node and marks a capitalized unresolved identifier as global": "passed",
+          "1:VarOrAccess.visit includes a lowercase unresolved identifier as a type in global context": "passed",
+          "2:VarOrAccess.visit resolves self to the current scope context and records the reference": "failed",
+          "3:VarOrAccess.visit registers a declaration when declaring state is supplied": "passed",
+          "4:VarOrAccess.visit resolves an initialized declared variable and records a reference": "passed",
+          "5:VarOrAccess.visit uses an outer variable when an uninitialized declaration shadows it": "passed",
+          "6:VarOrAccess.visit records an unresolved same-closure forward reference": "failed",
+          "7:VarOrAccess.visit creates an implicit self access for a lowercase identifier in a non-global context": "failed"
+        },
+        "load_error": false,
+        "output": "      \u001b[36mthis\u001b[39m\u001b[33m.\u001b[39m_value \u001b[33m=\u001b[39m scope\u001b[33m.\u001b[39mcontext()\u001b[33m;\u001b[39m\n     \u001b[90m 9929 |\u001b[39m       \u001b[36mthis\u001b[39m\u001b[33m.\u001b[39m_isSelf \u001b[33m=\u001b[39m \u001b[36mtrue\u001b[39m\u001b[33m;\u001b[39m\n    \u001b[31m\u001b[1m>\u001b[22m\u001b[39m\u001b[90m 9930 |\u001b[39m       (\u001b[33mSTACK\u001b[39m\u001b[33m.\u001b[39m\u001b[33mROOT\u001b[39m\u001b[33m.\u001b[39m_amperSelfRefs \u001b[33m||\u001b[39m (\u001b[33mSTACK\u001b[39m\u001b[33m.\u001b[39m\u001b[33mROOT\u001b[39m\u001b[33m.\u001b[39m_amperSelfRefs \u001b[33m=\u001b[39m []))\u001b[33m.\u001b[39mpush(\n     \u001b[90m      |\u001b[39m                   \u001b[31m\u001b[1m^\u001b[22m\u001b[39m\n     \u001b[90m 9931 |\u001b[39m         \u001b[36mthis\u001b[39m\u001b[33m,\u001b[39m\n     \u001b[90m 9932 |\u001b[39m       )\u001b[33m;\u001b[39m\n     \u001b[90m 9933 |\u001b[39m     } \u001b[36melse\u001b[39m \u001b[36mif\u001b[39m (\u001b[33m!\u001b[39m\u001b[36mthis\u001b[39m\u001b[33m.\u001b[39m_identifier\u001b[33m.\u001b[39misCapitalized()) {\u001b[0m\n\n      at VarOrAccess.visit (packages/imba/src/compiler/nodes.mjs:9930:19)\n      at Object.<anonymous> (test/packages/imba/src/compiler/nodes/visit.test.mjs:102:25)\n\n  ● VarOrAccess.visit › records an unresolved same-closure forward reference\n\n    TypeError: Cannot read properties of undefined (reading '_amperUnresolved')\n\n    \u001b[0m \u001b[90m 9921 |\u001b[39m       \u001b[90m// amperfunction analysis can refuse to memoize across it\u001b[39m\n     \u001b[90m 9922 |\u001b[39m       (\n    \u001b[31m\u001b[1m>\u001b[22m\u001b[39m\u001b[90m 9923 |\u001b[39m         \u001b[33mSTACK\u001b[39m\u001b[33m.\u001b[39m\u001b[33mROOT\u001b[39m\u001b[33m.\u001b[39m_amperUnresolved \u001b[33m||\u001b[39m (\u001b[33mSTACK\u001b[39m\u001b[33m.\u001b[39m\u001b[33mROOT\u001b[39m\u001b[33m.\u001b[39m_amperUnresolved \u001b[33m=\u001b[39m [])\n     \u001b[90m      |\u001b[39m                    \u001b[31m\u001b[1m^\u001b[22m\u001b[39m\n     \u001b[90m 9924 |\u001b[39m       )\u001b[33m.\u001b[39mpush(\u001b[36mthis\u001b[39m)\u001b[33m;\u001b[39m\n     \u001b[90m 9925 |\u001b[39m       \u001b[90m// FIX\u001b[39m\n     \u001b[90m 9926 |\u001b[39m       \u001b[90m// @value.safechain = safechain\u001b[39m\u001b[0m\n\n      at VarOrAccess.visit (packages/imba/src/compiler/nodes.mjs:9923:20)\n      at Object.<anonymous> (test/packages/imba/src/compiler/nodes/visit.test.mjs:216:17)\n\n  ● VarOrAccess.visit › creates an implicit self access for a lowercase identifier in a non-global context\n\n    TypeError: Cannot read properties of undefined (reading '_amperSelfRefs')\n\n    \u001b[0m \u001b[90m 9938 |\u001b[39m       } \u001b[36melse\u001b[39m {\n     \u001b[90m 9939 |\u001b[39m         \u001b[36mthis\u001b[39m\u001b[33m.\u001b[39m_isSelf \u001b[33m=\u001b[39m \u001b[36mtrue\u001b[39m\u001b[33m;\u001b[39m\n    \u001b[31m\u001b[1m>\u001b[22m\u001b[39m\u001b[90m 9940 |\u001b[39m         (\u001b[33mSTACK\u001b[39m\u001b[33m.\u001b[39m\u001b[33mROOT\u001b[39m\u001b[33m.\u001b[39m_amperSelfRefs \u001b[33m||\u001b[39m (\u001b[33mSTACK\u001b[39m\u001b[33m.\u001b[39m\u001b[33mROOT\u001b[39m\u001b[33m.\u001b[39m_amperSelfRefs \u001b[33m=\u001b[39m []))\u001b[33m.\u001b[39mpush(\n     \u001b[90m      |\u001b[39m                     \u001b[31m\u001b[1m^\u001b[22m\u001b[39m\n     \u001b[90m 9941 |\u001b[39m           \u001b[36mthis\u001b[39m\u001b[33m,\u001b[39m\n     \u001b[90m 9942 |\u001b[39m         )\u001b[33m;\u001b[39m\n     \u001b[90m 9943 |\u001b[39m\u001b[0m\n\n      at VarOrAccess.visit (packages/imba/src/compiler/nodes.mjs:9940:21)\n      at Object.<anonymous> (test/packages/imba/src/compiler/nodes/visit.test.mjs:235:17)\n\nTest Suites: 1 failed, 1 total\nTests:       3 failed, 5 passed, 8 total\nSnapshots:   0 total\nTime:        1.197 s\nRan all test suites within paths \"test/packages/imba/src/compiler/nodes/visit.test.mjs\".\nTest results written to: ../tmp/tmp5tc70j1u/report.json"
+      },
+      "status": "invalid_baseline",
+      "covered": true
+    }
+  },
+  "covered": true,
+  "validation": null,
+  "digest": "d8bf2f57562ee43d8c9000cc5118861bb1d4c06ff9118edf63c576b244ffb06c"
+}

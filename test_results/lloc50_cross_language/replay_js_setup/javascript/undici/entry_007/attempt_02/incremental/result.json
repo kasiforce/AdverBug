@@ -1,0 +1,117 @@
+{
+  "status": "judge_rejected",
+  "key": "javascript/undici/entry_007/attempt_02",
+  "actions": [
+    [
+      "model_b",
+      "generate",
+      "gpt-5.6-luna"
+    ],
+    [
+      "judge",
+      "validate",
+      "gpt-5.6-luna"
+    ]
+  ],
+  "suites": {
+    "model_a": "const { H1Parser } = require(\"../../../../lib/dispatcher/parser-h1.js\")\nconst symbols = require(\"../../../../lib/core/symbols.js\")\n\ndescribe('drainEvents - H1Parser', () => {\n  // Lightweight mock milo constants to drive drainEvents branches without a real Milo instance\n  const milo = {\n    EVENT_END: 1,\n    EVENT_ERROR: 2,\n    EVENT_MESSAGE_COMPLETE: 3,\n    EVENT_REASON: 4,\n    EVENT_HEADER_NAME: 5,\n    EVENT_HEADER_VALUE: 6,\n    EVENT_HEADERS: 7,\n    EVENT_DATA: 8,\n    EVENT_TRAILER_NAME: 9,\n    EVENT_TRAILER_VALUE: 10,\n    ERROR_CALLBACK_ERROR: 99\n  }\n\n  // Helpers to build a minimal fake context\n  const kQueue = symbols.kQueue\n  const kRunningIdx = symbols.kRunningIdx\n  const kRunning = symbols.kRunning\n\n  test('returns immediately on EVENT_END without invoking fail', () => {\n    const fake = {\n      milo,\n      socket: { destroyed: false },\n      client: { [kQueue]: [], [kRunningIdx]: 0, [kRunning]: 0 },\n      parserEvents: [milo.EVENT_END],\n      responseStarted: false,\n      failCalled: false,\n      fail: function () {\n        this.failCalled = true\n        return null\n      }\n    }\n\n    // Invoke drainEvents in a minimal fake context\n    H1Parser.prototype.drainEvents.call(fake)\n\n    expect(fake.failCalled).toBe(false)\n  })\n\n  test('fails with \"Other side closed\" when first event requires response start but socket is destroyed', () => {\n    const fake = {\n      milo,\n      socket: { destroyed: true },\n      client: { [kQueue]: [], [kRunningIdx]: 0, [kRunning]: 0 },\n      parserEvents: [milo.EVENT_HEADER_NAME],\n      responseStarted: false,\n      failCalled: false,\n      fail: function (code, message) {\n        this.failCalled = true\n        this.failArgs = [code, message]\n        return null\n      }\n    }\n\n    H1Parser.prototype.drainEvents.call(fake)\n\n    expect(fake.failCalled).toBe(true)\n    expect(fake.failArgs[0]).toBe(milo.ERROR_CALLBACK_ERROR)\n    expect(fake.failArgs[1]).toBe('Other side closed')\n  })\n\n  test('fails with \"Missing request\" when there is no current request queued', () => {\n    const fake = {\n      milo,\n      socket: { destroyed: false },\n      client: { [kQueue]: [], [kRunningIdx]: 0, [kRunning]: 0 },\n      parserEvents: [milo.EVENT_HEADER_NAME],\n      responseStarted: false,\n      failCalled: false,\n      fail: function (code, message) {\n        this.failCalled = true\n        this.failArgs = [code, message]\n        return null\n      }\n    }\n\n    // Leave queue empty to simulate missing request\n    H1Parser.prototype.drainEvents.call(fake)\n\n    expect(fake.failCalled).toBe(true)\n    expect(fake.failArgs[0]).toBe(milo.ERROR_CALLBACK_ERROR)\n    expect(fake.failArgs[1]).toBe('Missing request')\n  })\n})",
+    "model_b": "const { H1Parser } = require('../../../../lib/dispatcher/parser-h1.js')\nconst {\n  kQueue,\n  kRunningIdx,\n  kPipelining,\n  kResume,\n  kWriting,\n  kReset\n} = require('../../../../lib/core/symbols.js')\n\nconst milo = {\n  EVENT_END: 1,\n  EVENT_ERROR: 2,\n  EVENT_MESSAGE_COMPLETE: 3,\n  EVENT_UNKNOWN: 255,\n  ERROR_CALLBACK_ERROR: 99\n}\n\nfunction eventStream(firstEvent) {\n  return new Proxy({}, {\n    get (target, property) {\n      if (/^\\d+$/.test(property)) {\n        return Number(property) === 0 ? firstEvent : milo.EVENT_END\n      }\n\n      if (property === 'readUInt16LE' || property === 'readUInt32LE') {\n        return () => 0\n      }\n\n      return target[property]\n    }\n  })\n}\n\nfunction createParser (firstEvent) {\n  const parser = Object.create(H1Parser.prototype)\n  const request = {\n    method: 'GET',\n    aborted: false,\n    onResponseStarted: jest.fn(),\n    onResponseEnd: jest.fn()\n  }\n  const client = {\n    [kQueue]: [request],\n    [kRunningIdx]: 0,\n    [kPipelining]: 2,\n    [kResume]: jest.fn()\n  }\n  const socket = {\n    destroyed: false,\n    [kWriting]: false,\n    [kReset]: false\n  }\n\n  parser.parserEvents = eventStream(firstEvent)\n  parser.milo = milo\n  parser.socket = socket\n  parser.client = client\n  parser.responseStarted = true\n  parser.statusCode = 200\n  parser.upgrade = false\n  parser.trailers = []\n  parser.contentLength = -1\n  parser.bytesRead = 0\n  parser.shouldKeepAlive = true\n  parser.fail = jest.fn()\n  parser.pauseParser = jest.fn()\n  parser.timeout = null\n\n  return { parser, request, client, socket }\n}\n\ndescribe('H1Parser.drainEvents', () => {\n  test('returns immediately for an end event', () => {\n    const { parser } = createParser(milo.EVENT_END)\n    parser.responseStarted = false\n\n    parser.drainEvents()\n\n    expect(parser.responseStarted).toBe(false)\n    expect(parser.fail).not.toHaveBeenCalled()\n  })\n\n  test('marks the parser errored for an error event', () => {\n    const { parser } = createParser(milo.EVENT_ERROR)\n\n    parser.drainEvents()\n\n    expect(parser.errored).toBe(true)\n    expect(parser.fail).not.toHaveBeenCalled()\n  })\n\n  test('starts a response before processing an unrecognized event', () => {\n    const { parser, request } = createParser(milo.EVENT_UNKNOWN)\n    parser.responseStarted = false\n\n    parser.drainEvents()\n\n    expect(parser.responseStarted).toBe(true)\n    expect(request.onResponseStarted).toHaveBeenCalledTimes(1)\n  })\n\n  test('fails when the peer has already closed the socket', () => {\n    const { parser, request, socket } = createParser(milo.EVENT_UNKNOWN)\n    socket.destroyed = true\n    parser.responseStarted = false\n\n    parser.drainEvents()\n\n    expect(parser.fail).toHaveBeenCalledWith(\n      milo.ERROR_CALLBACK_ERROR,\n      'Other side closed'\n    )\n    expect(request.onResponseStarted).not.toHaveBeenCalled()\n  })\n\n  test('fails when no request is available for a new response', () => {\n    const { parser, client, socket } = createParser(milo.EVENT_UNKNOWN)\n    client[kQueue] = []\n    socket.destroyed = false\n    parser.responseStarted = false\n\n    parser.drainEvents()\n\n    expect(parser.fail).toHaveBeenCalledWith(\n      milo.ERROR_CALLBACK_ERROR,\n      'Missing request'\n    )\n  })\n\n  test('completes a response, advances the queue, and resumes the client', () => {\n    const { parser, request, client } = createParser(milo.EVENT_MESSAGE_COMPLETE)\n    const trailers = [Buffer.from('x-trailer'), Buffer.from('value')]\n\n    parser.responseStarted = true\n    parser.trailers = trailers\n    parser.statusCode = 204\n    parser.contentLength = -1\n    parser.bytesRead = 12\n    parser.shouldKeepAlive = true\n    parser.upgrade = false\n\n    parser.drainEvents()\n\n    expect(parser.responseStarted).toBe(false)\n    expect(request.onResponseEnd).toHaveBeenCalledWith(trailers)\n    expect(client[kQueue][0]).toBeNull()\n    expect(client[kRunningIdx]).toBe(1)\n    expect(client[kResume]).toHaveBeenCalledTimes(1)\n    expect(parser.statusCode).toBe(0)\n    expect(parser.statusText).toBe('')\n    expect(parser.bytesRead).toBe(0)\n    expect(parser.contentLength).toBe(-1)\n    expect(parser.directBodyRemaining).toBe(0)\n    expect(parser.directBodyCompletePending).toBe(false)\n    expect(parser.headersSuspended).toBe(false)\n    expect(parser.skipBody).toBe(false)\n    expect(parser.keepAlive).toBe('')\n    expect(parser.connection).toBe('')\n    expect(parser.trailers).toEqual([])\n    expect(parser.trailersSize).toBe(0)\n  })\n\n  test('pauses the parser when a completed response is an upgrade', () => {\n    const { parser, request } = createParser(milo.EVENT_MESSAGE_COMPLETE)\n    parser.upgrade = true\n    parser.statusCode = 101\n    parser.shouldKeepAlive = true\n\n    parser.drainEvents()\n\n    expect(parser.responseStarted).toBe(false)\n    expect(parser.pauseParser).toHaveBeenCalledTimes(1)\n    expect(request.onResponseEnd).not.toHaveBeenCalled()\n  })\n\n  test('fails when the socket closes before a keep-alive response completes', () => {\n    const { parser, socket } = createParser(milo.EVENT_MESSAGE_COMPLETE)\n    socket.destroyed = true\n    parser.responseStarted = true\n    parser.statusCode = 200\n    parser.shouldKeepAlive = true\n\n    parser.drainEvents()\n\n    expect(parser.fail).toHaveBeenCalledWith(\n      milo.ERROR_CALLBACK_ERROR,\n      'Other side closed'\n    )\n  })\n})"
+  },
+  "results": {
+    "model_a": {
+      "prepared_tests": "const { H1Parser } = require(\"../../../../lib/dispatcher/parser-h1.js\")\nconst symbols = require(\"../../../../lib/core/symbols.js\")\n\ndescribe('drainEvents - H1Parser', () => {\n  // Lightweight mock milo constants to drive drainEvents branches without a real Milo instance\n  const milo = {\n    EVENT_END: 1,\n    EVENT_ERROR: 2,\n    EVENT_MESSAGE_COMPLETE: 3,\n    EVENT_REASON: 4,\n    EVENT_HEADER_NAME: 5,\n    EVENT_HEADER_VALUE: 6,\n    EVENT_HEADERS: 7,\n    EVENT_DATA: 8,\n    EVENT_TRAILER_NAME: 9,\n    EVENT_TRAILER_VALUE: 10,\n    ERROR_CALLBACK_ERROR: 99\n  }\n\n  // Helpers to build a minimal fake context\n  const kQueue = symbols.kQueue\n  const kRunningIdx = symbols.kRunningIdx\n  const kRunning = symbols.kRunning\n\n  test('returns immediately on EVENT_END without invoking fail', () => {\n    const fake = {\n      milo,\n      socket: { destroyed: false },\n      client: { [kQueue]: [], [kRunningIdx]: 0, [kRunning]: 0 },\n      parserEvents: [milo.EVENT_END],\n      responseStarted: false,\n      failCalled: false,\n      fail: function () {\n        this.failCalled = true\n        return null\n      }\n    }\n\n    // Invoke drainEvents in a minimal fake context\n    H1Parser.prototype.drainEvents.call(fake)\n\n    expect(fake.failCalled).toBe(false)\n  })\n\n  test('fails with \"Other side closed\" when first event requires response start but socket is destroyed', () => {\n    const fake = {\n      milo,\n      socket: { destroyed: true },\n      client: { [kQueue]: [], [kRunningIdx]: 0, [kRunning]: 0 },\n      parserEvents: [milo.EVENT_HEADER_NAME],\n      responseStarted: false,\n      failCalled: false,\n      fail: function (code, message) {\n        this.failCalled = true\n        this.failArgs = [code, message]\n        return null\n      }\n    }\n\n    H1Parser.prototype.drainEvents.call(fake)\n\n    expect(fake.failCalled).toBe(true)\n    expect(fake.failArgs[0]).toBe(milo.ERROR_CALLBACK_ERROR)\n    expect(fake.failArgs[1]).toBe('Other side closed')\n  })\n\n  test('fails with \"Missing request\" when there is no current request queued', () => {\n    const fake = {\n      milo,\n      socket: { destroyed: false },\n      client: { [kQueue]: [], [kRunningIdx]: 0, [kRunning]: 0 },\n      parserEvents: [milo.EVENT_HEADER_NAME],\n      responseStarted: false,\n      failCalled: false,\n      fail: function (code, message) {\n        this.failCalled = true\n        this.failArgs = [code, message]\n        return null\n      }\n    }\n\n    // Leave queue empty to simulate missing request\n    H1Parser.prototype.drainEvents.call(fake)\n\n    expect(fake.failCalled).toBe(true)\n    expect(fake.failArgs[0]).toBe(milo.ERROR_CALLBACK_ERROR)\n    expect(fake.failArgs[1]).toBe('Missing request')\n  })\n})",
+      "test_file": "test/lib/dispatcher/parser-h1/drainEvents.test.js",
+      "buggy": {
+        "returncode": 0,
+        "passed": true,
+        "total_cases": 3,
+        "target_execution": {
+          "source": "/testbed/lib/dispatcher/parser-h1.js",
+          "reported": true,
+          "calls": 3
+        },
+        "tests": {
+          "0:drainEvents - H1Parser returns immediately on EVENT_END without invoking fail": "passed",
+          "1:drainEvents - H1Parser fails with \"Other side closed\" when first event requires response start but socket is destroyed": "passed",
+          "2:drainEvents - H1Parser fails with \"Missing request\" when there is no current request queued": "passed"
+        },
+        "load_error": false,
+        "output": "PASS test/lib/dispatcher/parser-h1/drainEvents.test.js\n  drainEvents - H1Parser\n    ✓ returns immediately on EVENT_END without invoking fail (4 ms)\n    ✓ fails with \"Other side closed\" when first event requires response start but socket is destroyed (1 ms)\n    ✓ fails with \"Missing request\" when there is no current request queued (1 ms)\n\nTest Suites: 1 passed, 1 total\nTests:       3 passed, 3 total\nSnapshots:   0 total\nTime:        0.378 s\nRan all test suites within paths \"test/lib/dispatcher/parser-h1/drainEvents.test.js\".\nTest results written to: ../tmp/tmpo74bonyt/report.json"
+      },
+      "original": {
+        "returncode": 0,
+        "passed": true,
+        "total_cases": 3,
+        "target_execution": {
+          "source": "/testbed/lib/dispatcher/parser-h1.js",
+          "reported": true,
+          "calls": 3
+        },
+        "tests": {
+          "0:drainEvents - H1Parser returns immediately on EVENT_END without invoking fail": "passed",
+          "1:drainEvents - H1Parser fails with \"Other side closed\" when first event requires response start but socket is destroyed": "passed",
+          "2:drainEvents - H1Parser fails with \"Missing request\" when there is no current request queued": "passed"
+        },
+        "load_error": false,
+        "output": "PASS test/lib/dispatcher/parser-h1/drainEvents.test.js\n  drainEvents - H1Parser\n    ✓ returns immediately on EVENT_END without invoking fail (4 ms)\n    ✓ fails with \"Other side closed\" when first event requires response start but socket is destroyed (1 ms)\n    ✓ fails with \"Missing request\" when there is no current request queued (1 ms)\n\nTest Suites: 1 passed, 1 total\nTests:       3 passed, 3 total\nSnapshots:   0 total\nTime:        0.354 s\nRan all test suites within paths \"test/lib/dispatcher/parser-h1/drainEvents.test.js\".\nTest results written to: ../tmp/tmp2znm4zen/report.json"
+      },
+      "status": "survived",
+      "covered": true
+    },
+    "model_b": {
+      "test_file": "test/lib/dispatcher/parser-h1/drainEvents.test.js",
+      "buggy": {
+        "returncode": 0,
+        "passed": true,
+        "total_cases": 8,
+        "target_execution": {
+          "source": "/testbed/lib/dispatcher/parser-h1.js",
+          "reported": true,
+          "calls": 8
+        },
+        "tests": {
+          "0:H1Parser.drainEvents returns immediately for an end event": "passed",
+          "1:H1Parser.drainEvents marks the parser errored for an error event": "passed",
+          "2:H1Parser.drainEvents starts a response before processing an unrecognized event": "passed",
+          "3:H1Parser.drainEvents fails when the peer has already closed the socket": "passed",
+          "4:H1Parser.drainEvents fails when no request is available for a new response": "passed",
+          "5:H1Parser.drainEvents completes a response, advances the queue, and resumes the client": "passed",
+          "6:H1Parser.drainEvents pauses the parser when a completed response is an upgrade": "passed",
+          "7:H1Parser.drainEvents fails when the socket closes before a keep-alive response completes": "passed"
+        },
+        "load_error": false,
+        "output": "PASS test/lib/dispatcher/parser-h1/drainEvents.test.js\n  H1Parser.drainEvents\n    ✓ returns immediately for an end event (5 ms)\n    ✓ marks the parser errored for an error event\n    ✓ starts a response before processing an unrecognized event (1 ms)\n    ✓ fails when the peer has already closed the socket (2 ms)\n    ✓ fails when no request is available for a new response (1 ms)\n    ✓ completes a response, advances the queue, and resumes the client (3 ms)\n    ✓ pauses the parser when a completed response is an upgrade (1 ms)\n    ✓ fails when the socket closes before a keep-alive response completes\n\nTest Suites: 1 passed, 1 total\nTests:       8 passed, 8 total\nSnapshots:   0 total\nTime:        0.369 s\nRan all test suites within paths \"test/lib/dispatcher/parser-h1/drainEvents.test.js\".\nTest results written to: ../tmp/tmpvwbvydxa/report.json"
+      },
+      "original": {
+        "returncode": 0,
+        "passed": true,
+        "total_cases": 8,
+        "target_execution": {
+          "source": "/testbed/lib/dispatcher/parser-h1.js",
+          "reported": true,
+          "calls": 8
+        },
+        "tests": {
+          "0:H1Parser.drainEvents returns immediately for an end event": "passed",
+          "1:H1Parser.drainEvents marks the parser errored for an error event": "passed",
+          "2:H1Parser.drainEvents starts a response before processing an unrecognized event": "passed",
+          "3:H1Parser.drainEvents fails when the peer has already closed the socket": "passed",
+          "4:H1Parser.drainEvents fails when no request is available for a new response": "passed",
+          "5:H1Parser.drainEvents completes a response, advances the queue, and resumes the client": "passed",
+          "6:H1Parser.drainEvents pauses the parser when a completed response is an upgrade": "passed",
+          "7:H1Parser.drainEvents fails when the socket closes before a keep-alive response completes": "passed"
+        },
+        "load_error": false,
+        "output": "PASS test/lib/dispatcher/parser-h1/drainEvents.test.js\n  H1Parser.drainEvents\n    ✓ returns immediately for an end event (4 ms)\n    ✓ marks the parser errored for an error event (1 ms)\n    ✓ starts a response before processing an unrecognized event (2 ms)\n    ✓ fails when the peer has already closed the socket (1 ms)\n    ✓ fails when no request is available for a new response\n    ✓ completes a response, advances the queue, and resumes the client (3 ms)\n    ✓ pauses the parser when a completed response is an upgrade (1 ms)\n    ✓ fails when the socket closes before a keep-alive response completes\n\nTest Suites: 1 passed, 1 total\nTests:       8 passed, 8 total\nSnapshots:   0 total\nTime:        0.325 s\nRan all test suites within paths \"test/lib/dispatcher/parser-h1/drainEvents.test.js\".\nTest results written to: ../tmp/tmpod3554yw/report.json"
+      },
+      "status": "survived",
+      "covered": true
+    }
+  },
+  "covered": true,
+  "validation": {
+    "is_valid_bug": false,
+    "reason": "The mutation only reorders the !shouldKeepAlive and socket[kWriting] branches. When both conditions overlap, both implementations destroy the socket and pause the parser identically; the original assertion is expected to hold as an internal invariant. No reachable valid-state behavior changes."
+  },
+  "digest": "555344dd30b1569bc962badb8db83727ccb8d177708469d0516ada0464b67003"
+}

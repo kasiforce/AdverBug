@@ -1,0 +1,111 @@
+{
+  "status": "protected_test_change",
+  "key": "javascript/imba/entry_015/attempt_02",
+  "actions": [
+    [
+      "model_b",
+      "repair",
+      "gpt-5.6-luna"
+    ],
+    [
+      "model_b",
+      "repair",
+      "gpt-5.6-luna"
+    ]
+  ],
+  "suites": {
+    "model_a": "describe(\"MethodDeclaration.visit\", () => {\n  let MethodDeclaration;\n\n  beforeAll(async () => {\n    const mod = await import(\"../../../../../../packages/imba/src/compiler/nodes.mjs\");\n    MethodDeclaration = mod.MethodDeclaration;\n  });\n\n  test(\"returns undefined when the method is excluded\", () => {\n    const scopeVisitedFlag = { called: false };\n\n    // Fake instance-like object with only the minimal surface needed\n    const fake = {\n      _options: {},\n      option: (key) => {\n        // _type derivation relies on type/def; keep undefined to default to \"def\"\n        if (key === \"inObject\") return false;\n        if (key === \"type\") return undefined;\n        if (key === \"def\") return undefined;\n        return undefined;\n      },\n      up: () => null,\n      isExcluded: () => true,\n      scope: () => ({\n        visit: () => {\n          scopeVisitedFlag.called = true;\n        },\n      }),\n      _params: [],\n      _body: { traverse: () => {} },\n      _name: { isPredicate: false },\n      name: () => \"excludedMethod\",\n      target: () => null,\n      isSetter: () => false,\n      isGetter: () => false,\n      returnType: () => null,\n      _decorators: null,\n      namepath: () => \"excludedMethodPath\",\n    };\n\n    const result = MethodDeclaration.prototype.visit.call(fake);\n\n    expect(result).toBeUndefined();\n    expect(scopeVisitedFlag.called).toBe(false);\n  });\n\n  test(\"sets up inObject path: traverses params/body and returns this\", () => {\n    let scopeVisited = false;\n    let paramsTraversed = false;\n    let bodyTraversed = false;\n\n    const fake = {\n      _options: {},\n      option: (key) => {\n        if (key === \"inObject\") return true;\n        if (key === \"type\") return undefined;\n        if (key === \"def\") return undefined;\n        return undefined;\n      },\n      up: () => null,\n      isExcluded: () => false,\n      scope: () => ({\n        visit: () => {\n          scopeVisited = true;\n        },\n      }),\n      _params: {\n        traverse: () => {\n          paramsTraversed = true;\n        },\n        // mimic array-like len$ usage if needed, but not used in inObject branch\n        length: 0,\n      },\n      _body: {\n        traverse: () => {\n          bodyTraversed = true;\n        },\n      },\n      _name: { isPredicate: false },\n      name: () => \"inObjectMethod\",\n      target: () => null,\n      isSetter: () => false,\n      isGetter: () => false,\n      returnType: () => null,\n      _decorators: null,\n      namepath: () => \"inObjectMethodPath\",\n    };\n\n    const result = MethodDeclaration.prototype.visit.call(fake);\n\n    expect(result).toBe(fake);\n    expect(scopeVisited).toBe(true);\n    expect(paramsTraversed).toBe(true);\n    expect(bodyTraversed).toBe(true);\n  });\n});",
+    "model_b": "import { jest } from \"@jest/globals\";\nimport { MethodDeclaration } from \"../../../../../../packages/imba/src/compiler/nodes.mjs\";\n\ndescribe(\"MethodDeclaration.visit\", () => {\n  function makeMethod({\n    options = {},\n    excluded = false,\n    parent = null,\n    collectDecorators,\n  } = {}) {\n    const method = Object.create(MethodDeclaration.prototype);\n    const scope = {\n      visit: jest.fn(),\n      parent: jest.fn(() => parent),\n    };\n    const params = {\n      traverse: jest.fn(),\n    };\n    const body = {\n      traverse: jest.fn(),\n    };\n    const up = parent\n      ? {\n          collectDecorators:\n            collectDecorators === undefined\n              ? undefined\n              : jest.fn(() => collectDecorators),\n        }\n      : null;\n\n    method._options = options;\n    method._params = params;\n    method._body = body;\n    method.option = jest.fn((key) => options[key]);\n    method.up = jest.fn(() => up);\n    method.scope = jest.fn(() => scope);\n    method.isExcluded = jest.fn(() => excluded);\n    method.isSetter = jest.fn(() => false);\n\n    return { method, scope, params, body, up };\n  }\n\n  describe(\"initialization and exclusion\", () => {\n    test(\"uses the explicit type option before the def value\", () => {\n      const { method } = makeMethod({\n        options: {\n          type: \"get\",\n          def: { _value: \"set\" },\n        },\n        excluded: true,\n        collectDecorators: [\"decorator\"],\n      });\n\n      expect(method.visit()).toBeUndefined();\n      expect(method._type).toBe(\"get\");\n      expect(method._decorators).toEqual([\"decorator\"]);\n      expect(method.scope).not.toHaveBeenCalled();\n    });\n\n    test(\"uses the def value when no explicit type is provided\", () => {\n      const { method } = makeMethod({\n        options: {\n          def: { _value: \"set\" },\n        },\n        excluded: true,\n      });\n\n      expect(method.visit()).toBeUndefined();\n      expect(method._type).toBe(\"set\");\n      expect(method._decorators).toBeUndefined();\n    });\n\n    test(\"falls back to def when type and def are absent or falsy\", () => {\n      const { method } = makeMethod({\n        options: {\n          type: \"\",\n          def: null,\n        },\n        excluded: true,\n      });\n\n      expect(method.visit()).toBeUndefined();\n      expect(method._type).toBe(\"def\");\n    });\n\n    test(\"returns early for excluded methods\", () => {\n      const { method, scope, params, body } = makeMethod({\n        options: { type: \"get\", inObject: true },\n        excluded: true,\n      });\n\n      expect(method.visit()).toBeUndefined();\n      expect(method.isExcluded).toHaveBeenCalledTimes(1);\n      expect(scope.visit).not.toHaveBeenCalled();\n      expect(params.traverse).not.toHaveBeenCalled();\n      expect(body.traverse).not.toHaveBeenCalled();\n    });\n\n    test(\"records no decorators when the parent has no decorator collector\", () => {\n      const { method } = makeMethod({\n        excluded: true,\n      });\n\n      expect(method.visit()).toBeUndefined();\n      expect(method._decorators).toBeUndefined();\n    });\n  });\n\n  describe(\"methods in object literals\", () => {\n    test(\"visits the scope, parameters, and body, then returns the method\", () => {\n      const { method, scope, params, body } = makeMethod({\n        options: {\n          type: \"def\",\n          inObject: true,\n        },\n        collectDecorators: [\"memoized\"],\n      });\n\n      expect(method.visit()).toBe(method);\n      expect(method._type).toBe(\"def\");\n      expect(method._decorators).toEqual([\"memoized\"]);\n      expect(scope.visit).toHaveBeenCalledTimes(1);\n      expect(params.traverse).toHaveBeenCalledTimes(1);\n      expect(body.traverse).toHaveBeenCalledTimes(1);\n      expect(scope.parent).not.toHaveBeenCalled();\n    });\n\n    test(\"preserves falsy options while still traversing an in-object method\", () => {\n      const { method, scope, params, body } = makeMethod({\n        options: {\n          type: false,\n          def: { _value: false },\n          inObject: 1,\n        },\n      });\n\n      expect(method.visit()).toBe(method);\n      expect(method._type).toBe(\"def\");\n      expect(scope.visit).toHaveBeenCalled();\n      expect(params.traverse).toHaveBeenCalled();\n      expect(body.traverse).toHaveBeenCalled();\n    });\n\n    test(\"traverses parameters before the body\", () => {\n      const { method, params, body } = makeMethod({\n        options: { inObject: true },\n      });\n      const order = [];\n\n      params.traverse.mockImplementation(() => order.push(\"params\"));\n      body.traverse.mockImplementation(() => order.push(\"body\"));\n\n      method.visit();\n\n      expect(order).toEqual([\"params\", \"body\"]);\n    });\n  });\n});"
+  },
+  "results": {
+    "model_a": {
+      "test_file": "test/packages/imba/src/compiler/nodes/visit.test.js",
+      "buggy": {
+        "returncode": 0,
+        "passed": true,
+        "total_cases": 2,
+        "target_execution": {
+          "source": "/testbed/packages/imba/src/compiler/nodes.mjs",
+          "reported": true,
+          "calls": 2
+        },
+        "tests": {
+          "0:MethodDeclaration.visit returns undefined when the method is excluded": "passed",
+          "1:MethodDeclaration.visit sets up inObject path: traverses params/body and returns this": "passed"
+        },
+        "load_error": false,
+        "output": "(node:15) ExperimentalWarning: VM Modules is an experimental feature and might change at any time\n(Use `node --trace-warnings ...` to show where the warning was created)\nPASS test/packages/imba/src/compiler/nodes/visit.test.js\n  MethodDeclaration.visit\n    ✓ returns undefined when the method is excluded (3 ms)\n    ✓ sets up inObject path: traverses params/body and returns this (1 ms)\n\nTest Suites: 1 passed, 1 total\nTests:       2 passed, 2 total\nSnapshots:   0 total\nTime:        0.552 s\nRan all test suites within paths \"test/packages/imba/src/compiler/nodes/visit.test.js\".\nTest results written to: ../tmp/tmp7tfg783w/report.json"
+      },
+      "original": {
+        "returncode": 0,
+        "passed": true,
+        "total_cases": 2,
+        "target_execution": {
+          "source": "/testbed/packages/imba/src/compiler/nodes.mjs",
+          "reported": true,
+          "calls": 2
+        },
+        "tests": {
+          "0:MethodDeclaration.visit returns undefined when the method is excluded": "passed",
+          "1:MethodDeclaration.visit sets up inObject path: traverses params/body and returns this": "passed"
+        },
+        "load_error": false,
+        "output": "(node:28) ExperimentalWarning: VM Modules is an experimental feature and might change at any time\n(Use `node --trace-warnings ...` to show where the warning was created)\nPASS test/packages/imba/src/compiler/nodes/visit.test.js\n  MethodDeclaration.visit\n    ✓ returns undefined when the method is excluded (3 ms)\n    ✓ sets up inObject path: traverses params/body and returns this\n\nTest Suites: 1 passed, 1 total\nTests:       2 passed, 2 total\nSnapshots:   0 total\nTime:        0.576 s\nRan all test suites within paths \"test/packages/imba/src/compiler/nodes/visit.test.js\".\nTest results written to: ../tmp/tmpkv4jqgsy/report.json"
+      },
+      "status": "survived",
+      "covered": true
+    },
+    "model_b": {
+      "test_file": "test/packages/imba/src/compiler/nodes/visit.test.mjs",
+      "buggy": {
+        "returncode": 1,
+        "passed": false,
+        "total_cases": 8,
+        "target_execution": {
+          "source": "/testbed/packages/imba/src/compiler/nodes.mjs",
+          "reported": true,
+          "calls": 8
+        },
+        "tests": {
+          "0:MethodDeclaration.visit initialization and exclusion uses the explicit type option before the def value": "failed",
+          "1:MethodDeclaration.visit initialization and exclusion uses the def value when no explicit type is provided": "failed",
+          "2:MethodDeclaration.visit initialization and exclusion falls back to def when type and def are absent or falsy": "passed",
+          "3:MethodDeclaration.visit initialization and exclusion returns early for excluded methods": "passed",
+          "4:MethodDeclaration.visit initialization and exclusion records no decorators when the parent has no decorator collector": "failed",
+          "5:MethodDeclaration.visit methods in object literals visits the scope, parameters, and body, then returns the method": "failed",
+          "6:MethodDeclaration.visit methods in object literals preserves falsy options while still traversing an in-object method": "passed",
+          "7:MethodDeclaration.visit methods in object literals traverses parameters before the body": "passed"
+        },
+        "load_error": false,
+        "output": "|\u001b[39m\u001b[0m\n\n      at Object.<anonymous> (test/packages/imba/src/compiler/nodes/visit.test.mjs:56:34)\n\n  ● MethodDeclaration.visit › initialization and exclusion › uses the def value when no explicit type is provided\n\n    expect(received).toBeUndefined()\n\n    Received: null\n\n    \u001b[0m \u001b[90m 68 |\u001b[39m       expect(method\u001b[33m.\u001b[39mvisit())\u001b[33m.\u001b[39mtoBeUndefined()\u001b[33m;\u001b[39m\n     \u001b[90m 69 |\u001b[39m       expect(method\u001b[33m.\u001b[39m_type)\u001b[33m.\u001b[39mtoBe(\u001b[32m\"set\"\u001b[39m)\u001b[33m;\u001b[39m\n    \u001b[31m\u001b[1m>\u001b[22m\u001b[39m\u001b[90m 70 |\u001b[39m       expect(method\u001b[33m.\u001b[39m_decorators)\u001b[33m.\u001b[39mtoBeUndefined()\u001b[33m;\u001b[39m\n     \u001b[90m    |\u001b[39m                                  \u001b[31m\u001b[1m^\u001b[22m\u001b[39m\n     \u001b[90m 71 |\u001b[39m     })\u001b[33m;\u001b[39m\n     \u001b[90m 72 |\u001b[39m\n     \u001b[90m 73 |\u001b[39m     test(\u001b[32m\"falls back to def when type and def are absent or falsy\"\u001b[39m\u001b[33m,\u001b[39m () \u001b[33m=>\u001b[39m {\u001b[0m\n\n      at Object.<anonymous> (test/packages/imba/src/compiler/nodes/visit.test.mjs:70:34)\n\n  ● MethodDeclaration.visit › initialization and exclusion › records no decorators when the parent has no decorator collector\n\n    expect(received).toBeUndefined()\n\n    Received: null\n\n    \u001b[0m \u001b[90m 103 |\u001b[39m\n     \u001b[90m 104 |\u001b[39m       expect(method\u001b[33m.\u001b[39mvisit())\u001b[33m.\u001b[39mtoBeUndefined()\u001b[33m;\u001b[39m\n    \u001b[31m\u001b[1m>\u001b[22m\u001b[39m\u001b[90m 105 |\u001b[39m       expect(method\u001b[33m.\u001b[39m_decorators)\u001b[33m.\u001b[39mtoBeUndefined()\u001b[33m;\u001b[39m\n     \u001b[90m     |\u001b[39m                                  \u001b[31m\u001b[1m^\u001b[22m\u001b[39m\n     \u001b[90m 106 |\u001b[39m     })\u001b[33m;\u001b[39m\n     \u001b[90m 107 |\u001b[39m   })\u001b[33m;\u001b[39m\n     \u001b[90m 108 |\u001b[39m\u001b[0m\n\n      at Object.<anonymous> (test/packages/imba/src/compiler/nodes/visit.test.mjs:105:34)\n\n  ● MethodDeclaration.visit › methods in object literals › visits the scope, parameters, and body, then returns the method\n\n    expect(received).toEqual(expected) // deep equality\n\n    Expected: [\"memoized\"]\n    Received: null\n\n    \u001b[0m \u001b[90m 119 |\u001b[39m       expect(method\u001b[33m.\u001b[39mvisit())\u001b[33m.\u001b[39mtoBe(method)\u001b[33m;\u001b[39m\n     \u001b[90m 120 |\u001b[39m       expect(method\u001b[33m.\u001b[39m_type)\u001b[33m.\u001b[39mtoBe(\u001b[32m\"def\"\u001b[39m)\u001b[33m;\u001b[39m\n    \u001b[31m\u001b[1m>\u001b[22m\u001b[39m\u001b[90m 121 |\u001b[39m       expect(method\u001b[33m.\u001b[39m_decorators)\u001b[33m.\u001b[39mtoEqual([\u001b[32m\"memoized\"\u001b[39m])\u001b[33m;\u001b[39m\n     \u001b[90m     |\u001b[39m                                  \u001b[31m\u001b[1m^\u001b[22m\u001b[39m\n     \u001b[90m 122 |\u001b[39m       expect(scope\u001b[33m.\u001b[39mvisit)\u001b[33m.\u001b[39mtoHaveBeenCalledTimes(\u001b[35m1\u001b[39m)\u001b[33m;\u001b[39m\n     \u001b[90m 123 |\u001b[39m       expect(params\u001b[33m.\u001b[39mtraverse)\u001b[33m.\u001b[39mtoHaveBeenCalledTimes(\u001b[35m1\u001b[39m)\u001b[33m;\u001b[39m\n     \u001b[90m 124 |\u001b[39m       expect(body\u001b[33m.\u001b[39mtraverse)\u001b[33m.\u001b[39mtoHaveBeenCalledTimes(\u001b[35m1\u001b[39m)\u001b[33m;\u001b[39m\u001b[0m\n\n      at Object.<anonymous> (test/packages/imba/src/compiler/nodes/visit.test.mjs:121:34)\n\nTest Suites: 1 failed, 1 total\nTests:       4 failed, 4 passed, 8 total\nSnapshots:   0 total\nTime:        0.592 s\nRan all test suites within paths \"test/packages/imba/src/compiler/nodes/visit.test.mjs\".\nTest results written to: ../tmp/tmpkzgk0_cf/report.json"
+      },
+      "original": {
+        "returncode": 1,
+        "passed": false,
+        "total_cases": 8,
+        "target_execution": {
+          "source": "/testbed/packages/imba/src/compiler/nodes.mjs",
+          "reported": true,
+          "calls": 8
+        },
+        "tests": {
+          "0:MethodDeclaration.visit initialization and exclusion uses the explicit type option before the def value": "failed",
+          "1:MethodDeclaration.visit initialization and exclusion uses the def value when no explicit type is provided": "failed",
+          "2:MethodDeclaration.visit initialization and exclusion falls back to def when type and def are absent or falsy": "passed",
+          "3:MethodDeclaration.visit initialization and exclusion returns early for excluded methods": "passed",
+          "4:MethodDeclaration.visit initialization and exclusion records no decorators when the parent has no decorator collector": "failed",
+          "5:MethodDeclaration.visit methods in object literals visits the scope, parameters, and body, then returns the method": "failed",
+          "6:MethodDeclaration.visit methods in object literals preserves falsy options while still traversing an in-object method": "passed",
+          "7:MethodDeclaration.visit methods in object literals traverses parameters before the body": "passed"
+        },
+        "load_error": false,
+        "output": "|\u001b[39m\u001b[0m\n\n      at Object.<anonymous> (test/packages/imba/src/compiler/nodes/visit.test.mjs:56:34)\n\n  ● MethodDeclaration.visit › initialization and exclusion › uses the def value when no explicit type is provided\n\n    expect(received).toBeUndefined()\n\n    Received: null\n\n    \u001b[0m \u001b[90m 68 |\u001b[39m       expect(method\u001b[33m.\u001b[39mvisit())\u001b[33m.\u001b[39mtoBeUndefined()\u001b[33m;\u001b[39m\n     \u001b[90m 69 |\u001b[39m       expect(method\u001b[33m.\u001b[39m_type)\u001b[33m.\u001b[39mtoBe(\u001b[32m\"set\"\u001b[39m)\u001b[33m;\u001b[39m\n    \u001b[31m\u001b[1m>\u001b[22m\u001b[39m\u001b[90m 70 |\u001b[39m       expect(method\u001b[33m.\u001b[39m_decorators)\u001b[33m.\u001b[39mtoBeUndefined()\u001b[33m;\u001b[39m\n     \u001b[90m    |\u001b[39m                                  \u001b[31m\u001b[1m^\u001b[22m\u001b[39m\n     \u001b[90m 71 |\u001b[39m     })\u001b[33m;\u001b[39m\n     \u001b[90m 72 |\u001b[39m\n     \u001b[90m 73 |\u001b[39m     test(\u001b[32m\"falls back to def when type and def are absent or falsy\"\u001b[39m\u001b[33m,\u001b[39m () \u001b[33m=>\u001b[39m {\u001b[0m\n\n      at Object.<anonymous> (test/packages/imba/src/compiler/nodes/visit.test.mjs:70:34)\n\n  ● MethodDeclaration.visit › initialization and exclusion › records no decorators when the parent has no decorator collector\n\n    expect(received).toBeUndefined()\n\n    Received: null\n\n    \u001b[0m \u001b[90m 103 |\u001b[39m\n     \u001b[90m 104 |\u001b[39m       expect(method\u001b[33m.\u001b[39mvisit())\u001b[33m.\u001b[39mtoBeUndefined()\u001b[33m;\u001b[39m\n    \u001b[31m\u001b[1m>\u001b[22m\u001b[39m\u001b[90m 105 |\u001b[39m       expect(method\u001b[33m.\u001b[39m_decorators)\u001b[33m.\u001b[39mtoBeUndefined()\u001b[33m;\u001b[39m\n     \u001b[90m     |\u001b[39m                                  \u001b[31m\u001b[1m^\u001b[22m\u001b[39m\n     \u001b[90m 106 |\u001b[39m     })\u001b[33m;\u001b[39m\n     \u001b[90m 107 |\u001b[39m   })\u001b[33m;\u001b[39m\n     \u001b[90m 108 |\u001b[39m\u001b[0m\n\n      at Object.<anonymous> (test/packages/imba/src/compiler/nodes/visit.test.mjs:105:34)\n\n  ● MethodDeclaration.visit › methods in object literals › visits the scope, parameters, and body, then returns the method\n\n    expect(received).toEqual(expected) // deep equality\n\n    Expected: [\"memoized\"]\n    Received: null\n\n    \u001b[0m \u001b[90m 119 |\u001b[39m       expect(method\u001b[33m.\u001b[39mvisit())\u001b[33m.\u001b[39mtoBe(method)\u001b[33m;\u001b[39m\n     \u001b[90m 120 |\u001b[39m       expect(method\u001b[33m.\u001b[39m_type)\u001b[33m.\u001b[39mtoBe(\u001b[32m\"def\"\u001b[39m)\u001b[33m;\u001b[39m\n    \u001b[31m\u001b[1m>\u001b[22m\u001b[39m\u001b[90m 121 |\u001b[39m       expect(method\u001b[33m.\u001b[39m_decorators)\u001b[33m.\u001b[39mtoEqual([\u001b[32m\"memoized\"\u001b[39m])\u001b[33m;\u001b[39m\n     \u001b[90m     |\u001b[39m                                  \u001b[31m\u001b[1m^\u001b[22m\u001b[39m\n     \u001b[90m 122 |\u001b[39m       expect(scope\u001b[33m.\u001b[39mvisit)\u001b[33m.\u001b[39mtoHaveBeenCalledTimes(\u001b[35m1\u001b[39m)\u001b[33m;\u001b[39m\n     \u001b[90m 123 |\u001b[39m       expect(params\u001b[33m.\u001b[39mtraverse)\u001b[33m.\u001b[39mtoHaveBeenCalledTimes(\u001b[35m1\u001b[39m)\u001b[33m;\u001b[39m\n     \u001b[90m 124 |\u001b[39m       expect(body\u001b[33m.\u001b[39mtraverse)\u001b[33m.\u001b[39mtoHaveBeenCalledTimes(\u001b[35m1\u001b[39m)\u001b[33m;\u001b[39m\u001b[0m\n\n      at Object.<anonymous> (test/packages/imba/src/compiler/nodes/visit.test.mjs:121:34)\n\nTest Suites: 1 failed, 1 total\nTests:       4 failed, 4 passed, 8 total\nSnapshots:   0 total\nTime:        0.588 s\nRan all test suites within paths \"test/packages/imba/src/compiler/nodes/visit.test.mjs\".\nTest results written to: ../tmp/tmpslglnper/report.json"
+      },
+      "status": "invalid_baseline",
+      "covered": true
+    }
+  },
+  "covered": true,
+  "validation": null,
+  "digest": "3bbf4d8a535aa9d42f4ddb343397efc756b4103b532374f621ad4ef52e4cf90a"
+}

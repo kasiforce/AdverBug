@@ -1,0 +1,106 @@
+{
+  "status": "protected_test_change",
+  "key": "javascript/opentype.js/entry_005/attempt_03",
+  "actions": [
+    [
+      "model_b",
+      "repair",
+      "gpt-5.6-luna"
+    ]
+  ],
+  "suites": {
+    "model_a": "const { describe, test, expect } = require('@jest/globals');\n\ndescribe('parseBuffer (public parse function)', () => {\n  test('throws on unsupported signature via ArrayBuffer', async () => {\n    const { parse } = await import('../../src/opentype.mjs');\n    const parseFont = parse;\n    const data = new Uint8Array([0x41, 0x42, 0x43, 0x44]).buffer; // 'ABCD'\n    expect(() => parseFont(data)).toThrow(/Unsupported OpenType signature ABCD/);\n  });\n\n  test('throws on unsupported signature via Node Buffer', async () => {\n    const { parse } = await import('../../src/opentype.mjs');\n    const parseFont = parse;\n    const data = Buffer.from([0x41, 0x42, 0x43, 0x44]);\n    expect(() => parseFont(data)).toThrow(/Unsupported OpenType signature ABCD/);\n  });\n\n  test('throws for WOFF2 signature with appropriate message', async () => {\n    const { parse } = await import('../../src/opentype.mjs');\n    const parseFont = parse;\n    const data = new Uint8Array([0x77, 0x4F, 0x46, 0x32]); // 'wOF2'\n    expect(() => parseFont(data.buffer)).toThrow(/WOFF2 require an external decompressor library/);\n  });\n});",
+    "model_b": "let parse;\n\nbeforeAll(async () => {\n    ({parse} = await import('../../src/opentype.mjs'));\n});\n\nfunction writeU16(view, offset, value) {\n    view.setUint16(offset, value, false);\n}\n\nfunction writeI16(view, offset, value) {\n    view.setInt16(offset, value, false);\n}\n\nfunction writeU32(view, offset, value) {\n    view.setUint32(offset, value, false);\n}\n\nfunction tagBytes(tag) {\n    return Array.from(tag, character => character.charCodeAt(0));\n}\n\nfunction createTableData() {\n    const tables = {\n        head: new Uint8Array(54),\n        hhea: new Uint8Array(36),\n        maxp: new Uint8Array(6),\n        loca: new Uint8Array(4),\n        glyf: new Uint8Array(0),\n        hmtx: new Uint8Array(4),\n        name: new Uint8Array(6)\n    };\n\n    const head = new DataView(tables.head.buffer);\n    writeU32(head, 0, 0x00010000);\n    writeU32(head, 12, 0x5F0F3CF5);\n    writeU16(head, 18, 1000);\n    writeI16(head, 50, 0);\n\n    const hhea = new DataView(tables.hhea.buffer);\n    writeU32(hhea, 0, 0x00010000);\n    writeI16(hhea, 4, 800);\n    writeI16(hhea, 6, -200);\n    writeU16(hhea, 34, 1);\n\n    const maxp = new DataView(tables.maxp.buffer);\n    writeU32(maxp, 0, 0x00005000);\n    writeU16(maxp, 4, 1);\n\n    const loca = new DataView(tables.loca.buffer);\n    writeU16(loca, 0, 0);\n    writeU16(loca, 2, 0);\n\n    const hmtx = new DataView(tables.hmtx.buffer);\n    writeU16(hmtx, 0, 600);\n    writeI16(hmtx, 2, 0);\n\n    const name = new DataView(tables.name.buffer);\n    writeU16(name, 0, 0);\n    writeU16(name, 2, 0);\n    writeU16(name, 4, 6);\n\n    return tables;\n}\n\nfunction createFontBuffer(tableNames = Object.keys(createTableData())) {\n    const allTables = createTableData();\n    const names = tableNames.filter(name => Object.hasOwn(allTables, name));\n    const headerSize = 12 + names.length * 16;\n    const offsets = {};\n    let offset = headerSize;\n\n    for (const name of names) {\n        offset = (offset + 3) & ~3;\n        offsets[name] = offset;\n        offset += allTables[name].length;\n    }\n\n    const buffer = new ArrayBuffer(offset);\n    const view = new DataView(buffer);\n    const bytes = new Uint8Array(buffer);\n\n    writeU32(view, 0, 0x00010000);\n    writeU16(view, 4, names.length);\n\n    names.forEach((name, index) => {\n        const directoryOffset = 12 + index * 16;\n        tagBytes(name).forEach((value, byteIndex) => {\n            bytes[directoryOffset + byteIndex] = value;\n        });\n        writeU32(view, directoryOffset + 8, offsets[name]);\n        writeU32(view, directoryOffset + 12, allTables[name].length);\n        bytes.set(allTables[name], offsets[name]);\n    });\n\n    return buffer;\n}\n\nfunction createSignatureBuffer(signature) {\n    const buffer = new ArrayBuffer(4);\n    const bytes = new Uint8Array(buffer);\n    bytes.set(tagBytes(signature));\n    return buffer;\n}\n\ndescribe('parse', () => {\n    test('parses a minimal TrueType ArrayBuffer into a Font object', () => {\n        const font = parse(createFontBuffer());\n\n        expect(font).toBeDefined();\n        expect(font.outlinesFormat).toBe('truetype');\n        expect(font.unitsPerEm).toBe(1000);\n        expect(font.ascender).toBe(800);\n        expect(font.descender).toBe(-200);\n        expect(font.numGlyphs).toBe(1);\n        expect(font.glyphs.length).toBe(1);\n        expect(font.glyphs.get(0).advanceWidth).toBe(600);\n        expect(font.kerningPairs).toEqual({});\n        expect(font.tables.name).toBeDefined();\n        expect(font.names).toBe(font.tables.name);\n        expect(font.palettes).toBeDefined();\n    });\n\n    test('accepts a Uint8Array input in addition to an ArrayBuffer', () => {\n        const font = parse(new Uint8Array(createFontBuffer()));\n\n        expect(font.outlinesFormat).toBe('truetype');\n        expect(font.numGlyphs).toBe(1);\n        expect(font.glyphs.get(0).advanceWidth).toBe(600);\n    });\n\n    test('preserves low-memory parsing behavior when requested', () => {\n        const font = parse(createFontBuffer(), {lowMemory: true});\n\n        expect(font._hmtxTableData[0]).toEqual({\n            advanceWidth: 600,\n            leftSideBearing: 0\n        });\n        expect(font.glyphs.length).toBe(1);\n    });\n\n    test('rejects an unsupported OpenType signature', () => {\n        expect(() => parse(createSignatureBuffer('NOPE'))).toThrow(\n            'Unsupported OpenType signature NOPE'\n        );\n    });\n\n    test('rejects WOFF2 input because decompression is external', () => {\n        expect(() => parse(createSignatureBuffer('wOF2'))).toThrow(\n            /WOFF2 require an external decompressor library/\n        );\n    });\n\n    test('rejects a supported font container without outline tables', () => {\n        expect(() => parse(createFontBuffer(['name']))).toThrow(\n            \"Font doesn't contain TrueType, CFF or CFF2 outlines.\"\n        );\n    });\n\n    test('rejects null input as invalid binary data', () => {\n        expect(() => parse(null)).toThrow();\n    });\n});"
+  },
+  "results": {
+    "model_a": {
+      "test_file": "test/opentype/parseBuffer.test.js",
+      "buggy": {
+        "returncode": 0,
+        "passed": true,
+        "total_cases": 3,
+        "target_execution": {
+          "source": "/testbed/src/opentype.mjs",
+          "reported": true,
+          "calls": 3
+        },
+        "tests": {
+          "0:parseBuffer (public parse function) throws on unsupported signature via ArrayBuffer": "passed",
+          "1:parseBuffer (public parse function) throws on unsupported signature via Node Buffer": "passed",
+          "2:parseBuffer (public parse function) throws for WOFF2 signature with appropriate message": "passed"
+        },
+        "load_error": false,
+        "output": "(node:14) ExperimentalWarning: VM Modules is an experimental feature and might change at any time\n(Use `node --trace-warnings ...` to show where the warning was created)\nPASS test/opentype/parseBuffer.test.js\n  parseBuffer (public parse function)\n    ✓ throws on unsupported signature via ArrayBuffer (61 ms)\n    ✓ throws on unsupported signature via Node Buffer\n    ✓ throws for WOFF2 signature with appropriate message\n\nTest Suites: 1 passed, 1 total\nTests:       3 passed, 3 total\nSnapshots:   0 total\nTime:        0.508 s\nRan all test suites within paths \"test/opentype/parseBuffer.test.js\".\nTest results written to: ../tmp/tmpgoxkzsn9/report.json"
+      },
+      "original": {
+        "returncode": 0,
+        "passed": true,
+        "total_cases": 3,
+        "target_execution": {
+          "source": "/testbed/src/opentype.mjs",
+          "reported": true,
+          "calls": 3
+        },
+        "tests": {
+          "0:parseBuffer (public parse function) throws on unsupported signature via ArrayBuffer": "passed",
+          "1:parseBuffer (public parse function) throws on unsupported signature via Node Buffer": "passed",
+          "2:parseBuffer (public parse function) throws for WOFF2 signature with appropriate message": "passed"
+        },
+        "load_error": false,
+        "output": "(node:28) ExperimentalWarning: VM Modules is an experimental feature and might change at any time\n(Use `node --trace-warnings ...` to show where the warning was created)\nPASS test/opentype/parseBuffer.test.js\n  parseBuffer (public parse function)\n    ✓ throws on unsupported signature via ArrayBuffer (62 ms)\n    ✓ throws on unsupported signature via Node Buffer (1 ms)\n    ✓ throws for WOFF2 signature with appropriate message\n\nTest Suites: 1 passed, 1 total\nTests:       3 passed, 3 total\nSnapshots:   0 total\nTime:        0.522 s\nRan all test suites within paths \"test/opentype/parseBuffer.test.js\".\nTest results written to: ../tmp/tmpoz7edxxo/report.json"
+      },
+      "status": "survived",
+      "covered": true
+    },
+    "model_b": {
+      "test_file": "test/opentype/parseBuffer.test.js",
+      "buggy": {
+        "returncode": 1,
+        "passed": false,
+        "total_cases": 7,
+        "target_execution": {
+          "source": "/testbed/src/opentype.mjs",
+          "reported": true,
+          "calls": 7
+        },
+        "tests": {
+          "0:parse parses a minimal TrueType ArrayBuffer into a Font object": "failed",
+          "1:parse accepts a Uint8Array input in addition to an ArrayBuffer": "failed",
+          "2:parse preserves low-memory parsing behavior when requested": "failed",
+          "3:parse rejects an unsupported OpenType signature": "passed",
+          "4:parse rejects WOFF2 input because decompression is external": "passed",
+          "5:parse rejects a supported font container without outline tables": "passed",
+          "6:parse rejects null input as invalid binary data": "passed"
+        },
+        "load_error": false,
+        "output": "phIndexMap\u001b[33m;\u001b[39m\n     \u001b[90m     |\u001b[39m                                            \u001b[31m\u001b[1m^\u001b[22m\u001b[39m\n     \u001b[90m 314 |\u001b[39m     \u001b[36mconst\u001b[39m charCodes \u001b[33m=\u001b[39m \u001b[33mObject\u001b[39m\u001b[33m.\u001b[39mkeys(glyphIndexMap)\u001b[33m;\u001b[39m\n     \u001b[90m 315 |\u001b[39m\n     \u001b[90m 316 |\u001b[39m     \u001b[36mfor\u001b[39m (\u001b[36mlet\u001b[39m i \u001b[33m=\u001b[39m \u001b[35m0\u001b[39m\u001b[33m;\u001b[39m i \u001b[33m<\u001b[39m charCodes\u001b[33m.\u001b[39mlength\u001b[33m;\u001b[39m i \u001b[33m+=\u001b[39m \u001b[35m1\u001b[39m) {\u001b[0m\n\n      at addGlyphNamesAll (src/encoding.mjs:313:44)\n      at addGlyphNames (src/encoding.mjs:361:9)\n      at parseBuffer (src/opentype.mjs:353:5)\n      at Object.<anonymous> (test/opentype/parseBuffer.test.js:108:22)\n\n  ● parse › accepts a Uint8Array input in addition to an ArrayBuffer\n\n    TypeError: Cannot read properties of undefined (reading 'glyphIndexMap')\n\n    \u001b[0m \u001b[90m 311 |\u001b[39m \u001b[36mfunction\u001b[39m addGlyphNamesAll(font) {\n     \u001b[90m 312 |\u001b[39m     \u001b[36mlet\u001b[39m glyph\u001b[33m;\u001b[39m\n    \u001b[31m\u001b[1m>\u001b[22m\u001b[39m\u001b[90m 313 |\u001b[39m     \u001b[36mconst\u001b[39m glyphIndexMap \u001b[33m=\u001b[39m font\u001b[33m.\u001b[39mtables\u001b[33m.\u001b[39mcmap\u001b[33m.\u001b[39mglyphIndexMap\u001b[33m;\u001b[39m\n     \u001b[90m     |\u001b[39m                                            \u001b[31m\u001b[1m^\u001b[22m\u001b[39m\n     \u001b[90m 314 |\u001b[39m     \u001b[36mconst\u001b[39m charCodes \u001b[33m=\u001b[39m \u001b[33mObject\u001b[39m\u001b[33m.\u001b[39mkeys(glyphIndexMap)\u001b[33m;\u001b[39m\n     \u001b[90m 315 |\u001b[39m\n     \u001b[90m 316 |\u001b[39m     \u001b[36mfor\u001b[39m (\u001b[36mlet\u001b[39m i \u001b[33m=\u001b[39m \u001b[35m0\u001b[39m\u001b[33m;\u001b[39m i \u001b[33m<\u001b[39m charCodes\u001b[33m.\u001b[39mlength\u001b[33m;\u001b[39m i \u001b[33m+=\u001b[39m \u001b[35m1\u001b[39m) {\u001b[0m\n\n      at addGlyphNamesAll (src/encoding.mjs:313:44)\n      at addGlyphNames (src/encoding.mjs:361:9)\n      at parseBuffer (src/opentype.mjs:353:5)\n      at Object.<anonymous> (test/opentype/parseBuffer.test.js:125:22)\n\n  ● parse › preserves low-memory parsing behavior when requested\n\n    TypeError: Cannot read properties of undefined (reading 'glyphIndexMap')\n\n    \u001b[0m \u001b[90m 334 |\u001b[39m     font\u001b[33m.\u001b[39m_IndexToUnicodeMap \u001b[33m=\u001b[39m {}\u001b[33m;\u001b[39m\n     \u001b[90m 335 |\u001b[39m\n    \u001b[31m\u001b[1m>\u001b[22m\u001b[39m\u001b[90m 336 |\u001b[39m     \u001b[36mconst\u001b[39m glyphIndexMap \u001b[33m=\u001b[39m font\u001b[33m.\u001b[39mtables\u001b[33m.\u001b[39mcmap\u001b[33m.\u001b[39mglyphIndexMap\u001b[33m;\u001b[39m\n     \u001b[90m     |\u001b[39m                                            \u001b[31m\u001b[1m^\u001b[22m\u001b[39m\n     \u001b[90m 337 |\u001b[39m     \u001b[36mconst\u001b[39m charCodes \u001b[33m=\u001b[39m \u001b[33mObject\u001b[39m\u001b[33m.\u001b[39mkeys(glyphIndexMap)\u001b[33m;\u001b[39m\n     \u001b[90m 338 |\u001b[39m\n     \u001b[90m 339 |\u001b[39m     \u001b[36mfor\u001b[39m (\u001b[36mlet\u001b[39m i \u001b[33m=\u001b[39m \u001b[35m0\u001b[39m\u001b[33m;\u001b[39m i \u001b[33m<\u001b[39m charCodes\u001b[33m.\u001b[39mlength\u001b[33m;\u001b[39m i \u001b[33m+=\u001b[39m \u001b[35m1\u001b[39m) {\u001b[0m\n\n      at addGlyphNamesToUnicodeMap (src/encoding.mjs:336:44)\n      at addGlyphNames (src/encoding.mjs:359:9)\n      at parseBuffer (src/opentype.mjs:353:5)\n      at Object.<anonymous> (test/opentype/parseBuffer.test.js:133:22)\n\nTest Suites: 1 failed, 1 total\nTests:       3 failed, 4 passed, 7 total\nSnapshots:   0 total\nTime:        0.568 s\nRan all test suites within paths \"test/opentype/parseBuffer.test.js\".\nTest results written to: ../tmp/tmp762_ry_z/report.json"
+      },
+      "original": {
+        "returncode": 1,
+        "passed": false,
+        "total_cases": 7,
+        "target_execution": {
+          "source": "/testbed/src/opentype.mjs",
+          "reported": true,
+          "calls": 7
+        },
+        "tests": {
+          "0:parse parses a minimal TrueType ArrayBuffer into a Font object": "failed",
+          "1:parse accepts a Uint8Array input in addition to an ArrayBuffer": "failed",
+          "2:parse preserves low-memory parsing behavior when requested": "failed",
+          "3:parse rejects an unsupported OpenType signature": "passed",
+          "4:parse rejects WOFF2 input because decompression is external": "passed",
+          "5:parse rejects a supported font container without outline tables": "passed",
+          "6:parse rejects null input as invalid binary data": "passed"
+        },
+        "load_error": false,
+        "output": "phIndexMap\u001b[33m;\u001b[39m\n     \u001b[90m     |\u001b[39m                                            \u001b[31m\u001b[1m^\u001b[22m\u001b[39m\n     \u001b[90m 314 |\u001b[39m     \u001b[36mconst\u001b[39m charCodes \u001b[33m=\u001b[39m \u001b[33mObject\u001b[39m\u001b[33m.\u001b[39mkeys(glyphIndexMap)\u001b[33m;\u001b[39m\n     \u001b[90m 315 |\u001b[39m\n     \u001b[90m 316 |\u001b[39m     \u001b[36mfor\u001b[39m (\u001b[36mlet\u001b[39m i \u001b[33m=\u001b[39m \u001b[35m0\u001b[39m\u001b[33m;\u001b[39m i \u001b[33m<\u001b[39m charCodes\u001b[33m.\u001b[39mlength\u001b[33m;\u001b[39m i \u001b[33m+=\u001b[39m \u001b[35m1\u001b[39m) {\u001b[0m\n\n      at addGlyphNamesAll (src/encoding.mjs:313:44)\n      at addGlyphNames (src/encoding.mjs:361:9)\n      at parseBuffer (src/opentype.mjs:353:5)\n      at Object.<anonymous> (test/opentype/parseBuffer.test.js:108:22)\n\n  ● parse › accepts a Uint8Array input in addition to an ArrayBuffer\n\n    TypeError: Cannot read properties of undefined (reading 'glyphIndexMap')\n\n    \u001b[0m \u001b[90m 311 |\u001b[39m \u001b[36mfunction\u001b[39m addGlyphNamesAll(font) {\n     \u001b[90m 312 |\u001b[39m     \u001b[36mlet\u001b[39m glyph\u001b[33m;\u001b[39m\n    \u001b[31m\u001b[1m>\u001b[22m\u001b[39m\u001b[90m 313 |\u001b[39m     \u001b[36mconst\u001b[39m glyphIndexMap \u001b[33m=\u001b[39m font\u001b[33m.\u001b[39mtables\u001b[33m.\u001b[39mcmap\u001b[33m.\u001b[39mglyphIndexMap\u001b[33m;\u001b[39m\n     \u001b[90m     |\u001b[39m                                            \u001b[31m\u001b[1m^\u001b[22m\u001b[39m\n     \u001b[90m 314 |\u001b[39m     \u001b[36mconst\u001b[39m charCodes \u001b[33m=\u001b[39m \u001b[33mObject\u001b[39m\u001b[33m.\u001b[39mkeys(glyphIndexMap)\u001b[33m;\u001b[39m\n     \u001b[90m 315 |\u001b[39m\n     \u001b[90m 316 |\u001b[39m     \u001b[36mfor\u001b[39m (\u001b[36mlet\u001b[39m i \u001b[33m=\u001b[39m \u001b[35m0\u001b[39m\u001b[33m;\u001b[39m i \u001b[33m<\u001b[39m charCodes\u001b[33m.\u001b[39mlength\u001b[33m;\u001b[39m i \u001b[33m+=\u001b[39m \u001b[35m1\u001b[39m) {\u001b[0m\n\n      at addGlyphNamesAll (src/encoding.mjs:313:44)\n      at addGlyphNames (src/encoding.mjs:361:9)\n      at parseBuffer (src/opentype.mjs:353:5)\n      at Object.<anonymous> (test/opentype/parseBuffer.test.js:125:22)\n\n  ● parse › preserves low-memory parsing behavior when requested\n\n    TypeError: Cannot read properties of undefined (reading 'glyphIndexMap')\n\n    \u001b[0m \u001b[90m 334 |\u001b[39m     font\u001b[33m.\u001b[39m_IndexToUnicodeMap \u001b[33m=\u001b[39m {}\u001b[33m;\u001b[39m\n     \u001b[90m 335 |\u001b[39m\n    \u001b[31m\u001b[1m>\u001b[22m\u001b[39m\u001b[90m 336 |\u001b[39m     \u001b[36mconst\u001b[39m glyphIndexMap \u001b[33m=\u001b[39m font\u001b[33m.\u001b[39mtables\u001b[33m.\u001b[39mcmap\u001b[33m.\u001b[39mglyphIndexMap\u001b[33m;\u001b[39m\n     \u001b[90m     |\u001b[39m                                            \u001b[31m\u001b[1m^\u001b[22m\u001b[39m\n     \u001b[90m 337 |\u001b[39m     \u001b[36mconst\u001b[39m charCodes \u001b[33m=\u001b[39m \u001b[33mObject\u001b[39m\u001b[33m.\u001b[39mkeys(glyphIndexMap)\u001b[33m;\u001b[39m\n     \u001b[90m 338 |\u001b[39m\n     \u001b[90m 339 |\u001b[39m     \u001b[36mfor\u001b[39m (\u001b[36mlet\u001b[39m i \u001b[33m=\u001b[39m \u001b[35m0\u001b[39m\u001b[33m;\u001b[39m i \u001b[33m<\u001b[39m charCodes\u001b[33m.\u001b[39mlength\u001b[33m;\u001b[39m i \u001b[33m+=\u001b[39m \u001b[35m1\u001b[39m) {\u001b[0m\n\n      at addGlyphNamesToUnicodeMap (src/encoding.mjs:336:44)\n      at addGlyphNames (src/encoding.mjs:359:9)\n      at parseBuffer (src/opentype.mjs:353:5)\n      at Object.<anonymous> (test/opentype/parseBuffer.test.js:133:22)\n\nTest Suites: 1 failed, 1 total\nTests:       3 failed, 4 passed, 7 total\nSnapshots:   0 total\nTime:        0.639 s\nRan all test suites within paths \"test/opentype/parseBuffer.test.js\".\nTest results written to: ../tmp/tmp8uei6t38/report.json"
+      },
+      "status": "invalid_baseline",
+      "covered": true
+    }
+  },
+  "covered": true,
+  "validation": null,
+  "digest": "0091b02bd4908c93b7f5a5ca517a97ed401ae980ac62bf0eeaa646ab0a788c02"
+}

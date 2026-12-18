@@ -1,0 +1,65 @@
+{
+  "status": "protected_test_change",
+  "key": "javascript/engine/entry_006/attempt_01",
+  "actions": [
+    [
+      "model_a",
+      "discard_invalid_saved_suite"
+    ],
+    [
+      "model_a",
+      "generate",
+      "gpt-5-nano"
+    ],
+    [
+      "model_a",
+      "repair",
+      "gpt-5-nano"
+    ]
+  ],
+  "suites": {
+    "model_a": "import { jest } from '@jest/globals';\nimport { ShadowRendererDirectional } from '../../../../src/scene/renderer/shadow-renderer-directional.js';\nimport { Vec3 } from '../../../../src/core/math/vec3.js';\n\ndescribe('ShadowRendererDirectional.cullBounds', () => {\n  test('normal path: no visible casters', () => {\n    // Setup a fake instance (without invoking constructor)\n    const instance = Object.create(ShadowRendererDirectional.prototype);\n    instance.shadowRenderer = {\n      cullShadowCasters: jest.fn(),\n    };\n\n    // Create light with required fields\n    let renderDataFromGet;\n    const shadowCamNode = {\n      right: new Vec3(1, 0, 0),\n      up: new Vec3(0, 1, 0),\n      forward: new Vec3(0, 0, 1),\n      setRotation(rot) { this.rotation = rot; },\n      rotateLocal(rx, ry, rz) { /* no-op for test */ },\n      setPosition(pos) { this.position = pos; },\n      translateLocal(dx, dy, dz) { /* no-op for test */ },\n    };\n\n    const shadowCam = {\n      _node: shadowCamNode,\n      updateFrustum: jest.fn(),\n      nearClip: 0,\n      farClip: 0,\n      orthoHeight: 0,\n      aspectRatio: 0,\n    };\n\n    const light = {\n      _shadowMap: {},\n      _shadowBounds: { center: new Vec3(0, 0, 0), halfExtents: new Vec3(1, 1, 1) },\n      _shadowResolution: 4,\n      _isVsm: false,\n      _node: {\n        getRotation: () => new Vec3(0, 0, 0),\n      },\n      getRenderData: function () {\n        renderDataFromGet = {\n          shadowCamera: shadowCam,\n          visibleCasters: [],\n          shadowViewport: { set: jest.fn() },\n          shadowScissor: { set: jest.fn() },\n        };\n        return renderDataFromGet;\n      },\n    };\n\n    const comp = {};\n\n    // Call the method\n    ShadowRendererDirectional.prototype.cullBounds.call(instance, light, comp);\n\n    // Assertions\n    expect(shadowCam.updateFrustum).toHaveBeenCalled();\n    expect(instance.shadowRenderer.cullShadowCasters).toHaveBeenCalledWith(comp, light, renderDataFromGet.visibleCasters, shadowCam);\n    expect(renderDataFromGet.visibleCasters.length).toBe(0);\n    expect(shadowCam.nearClip).toBeCloseTo(0.01);\n    // farClip is set to a large value\n    expect(shadowCam.farClip).toBe(2000000);\n    // projectionCompensation should be set on the render data object\n    expect(renderDataFromGet.projectionCompensation).toBeGreaterThan(0);\n  });\n\n  test('retains casters within depth when present', () => {\n    const instance = Object.create(ShadowRendererDirectional.prototype);\n    // Spy on shadowRenderer\n    const meshInstance = {\n      shadowCascadeMask: 1,\n      aabb: {\n        center: new Vec3(0, 0, 0),\n        halfExtents: new Vec3(0, 0, 0),\n      },\n    };\n\n    // Shadow camera and node setup\n    const shadowCamNode = {\n      right: new Vec3(1, 0, 0),\n      up: new Vec3(0, 1, 0),\n      forward: new Vec3(0, 0, 1),\n      setRotation(rot) { this.rotation = rot; },\n      rotateLocal(rx, ry, rz) { /* no-op for test */ },\n      setPosition(pos) { this.position = pos; },\n      translateLocal(dx, dy, dz) { /* no-op for test */ },\n    };\n\n    const shadowCam = {\n      _node: shadowCamNode,\n      updateFrustum: jest.fn(),\n      nearClip: 0,\n      farClip: 0,\n      orthoHeight: 0,\n      aspectRatio: 0,\n    };\n\n    // Light with one initial caster\n    let renderDataFromGet;\n    const light = {\n      _shadowMap: {},\n      _shadowBounds: { center: new Vec3(0, 0, 0), halfExtents: new Vec3(1, 1, 1) },\n      _shadowResolution: 4,\n      _isVsm: false,\n      _node: {\n        getRotation: () => new Vec3(0, 0, 0),\n      },\n      getRenderData: function () {\n        renderDataFromGet = {\n          shadowCamera: shadowCam,\n          visibleCasters: [meshInstance],\n          shadowViewport: { set: jest.fn() },\n          shadowScissor: { set: jest.fn() },\n        };\n        return renderDataFromGet;\n      },\n    };\n\n    // First, ensure the cullShadowCasters mutates the visible casters to include our mesh\n    let fakeThisRenderCalls;\n    instance.shadowRenderer = {\n      cullShadowCasters: (comp, lightArg, visibleCasters) => {\n        // Replace with our single mesh instance\n        visibleCasters.length = 0;\n        visibleCasters.push(meshInstance);\n        fakeThisRenderCalls = true;\n      },\n    };\n\n    // Prepare fake \"comp\" argument\n    const comp = {};\n\n    // Call the method\n    ShadowRendererDirectional.prototype.cullBounds.call(instance, light, comp);\n\n    // Assertions\n    expect(shadowCam.updateFrustum).toHaveBeenCalled();\n    expect(renderDataFromGet.visibleCasters.length).toBe(1);\n    expect(renderDataFromGet.visibleCasters[0]).toBe(meshInstance);\n    // When there is a caster, the far/near range should be computed and the camera moved\n    expect(shadowCam.farClip).toBeGreaterThan(0);\n    expect(shadowCam.nearClip).toBeGreaterThanOrEqual(0);\n    // Ensure the camera was moved to adjust to near/far\n    expect(shadowCamNodePosition(instance, shadowCamNode)).toBeDefined();\n    // Projection compensation should be set\n    expect(renderDataFromGet.projectionCompensation).toBeGreaterThan(0);\n  });\n});\n\n// Helper to introspect shadowCamNode's final position if needed (safe no-op)\nfunction shadowCamNodePosition(_instance, node) {\n  // This is a lightweight utility to ensure the code path executes without throwing.\n  // We don't rely on exact values here; the test asserts that a reposition happened.\n  return node && node.position;\n}"
+  },
+  "results": {
+    "model_a": {
+      "test_file": "test/scene/renderer/shadow-renderer-directional/cullBounds.test.js",
+      "buggy": {
+        "returncode": 1,
+        "passed": false,
+        "total_cases": 2,
+        "target_execution": {
+          "source": "/testbed/src/scene/renderer/shadow-renderer-directional.js",
+          "reported": true,
+          "calls": 2
+        },
+        "tests": {
+          "0:ShadowRendererDirectional.cullBounds normal path: no visible casters": "failed",
+          "1:ShadowRendererDirectional.cullBounds retains casters within depth when present": "passed"
+        },
+        "load_error": false,
+        "output": "(node:15) ExperimentalWarning: VM Modules is an experimental feature and might change at any time\n(Use `node --trace-warnings ...` to show where the warning was created)\nFAIL test/scene/renderer/shadow-renderer-directional/cullBounds.test.js\n  ShadowRendererDirectional.cullBounds\n    ✕ normal path: no visible casters (6 ms)\n    ✓ retains casters within depth when present (1 ms)\n\n  ● ShadowRendererDirectional.cullBounds › normal path: no visible casters\n\n    expect(received).toBe(expected) // Object.is equality\n\n    Expected: 2000000\n    Received: 2.2\n\n    \u001b[0m \u001b[90m 62 |\u001b[39m     expect(shadowCam\u001b[33m.\u001b[39mnearClip)\u001b[33m.\u001b[39mtoBeCloseTo(\u001b[35m0.01\u001b[39m)\u001b[33m;\u001b[39m\n     \u001b[90m 63 |\u001b[39m     \u001b[90m// farClip is set to a large value\u001b[39m\n    \u001b[31m\u001b[1m>\u001b[22m\u001b[39m\u001b[90m 64 |\u001b[39m     expect(shadowCam\u001b[33m.\u001b[39mfarClip)\u001b[33m.\u001b[39mtoBe(\u001b[35m2000000\u001b[39m)\u001b[33m;\u001b[39m\n     \u001b[90m    |\u001b[39m                               \u001b[31m\u001b[1m^\u001b[22m\u001b[39m\n     \u001b[90m 65 |\u001b[39m     \u001b[90m// projectionCompensation should be set on the render data object\u001b[39m\n     \u001b[90m 66 |\u001b[39m     expect(renderDataFromGet\u001b[33m.\u001b[39mprojectionCompensation)\u001b[33m.\u001b[39mtoBeGreaterThan(\u001b[35m0\u001b[39m)\u001b[33m;\u001b[39m\n     \u001b[90m 67 |\u001b[39m   })\u001b[33m;\u001b[39m\u001b[0m\n\n      at Object.<anonymous> (test/scene/renderer/shadow-renderer-directional/cullBounds.test.js:64:31)\n\nTest Suites: 1 failed, 1 total\nTests:       1 failed, 1 passed, 2 total\nSnapshots:   0 total\nTime:        0.444 s\nRan all test suites within paths \"test/scene/renderer/shadow-renderer-directional/cullBounds.test.js\".\nTest results written to: ../tmp/tmp3vzh7ns3/report.json"
+      },
+      "original": {
+        "returncode": 1,
+        "passed": false,
+        "total_cases": 2,
+        "target_execution": {
+          "source": "/testbed/src/scene/renderer/shadow-renderer-directional.js",
+          "reported": true,
+          "calls": 2
+        },
+        "tests": {
+          "0:ShadowRendererDirectional.cullBounds normal path: no visible casters": "failed",
+          "1:ShadowRendererDirectional.cullBounds retains casters within depth when present": "failed"
+        },
+        "load_error": false,
+        "output": "(node:28) ExperimentalWarning: VM Modules is an experimental feature and might change at any time\n(Use `node --trace-warnings ...` to show where the warning was created)\nFAIL test/scene/renderer/shadow-renderer-directional/cullBounds.test.js\n  ShadowRendererDirectional.cullBounds\n    ✕ normal path: no visible casters (6 ms)\n    ✕ retains casters within depth when present (1 ms)\n\n  ● ShadowRendererDirectional.cullBounds › normal path: no visible casters\n\n    expect(received).toBe(expected) // Object.is equality\n\n    Expected: 2000000\n    Received: 2.2\n\n    \u001b[0m \u001b[90m 62 |\u001b[39m     expect(shadowCam\u001b[33m.\u001b[39mnearClip)\u001b[33m.\u001b[39mtoBeCloseTo(\u001b[35m0.01\u001b[39m)\u001b[33m;\u001b[39m\n     \u001b[90m 63 |\u001b[39m     \u001b[90m// farClip is set to a large value\u001b[39m\n    \u001b[31m\u001b[1m>\u001b[22m\u001b[39m\u001b[90m 64 |\u001b[39m     expect(shadowCam\u001b[33m.\u001b[39mfarClip)\u001b[33m.\u001b[39mtoBe(\u001b[35m2000000\u001b[39m)\u001b[33m;\u001b[39m\n     \u001b[90m    |\u001b[39m                               \u001b[31m\u001b[1m^\u001b[22m\u001b[39m\n     \u001b[90m 65 |\u001b[39m     \u001b[90m// projectionCompensation should be set on the render data object\u001b[39m\n     \u001b[90m 66 |\u001b[39m     expect(renderDataFromGet\u001b[33m.\u001b[39mprojectionCompensation)\u001b[33m.\u001b[39mtoBeGreaterThan(\u001b[35m0\u001b[39m)\u001b[33m;\u001b[39m\n     \u001b[90m 67 |\u001b[39m   })\u001b[33m;\u001b[39m\u001b[0m\n\n      at Object.<anonymous> (test/scene/renderer/shadow-renderer-directional/cullBounds.test.js:64:31)\n\n  ● ShadowRendererDirectional.cullBounds › retains casters within depth when present\n\n    expect(received).toBeGreaterThan(expected)\n\n    Expected: > 0\n    Received:   NaN\n\n    \u001b[0m \u001b[90m 146 |\u001b[39m     expect(shadowCamNodePosition(instance\u001b[33m,\u001b[39m shadowCamNode))\u001b[33m.\u001b[39mtoBeDefined()\u001b[33m;\u001b[39m\n     \u001b[90m 147 |\u001b[39m     \u001b[90m// Projection compensation should be set\u001b[39m\n    \u001b[31m\u001b[1m>\u001b[22m\u001b[39m\u001b[90m 148 |\u001b[39m     expect(renderDataFromGet\u001b[33m.\u001b[39mprojectionCompensation)\u001b[33m.\u001b[39mtoBeGreaterThan(\u001b[35m0\u001b[39m)\u001b[33m;\u001b[39m\n     \u001b[90m     |\u001b[39m                                                      \u001b[31m\u001b[1m^\u001b[22m\u001b[39m\n     \u001b[90m 149 |\u001b[39m   })\u001b[33m;\u001b[39m\n     \u001b[90m 150 |\u001b[39m })\u001b[33m;\u001b[39m\n     \u001b[90m 151 |\u001b[39m\u001b[0m\n\n      at Object.<anonymous> (test/scene/renderer/shadow-renderer-directional/cullBounds.test.js:148:54)\n\nTest Suites: 1 failed, 1 total\nTests:       2 failed, 2 total\nSnapshots:   0 total\nTime:        0.447 s\nRan all test suites within paths \"test/scene/renderer/shadow-renderer-directional/cullBounds.test.js\".\nTest results written to: ../tmp/tmprfjgg0am/report.json"
+      },
+      "status": "invalid_baseline",
+      "covered": true
+    }
+  },
+  "covered": false,
+  "validation": null,
+  "digest": "83694bf526c672e4db3a651e0e2322961ca597a41c5ddbb443d6cc96523c0749"
+}

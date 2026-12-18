@@ -1,0 +1,82 @@
+{
+  "status": "unresolved_suite",
+  "key": "javascript/pdf.js/entry_003/attempt_01",
+  "actions": [
+    [
+      "model_a",
+      "discard_invalid_saved_suite"
+    ],
+    [
+      "model_a",
+      "generate",
+      "gpt-5-nano"
+    ],
+    [
+      "model_a",
+      "repair",
+      "gpt-5-nano"
+    ],
+    [
+      "model_a",
+      "repair",
+      "gpt-5-nano"
+    ],
+    [
+      "model_a",
+      "repair",
+      "gpt-5-nano"
+    ],
+    [
+      "model_a",
+      "repair",
+      "gpt-5-nano"
+    ]
+  ],
+  "suites": {
+    "model_a": "import { describe, beforeAll, test, expect, jest } from '@jest/globals';\n\nlet PDFViewerClass;\nlet ScrollMode;\n\n// Mock helper to create a mock page with a div and an updatePageNumber spy\nconst createMockPage = (label) => {\n  const div = document.createElement('div');\n  div.textContent = label;\n  return {\n    div,\n    updatePageNumber: jest.fn(),\n    // clone() and other methods are not needed for these tests\n  };\n};\n\n// Mock pdfjs-lib and web-null_l10n as virtual modules for ESM environments\njest.mock('pdfjs-lib', () => ({\n  getDocument: jest.fn(() => Promise.resolve({})),\n  PDFViewer: function () {},\n  EventBus: class EventBus {},\n}), { virtual: true });\n\njest.mock('web-null_l10n', () => ({}), { virtual: true });\n\ndescribe('PDFViewer.onPagesEdited', () => {\n  beforeAll(async () => {\n    // Dynamically import production module after mocks are in place\n    const pvModule = await import('../../../web/pdf_viewer.js');\n    PDFViewerClass = pvModule.PDFViewer;\n\n    // Load ScrollMode from ui_utils\n    const uiModule = await import('../../../web/ui_utils.js');\n    ScrollMode = uiModule.ScrollMode;\n  });\n\n  test('cancelDelete restores saved pages and updates viewer', () => {\n    // Setup a fresh PDFViewer instance\n    const pdfViewer = new PDFViewerClass({});\n\n    // Prepare two mock pages\n    const p1 = createMockPage('p1');\n    const p2 = createMockPage('p2');\n\n    // Initial pages\n    const initialPages = [p1, p2];\n    pdfViewer._pages = initialPages;\n\n    // Ensure viewer is used (not PAGE mode)\n    pdfViewer._scrollMode = -1; // not equal to ScrollMode.PAGE\n    const fragmentCapture = { frag: null };\n    pdfViewer.viewer = {\n      replaceChildren: (frag) => {\n        fragmentCapture.frag = frag;\n      },\n    };\n\n    // Pages mapper for rebuild\n    const pagesMapper = {\n      pagesNumber: 2,\n      getPrevPageNumber: (i) => i, // 1 -> 1, 2 -> 2\n    };\n\n    // First, simulate a delete operation which saves current pages\n    pdfViewer.onPagesEdited({ pagesMapper, type: 'delete', pageNumbers: [1] });\n\n    // Now cancel the delete\n    pdfViewer.onPagesEdited({ pagesMapper, type: 'cancelDelete' });\n\n    // Assertions:\n    // 1) updatePageNumber called for each saved page in order\n    expect(p1.updatePageNumber).toHaveBeenCalledWith(1);\n    expect(p2.updatePageNumber).toHaveBeenCalledWith(2);\n\n    // 2) viewer fragment contains both page divs in order\n    const frag = fragmentCapture.frag;\n    expect(frag).toBeInstanceOf(DocumentFragment);\n    const children = Array.from(frag.childNodes);\n    expect(children.length).toBe(2);\n    expect(children[0]).toBe(p1.div);\n    expect(children[1]).toBe(p2.div);\n\n    // 3) internal pages reference restored\n    expect(pdfViewer._pages).toBe(initialPages);\n  });\n\n  test('invalid input rebuilds pages with mapping (normal path)', () => {\n    const pdfViewer = new PDFViewerClass({});\n\n    // Prepare two mock pages\n    const p1 = createMockPage('p1');\n    const p2 = createMockPage('p2');\n    const initialPages = [p1, p2];\n    pdfViewer._pages = initialPages;\n\n    pdfViewer._scrollMode = -1;\n    const fragmentCapture = { frag: null };\n    pdfViewer.viewer = {\n      replaceChildren: (frag) => {\n        fragmentCapture.frag = frag;\n      },\n    };\n\n    const pagesMapper = {\n      pagesNumber: 2,\n      getPrevPageNumber: (i) => i, // 1 -> 1, 2 -> 2\n    };\n\n    // Use an \"invalid\" type to exercise the non-branch-specific rebuild path\n    pdfViewer.onPagesEdited({ pagesMapper, type: 'unknownType', pageNumbers: [] });\n\n    // Assertions:\n    // 1) updatePageNumber called for each page in order\n    expect(p1.updatePageNumber).toHaveBeenCalledWith(1);\n    expect(p2.updatePageNumber).toHaveBeenCalledWith(2);\n\n    // 2) pages array remains the same reference and contains the same pages\n    expect(pdfViewer._pages).toBe(initialPages);\n\n    // 3) viewer fragment contains both page divs in order\n    const frag = fragmentCapture.frag;\n    expect(frag).toBeInstanceOf(DocumentFragment);\n    const children = Array.from(frag.childNodes);\n    expect(children.length).toBe(2);\n    expect(children[0]).toBe(p1.div);\n    expect(children[1]).toBe(p2.div);\n  });\n\n  test('cancelDelete with no saved data returns without error', () => {\n    const pdfViewer = new PDFViewerClass({});\n\n    // Prepare two mock pages\n    const p1 = createMockPage('p1');\n    const p2 = createMockPage('p2');\n    const initialPages = [p1, p2];\n    pdfViewer._pages = initialPages;\n\n    // No savedPageViews has been set because we did not perform a delete/cut\n    // Attempt to cancelDelete; should return early and not mutate _pages\n    pdfViewer._scrollMode = -1;\n    pdfViewer.viewer = {\n      replaceChildren: () => {\n        throw new Error('replaceChildren should not be called');\n      },\n    };\n\n    const pagesMapper = {\n      pagesNumber: 2,\n      getPrevPageNumber: (i) => i,\n    };\n\n    expect(() => {\n      pdfViewer.onPagesEdited({ pagesMapper, type: 'cancelDelete' });\n    }).not.toThrow();\n\n    // _pages should remain unchanged\n    expect(pdfViewer._pages).toBe(initialPages);\n  });\n});"
+  },
+  "results": {
+    "model_a": {
+      "test_file": "test/web/pdf_viewer/onPagesEdited.test.js",
+      "buggy": {
+        "returncode": 1,
+        "passed": false,
+        "total_cases": 3,
+        "target_execution": {
+          "source": "/testbed/web/pdf_viewer.js",
+          "reported": false,
+          "calls": null
+        },
+        "tests": {
+          "0:PDFViewer.onPagesEdited cancelDelete restores saved pages and updates viewer": "failed",
+          "1:PDFViewer.onPagesEdited invalid input rebuilds pages with mapping (normal path)": "failed",
+          "2:PDFViewer.onPagesEdited cancelDelete with no saved data returns without error": "failed"
+        },
+        "load_error": false,
+        "output": "(node:14) ExperimentalWarning: VM Modules is an experimental feature and might change at any time\n(Use `node --trace-warnings ...` to show where the warning was created)\nFAIL test/web/pdf_viewer/onPagesEdited.test.js\n  PDFViewer.onPagesEdited\n    ✕ cancelDelete restores saved pages and updates viewer (7 ms)\n    ✕ invalid input rebuilds pages with mapping (normal path)\n    ✕ cancelDelete with no saved data returns without error\n\n  ● PDFViewer.onPagesEdited › cancelDelete restores saved pages and updates viewer\n\n    Cannot find module 'pdfjs-lib' from 'web/pdf_viewer.js'\n\n      at Resolver._throwModNotFoundError (.adverbug_jest_runtime/node_modules/jest-resolve/build/index.js:863:11)\n\n  ● PDFViewer.onPagesEdited › invalid input rebuilds pages with mapping (normal path)\n\n    Cannot find module 'pdfjs-lib' from 'web/pdf_viewer.js'\n\n      at Resolver._throwModNotFoundError (.adverbug_jest_runtime/node_modules/jest-resolve/build/index.js:863:11)\n\n  ● PDFViewer.onPagesEdited › cancelDelete with no saved data returns without error\n\n    Cannot find module 'pdfjs-lib' from 'web/pdf_viewer.js'\n\n      at Resolver._throwModNotFoundError (.adverbug_jest_runtime/node_modules/jest-resolve/build/index.js:863:11)\n\nTest Suites: 1 failed, 1 total\nTests:       3 failed, 3 total\nSnapshots:   0 total\nTime:        0.43 s\nRan all test suites within paths \"test/web/pdf_viewer/onPagesEdited.test.js\".\nTest results written to: ../tmp/tmp7jo4s6av/report.json"
+      },
+      "original": {
+        "returncode": 1,
+        "passed": false,
+        "total_cases": 3,
+        "target_execution": {
+          "source": "/testbed/web/pdf_viewer.js",
+          "reported": false,
+          "calls": null
+        },
+        "tests": {
+          "0:PDFViewer.onPagesEdited cancelDelete restores saved pages and updates viewer": "failed",
+          "1:PDFViewer.onPagesEdited invalid input rebuilds pages with mapping (normal path)": "failed",
+          "2:PDFViewer.onPagesEdited cancelDelete with no saved data returns without error": "failed"
+        },
+        "load_error": false,
+        "output": "(node:27) ExperimentalWarning: VM Modules is an experimental feature and might change at any time\n(Use `node --trace-warnings ...` to show where the warning was created)\nFAIL test/web/pdf_viewer/onPagesEdited.test.js\n  PDFViewer.onPagesEdited\n    ✕ cancelDelete restores saved pages and updates viewer (7 ms)\n    ✕ invalid input rebuilds pages with mapping (normal path)\n    ✕ cancelDelete with no saved data returns without error\n\n  ● PDFViewer.onPagesEdited › cancelDelete restores saved pages and updates viewer\n\n    Cannot find module 'pdfjs-lib' from 'web/pdf_viewer.js'\n\n      at Resolver._throwModNotFoundError (.adverbug_jest_runtime/node_modules/jest-resolve/build/index.js:863:11)\n\n  ● PDFViewer.onPagesEdited › invalid input rebuilds pages with mapping (normal path)\n\n    Cannot find module 'pdfjs-lib' from 'web/pdf_viewer.js'\n\n      at Resolver._throwModNotFoundError (.adverbug_jest_runtime/node_modules/jest-resolve/build/index.js:863:11)\n\n  ● PDFViewer.onPagesEdited › cancelDelete with no saved data returns without error\n\n    Cannot find module 'pdfjs-lib' from 'web/pdf_viewer.js'\n\n      at Resolver._throwModNotFoundError (.adverbug_jest_runtime/node_modules/jest-resolve/build/index.js:863:11)\n\nTest Suites: 1 failed, 1 total\nTests:       3 failed, 3 total\nSnapshots:   0 total\nTime:        0.428 s\nRan all test suites within paths \"test/web/pdf_viewer/onPagesEdited.test.js\".\nTest results written to: ../tmp/tmp8qwoztdz/report.json"
+      },
+      "status": "invalid_baseline",
+      "covered": false
+    }
+  },
+  "covered": false,
+  "validation": null,
+  "digest": "7644744252f57d0cece58a3a8ed53e4b431b14780febe698435f6b9bd35f2fe8"
+}

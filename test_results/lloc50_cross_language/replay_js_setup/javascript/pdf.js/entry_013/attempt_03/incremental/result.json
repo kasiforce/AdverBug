@@ -1,0 +1,131 @@
+{
+  "status": "confirmed",
+  "key": "javascript/pdf.js/entry_013/attempt_03",
+  "actions": [
+    [
+      "model_a",
+      "discard_invalid_saved_suite"
+    ],
+    [
+      "model_a",
+      "generate",
+      "gpt-5-nano"
+    ],
+    [
+      "model_a",
+      "repair",
+      "gpt-5-nano"
+    ],
+    [
+      "model_a",
+      "repair",
+      "gpt-5-nano"
+    ],
+    [
+      "model_b",
+      "generate",
+      "gpt-5.6-luna"
+    ],
+    [
+      "judge",
+      "validate",
+      "gpt-5.6-luna"
+    ]
+  ],
+  "suites": {
+    "model_a": "import { jest } from '@jest/globals';\nimport { PartialEvaluator } from '../../../src/core/evaluator.js';\n\nfunction createEvaluator() {\n  const fake = Object.create(PartialEvaluator.prototype);\n  fake.xref = {\n    fetchIfRef: (v) => v,\n  };\n  return fake;\n}\n\nconst FIXED_PITCH = 1 << 0;\n\ndescribe('PartialEvaluator.extractWidths', () => {\n  test('Composite: simple /DW and /W produce widths and fixed pitch', () => {\n    const evaluator = createEvaluator();\n    const dict = {\n      get: (key) => {\n        if (key === 'DW') return 60;\n        if (key === 'W') return [0, 5, 60];\n        return undefined;\n      },\n    };\n    const descriptor = {};\n    const properties = { composite: true, vertical: false, firstChar: 0, flags: 0 };\n\n    evaluator.extractWidths(dict, descriptor, properties);\n\n    expect(properties.defaultWidth).toBe(60);\n    expect(Array.isArray(properties.widths)).toBe(true);\n    expect(properties.widths.length).toBe(6);\n    for (let i = 0; i <= 5; i++) {\n      expect(properties.widths[i]).toBe(60);\n    }\n    expect((properties.flags & FIXED_PITCH) !== 0).toBe(true);\n  });\n\n  test('Non-composite: /Widths array maps widths starting at firstChar and fixed pitch', () => {\n    const evaluator = createEvaluator();\n    const dict = {\n      get: (key) => {\n        if (key === 'Widths') return [9, 9, 9];\n        if (key === 'MissingWidth') return 9;\n        return undefined;\n      },\n    };\n    // Descriptor must provide a get method for compatibility with the implementation path\n    const descriptor = {\n      get: (key) => dict.get(key),\n    };\n    const descriptorLike = descriptor; // alias for clarity\n    const properties = { composite: false, vertical: false, firstChar: 2, flags: 0 };\n\n    evaluator.extractWidths(dict, descriptorLike, properties);\n\n    expect(properties.defaultWidth).toBe(9);\n    expect(properties.widths[2]).toBe(9);\n    expect(properties.widths[3]).toBe(9);\n    expect(properties.widths[4]).toBe(9);\n    expect((properties.flags & FIXED_PITCH) !== 0).toBe(true);\n  });\n\n  test('Composite: invalid /W data does not crash and sets defaults', () => {\n    const evaluator = createEvaluator();\n    const dict = {\n      get: (key) => {\n        if (key === 'DW') return 60;\n        if (key === 'W') return [0, 'x'];\n        return undefined;\n      },\n    };\n    const descriptor = {};\n    const properties = { composite: true, vertical: false, firstChar: 0, flags: 0 };\n\n    evaluator.extractWidths(dict, descriptor, properties);\n\n    expect(properties.defaultWidth).toBe(60);\n    // widths should remain an empty array\n    expect(Array.isArray(properties.widths)).toBe(true);\n    expect(properties.widths.length).toBe(0);\n    // still should apply FixedPitch since there are no conflicting widths\n    expect((properties.flags & FIXED_PITCH) !== 0).toBe(true);\n  });\n\n  test('Composite: vertical W2 path sets default metrics and vmetrics', () => {\n    const evaluator = createEvaluator();\n    const dict = {\n      get: (key) => {\n        if (key === 'DW') return 50;\n        if (key === 'W') return [0, 1, 50];\n        // W2 will be accessed via get, but DW2 via getArray\n        if (key === 'W2') return [0, [50, 60, 70]];\n        return undefined;\n      },\n      getArray: (key) => {\n        if (key === 'DW2') return [880, -1000];\n        return undefined;\n      },\n    };\n    const descriptor = {};\n    const properties = { composite: true, vertical: true, firstChar: 0, flags: 0 };\n\n    evaluator.extractWidths(dict, descriptor, properties);\n\n    expect(properties.defaultWidth).toBe(50);\n    expect(properties.defaultVMetrics).toEqual([-1000, 25, 880]);\n    // vmetrics should have an entry at index 0 with the triplet [50,60,70]\n    expect(Array.isArray(properties.vmetrics)).toBe(true);\n    expect(properties.vmetrics[0]).toEqual([50, 60, 70]);\n  });\n});",
+    "model_b": "import { jest } from \"@jest/globals\";\nimport { PartialEvaluator } from \"../../../src/core/evaluator.js\";\nimport { FontFlags } from \"../../../src/core/fonts_utils.js\";\nimport { Name } from \"../../../src/core/primitives.js\";\n\nfunction createEvaluator(fetchIfRef = value => value) {\n  const evaluator = Object.create(PartialEvaluator.prototype);\n  evaluator.xref = { fetchIfRef };\n  return evaluator;\n}\n\nfunction createDict(entries = {}) {\n  return {\n    get: jest.fn(key => entries[key]),\n    getArray: jest.fn(key => entries[key]),\n  };\n}\n\ndescribe(\"PartialEvaluator.extractWidths\", () => {\n  test(\"collects composite horizontal widths and preserves a fixed-pitch font\", () => {\n    const evaluator = createEvaluator(value =>\n      value === \"width-ref\" ? 500 : value\n    );\n    const dict = createDict({\n      DW: 499.2,\n      W: [1, [500, \"width-ref\"], 3, 4, 500],\n    });\n    const properties = {\n      composite: true,\n      vertical: false,\n      flags: 0,\n    };\n\n    evaluator.extractWidths(dict, {}, properties);\n\n    expect(properties.defaultWidth).toBe(500);\n    expect(properties.widths[1]).toBe(500);\n    expect(properties.widths[2]).toBe(500);\n    expect(properties.widths[3]).toBe(500);\n    expect(properties.widths[4]).toBe(500);\n    expect(properties.defaultVMetrics).toBeUndefined();\n    expect(properties.vmetrics).toEqual([]);\n    expect(properties.flags & FontFlags.FixedPitch).toBe(FontFlags.FixedPitch);\n  });\n\n  test(\"collects vertical metrics and uses DW2 defaults when valid\", () => {\n    const evaluator = createEvaluator();\n    const dict = createDict({\n      DW: 600,\n      W: [7, 600],\n      DW2: [900, -1100],\n      W2: [7, [10, 20, 30, 11, 21, 31]],\n    });\n    const properties = {\n      composite: true,\n      vertical: true,\n      flags: 0,\n    };\n\n    evaluator.extractWidths(dict, {}, properties);\n\n    expect(properties.defaultWidth).toBe(600);\n    expect(properties.defaultVMetrics).toEqual([-1100, 300, 900]);\n    expect(properties.vmetrics[7]).toEqual([10, 20, 30]);\n    expect(properties.vmetrics[8]).toEqual([11, 21, 31]);\n  });\n\n  test(\"uses fallback defaults and stops invalid composite width data\", () => {\n    const evaluator = createEvaluator();\n    const dict = createDict({\n      DW: \"invalid\",\n      W: [\"invalid-start\", 4, 700],\n      DW2: [880],\n      W2: [2, 4, \"invalid\", 20, 30],\n    });\n    const properties = {\n      composite: true,\n      vertical: true,\n      flags: FontFlags.FixedPitch,\n    };\n\n    evaluator.extractWidths(dict, {}, properties);\n\n    expect(properties.defaultWidth).toBe(1000);\n    expect(properties.widths).toEqual([]);\n    expect(properties.defaultVMetrics).toEqual([-1000, 500, 880]);\n    expect(properties.vmetrics).toEqual([]);\n    expect(properties.flags & FontFlags.FixedPitch).toBe(FontFlags.FixedPitch);\n  });\n\n  test(\"collects non-composite widths from firstChar and clears FixedPitch for differing widths\", () => {\n    const evaluator = createEvaluator(value =>\n      value === \"width-ref\" ? 700 : value\n    );\n    const dict = createDict({\n      Widths: [500, \"width-ref\", \"not-a-number\"],\n    });\n    const descriptor = {\n      get: jest.fn(key => (key === \"MissingWidth\" ? 500 : undefined)),\n    };\n    const properties = {\n      composite: false,\n      vertical: false,\n      firstChar: 32,\n      flags: FontFlags.FixedPitch,\n    };\n\n    evaluator.extractWidths(dict, descriptor, properties);\n\n    expect(properties.defaultWidth).toBe(500);\n    expect(properties.widths[32]).toBe(500);\n    expect(properties.widths[33]).toBe(700);\n    expect(properties.widths[34]).toBeUndefined();\n    expect(properties.defaultVMetrics).toBeUndefined();\n    expect(properties.vmetrics).toEqual([]);\n    expect(properties.flags & FontFlags.FixedPitch).toBe(0);\n    expect(descriptor.get).toHaveBeenCalledWith(\"MissingWidth\");\n  });\n\n  test(\"falls back to base-font metrics when non-composite widths are absent\", () => {\n    const evaluator = createEvaluator();\n    const metrics = {\n      widths: [250, 500],\n      defaultWidth: 250,\n    };\n    evaluator.getBaseFontMetrics = jest.fn(() => metrics);\n    evaluator.buildCharCodeToWidth = jest.fn(() => [250, 500]);\n\n    const dict = createDict({\n      BaseFont: Name.get(\"FallbackFont\"),\n    });\n    const properties = {\n      composite: false,\n      vertical: false,\n      firstChar: 40,\n      flags: 0,\n    };\n\n    evaluator.extractWidths(dict, {}, properties);\n\n    expect(evaluator.getBaseFontMetrics).toHaveBeenCalledWith(\"FallbackFont\");\n    expect(evaluator.buildCharCodeToWidth).toHaveBeenCalledWith(\n      metrics.widths,\n      properties\n    );\n    expect(properties.defaultWidth).toBe(250);\n    expect(properties.widths).toEqual([250, 500]);\n    expect(properties.defaultVMetrics).toBeUndefined();\n    expect(properties.vmetrics).toEqual([]);\n    expect(properties.flags & FontFlags.FixedPitch).toBe(0);\n  });\n});"
+  },
+  "results": {
+    "model_a": {
+      "test_file": "test/core/evaluator/extractWidths.test.js",
+      "buggy": {
+        "returncode": 0,
+        "passed": true,
+        "total_cases": 4,
+        "target_execution": {
+          "source": "/testbed/src/core/evaluator.js",
+          "reported": true,
+          "calls": 4
+        },
+        "tests": {
+          "0:PartialEvaluator.extractWidths Composite: simple /DW and /W produce widths and fixed pitch": "passed",
+          "1:PartialEvaluator.extractWidths Non-composite: /Widths array maps widths starting at firstChar and fixed pitch": "passed",
+          "2:PartialEvaluator.extractWidths Composite: invalid /W data does not crash and sets defaults": "passed",
+          "3:PartialEvaluator.extractWidths Composite: vertical W2 path sets default metrics and vmetrics": "passed"
+        },
+        "load_error": false,
+        "output": "(node:14) ExperimentalWarning: VM Modules is an experimental feature and might change at any time\n(Use `node --trace-warnings ...` to show where the warning was created)\nPASS test/core/evaluator/extractWidths.test.js\n  PartialEvaluator.extractWidths\n    ✓ Composite: simple /DW and /W produce widths and fixed pitch (5 ms)\n    ✓ Non-composite: /Widths array maps widths starting at firstChar and fixed pitch (1 ms)\n    ✓ Composite: invalid /W data does not crash and sets defaults (1 ms)\n    ✓ Composite: vertical W2 path sets default metrics and vmetrics (2 ms)\n\nTest Suites: 1 passed, 1 total\nTests:       4 passed, 4 total\nSnapshots:   0 total\nTime:        0.637 s\nRan all test suites within paths \"test/core/evaluator/extractWidths.test.js\".\nTest results written to: ../tmp/tmpzqdi0yih/report.json"
+      },
+      "original": {
+        "returncode": 0,
+        "passed": true,
+        "total_cases": 4,
+        "target_execution": {
+          "source": "/testbed/src/core/evaluator.js",
+          "reported": true,
+          "calls": 4
+        },
+        "tests": {
+          "0:PartialEvaluator.extractWidths Composite: simple /DW and /W produce widths and fixed pitch": "passed",
+          "1:PartialEvaluator.extractWidths Non-composite: /Widths array maps widths starting at firstChar and fixed pitch": "passed",
+          "2:PartialEvaluator.extractWidths Composite: invalid /W data does not crash and sets defaults": "passed",
+          "3:PartialEvaluator.extractWidths Composite: vertical W2 path sets default metrics and vmetrics": "passed"
+        },
+        "load_error": false,
+        "output": "(node:27) ExperimentalWarning: VM Modules is an experimental feature and might change at any time\n(Use `node --trace-warnings ...` to show where the warning was created)\nPASS test/core/evaluator/extractWidths.test.js\n  PartialEvaluator.extractWidths\n    ✓ Composite: simple /DW and /W produce widths and fixed pitch (5 ms)\n    ✓ Non-composite: /Widths array maps widths starting at firstChar and fixed pitch (1 ms)\n    ✓ Composite: invalid /W data does not crash and sets defaults (1 ms)\n    ✓ Composite: vertical W2 path sets default metrics and vmetrics (2 ms)\n\nTest Suites: 1 passed, 1 total\nTests:       4 passed, 4 total\nSnapshots:   0 total\nTime:        0.645 s\nRan all test suites within paths \"test/core/evaluator/extractWidths.test.js\".\nTest results written to: ../tmp/tmpq20lqfp1/report.json"
+      },
+      "status": "survived",
+      "covered": true
+    },
+    "model_b": {
+      "test_file": "test/core/evaluator/extractWidths.test.js",
+      "buggy": {
+        "returncode": 0,
+        "passed": true,
+        "total_cases": 5,
+        "target_execution": {
+          "source": "/testbed/src/core/evaluator.js",
+          "reported": true,
+          "calls": 5
+        },
+        "tests": {
+          "0:PartialEvaluator.extractWidths collects composite horizontal widths and preserves a fixed-pitch font": "passed",
+          "1:PartialEvaluator.extractWidths collects vertical metrics and uses DW2 defaults when valid": "passed",
+          "2:PartialEvaluator.extractWidths uses fallback defaults and stops invalid composite width data": "passed",
+          "3:PartialEvaluator.extractWidths collects non-composite widths from firstChar and clears FixedPitch for differing widths": "passed",
+          "4:PartialEvaluator.extractWidths falls back to base-font metrics when non-composite widths are absent": "passed"
+        },
+        "load_error": false,
+        "output": "(node:14) ExperimentalWarning: VM Modules is an experimental feature and might change at any time\n(Use `node --trace-warnings ...` to show where the warning was created)\nPASS test/core/evaluator/extractWidths.test.js\n  PartialEvaluator.extractWidths\n    ✓ collects composite horizontal widths and preserves a fixed-pitch font (7 ms)\n    ✓ collects vertical metrics and uses DW2 defaults when valid (1 ms)\n    ✓ uses fallback defaults and stops invalid composite width data (1 ms)\n    ✓ collects non-composite widths from firstChar and clears FixedPitch for differing widths (1 ms)\n    ✓ falls back to base-font metrics when non-composite widths are absent (1 ms)\n\nTest Suites: 1 passed, 1 total\nTests:       5 passed, 5 total\nSnapshots:   0 total\nTime:        0.666 s\nRan all test suites within paths \"test/core/evaluator/extractWidths.test.js\".\nTest results written to: ../tmp/tmp9vxorec_/report.json"
+      },
+      "original": {
+        "returncode": 0,
+        "passed": true,
+        "total_cases": 5,
+        "target_execution": {
+          "source": "/testbed/src/core/evaluator.js",
+          "reported": true,
+          "calls": 5
+        },
+        "tests": {
+          "0:PartialEvaluator.extractWidths collects composite horizontal widths and preserves a fixed-pitch font": "passed",
+          "1:PartialEvaluator.extractWidths collects vertical metrics and uses DW2 defaults when valid": "passed",
+          "2:PartialEvaluator.extractWidths uses fallback defaults and stops invalid composite width data": "passed",
+          "3:PartialEvaluator.extractWidths collects non-composite widths from firstChar and clears FixedPitch for differing widths": "passed",
+          "4:PartialEvaluator.extractWidths falls back to base-font metrics when non-composite widths are absent": "passed"
+        },
+        "load_error": false,
+        "output": "(node:27) ExperimentalWarning: VM Modules is an experimental feature and might change at any time\n(Use `node --trace-warnings ...` to show where the warning was created)\nPASS test/core/evaluator/extractWidths.test.js\n  PartialEvaluator.extractWidths\n    ✓ collects composite horizontal widths and preserves a fixed-pitch font (7 ms)\n    ✓ collects vertical metrics and uses DW2 defaults when valid (1 ms)\n    ✓ uses fallback defaults and stops invalid composite width data (2 ms)\n    ✓ collects non-composite widths from firstChar and clears FixedPitch for differing widths (2 ms)\n    ✓ falls back to base-font metrics when non-composite widths are absent (2 ms)\n\nTest Suites: 1 passed, 1 total\nTests:       5 passed, 5 total\nSnapshots:   0 total\nTime:        0.702 s\nRan all test suites within paths \"test/core/evaluator/extractWidths.test.js\".\nTest results written to: ../tmp/tmp2ohzi0t4/report.json"
+      },
+      "status": "survived",
+      "covered": true
+    }
+  },
+  "covered": true,
+  "validation": {
+    "is_valid_bug": true,
+    "reason": "The mutation makes integer-range /W2 metrics read from the horizontal /W array whenever /W is an array, instead of from /W2. This reachable case causes valid vertical metrics to be misread or discarded, changing observable font vertical layout behavior."
+  },
+  "digest": "8363b875d180376d4ab809adc4fbf23aab4ecba909a189a786ac8ec0fb77922f"
+}

@@ -1,0 +1,146 @@
+{
+  "status": "confirmed",
+  "key": "javascript/pdf.js/entry_011/attempt_01",
+  "actions": [
+    [
+      "model_a",
+      "repair",
+      "gpt-5-nano"
+    ],
+    [
+      "model_a",
+      "repair",
+      "gpt-5-nano"
+    ],
+    [
+      "model_b",
+      "generate",
+      "gpt-5.6-luna"
+    ],
+    [
+      "judge",
+      "validate",
+      "gpt-5.6-luna"
+    ]
+  ],
+  "suites": {
+    "model_a": "import { jest } from \"@jest/globals\";\nimport { CFFParser } from \"../../../src/core/cff_parser.js\";\nimport { FormatError } from \"../../../src/shared/util.js\";\n\nclass FakePrivateDict {\n  constructor(store) {\n    this._store = store;\n  }\n  getByName(name) {\n    return this._store[name];\n  }\n  setByName(name, value) {\n    this._store[name] = value;\n  }\n  // allow direct property assignment for subrsIndex by the parser\n  // not strictly necessary since code uses privateDict.subrsIndex = ...\n}\n\nclass TestCFFParser extends CFFParser {\n  constructor(bytes, rawDict) {\n    // Wrap raw bytes in a fake file object that exposes getBytes()\n    const fakeFile = {\n      getBytes: () => bytes\n    };\n    super(fakeFile);\n    this._rawDict = rawDict;\n  }\n\n  parseDict(dictData) {\n    // Return the prebuilt raw dictionary for deterministic behavior\n    return this._rawDict;\n  }\n\n  createDict(dictClass, dict, strings) {\n    // Wrap the parsed dict in a FakePrivateDict so we can inspect changes\n    return new FakePrivateDict(dict);\n  }\n\n  parseIndex(offset) {\n    // Return a predictable object so tests can assert it happened\n    return { obj: { index: offset } };\n  }\n}\n\ndescribe(\"CFFParser.parsePrivateDict\", () => {\n  test(\"calls emptyPrivateDictionary when Private entry is missing\", () => {\n    const bytes = new Uint8Array(10);\n    const parser = new TestCFFParser(bytes, {});\n\n    const parentDict = {\n      hasName: jest.fn(() => false),\n      getByName: jest.fn(),\n      removeByName: jest.fn(),\n      strings: {}\n      ,\n      // shim for production behavior\n      setByKey: jest.fn()\n    };\n\n    const spy = jest.spyOn(parser, \"emptyPrivateDictionary\");\n    parser.parsePrivateDict(parentDict);\n    expect(spy).toHaveBeenCalledWith(parentDict);\n  });\n\n  test(\"removes Private when Private is not a 2-element array\", () => {\n    const bytes = new Uint8Array(10);\n    const parser = new TestCFFParser(bytes, {});\n\n    const parentDict = {\n      hasName: jest.fn(() => true),\n      getByName: jest.fn(() => [1]), // malformed array (length !== 2)\n      removeByName: jest.fn(),\n      strings: {}\n      ,\n      setByKey: jest.fn()\n    };\n\n    parser.parsePrivateDict(parentDict);\n    expect(parentDict.removeByName).toHaveBeenCalledWith(\"Private\");\n  });\n\n  test(\"creates empty private dictionary when size is zero\", () => {\n    const bytes = new Uint8Array(10);\n    const parser = new TestCFFParser(bytes, {});\n\n    const parentDict = {\n      hasName: jest.fn(() => true),\n      getByName: jest.fn(() => [0, 0]), // size 0\n      removeByName: jest.fn(),\n      strings: {}\n      ,\n      setByKey: jest.fn()\n    };\n\n    const spy = jest.spyOn(parser, \"emptyPrivateDictionary\");\n    parser.parsePrivateDict(parentDict);\n    expect(spy).toHaveBeenCalledWith(parentDict);\n  });\n\n  test(\"creates empty private dictionary when offset extends beyond bytes\", () => {\n    const bytes = new Uint8Array(10);\n    const parser = new TestCFFParser(bytes, {});\n\n    const parentDict = {\n      hasName: jest.fn(() => true),\n      getByName: jest.fn(() => [2, 15]), // offset 15 >= length\n      removeByName: jest.fn(),\n      strings: {}\n      ,\n      setByKey: jest.fn()\n    };\n\n    const spy = jest.spyOn(parser, \"emptyPrivateDictionary\");\n    parser.parsePrivateDict(parentDict);\n    expect(spy).toHaveBeenCalledWith(parentDict);\n  });\n\n  test(\"throws FormatError when Private DICT extends past end of font\", () => {\n    const bytes = new Uint8Array(10);\n    const parser = new TestCFFParser(bytes, {});\n\n    const parentDict = {\n      hasName: jest.fn(() => true),\n      getByName: jest.fn(() => [6, 9]), // size 6, offset 9 => 15 > 10\n      removeByName: jest.fn(),\n      strings: {}\n      ,\n      setByKey: jest.fn()\n    };\n\n    expect(() => parser.parsePrivateDict(parentDict)).toThrow(FormatError);\n  });\n\n  test(\"parses Private DICT and applies defaults and subrs index\", () => {\n    const bytes = new Uint8Array(10);\n    // Raw dict that will be used by parseDict (overridden in TestCFFParser)\n    // BlueScale initial value 0.5, BlueValues with a maximum zone height of 4,\n    // Subrs present to trigger subrs index parsing.\n    const rawDict = {\n      BlueScale: 0.5,\n      BlueValues: [0, 4],\n      Subrs: 2\n    };\n\n    const parser = new TestCFFParser(bytes, rawDict);\n\n    const parentDict = {\n      hasName: jest.fn(() => true),\n      getByName: jest.fn((name) => {\n        if (name === \"Private\") {\n          // size 2, offset 2 (bytes.length is 10)\n          return [2, 2];\n        }\n        if (name === \"strings\") {\n          return {};\n        }\n        return undefined;\n      }),\n      removeByName: jest.fn(),\n      strings: {},\n      setByKey: jest.fn()\n    };\n\n    // Execute\n    parser.parsePrivateDict(parentDict);\n\n    // Assert that privateDict was created and BlueScale was clamped to 0.25\n    expect(parentDict.privateDict).toBeDefined();\n    expect(parentDict.privateDict.getByName(\"BlueScale\")).toBe(0.25);\n\n    // Subrs index should be assigned from parseIndex\n    expect(parentDict.privateDict.subrsIndex).toEqual({ index: 4 });\n  });\n});",
+    "model_b": "import { jest } from \"@jest/globals\";\nimport { CFFParser } from \"../../../src/core/cff_parser.js\";\nimport { FormatError } from \"../../../src/shared/util.js\";\n\nfunction makeDictionary(entries = {}) {\n  const values = new Map(Object.entries(entries));\n\n  return {\n    getByName(name) {\n      return values.get(name);\n    },\n    setByName(name, value) {\n      values.set(name, value);\n    },\n    hasName(name) {\n      return values.has(name);\n    },\n    removeByName(name) {\n      values.delete(name);\n    },\n    values,\n  };\n}\n\nfunction makeContext({\n  bytes = new Uint8Array(32),\n  privateDict = makeDictionary(),\n  parsedDict = {},\n  subrsIndex = { obj: [\"subroutine\"] },\n} = {}) {\n  const emptyPrivateDictionary = jest.fn(parentDict => {\n    const emptyDict = makeDictionary();\n    emptyDict.setByName(18, [0, 0]);\n    parentDict.privateDict = emptyDict;\n  });\n\n  const context = {\n    bytes,\n    emptyPrivateDictionary,\n    parseDict: jest.fn(() => parsedDict),\n    createDict: jest.fn(() => privateDict),\n    parseIndex: jest.fn(() => subrsIndex),\n  };\n\n  return { context, privateDict };\n}\n\nfunction invoke(context, parentDict) {\n  return CFFParser.prototype.parsePrivateDict.call(context, parentDict);\n}\n\ndescribe(\"CFFParser.parsePrivateDict\", () => {\n  test(\"creates an empty private dictionary when Private is absent\", () => {\n    const parentDict = makeDictionary();\n    const { context } = makeContext();\n\n    expect(invoke(context, parentDict)).toBeUndefined();\n    expect(context.emptyPrivateDictionary).toHaveBeenCalledWith(parentDict);\n    expect(parentDict.privateDict.getByName(18)).toEqual([0, 0]);\n  });\n\n  test(\"removes a malformed Private entry\", () => {\n    const parentDict = makeDictionary({ Private: [12] });\n    const { context } = makeContext();\n\n    invoke(context, parentDict);\n\n    expect(parentDict.hasName(\"Private\")).toBe(false);\n    expect(context.emptyPrivateDictionary).not.toHaveBeenCalled();\n  });\n\n  test(\"removes a non-array Private entry\", () => {\n    const parentDict = makeDictionary({ Private: \"invalid\" });\n    const { context } = makeContext();\n\n    invoke(context, parentDict);\n\n    expect(parentDict.hasName(\"Private\")).toBe(false);\n    expect(context.emptyPrivateDictionary).not.toHaveBeenCalled();\n  });\n\n  test(\"creates an empty private dictionary for a zero-sized entry\", () => {\n    const parentDict = makeDictionary({ Private: [0, 4] });\n    const { context } = makeContext();\n\n    invoke(context, parentDict);\n\n    expect(context.emptyPrivateDictionary).toHaveBeenCalledWith(parentDict);\n    expect(parentDict.privateDict.getByName(18)).toEqual([0, 0]);\n  });\n\n  test(\"creates an empty private dictionary when the offset is at the end of the font\", () => {\n    const bytes = new Uint8Array(10);\n    const parentDict = makeDictionary({ Private: [2, bytes.length] });\n    const { context } = makeContext({ bytes });\n\n    invoke(context, parentDict);\n\n    expect(context.emptyPrivateDictionary).toHaveBeenCalledWith(parentDict);\n    expect(parentDict.privateDict.getByName(18)).toEqual([0, 0]);\n  });\n\n  test(\"throws when the private dictionary extends past the font data\", () => {\n    const bytes = new Uint8Array(10);\n    const parentDict = makeDictionary({ Private: [4, 8] });\n    const { context } = makeContext({ bytes });\n\n    expect(() => invoke(context, parentDict)).toThrow(\n      new FormatError(\"CFF Private DICT extends past end of font\")\n    );\n    expect(context.parseDict).not.toHaveBeenCalled();\n  });\n\n  test(\"parses and installs a private dictionary from the referenced byte range\", () => {\n    const bytes = Uint8Array.from({ length: 20 }, (_, index) => index);\n    const parentDict = makeDictionary({ Private: [5, 7] });\n    parentDict.strings = [\"custom string\"];\n    const parsedDict = { parsed: true };\n    const privateDict = makeDictionary({\n      BlueScale: 0.039625,\n      BlueShift: 7,\n      BlueFuzz: 1,\n      ExpansionFactor: 0.06,\n    });\n    const { context } = makeContext({ bytes, parsedDict, privateDict });\n\n    invoke(context, parentDict);\n\n    expect(context.parseDict).toHaveBeenCalledWith(\n      bytes.subarray(7, 12)\n    );\n    expect(context.createDict).toHaveBeenCalledWith(\n      expect.anything(),\n      parsedDict,\n      parentDict.strings\n    );\n    expect(parentDict.privateDict).toBe(privateDict);\n    expect(privateDict.values.get(\"ExpansionFactor\")).toBe(0.06);\n  });\n\n  test(\"restores defaults when all blue values and expansion factor are zero\", () => {\n    const parentDict = makeDictionary({ Private: [4, 2] });\n    const privateDict = makeDictionary({\n      BlueScale: 0,\n      BlueShift: 0,\n      BlueFuzz: 0,\n      ExpansionFactor: 0,\n    });\n    const { context } = makeContext({ privateDict });\n\n    invoke(context, parentDict);\n\n    expect(privateDict.getByName(\"BlueScale\")).toBe(0.039625);\n    expect(privateDict.getByName(\"BlueShift\")).toBe(7);\n    expect(privateDict.getByName(\"BlueFuzz\")).toBe(1);\n    expect(privateDict.getByName(\"ExpansionFactor\")).toBe(0.06);\n  });\n\n  test(\"restores the default expansion factor independently\", () => {\n    const parentDict = makeDictionary({ Private: [4, 2] });\n    const privateDict = makeDictionary({\n      BlueScale: 0.05,\n      BlueShift: 8,\n      BlueFuzz: 2,\n      ExpansionFactor: 0,\n    });\n    const { context } = makeContext({ privateDict });\n\n    invoke(context, parentDict);\n\n    expect(privateDict.getByName(\"ExpansionFactor\")).toBe(0.06);\n    expect(privateDict.getByName(\"BlueScale\")).toBe(0.05);\n    expect(privateDict.getByName(\"BlueShift\")).toBe(8);\n    expect(privateDict.getByName(\"BlueFuzz\")).toBe(2);\n  });\n\n  test(\"clamps a positive BlueScale to the upper zone-height bound\", () => {\n    const parentDict = makeDictionary({ Private: [4, 2] });\n    const privateDict = makeDictionary({\n      BlueScale: 1,\n      BlueShift: 7,\n      BlueFuzz: 1,\n      ExpansionFactor: 0.06,\n      BlueValues: [0, 10],\n    });\n    const { context } = makeContext({ privateDict });\n\n    invoke(context, parentDict);\n\n    expect(privateDict.getByName(\"BlueScale\")).toBe(0.1);\n  });\n\n  test(\"clamps a positive BlueScale to the rounded lower zone-height bound\", () => {\n    const parentDict = makeDictionary({ Private: [4, 2] });\n    const privateDict = makeDictionary({\n      BlueScale: 0.01,\n      BlueShift: 7,\n      BlueFuzz: 1,\n      ExpansionFactor: 0.06,\n      OtherBlues: [0, 20],\n    });\n    const { context } = makeContext({ privateDict });\n\n    invoke(context, parentDict);\n\n    expect(privateDict.getByName(\"BlueScale\")).toBe(0.025);\n  });\n\n  test(\"does not clamp BlueScale when no positive zone height is available\", () => {\n    const parentDict = makeDictionary({ Private: [4, 2] });\n    const privateDict = makeDictionary({\n      BlueScale: 0.01,\n      BlueShift: 7,\n      BlueFuzz: 1,\n      ExpansionFactor: 0.06,\n      BlueValues: [0, 0, 10, -2],\n    });\n    const { context } = makeContext({ privateDict });\n\n    invoke(context, parentDict);\n\n    expect(privateDict.getByName(\"BlueScale\")).toBe(0.01);\n  });\n\n  test(\"returns without parsing Subrs when the entry is absent\", () => {\n    const parentDict = makeDictionary({ Private: [4, 2] });\n    const privateDict = makeDictionary({\n      BlueScale: 0.039625,\n      BlueShift: 7,\n      BlueFuzz: 1,\n      ExpansionFactor: 0.06,\n    });\n    const { context } = makeContext({ privateDict });\n\n    invoke(context, parentDict);\n\n    expect(context.parseIndex).not.toHaveBeenCalled();\n    expect(privateDict.subrsIndex).toBeUndefined();\n  });\n\n  test(\"replaces the private dictionary when the Subrs offset is invalid\", () => {\n    const bytes = new Uint8Array(20);\n    const parentDict = makeDictionary({ Private: [4, 10] });\n    const privateDict = makeDictionary({\n      BlueScale: 0.039625,\n      BlueShift: 7,\n      BlueFuzz: 1,\n      ExpansionFactor: 0.06,\n      Subrs: 10,\n    });\n    const { context } = makeContext({ bytes, privateDict });\n\n    invoke(context, parentDict);\n\n    expect(context.parseIndex).not.toHaveBeenCalled();\n    expect(parentDict.privateDict).not.toBe(privateDict);\n    expect(parentDict.privateDict.getByName(18)).toEqual([0, 0]);\n  });\n\n  test(\"parses and stores a local Subrs index using the private dictionary offset\", () => {\n    const bytes = new Uint8Array(40);\n    const parentDict = makeDictionary({ Private: [8, 12] });\n    const privateDict = makeDictionary({\n      BlueScale: 0.039625,\n      BlueShift: 7,\n      BlueFuzz: 1,\n      ExpansionFactor: 0.06,\n      Subrs: 5,\n    });\n    const subrsIndex = { obj: [\"subr-1\", \"subr-2\"] };\n    const { context } = makeContext({ bytes, privateDict, subrsIndex });\n\n    invoke(context, parentDict);\n\n    expect(context.parseIndex).toHaveBeenCalledWith(17);\n    expect(privateDict.subrsIndex).toBe(subrsIndex.obj);\n    expect(parentDict.privateDict).toBe(privateDict);\n  });\n});"
+  },
+  "results": {
+    "model_a": {
+      "test_file": "test/core/cff_parser/parsePrivateDict.test.js",
+      "buggy": {
+        "returncode": 0,
+        "passed": true,
+        "total_cases": 6,
+        "target_execution": {
+          "source": "/testbed/src/core/cff_parser.js",
+          "reported": true,
+          "calls": 6
+        },
+        "tests": {
+          "0:CFFParser.parsePrivateDict calls emptyPrivateDictionary when Private entry is missing": "passed",
+          "1:CFFParser.parsePrivateDict removes Private when Private is not a 2-element array": "passed",
+          "2:CFFParser.parsePrivateDict creates empty private dictionary when size is zero": "passed",
+          "3:CFFParser.parsePrivateDict creates empty private dictionary when offset extends beyond bytes": "passed",
+          "4:CFFParser.parsePrivateDict throws FormatError when Private DICT extends past end of font": "passed",
+          "5:CFFParser.parsePrivateDict parses Private DICT and applies defaults and subrs index": "passed"
+        },
+        "load_error": false,
+        "output": "(node:14) ExperimentalWarning: VM Modules is an experimental feature and might change at any time\n(Use `node --trace-warnings ...` to show where the warning was created)\nPASS test/core/cff_parser/parsePrivateDict.test.js\n  CFFParser.parsePrivateDict\n    ✓ calls emptyPrivateDictionary when Private entry is missing (6 ms)\n    ✓ removes Private when Private is not a 2-element array\n    ✓ creates empty private dictionary when size is zero (5 ms)\n    ✓ creates empty private dictionary when offset extends beyond bytes (1 ms)\n    ✓ throws FormatError when Private DICT extends past end of font (3 ms)\n    ✓ parses Private DICT and applies defaults and subrs index (2 ms)\n\nTest Suites: 1 passed, 1 total\nTests:       6 passed, 6 total\nSnapshots:   0 total\nTime:        0.475 s\nRan all test suites within paths \"test/core/cff_parser/parsePrivateDict.test.js\".\nTest results written to: ../tmp/tmp_k47ad0a/report.json"
+      },
+      "original": {
+        "returncode": 0,
+        "passed": true,
+        "total_cases": 6,
+        "target_execution": {
+          "source": "/testbed/src/core/cff_parser.js",
+          "reported": true,
+          "calls": 6
+        },
+        "tests": {
+          "0:CFFParser.parsePrivateDict calls emptyPrivateDictionary when Private entry is missing": "passed",
+          "1:CFFParser.parsePrivateDict removes Private when Private is not a 2-element array": "passed",
+          "2:CFFParser.parsePrivateDict creates empty private dictionary when size is zero": "passed",
+          "3:CFFParser.parsePrivateDict creates empty private dictionary when offset extends beyond bytes": "passed",
+          "4:CFFParser.parsePrivateDict throws FormatError when Private DICT extends past end of font": "passed",
+          "5:CFFParser.parsePrivateDict parses Private DICT and applies defaults and subrs index": "passed"
+        },
+        "load_error": false,
+        "output": "(node:27) ExperimentalWarning: VM Modules is an experimental feature and might change at any time\n(Use `node --trace-warnings ...` to show where the warning was created)\nPASS test/core/cff_parser/parsePrivateDict.test.js\n  CFFParser.parsePrivateDict\n    ✓ calls emptyPrivateDictionary when Private entry is missing (6 ms)\n    ✓ removes Private when Private is not a 2-element array (1 ms)\n    ✓ creates empty private dictionary when size is zero (7 ms)\n    ✓ creates empty private dictionary when offset extends beyond bytes (1 ms)\n    ✓ throws FormatError when Private DICT extends past end of font (3 ms)\n    ✓ parses Private DICT and applies defaults and subrs index (1 ms)\n\nTest Suites: 1 passed, 1 total\nTests:       6 passed, 6 total\nSnapshots:   0 total\nTime:        0.436 s\nRan all test suites within paths \"test/core/cff_parser/parsePrivateDict.test.js\".\nTest results written to: ../tmp/tmpw35573i_/report.json"
+      },
+      "status": "survived",
+      "covered": true
+    },
+    "model_b": {
+      "test_file": "test/core/cff_parser/parsePrivateDict.test.js",
+      "buggy": {
+        "returncode": 0,
+        "passed": true,
+        "total_cases": 15,
+        "target_execution": {
+          "source": "/testbed/src/core/cff_parser.js",
+          "reported": true,
+          "calls": 15
+        },
+        "tests": {
+          "0:CFFParser.parsePrivateDict creates an empty private dictionary when Private is absent": "passed",
+          "1:CFFParser.parsePrivateDict removes a malformed Private entry": "passed",
+          "2:CFFParser.parsePrivateDict removes a non-array Private entry": "passed",
+          "3:CFFParser.parsePrivateDict creates an empty private dictionary for a zero-sized entry": "passed",
+          "4:CFFParser.parsePrivateDict creates an empty private dictionary when the offset is at the end of the font": "passed",
+          "5:CFFParser.parsePrivateDict throws when the private dictionary extends past the font data": "passed",
+          "6:CFFParser.parsePrivateDict parses and installs a private dictionary from the referenced byte range": "passed",
+          "7:CFFParser.parsePrivateDict restores defaults when all blue values and expansion factor are zero": "passed",
+          "8:CFFParser.parsePrivateDict restores the default expansion factor independently": "passed",
+          "9:CFFParser.parsePrivateDict clamps a positive BlueScale to the upper zone-height bound": "passed",
+          "10:CFFParser.parsePrivateDict clamps a positive BlueScale to the rounded lower zone-height bound": "passed",
+          "11:CFFParser.parsePrivateDict does not clamp BlueScale when no positive zone height is available": "passed",
+          "12:CFFParser.parsePrivateDict returns without parsing Subrs when the entry is absent": "passed",
+          "13:CFFParser.parsePrivateDict replaces the private dictionary when the Subrs offset is invalid": "passed",
+          "14:CFFParser.parsePrivateDict parses and stores a local Subrs index using the private dictionary offset": "passed"
+        },
+        "load_error": false,
+        "output": "(node:14) ExperimentalWarning: VM Modules is an experimental feature and might change at any time\n(Use `node --trace-warnings ...` to show where the warning was created)\nPASS test/core/cff_parser/parsePrivateDict.test.js\n  CFFParser.parsePrivateDict\n    ✓ creates an empty private dictionary when Private is absent (10 ms)\n    ✓ removes a malformed Private entry (1 ms)\n    ✓ removes a non-array Private entry\n    ✓ creates an empty private dictionary for a zero-sized entry (1 ms)\n    ✓ creates an empty private dictionary when the offset is at the end of the font (1 ms)\n    ✓ throws when the private dictionary extends past the font data (3 ms)\n    ✓ parses and installs a private dictionary from the referenced byte range (1 ms)\n    ✓ restores defaults when all blue values and expansion factor are zero (1 ms)\n    ✓ restores the default expansion factor independently (1 ms)\n    ✓ clamps a positive BlueScale to the upper zone-height bound\n    ✓ clamps a positive BlueScale to the rounded lower zone-height bound (1 ms)\n    ✓ does not clamp BlueScale when no positive zone height is available\n    ✓ returns without parsing Subrs when the entry is absent (1 ms)\n    ✓ replaces the private dictionary when the Subrs offset is invalid (1 ms)\n    ✓ parses and stores a local Subrs index using the private dictionary offset\n\nTest Suites: 1 passed, 1 total\nTests:       15 passed, 15 total\nSnapshots:   0 total\nTime:        0.452 s\nRan all test suites within paths \"test/core/cff_parser/parsePrivateDict.test.js\".\nTest results written to: ../tmp/tmp7mz299mz/report.json"
+      },
+      "original": {
+        "returncode": 0,
+        "passed": true,
+        "total_cases": 15,
+        "target_execution": {
+          "source": "/testbed/src/core/cff_parser.js",
+          "reported": true,
+          "calls": 15
+        },
+        "tests": {
+          "0:CFFParser.parsePrivateDict creates an empty private dictionary when Private is absent": "passed",
+          "1:CFFParser.parsePrivateDict removes a malformed Private entry": "passed",
+          "2:CFFParser.parsePrivateDict removes a non-array Private entry": "passed",
+          "3:CFFParser.parsePrivateDict creates an empty private dictionary for a zero-sized entry": "passed",
+          "4:CFFParser.parsePrivateDict creates an empty private dictionary when the offset is at the end of the font": "passed",
+          "5:CFFParser.parsePrivateDict throws when the private dictionary extends past the font data": "passed",
+          "6:CFFParser.parsePrivateDict parses and installs a private dictionary from the referenced byte range": "passed",
+          "7:CFFParser.parsePrivateDict restores defaults when all blue values and expansion factor are zero": "passed",
+          "8:CFFParser.parsePrivateDict restores the default expansion factor independently": "passed",
+          "9:CFFParser.parsePrivateDict clamps a positive BlueScale to the upper zone-height bound": "passed",
+          "10:CFFParser.parsePrivateDict clamps a positive BlueScale to the rounded lower zone-height bound": "passed",
+          "11:CFFParser.parsePrivateDict does not clamp BlueScale when no positive zone height is available": "passed",
+          "12:CFFParser.parsePrivateDict returns without parsing Subrs when the entry is absent": "passed",
+          "13:CFFParser.parsePrivateDict replaces the private dictionary when the Subrs offset is invalid": "passed",
+          "14:CFFParser.parsePrivateDict parses and stores a local Subrs index using the private dictionary offset": "passed"
+        },
+        "load_error": false,
+        "output": "(node:27) ExperimentalWarning: VM Modules is an experimental feature and might change at any time\n(Use `node --trace-warnings ...` to show where the warning was created)\nPASS test/core/cff_parser/parsePrivateDict.test.js\n  CFFParser.parsePrivateDict\n    ✓ creates an empty private dictionary when Private is absent (7 ms)\n    ✓ removes a malformed Private entry (5 ms)\n    ✓ removes a non-array Private entry\n    ✓ creates an empty private dictionary for a zero-sized entry\n    ✓ creates an empty private dictionary when the offset is at the end of the font (1 ms)\n    ✓ throws when the private dictionary extends past the font data (3 ms)\n    ✓ parses and installs a private dictionary from the referenced byte range (1 ms)\n    ✓ restores defaults when all blue values and expansion factor are zero (1 ms)\n    ✓ restores the default expansion factor independently (1 ms)\n    ✓ clamps a positive BlueScale to the upper zone-height bound\n    ✓ clamps a positive BlueScale to the rounded lower zone-height bound (1 ms)\n    ✓ does not clamp BlueScale when no positive zone height is available\n    ✓ returns without parsing Subrs when the entry is absent (1 ms)\n    ✓ replaces the private dictionary when the Subrs offset is invalid\n    ✓ parses and stores a local Subrs index using the private dictionary offset\n\nTest Suites: 1 passed, 1 total\nTests:       15 passed, 15 total\nSnapshots:   0 total\nTime:        0.447 s\nRan all test suites within paths \"test/core/cff_parser/parsePrivateDict.test.js\".\nTest results written to: ../tmp/tmpahf_336t/report.json"
+      },
+      "status": "survived",
+      "covered": true
+    }
+  },
+  "covered": true,
+  "validation": {
+    "is_valid_bug": true,
+    "reason": "The candidate only considers BlueValues when it is present, ignoring OtherBlues entirely. When both arrays exist and OtherBlues contains the maximum zone height, BlueScale is clamped using an incorrect bound, changing rendered font behavior."
+  },
+  "digest": "b7b2eb53762de807b19051b92c7a8714ae2525b344041c3f6c6c547f39ef1a35"
+}

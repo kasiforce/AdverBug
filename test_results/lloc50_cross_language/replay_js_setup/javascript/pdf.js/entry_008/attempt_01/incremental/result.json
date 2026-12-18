@@ -1,0 +1,108 @@
+{
+  "status": "unresolved_suite",
+  "key": "javascript/pdf.js/entry_008/attempt_01",
+  "actions": [
+    [
+      "model_b",
+      "repair",
+      "gpt-5.6-luna"
+    ]
+  ],
+  "suites": {
+    "model_a": "import { PredictorStream } from \"../../../src/core/predictor_stream.js\";\nimport { Dict } from \"../../../src/core/primitives.js\";\n\nclass FakeStream {\n  constructor(chunks) {\n    this._chunks = chunks || [];\n    this.dict = {};\n  }\n  getBytes(length) {\n    if (this._chunks.length === 0) {\n      return new Uint8Array(0);\n    }\n    // Return next chunk; tests supply exact rowBytes length per call\n    return this._chunks.shift();\n  }\n}\n\ndescribe(\"PredictorStream.readBlockTiff (TIFF predictor)\", () => {\n  test(\"1-bit per component, 1 color: simple zero input yields zero output\", () => {\n    const chunk = new Uint8Array([0x00]);\n    const stream = new FakeStream([chunk]);\n    const dict = new Dict(null);\n    dict.set(\"Predictor\", 2);\n    dict.set(\"Colors\", 1);\n    dict.set(\"BPC\", 1);\n    dict.set(\"Columns\", 8); // rowBytes = 1\n    const ps = new PredictorStream(stream, null, dict);\n    ps.readBlockTiff();\n\n    expect(ps.eof).toBe(false);\n    expect(ps.bufferLength).toBe(1);\n    expect(ps.buffer[0]).toBe(0x00);\n  });\n\n  test(\"8-bit per component: first colors copied, remaining are accumulated\", () => {\n    const chunk = new Uint8Array([5, 7]); // rowBytes = 2\n    const stream = new FakeStream([chunk]);\n    const dict = new Dict(null);\n    dict.set(\"Predictor\", 2);\n    dict.set(\"Colors\", 2);\n    dict.set(\"BPC\", 8);\n    dict.set(\"Columns\", 1);\n    const ps = new PredictorStream(stream, null, dict);\n    ps.readBlockTiff();\n\n    expect(ps.eof).toBe(false);\n    expect(ps.bufferLength).toBe(2);\n    expect(ps.buffer[0]).toBe(5);\n    expect(ps.buffer[1]).toBe(7);\n  });\n\n  test(\"16-bit per component: simple two-byte value passthrough\", () => {\n    const chunk = new Uint8Array([0x12, 0x34]);\n    const stream = new FakeStream([chunk]);\n    const dict = new Dict(null);\n    dict.set(\"Predictor\", 2);\n    dict.set(\"Colors\", 1);\n    dict.set(\"BPC\", 16);\n    dict.set(\"Columns\", 1);\n    const ps = new PredictorStream(stream, null, dict);\n    ps.readBlockTiff();\n\n    expect(ps.eof).toBe(false);\n    expect(ps.bufferLength).toBe(2);\n    expect(ps.buffer[0]).toBe(0x12);\n    expect(ps.buffer[1]).toBe(0x34);\n  });\n\n  test(\"EOF: no bytes available should set eof and not advance buffer\", () => {\n    const stream = new FakeStream([]); // no chunks\n    const dict = new Dict(null);\n    dict.set(\"Predictor\", 2);\n    dict.set(\"Colors\", 1);\n    dict.set(\"BPC\", 1);\n    dict.set(\"Columns\", 8);\n    const ps = new PredictorStream(stream, null, dict);\n\n    ps.readBlockTiff();\n\n    expect(ps.eof).toBe(true);\n    expect(ps.bufferLength).toBe(0);\n  });\n});",
+    "model_b": "import { jest } from \"@jest/globals\";\nimport { PredictorStream } from \"../../../src/core/predictor_stream.js\";\nimport { StringStream } from \"../../../src/core/stream.js\";\nimport { Dict } from \"../../../src/core/primitives.js\";\n\nfunction createParams(values = {}) {\n  const params = new Dict();\n  params.set(\"Predictor\", 2);\n  for (const [key, value] of Object.entries(values)) {\n    params.set(key, value);\n  }\n  return params;\n}\n\nfunction createPredictor(bytes, values) {\n  return new PredictorStream(\n    new StringStream(String.fromCharCode(...bytes)),\n    undefined,\n    createParams(values)\n  );\n}\n\ndescribe(\"PredictorStream.readBlockTiff\", () => {\n  test(\"decodes 8-bit samples using the configured color stride\", () => {\n    const stream = createPredictor([10, 20, 1, 2, 3, 4], {\n      Colors: 2,\n      BPC: 8,\n      Columns: 3,\n    });\n\n    expect(stream.readBlockTiff()).toBeUndefined();\n    expect(Array.from(stream.buffer.subarray(0, stream.bufferLength))).toEqual([\n      10, 20, 11, 22, 14, 26,\n    ]);\n    expect(stream.bufferLength).toBe(6);\n    expect(stream.eof).toBe(false);\n  });\n\n  test(\"decodes 16-bit samples as big-endian pairs\", () => {\n    const stream = createPredictor([1, 2, 3, 4], {\n      Colors: 1,\n      BPC: 16,\n      Columns: 2,\n    });\n\n    stream.readBlockTiff();\n\n    expect(Array.from(stream.buffer.subarray(0, stream.bufferLength))).toEqual([\n      1, 2, 4, 6,\n    ]);\n    expect(stream.bufferLength).toBe(4);\n  });\n\n  test(\"decodes one-bit single-color rows and carries the previous low bit\", () => {\n    const stream = createPredictor([0x80, 0x00], {\n      Colors: 1,\n      BPC: 1,\n      Columns: 16,\n    });\n\n    stream.readBlockTiff();\n\n    expect(Array.from(stream.buffer.subarray(0, stream.bufferLength))).toEqual([\n      0xff, 0xff,\n    ]);\n    expect(stream.bufferLength).toBe(2);\n  });\n\n  test(\"decodes packed component values in the general branch\", () => {\n    const stream = createPredictor([0x12, 0x34], {\n      Colors: 2,\n      BPC: 4,\n      Columns: 2,\n    });\n\n    stream.readBlockTiff();\n\n    expect(Array.from(stream.buffer.subarray(0, stream.bufferLength))).toEqual([\n      0x12, 0x54,\n    ]);\n    expect(stream.bufferLength).toBe(2);\n  });\n\n  test(\"appends a decoded row at the existing buffer offset\", () => {\n    const stream = createPredictor([5, 7, 2, 3], {\n      Colors: 1,\n      BPC: 8,\n      Columns: 2,\n    });\n\n    stream.readBlockTiff();\n    stream.readBlockTiff();\n\n    expect(Array.from(stream.buffer.subarray(0, stream.bufferLength))).toEqual([\n      5, 7, 7, 10,\n    ]);\n    expect(stream.bufferLength).toBe(4);\n  });\n\n  test(\"ensures space before reading and marks eof when no bytes are available\", () => {\n    const stream = createPredictor([], {\n      Colors: 1,\n      BPC: 8,\n      Columns: 3,\n    });\n    const ensureBuffer = jest.spyOn(stream, \"ensureBuffer\");\n\n    expect(stream.readBlockTiff()).toBeUndefined();\n\n    expect(ensureBuffer).toHaveBeenCalledWith(3);\n    expect(stream.eof).toBe(true);\n    expect(stream.bufferLength).toBe(0);\n    expect(stream.buffer.byteLength).toBeGreaterThanOrEqual(3);\n  });\n\n  test(\"marks eof only after a subsequent empty read\", () => {\n    const stream = createPredictor([9], {\n      Colors: 1,\n      BPC: 8,\n      Columns: 1,\n    });\n\n    stream.readBlockTiff();\n    expect(stream.eof).toBe(false);\n    expect(stream.bufferLength).toBe(1);\n    expect(stream.buffer[0]).toBe(9);\n\n    stream.readBlockTiff();\n    expect(stream.eof).toBe(true);\n    expect(stream.bufferLength).toBe(1);\n  });\n});"
+  },
+  "results": {
+    "model_a": {
+      "test_file": "test/core/predictor_stream/readBlockTiff.test.js",
+      "buggy": {
+        "returncode": 0,
+        "passed": true,
+        "total_cases": 4,
+        "target_execution": {
+          "source": "/testbed/src/core/predictor_stream.js",
+          "reported": true,
+          "calls": 4
+        },
+        "tests": {
+          "0:PredictorStream.readBlockTiff (TIFF predictor) 1-bit per component, 1 color: simple zero input yields zero output": "passed",
+          "1:PredictorStream.readBlockTiff (TIFF predictor) 8-bit per component: first colors copied, remaining are accumulated": "passed",
+          "2:PredictorStream.readBlockTiff (TIFF predictor) 16-bit per component: simple two-byte value passthrough": "passed",
+          "3:PredictorStream.readBlockTiff (TIFF predictor) EOF: no bytes available should set eof and not advance buffer": "passed"
+        },
+        "load_error": false,
+        "output": "(node:14) ExperimentalWarning: VM Modules is an experimental feature and might change at any time\n(Use `node --trace-warnings ...` to show where the warning was created)\nPASS test/core/predictor_stream/readBlockTiff.test.js\n  PredictorStream.readBlockTiff (TIFF predictor)\n    ✓ 1-bit per component, 1 color: simple zero input yields zero output (9 ms)\n    ✓ 8-bit per component: first colors copied, remaining are accumulated (1 ms)\n    ✓ 16-bit per component: simple two-byte value passthrough (1 ms)\n    ✓ EOF: no bytes available should set eof and not advance buffer (1 ms)\n\nTest Suites: 1 passed, 1 total\nTests:       4 passed, 4 total\nSnapshots:   0 total\nTime:        0.448 s\nRan all test suites within paths \"test/core/predictor_stream/readBlockTiff.test.js\".\nTest results written to: ../tmp/tmpaj2ss0mn/report.json"
+      },
+      "original": {
+        "returncode": 0,
+        "passed": true,
+        "total_cases": 4,
+        "target_execution": {
+          "source": "/testbed/src/core/predictor_stream.js",
+          "reported": true,
+          "calls": 4
+        },
+        "tests": {
+          "0:PredictorStream.readBlockTiff (TIFF predictor) 1-bit per component, 1 color: simple zero input yields zero output": "passed",
+          "1:PredictorStream.readBlockTiff (TIFF predictor) 8-bit per component: first colors copied, remaining are accumulated": "passed",
+          "2:PredictorStream.readBlockTiff (TIFF predictor) 16-bit per component: simple two-byte value passthrough": "passed",
+          "3:PredictorStream.readBlockTiff (TIFF predictor) EOF: no bytes available should set eof and not advance buffer": "passed"
+        },
+        "load_error": false,
+        "output": "(node:27) ExperimentalWarning: VM Modules is an experimental feature and might change at any time\n(Use `node --trace-warnings ...` to show where the warning was created)\nPASS test/core/predictor_stream/readBlockTiff.test.js\n  PredictorStream.readBlockTiff (TIFF predictor)\n    ✓ 1-bit per component, 1 color: simple zero input yields zero output (3 ms)\n    ✓ 8-bit per component: first colors copied, remaining are accumulated (5 ms)\n    ✓ 16-bit per component: simple two-byte value passthrough\n    ✓ EOF: no bytes available should set eof and not advance buffer\n\nTest Suites: 1 passed, 1 total\nTests:       4 passed, 4 total\nSnapshots:   0 total\nTime:        0.362 s\nRan all test suites within paths \"test/core/predictor_stream/readBlockTiff.test.js\".\nTest results written to: ../tmp/tmpu3bvmj2o/report.json"
+      },
+      "status": "survived",
+      "covered": true
+    },
+    "model_b": {
+      "test_file": "test/core/predictor_stream/readBlockTiff.test.js",
+      "buggy": {
+        "returncode": 1,
+        "passed": false,
+        "total_cases": 7,
+        "target_execution": {
+          "source": "/testbed/src/core/predictor_stream.js",
+          "reported": true,
+          "calls": 9
+        },
+        "tests": {
+          "0:PredictorStream.readBlockTiff decodes 8-bit samples using the configured color stride": "passed",
+          "1:PredictorStream.readBlockTiff decodes 16-bit samples as big-endian pairs": "passed",
+          "2:PredictorStream.readBlockTiff decodes one-bit single-color rows and carries the previous low bit": "passed",
+          "3:PredictorStream.readBlockTiff decodes packed component values in the general branch": "passed",
+          "4:PredictorStream.readBlockTiff appends a decoded row at the existing buffer offset": "failed",
+          "5:PredictorStream.readBlockTiff ensures space before reading and marks eof when no bytes are available": "passed",
+          "6:PredictorStream.readBlockTiff marks eof only after a subsequent empty read": "passed"
+        },
+        "load_error": false,
+        "output": "(node:41) ExperimentalWarning: VM Modules is an experimental feature and might change at any time\n(Use `node --trace-warnings ...` to show where the warning was created)\nFAIL test/core/predictor_stream/readBlockTiff.test.js\n  PredictorStream.readBlockTiff\n    ✓ decodes 8-bit samples using the configured color stride (5 ms)\n    ✓ decodes 16-bit samples as big-endian pairs (1 ms)\n    ✓ decodes one-bit single-color rows and carries the previous low bit (1 ms)\n    ✓ decodes packed component values in the general branch\n    ✕ appends a decoded row at the existing buffer offset (6 ms)\n    ✓ ensures space before reading and marks eof when no bytes are available (2 ms)\n    ✓ marks eof only after a subsequent empty read (1 ms)\n\n  ● PredictorStream.readBlockTiff › appends a decoded row at the existing buffer offset\n\n    expect(received).toEqual(expected) // deep equality\n\n    - Expected  - 3\n    + Received  + 3\n\n      Array [\n        5,\n    -   7,\n    -   7,\n    -   10,\n    +   12,\n    +   2,\n    +   5,\n      ]\n\n    \u001b[0m \u001b[90m 92 |\u001b[39m     stream\u001b[33m.\u001b[39mreadBlockTiff()\u001b[33m;\u001b[39m\n     \u001b[90m 93 |\u001b[39m\n    \u001b[31m\u001b[1m>\u001b[22m\u001b[39m\u001b[90m 94 |\u001b[39m     expect(\u001b[33mArray\u001b[39m\u001b[33m.\u001b[39m\u001b[36mfrom\u001b[39m(stream\u001b[33m.\u001b[39mbuffer\u001b[33m.\u001b[39msubarray(\u001b[35m0\u001b[39m\u001b[33m,\u001b[39m stream\u001b[33m.\u001b[39mbufferLength)))\u001b[33m.\u001b[39mtoEqual([\n     \u001b[90m    |\u001b[39m                                                                        \u001b[31m\u001b[1m^\u001b[22m\u001b[39m\n     \u001b[90m 95 |\u001b[39m       \u001b[35m5\u001b[39m\u001b[33m,\u001b[39m \u001b[35m7\u001b[39m\u001b[33m,\u001b[39m \u001b[35m7\u001b[39m\u001b[33m,\u001b[39m \u001b[35m10\u001b[39m\u001b[33m,\u001b[39m\n     \u001b[90m 96 |\u001b[39m     ])\u001b[33m;\u001b[39m\n     \u001b[90m 97 |\u001b[39m     expect(stream\u001b[33m.\u001b[39mbufferLength)\u001b[33m.\u001b[39mtoBe(\u001b[35m4\u001b[39m)\u001b[33m;\u001b[39m\u001b[0m\n\n      at Object.<anonymous> (test/core/predictor_stream/readBlockTiff.test.js:94:72)\n\nTest Suites: 1 failed, 1 total\nTests:       1 failed, 6 passed, 7 total\nSnapshots:   0 total\nTime:        0.463 s\nRan all test suites within paths \"test/core/predictor_stream/readBlockTiff.test.js\".\nTest results written to: ../tmp/tmpgob5_3qk/report.json"
+      },
+      "original": {
+        "returncode": 1,
+        "passed": false,
+        "total_cases": 7,
+        "target_execution": {
+          "source": "/testbed/src/core/predictor_stream.js",
+          "reported": true,
+          "calls": 9
+        },
+        "tests": {
+          "0:PredictorStream.readBlockTiff decodes 8-bit samples using the configured color stride": "passed",
+          "1:PredictorStream.readBlockTiff decodes 16-bit samples as big-endian pairs": "passed",
+          "2:PredictorStream.readBlockTiff decodes one-bit single-color rows and carries the previous low bit": "passed",
+          "3:PredictorStream.readBlockTiff decodes packed component values in the general branch": "failed",
+          "4:PredictorStream.readBlockTiff appends a decoded row at the existing buffer offset": "failed",
+          "5:PredictorStream.readBlockTiff ensures space before reading and marks eof when no bytes are available": "passed",
+          "6:PredictorStream.readBlockTiff marks eof only after a subsequent empty read": "passed"
+        },
+        "load_error": false,
+        "output": "ning: VM Modules is an experimental feature and might change at any time\n(Use `node --trace-warnings ...` to show where the warning was created)\nFAIL test/core/predictor_stream/readBlockTiff.test.js\n  PredictorStream.readBlockTiff\n    ✓ decodes 8-bit samples using the configured color stride (5 ms)\n    ✓ decodes 16-bit samples as big-endian pairs (1 ms)\n    ✓ decodes one-bit single-color rows and carries the previous low bit (1 ms)\n    ✕ decodes packed component values in the general branch (5 ms)\n    ✕ appends a decoded row at the existing buffer offset (1 ms)\n    ✓ ensures space before reading and marks eof when no bytes are available (3 ms)\n    ✓ marks eof only after a subsequent empty read (1 ms)\n\n  ● PredictorStream.readBlockTiff › decodes packed component values in the general branch\n\n    expect(received).toEqual(expected) // deep equality\n\n    - Expected  - 1\n    + Received  + 1\n\n      Array [\n        18,\n    -   84,\n    +   70,\n      ]\n\n    \u001b[0m \u001b[90m 76 |\u001b[39m     stream\u001b[33m.\u001b[39mreadBlockTiff()\u001b[33m;\u001b[39m\n     \u001b[90m 77 |\u001b[39m\n    \u001b[31m\u001b[1m>\u001b[22m\u001b[39m\u001b[90m 78 |\u001b[39m     expect(\u001b[33mArray\u001b[39m\u001b[33m.\u001b[39m\u001b[36mfrom\u001b[39m(stream\u001b[33m.\u001b[39mbuffer\u001b[33m.\u001b[39msubarray(\u001b[35m0\u001b[39m\u001b[33m,\u001b[39m stream\u001b[33m.\u001b[39mbufferLength)))\u001b[33m.\u001b[39mtoEqual([\n     \u001b[90m    |\u001b[39m                                                                        \u001b[31m\u001b[1m^\u001b[22m\u001b[39m\n     \u001b[90m 79 |\u001b[39m       \u001b[35m0x12\u001b[39m\u001b[33m,\u001b[39m \u001b[35m0x54\u001b[39m\u001b[33m,\u001b[39m\n     \u001b[90m 80 |\u001b[39m     ])\u001b[33m;\u001b[39m\n     \u001b[90m 81 |\u001b[39m     expect(stream\u001b[33m.\u001b[39mbufferLength)\u001b[33m.\u001b[39mtoBe(\u001b[35m2\u001b[39m)\u001b[33m;\u001b[39m\u001b[0m\n\n      at Object.<anonymous> (test/core/predictor_stream/readBlockTiff.test.js:78:72)\n\n  ● PredictorStream.readBlockTiff › appends a decoded row at the existing buffer offset\n\n    expect(received).toEqual(expected) // deep equality\n\n    - Expected  - 3\n    + Received  + 3\n\n      Array [\n        5,\n    -   7,\n    -   7,\n    -   10,\n    +   12,\n    +   2,\n    +   5,\n      ]\n\n    \u001b[0m \u001b[90m 92 |\u001b[39m     stream\u001b[33m.\u001b[39mreadBlockTiff()\u001b[33m;\u001b[39m\n     \u001b[90m 93 |\u001b[39m\n    \u001b[31m\u001b[1m>\u001b[22m\u001b[39m\u001b[90m 94 |\u001b[39m     expect(\u001b[33mArray\u001b[39m\u001b[33m.\u001b[39m\u001b[36mfrom\u001b[39m(stream\u001b[33m.\u001b[39mbuffer\u001b[33m.\u001b[39msubarray(\u001b[35m0\u001b[39m\u001b[33m,\u001b[39m stream\u001b[33m.\u001b[39mbufferLength)))\u001b[33m.\u001b[39mtoEqual([\n     \u001b[90m    |\u001b[39m                                                                        \u001b[31m\u001b[1m^\u001b[22m\u001b[39m\n     \u001b[90m 95 |\u001b[39m       \u001b[35m5\u001b[39m\u001b[33m,\u001b[39m \u001b[35m7\u001b[39m\u001b[33m,\u001b[39m \u001b[35m7\u001b[39m\u001b[33m,\u001b[39m \u001b[35m10\u001b[39m\u001b[33m,\u001b[39m\n     \u001b[90m 96 |\u001b[39m     ])\u001b[33m;\u001b[39m\n     \u001b[90m 97 |\u001b[39m     expect(stream\u001b[33m.\u001b[39mbufferLength)\u001b[33m.\u001b[39mtoBe(\u001b[35m4\u001b[39m)\u001b[33m;\u001b[39m\u001b[0m\n\n      at Object.<anonymous> (test/core/predictor_stream/readBlockTiff.test.js:94:72)\n\nTest Suites: 1 failed, 1 total\nTests:       2 failed, 5 passed, 7 total\nSnapshots:   0 total\nTime:        0.46 s\nRan all test suites within paths \"test/core/predictor_stream/readBlockTiff.test.js\".\nTest results written to: ../tmp/tmpd8m2ahyx/report.json"
+      },
+      "status": "invalid_baseline",
+      "covered": true
+    }
+  },
+  "covered": true,
+  "validation": null,
+  "digest": "cae008c4306012ff45135af6c9ca3c68cd69898d49fe14ab3cfdb3df11f39cf8"
+}

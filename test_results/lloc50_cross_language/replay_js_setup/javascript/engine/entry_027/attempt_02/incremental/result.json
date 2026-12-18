@@ -1,0 +1,139 @@
+{
+  "status": "unresolved_suite",
+  "key": "javascript/engine/entry_027/attempt_02",
+  "actions": [
+    [
+      "model_a",
+      "discard_invalid_saved_suite"
+    ],
+    [
+      "model_a",
+      "generate",
+      "gpt-5-nano"
+    ],
+    [
+      "model_a",
+      "repair",
+      "gpt-5-nano"
+    ],
+    [
+      "model_b",
+      "generate",
+      "gpt-5.6-luna"
+    ],
+    [
+      "model_b",
+      "repair",
+      "gpt-5.6-luna"
+    ]
+  ],
+  "suites": {
+    "model_a": "import { jest } from \"@jest/globals\";\nimport { Http } from '../../../../src/platform/net/http.js';\n\ndescribe('Http.request', () => {\n  let http;\n  let origAcquire;\n\n  // Mock global XMLHttpRequest to observe behavior without real network\n  beforeEach(() => {\n    origAcquire = Http.prototype._acquire;\n\n    // Default: immediately deliver via send()\n    Http.prototype._acquire = (xhr, _options, send) => {\n      send();\n    };\n\n    global.XMLHttpRequest = class {\n      constructor() {\n        this.headers = {};\n        this.sentBody = undefined;\n        this.method = undefined;\n        this.url = undefined;\n        this.async = undefined;\n        this.withCredentials = undefined;\n      }\n      open(method, url, async) {\n        this.method = method;\n        this.url = url;\n        this.async = async;\n      }\n      setRequestHeader(name, value) {\n        this.headers[name] = value;\n      }\n      send(body) {\n        this.sentBody = body;\n      }\n      getAllResponseHeaders() {\n        return '';\n      }\n    };\n\n    // Provide a global Document constructor to satisfy instanceof checks in Http.request\n    global.Document = class Document {};\n\n    http = new Http();\n  });\n\n  afterEach(() => {\n    Http.prototype._acquire = origAcquire;\n    delete global.XMLHttpRequest;\n    delete global.Document;\n  });\n\n  test('encodes form data when postdata is object and no Content-Type', () => {\n    const xhr = http.request('POST', 'https://example.com', { postdata: { a: 1, b: 2 } });\n    expect(xhr.sentBody).toBe('a=1&b=2');\n    expect(xhr.headers['Content-Type']).toBe(Http.ContentType.FORM_URLENCODED);\n  });\n\n  test('encodes JSON when Content-Type is JSON and postdata is object', () => {\n    const xhr = http.request('POST', 'https://example.com', {\n      postdata: { x: 3 },\n      headers: { 'Content-Type': Http.ContentType.JSON }\n    });\n    expect(xhr.sentBody).toBe(JSON.stringify({ x: 3 }));\n    expect(xhr.headers['Content-Type']).toBe(Http.ContentType.JSON);\n  });\n\n  test('passes through non-object postdata unchanged', () => {\n    const xhr = http.request('POST', 'https://example.com', {\n      postdata: 'hello world'\n    });\n    expect(xhr.sentBody).toBe('hello world');\n    // No Content-Type should be set in this path\n    expect(xhr.headers['Content-Type']).toBeUndefined();\n  });\n\n  test('uses callback when options is a function', () => {\n    const cb = jest.fn();\n    let capturedOptions;\n    // Override acquire to capture options passed to it\n    Http.prototype._acquire = (_xhr, options, _send) => {\n      capturedOptions = options;\n      // restore to default immediately for subsequent tests\n      Http.prototype._acquire = origAcquire;\n    };\n\n    http = new Http();\n    http.request('GET', 'https://example.com', cb);\n\n    expect(typeof capturedOptions.callback).toBe('function');\n    expect(capturedOptions.callback).toBe(cb);\n  });\n\n  test('when retry is truthy, options passed to _acquire contain defaults', () => {\n    let capturedOptions;\n    Http.prototype._acquire = (xhr, options, _send) => {\n      capturedOptions = options;\n      // ensure we still call send so request() returns xhr\n      _send();\n    };\n\n    http = new Http();\n    http.request('GET', 'https://example.com', { retry: true });\n\n    expect(capturedOptions).toBeDefined();\n    expect(capturedOptions.retries).toBe(0);\n    expect(capturedOptions.maxRetries).toBe(5);\n  });\n\n  test('send exception is caught and error callback invoked when not errored already', () => {\n    // Override xhr.send to throw to simulate cross-domain or network error\n    Http.prototype._acquire = (xhr, options, send) => {\n      xhr.send = () => { throw new Error('boom'); };\n      // ensure error callback is captured and invoked\n      let gotErrorCallback = options.error;\n      // call send which will throw\n      try {\n        send();\n      } catch {\n        // swallow to keep test deterministic; the internal catch should handle it\n      }\n      // expose for assertion via options.error if provided\n      (gotErrorCallback); // no-op to ensure it's kept\n    };\n\n    const errorFn = jest.fn();\n    http = new Http();\n    // pass a postdata object so that a meaningful send is attempted\n    http.request('POST', 'https://example.com', { postdata: { a: 1 }, error: errorFn });\n\n    // errorFn should have been called by the internal catch\n    expect(errorFn).toHaveBeenCalled();\n  });\n});",
+    "model_b": "import { jest } from '@jest/globals';\nimport { Http } from '../../../../src/platform/net/http.js';\n\nclass TestXHR {\n    constructor() {\n        this.open = jest.fn();\n        this.setRequestHeader = jest.fn();\n        this.send = jest.fn();\n        this.status = 0;\n        this.withCredentials = undefined;\n        this.responseType = '';\n        this.onreadystatechange = null;\n        this.onerror = null;\n    }\n}\n\ndescribe('Http.request', () => {\n    let originalXHR;\n    let originalDocument;\n    let originalFormData;\n    let xhr;\n\n    beforeEach(() => {\n        originalXHR = globalThis.XMLHttpRequest;\n        originalDocument = globalThis.Document;\n        originalFormData = globalThis.FormData;\n        globalThis.Document = class Document {};\n        globalThis.FormData = class FormData {};\n        xhr = new TestXHR();\n        globalThis.XMLHttpRequest = jest.fn(() => xhr);\n    });\n\n    afterEach(() => {\n        globalThis.XMLHttpRequest = originalXHR;\n        globalThis.Document = originalDocument;\n        globalThis.FormData = originalFormData;\n    });\n\n    function createHttp() {\n        const http = new Http();\n        http.withCredentials = true;\n        http._guessResponseType = jest.fn(() => 'json');\n        http._acquire = jest.fn((request, options, send) => send());\n        http._releaseSlot = jest.fn();\n        http._onReadyStateChange = jest.fn();\n        http._onError = jest.fn();\n        return http;\n    }\n\n    test('creates and sends a request with normalized default options', () => {\n        const http = createHttp();\n        const callback = jest.fn();\n\n        const result = http.request('GET', '/resource', callback);\n\n        expect(result).toBe(xhr);\n        expect(xhr.open).toHaveBeenCalledWith('GET', '/resource', true);\n        expect(xhr.withCredentials).toBe(true);\n        expect(http._guessResponseType).toHaveBeenCalledWith('GET');\n        expect(xhr.responseType).toBe('json');\n        expect(http._acquire).toHaveBeenCalledWith(\n            xhr,\n            expect.objectContaining({\n                async: true,\n                headers: {},\n                callback\n            }),\n            expect.any(Function)\n        );\n        expect(xhr.send).toHaveBeenCalledWith(undefined);\n    });\n\n    test('honors explicit async, credentials, response type, and headers', () => {\n        const http = createHttp();\n        const options = {\n            async: false,\n            withCredentials: false,\n            responseType: 'arraybuffer',\n            headers: {\n                Accept: 'application/json',\n                Authorization: 'Bearer token'\n            }\n        };\n\n        http.request('POST', '/resource', options, undefined);\n\n        expect(xhr.open).toHaveBeenCalledWith('POST', '/resource', false);\n        expect(xhr.withCredentials).toBe(false);\n        expect(xhr.responseType).toBe('arraybuffer');\n        expect(xhr.setRequestHeader).toHaveBeenCalledTimes(2);\n        expect(xhr.setRequestHeader).toHaveBeenCalledWith('Accept', 'application/json');\n        expect(xhr.setRequestHeader).toHaveBeenCalledWith('Authorization', 'Bearer token');\n        expect(options.callback).toBeUndefined();\n    });\n\n    test('copies retryable options and supplies retry defaults without mutating the original object', () => {\n        const http = createHttp();\n        const options = {\n            retry: true,\n            headers: {},\n            maxRetries: 2\n        };\n        const callback = jest.fn();\n\n        http.request('GET', '/resource', options, callback);\n\n        const acquiredOptions = http._acquire.mock.calls[0][1];\n        expect(acquiredOptions).not.toBe(options);\n        expect(acquiredOptions).toEqual(expect.objectContaining({\n            retry: true,\n            retries: 0,\n            maxRetries: 2,\n            callback\n        }));\n        expect(options).not.toHaveProperty('callback');\n        expect(options).not.toHaveProperty('retries');\n    });\n\n    test('encodes object postdata as form data by default', () => {\n        const http = createHttp();\n        const options = {\n            postdata: {\n                'first name': 'Ada Lovelace',\n                symbols: '&='\n            },\n            headers: {}\n        };\n\n        http.request('POST', '/submit', options);\n\n        expect(options.headers['Content-Type']).toBe(Http.ContentType.FORM_URLENCODED);\n        expect(xhr.send).toHaveBeenCalledWith(\n            'first%20name=Ada%20Lovelace&symbols=%26%3D'\n        );\n    });\n\n    test('encodes object postdata as JSON when requested', () => {\n        const http = createHttp();\n        const data = { enabled: true, count: 3 };\n        const options = {\n            postdata: data,\n            headers: {\n                'Content-Type': Http.ContentType.JSON\n            }\n        };\n\n        http.request('POST', '/submit', options);\n\n        expect(xhr.send).toHaveBeenCalledWith(JSON.stringify(data));\n        expect(options.headers['Content-Type']).toBe(Http.ContentType.JSON);\n    });\n\n    test('passes primitive, Document, and FormData bodies through unchanged', () => {\n        const http = createHttp();\n        const document = new globalThis.Document();\n        const formData = new globalThis.FormData();\n\n        http.request('POST', '/document', { postdata: document });\n        expect(xhr.send).toHaveBeenLastCalledWith(document);\n\n        http.request('POST', '/form', { postdata: formData });\n        expect(xhr.send).toHaveBeenLastCalledWith(formData);\n\n        http.request('POST', '/text', { postdata: 'plain text' });\n        expect(xhr.send).toHaveBeenLastCalledWith('plain text');\n    });\n\n    test('adds a cache-busting timestamp and merges query parameters', () => {\n        const http = createHttp();\n\n        http.request('GET', '/resource?existing=one', {\n            cache: false,\n            query: {\n                added: 'two',\n                existing: 'updated'\n            }\n        });\n\n        const openedUrl = xhr.open.mock.calls[0][1];\n        const parsed = new URL(openedUrl, 'http://example.test');\n\n        expect(parsed.searchParams.get('existing')).toBe('updated');\n        expect(parsed.searchParams.get('added')).toBe('two');\n        expect(parsed.searchParams.get('ts')).toMatch(/^\\d+$/);\n    });\n\n    test('installs handlers that delegate ready-state and error events', () => {\n        const http = createHttp();\n        const options = { headers: {} };\n\n        http.request('PATCH', '/resource', options);\n\n        xhr.onreadystatechange();\n        expect(http._onReadyStateChange).toHaveBeenCalledWith(\n            'PATCH',\n            '/resource',\n            options,\n            xhr\n        );\n\n        xhr.onerror();\n        expect(http._onError).toHaveBeenCalledWith(\n            'PATCH',\n            '/resource',\n            options,\n            xhr\n        );\n    });\n\n    test('releases the slot and reports a send exception through the error callback', () => {\n        const http = createHttp();\n        const sendError = new Error('send failed');\n        const error = jest.fn();\n        xhr.status = 503;\n        xhr.send.mockImplementation(() => {\n            throw sendError;\n        });\n\n        http.request('POST', '/resource', { error });\n\n        expect(http._releaseSlot).toHaveBeenCalledWith(xhr);\n        expect(error).toHaveBeenCalledWith(503, xhr, sendError);\n    });\n\n    test('does not report a send exception after the XHR error handler has run', () => {\n        const http = createHttp();\n        const error = jest.fn();\n        xhr.send.mockImplementation(() => {\n            xhr.onerror();\n            throw new Error('send failed');\n        });\n\n        http.request('POST', '/resource', { error });\n\n        expect(http._onError).toHaveBeenCalledWith(\n            'POST',\n            '/resource',\n            expect.objectContaining({ error }),\n            xhr\n        );\n        expect(http._releaseSlot).toHaveBeenCalledWith(xhr);\n        expect(error).not.toHaveBeenCalled();\n    });\n\n    test('does not call the error callback when no error callback is supplied', () => {\n        const http = createHttp();\n        xhr.send.mockImplementation(() => {\n            throw new Error('send failed');\n        });\n\n        expect(() => http.request('GET', '/resource', {})).not.toThrow();\n        expect(http._releaseSlot).toHaveBeenCalledWith(xhr);\n    });\n});"
+  },
+  "results": {
+    "model_a": {
+      "test_file": "test/platform/net/http/request.test.js",
+      "buggy": {
+        "returncode": 0,
+        "passed": true,
+        "total_cases": 6,
+        "target_execution": {
+          "source": "/testbed/src/platform/net/http.js",
+          "reported": true,
+          "calls": 6
+        },
+        "tests": {
+          "0:Http.request encodes form data when postdata is object and no Content-Type": "passed",
+          "1:Http.request encodes JSON when Content-Type is JSON and postdata is object": "passed",
+          "2:Http.request passes through non-object postdata unchanged": "passed",
+          "3:Http.request uses callback when options is a function": "passed",
+          "4:Http.request when retry is truthy, options passed to _acquire contain defaults": "passed",
+          "5:Http.request send exception is caught and error callback invoked when not errored already": "passed"
+        },
+        "load_error": false,
+        "output": "(node:14) ExperimentalWarning: VM Modules is an experimental feature and might change at any time\n(Use `node --trace-warnings ...` to show where the warning was created)\nPASS test/platform/net/http/request.test.js\n  Http.request\n    ✓ encodes form data when postdata is object and no Content-Type (4 ms)\n    ✓ encodes JSON when Content-Type is JSON and postdata is object (1 ms)\n    ✓ passes through non-object postdata unchanged (1 ms)\n    ✓ uses callback when options is a function (1 ms)\n    ✓ when retry is truthy, options passed to _acquire contain defaults (1 ms)\n    ✓ send exception is caught and error callback invoked when not errored already (1 ms)\n\nTest Suites: 1 passed, 1 total\nTests:       6 passed, 6 total\nSnapshots:   0 total\nTime:        0.436 s\nRan all test suites within paths \"test/platform/net/http/request.test.js\".\nTest results written to: ../tmp/tmpc2qdkldf/report.json"
+      },
+      "original": {
+        "returncode": 0,
+        "passed": true,
+        "total_cases": 6,
+        "target_execution": {
+          "source": "/testbed/src/platform/net/http.js",
+          "reported": true,
+          "calls": 6
+        },
+        "tests": {
+          "0:Http.request encodes form data when postdata is object and no Content-Type": "passed",
+          "1:Http.request encodes JSON when Content-Type is JSON and postdata is object": "passed",
+          "2:Http.request passes through non-object postdata unchanged": "passed",
+          "3:Http.request uses callback when options is a function": "passed",
+          "4:Http.request when retry is truthy, options passed to _acquire contain defaults": "passed",
+          "5:Http.request send exception is caught and error callback invoked when not errored already": "passed"
+        },
+        "load_error": false,
+        "output": "(node:27) ExperimentalWarning: VM Modules is an experimental feature and might change at any time\n(Use `node --trace-warnings ...` to show where the warning was created)\nPASS test/platform/net/http/request.test.js\n  Http.request\n    ✓ encodes form data when postdata is object and no Content-Type (5 ms)\n    ✓ encodes JSON when Content-Type is JSON and postdata is object (1 ms)\n    ✓ passes through non-object postdata unchanged (1 ms)\n    ✓ uses callback when options is a function (2 ms)\n    ✓ when retry is truthy, options passed to _acquire contain defaults (1 ms)\n    ✓ send exception is caught and error callback invoked when not errored already (1 ms)\n\nTest Suites: 1 passed, 1 total\nTests:       6 passed, 6 total\nSnapshots:   0 total\nTime:        0.423 s\nRan all test suites within paths \"test/platform/net/http/request.test.js\".\nTest results written to: ../tmp/tmpm7ijqq_s/report.json"
+      },
+      "status": "survived",
+      "covered": true
+    },
+    "model_b": {
+      "test_file": "test/platform/net/http/request.test.js",
+      "buggy": {
+        "returncode": 0,
+        "passed": true,
+        "total_cases": 11,
+        "target_execution": {
+          "source": "/testbed/src/platform/net/http.js",
+          "reported": true,
+          "calls": 13
+        },
+        "tests": {
+          "0:Http.request creates and sends a request with normalized default options": "passed",
+          "1:Http.request honors explicit async, credentials, response type, and headers": "passed",
+          "2:Http.request copies retryable options and supplies retry defaults without mutating the original object": "passed",
+          "3:Http.request encodes object postdata as form data by default": "passed",
+          "4:Http.request encodes object postdata as JSON when requested": "passed",
+          "5:Http.request passes primitive, Document, and FormData bodies through unchanged": "passed",
+          "6:Http.request adds a cache-busting timestamp and merges query parameters": "passed",
+          "7:Http.request installs handlers that delegate ready-state and error events": "passed",
+          "8:Http.request releases the slot and reports a send exception through the error callback": "passed",
+          "9:Http.request does not report a send exception after the XHR error handler has run": "passed",
+          "10:Http.request does not call the error callback when no error callback is supplied": "passed"
+        },
+        "load_error": false,
+        "output": "(node:14) ExperimentalWarning: VM Modules is an experimental feature and might change at any time\n(Use `node --trace-warnings ...` to show where the warning was created)\nPASS test/platform/net/http/request.test.js\n  Http.request\n    ✓ creates and sends a request with normalized default options (13 ms)\n    ✓ honors explicit async, credentials, response type, and headers (1 ms)\n    ✓ copies retryable options and supplies retry defaults without mutating the original object (2 ms)\n    ✓ encodes object postdata as form data by default (1 ms)\n    ✓ encodes object postdata as JSON when requested (1 ms)\n    ✓ passes primitive, Document, and FormData bodies through unchanged (1 ms)\n    ✓ adds a cache-busting timestamp and merges query parameters (1 ms)\n    ✓ installs handlers that delegate ready-state and error events (1 ms)\n    ✓ releases the slot and reports a send exception through the error callback (1 ms)\n    ✓ does not report a send exception after the XHR error handler has run (1 ms)\n    ✓ does not call the error callback when no error callback is supplied\n\nTest Suites: 1 passed, 1 total\nTests:       11 passed, 11 total\nSnapshots:   0 total\nTime:        0.443 s\nRan all test suites within paths \"test/platform/net/http/request.test.js\".\nTest results written to: ../tmp/tmpa54x7ksj/report.json"
+      },
+      "original": {
+        "returncode": 1,
+        "passed": false,
+        "total_cases": 11,
+        "target_execution": {
+          "source": "/testbed/src/platform/net/http.js",
+          "reported": true,
+          "calls": 13
+        },
+        "tests": {
+          "0:Http.request creates and sends a request with normalized default options": "failed",
+          "1:Http.request honors explicit async, credentials, response type, and headers": "passed",
+          "2:Http.request copies retryable options and supplies retry defaults without mutating the original object": "passed",
+          "3:Http.request encodes object postdata as form data by default": "passed",
+          "4:Http.request encodes object postdata as JSON when requested": "passed",
+          "5:Http.request passes primitive, Document, and FormData bodies through unchanged": "passed",
+          "6:Http.request adds a cache-busting timestamp and merges query parameters": "passed",
+          "7:Http.request installs handlers that delegate ready-state and error events": "passed",
+          "8:Http.request releases the slot and reports a send exception through the error callback": "passed",
+          "9:Http.request does not report a send exception after the XHR error handler has run": "passed",
+          "10:Http.request does not call the error callback when no error callback is supplied": "passed"
+        },
+        "load_error": false,
+        "output": "(node:27) ExperimentalWarning: VM Modules is an experimental feature and might change at any time\n(Use `node --trace-warnings ...` to show where the warning was created)\nFAIL test/platform/net/http/request.test.js\n  Http.request\n    ✕ creates and sends a request with normalized default options (9 ms)\n    ✓ honors explicit async, credentials, response type, and headers (7 ms)\n    ✓ copies retryable options and supplies retry defaults without mutating the original object (3 ms)\n    ✓ encodes object postdata as form data by default (1 ms)\n    ✓ encodes object postdata as JSON when requested (1 ms)\n    ✓ passes primitive, Document, and FormData bodies through unchanged (1 ms)\n    ✓ adds a cache-busting timestamp and merges query parameters (1 ms)\n    ✓ installs handlers that delegate ready-state and error events (1 ms)\n    ✓ releases the slot and reports a send exception through the error callback (1 ms)\n    ✓ does not report a send exception after the XHR error handler has run (1 ms)\n    ✓ does not call the error callback when no error callback is supplied (1 ms)\n\n  ● Http.request › creates and sends a request with normalized default options\n\n    expect(jest.fn()).toHaveBeenCalledWith(...expected)\n\n    Expected: \"GET\"\n    Received: \"/resource\"\n\n    Number of calls: 1\n\n    \u001b[0m \u001b[90m 57 |\u001b[39m         expect(xhr\u001b[33m.\u001b[39mopen)\u001b[33m.\u001b[39mtoHaveBeenCalledWith(\u001b[32m'GET'\u001b[39m\u001b[33m,\u001b[39m \u001b[32m'/resource'\u001b[39m\u001b[33m,\u001b[39m \u001b[36mtrue\u001b[39m)\u001b[33m;\u001b[39m\n     \u001b[90m 58 |\u001b[39m         expect(xhr\u001b[33m.\u001b[39mwithCredentials)\u001b[33m.\u001b[39mtoBe(\u001b[36mtrue\u001b[39m)\u001b[33m;\u001b[39m\n    \u001b[31m\u001b[1m>\u001b[22m\u001b[39m\u001b[90m 59 |\u001b[39m         expect(http\u001b[33m.\u001b[39m_guessResponseType)\u001b[33m.\u001b[39mtoHaveBeenCalledWith(\u001b[32m'GET'\u001b[39m)\u001b[33m;\u001b[39m\n     \u001b[90m    |\u001b[39m                                         \u001b[31m\u001b[1m^\u001b[22m\u001b[39m\n     \u001b[90m 60 |\u001b[39m         expect(xhr\u001b[33m.\u001b[39mresponseType)\u001b[33m.\u001b[39mtoBe(\u001b[32m'json'\u001b[39m)\u001b[33m;\u001b[39m\n     \u001b[90m 61 |\u001b[39m         expect(http\u001b[33m.\u001b[39m_acquire)\u001b[33m.\u001b[39mtoHaveBeenCalledWith(\n     \u001b[90m 62 |\u001b[39m             xhr\u001b[33m,\u001b[39m\u001b[0m\n\n      at Object.<anonymous> (test/platform/net/http/request.test.js:59:41)\n\nTest Suites: 1 failed, 1 total\nTests:       1 failed, 10 passed, 11 total\nSnapshots:   0 total\nTime:        0.499 s\nRan all test suites within paths \"test/platform/net/http/request.test.js\".\nTest results written to: ../tmp/tmp0ao31r1u/report.json"
+      },
+      "status": "invalid_baseline",
+      "covered": true
+    }
+  },
+  "covered": true,
+  "validation": null,
+  "digest": "f1f597e19d1357ac3ef3de2812b633214a8a98189af7f198d9d9c6c3242c87bc"
+}
