@@ -1,0 +1,945 @@
+[
+  {
+    "name": "createChannelImpl",
+    "method_key": "createChannelImpl(FrameHeaderData frameHeaderData, PooledByteBuffer frameData)",
+    "src_file": "core/src/main/java/io/undertow/protocols/http2/Http2Channel.java",
+    "code": "protected AbstractHttp2StreamSourceChannel createChannelImpl(FrameHeaderData frameHeaderData, PooledByteBuffer frameData) throws IOException {\n\n        Http2FrameHeaderParser frameParser = (Http2FrameHeaderParser) frameHeaderData;\n        AbstractHttp2StreamSourceChannel channel;\n        if (frameParser.type == FRAME_TYPE_DATA) {\n            //DATA frames must be already associated with a connection. If it gets here then something is wrong\n            //spec explicitly calls this out as a connection error\n            sendGoAway(ERROR_PROTOCOL_ERROR);\n            UndertowLogger.REQUEST_LOGGER.tracef(\"Dropping Frame of length %s for stream %s\", frameParser.getFrameLength(), frameParser.streamId);\n            return null;\n        }\n        //note that not all frame types are covered here, as some are only relevant to already active streams\n        //if which case they are handled by the existing channel support\n        switch (frameParser.type) {\n\n            case FRAME_TYPE_CONTINUATION:\n            case FRAME_TYPE_PUSH_PROMISE: {\n                //this is some 'clever' code to deal with both types continuation (push_promise and headers)\n                //if the continuation is not a push promise it falls through to the headers code\n                if(frameParser.parser instanceof Http2PushPromiseParser) {\n                    if(!isClient()) {\n                        sendGoAway(ERROR_PROTOCOL_ERROR);\n                        throw UndertowMessages.MESSAGES.serverReceivedPushPromise();\n                    }\n                    Http2PushPromiseParser pushPromiseParser = (Http2PushPromiseParser) frameParser.parser;\n                    channel = new Http2PushPromiseStreamSourceChannel(this, frameData, frameParser.getFrameLength(), pushPromiseParser.getHeaderMap(), pushPromiseParser.getPromisedStreamId(), frameParser.streamId);\n                    break;\n                }\n                //fall through\n            }\n            case FRAME_TYPE_HEADERS: {\n                if(!isIdle(frameParser.streamId)) {\n                    //this is an existing stream\n                    //make sure it exists\n                    StreamHolder existing = currentStreams.get(frameParser.streamId);\n                    if (existing == null) {\n                        existing = resetStreamTracker.find(frameParser.streamId);\n                    }\n                    if(existing == null || existing.sourceClosed) {\n                        if (existing != null || resetStreamTracker.find(frameParser.streamId) == null) {\n                            sendGoAway(ERROR_PROTOCOL_ERROR);\n                        }\n                        frameData.close();\n                        return null;\n                    } else if (existing.sourceChannel != null ){\n                        //if exists\n                        //make sure it has END_STREAM set\n                        if(!Bits.allAreSet(frameParser.flags, HEADERS_FLAG_END_STREAM)) {\n                            sendGoAway(ERROR_PROTOCOL_ERROR);\n                            frameData.close();\n                            return null;\n                        }\n                    }\n                } else {\n                    if(frameParser.streamId < getLastAssignedStreamOtherSide()) {\n                        sendGoAway(ERROR_PROTOCOL_ERROR);\n                        frameData.close();\n                        return null;\n                    }\n                    if(frameParser.streamId % 2 == (isClient() ? 1 : 0)) {\n                        sendGoAway(ERROR_PROTOCOL_ERROR);\n                        frameData.close();\n                        return null;\n                    }\n                }\n                Http2HeadersParser parser = (Http2HeadersParser) frameParser.parser;\n\n                channel = new Http2StreamSourceChannel(this, frameData, frameHeaderData.getFrameLength(), parser.getHeaderMap(), frameParser.streamId);\n\n                updateStreamIdsCountersInHeaders(frameParser.streamId);\n\n                StreamHolder holder = currentStreams.get(frameParser.streamId);\n                if(holder == null) {\n                    holder = resetStreamTracker.find(frameParser.streamId);\n                    if (holder != null) {\n                        holder.sourceChannel = (Http2StreamSourceChannel) channel;\n                    } else {\n                        receiveConcurrentStreamsAtomicUpdater.getAndIncrement(this);\n                        currentStreams.put(frameParser.streamId, holder = new StreamHolder((Http2StreamSourceChannel) channel));\n                    }\n                } else {\n                    holder.sourceChannel = (Http2StreamSourceChannel) channel;\n                }\n                if (parser.isHeadersEndStream() && Bits.allAreSet(frameParser.flags, HEADERS_FLAG_END_HEADERS)) {\n                    channel.lastFrame();\n                    holder.sourceChannel = null;\n                    //this is yuck\n                    if(!isClient() || !\"100\".equals(parser.getHeaderMap().getFirst(STATUS))) {\n                        holder.sourceClosed = true;\n                        if(holder.sinkClosed) {\n                            receiveConcurrentStreamsAtomicUpdater.getAndDecrement(this);\n                            currentStreams.remove(frameParser.streamId);\n                        }\n                    }\n                }\n                if(parser.isInvalid()) {\n                    channel.rstStream(ERROR_PROTOCOL_ERROR);\n                    sendRstStream(frameParser.streamId, Http2Channel.ERROR_PROTOCOL_ERROR);\n                    channel = null;\n                }\n                if(parser.getDependentStreamId() == frameParser.streamId) {\n                    sendRstStream(frameParser.streamId, ERROR_PROTOCOL_ERROR);\n                    frameData.close();\n                    return null;\n                }\n                break;\n            }\n            case FRAME_TYPE_RST_STREAM: {\n                Http2RstStreamParser parser = (Http2RstStreamParser) frameParser.parser;\n                if (frameParser.streamId == 0) {\n                    if(frameData != null) {\n                        frameData.close();\n                    }\n                    throw new ConnectionErrorException(Http2Channel.ERROR_PROTOCOL_ERROR, UndertowMessages.MESSAGES.streamIdMustNotBeZeroForFrameType(FRAME_TYPE_RST_STREAM));\n                }\n                channel = new Http2RstStreamStreamSourceChannel(this, frameData, parser.getErrorCode(), frameParser.streamId);\n                handleRstStream(frameParser.streamId, true);\n                if(isIdle(frameParser.streamId)) {\n                    sendGoAway(ERROR_PROTOCOL_ERROR);\n                }\n                break;\n            }\n            case FRAME_TYPE_SETTINGS: {\n                if (!Bits.anyAreSet(frameParser.flags, SETTINGS_FLAG_ACK)) {\n                    if(updateSettings(((Http2SettingsParser) frameParser.parser).getSettings())) {\n                        sendSettingsAck();\n                    }\n                } else if (frameHeaderData.getFrameLength() != 0) {\n                    sendGoAway(ERROR_FRAME_SIZE_ERROR);\n                    frameData.close();\n                    return null;\n                }\n                channel = new Http2SettingsStreamSourceChannel(this, frameData, frameParser.getFrameLength(), ((Http2SettingsParser) frameParser.parser).getSettings());\n                unackedReceiveMaxFrameSize = receiveMaxFrameSize;\n                break;\n            }\n            case FRAME_TYPE_PING: {\n                Http2PingParser pingParser = (Http2PingParser) frameParser.parser;\n                frameData.close();\n                boolean ack = Bits.anyAreSet(frameParser.flags, PING_FLAG_ACK);\n                channel = new Http2PingStreamSourceChannel(this, pingParser.getData(), ack);\n                if(!ack) { //not an ack from one of our pings, so send it back\n                    sendPing(pingParser.getData(),  new Http2ControlMessageExceptionHandler(), true);\n                }\n                break;\n            }\n            case FRAME_TYPE_GOAWAY: {\n                Http2GoAwayParser http2GoAwayParser = (Http2GoAwayParser) frameParser.parser;\n                channel = new Http2GoAwayStreamSourceChannel(this, frameData, frameParser.getFrameLength(), http2GoAwayParser.getStatusCode(), http2GoAwayParser.getLastGoodStreamId());\n                peerGoneAway = true;\n                //the peer is going away\n                //everything is broken\n                for(StreamHolder holder : currentStreams.values()) {\n                    if(holder.sourceChannel != null) {\n                        holder.sourceChannel.rstStream();\n                    }\n                    if(holder.sinkChannel != null) {\n                        holder.sinkChannel.rstStream();\n                    }\n                }\n                frameData.close();\n                sendGoAway(ERROR_NO_ERROR);\n                break;\n            }\n            case FRAME_TYPE_WINDOW_UPDATE: {\n                Http2WindowUpdateParser parser = (Http2WindowUpdateParser) frameParser.parser;\n                handleWindowUpdate(frameParser.streamId, parser.getDeltaWindowSize());\n                frameData.close();\n                //we don't return window update notifications, they are handled internally\n                return null;\n            }\n            case FRAME_TYPE_PRIORITY: {\n                Http2PriorityParser parser = (Http2PriorityParser) frameParser.parser;\n                if(parser.getStreamDependency() == frameParser.streamId) {\n                    //according to the spec this is a stream error\n                    sendRstStream(frameParser.streamId, ERROR_PROTOCOL_ERROR);\n                    return null;\n                }\n                frameData.close();\n                //we don't return priority notifications, they are handled internally\n                return null;\n            }\n            default: {\n                UndertowLogger.REQUEST_LOGGER.tracef(\"Dropping frame of length %s and type %s for stream %s as we do not understand this type of frame\", frameParser.getFrameLength(), frameParser.type, frameParser.streamId);\n                frameData.close();\n                return null;\n            }\n        }\n        return channel;\n    }",
+    "is_static": false,
+    "is_abstract": false,
+    "is_simple_accessor": false,
+    "is_private": false,
+    "is_protected": true,
+    "is_public": false,
+    "lloc": 116,
+    "lloc_metric_version": "1.2-ts",
+    "complexity": 44,
+    "param_count": 2,
+    "complexity_metrics_source": "tree_sitter_inclusive",
+    "cc_metric_version": "inclusive-1.1-ts-annotation-free",
+    "structural_metric_version": "inclusive-1.1-ts-annotation-free",
+    "mnd": 4,
+    "max_bpc": 2,
+    "outgoing_degree": 54,
+    "unique_callee_count": 54,
+    "is_async": false,
+    "type": "method",
+    "class_name": "Http2Channel",
+    "full_class_name": "io.undertow.protocols.http2.Http2Channel",
+    "modifiers": [
+      "protected"
+    ],
+    "imports": [
+      "import io.undertow.UndertowLogger;",
+      "import io.undertow.UndertowMessages;",
+      "import io.undertow.UndertowOptions;",
+      "import io.undertow.connector.ByteBufferPool;",
+      "import io.undertow.connector.PooledByteBuffer;",
+      "import io.undertow.server.protocol.ParseTimeoutUpdater;",
+      "import io.undertow.server.protocol.framed.AbstractFramedChannel;",
+      "import io.undertow.server.protocol.framed.AbstractFramedStreamSourceChannel;",
+      "import io.undertow.server.protocol.framed.FrameHeaderData;",
+      "import io.undertow.server.protocol.http2.Http2OpenListener;",
+      "import io.undertow.util.Attachable;",
+      "import io.undertow.util.AttachmentKey;",
+      "import io.undertow.util.AttachmentList;",
+      "import io.undertow.util.HeaderMap;",
+      "import io.undertow.util.HttpString;",
+      "import org.xnio.Bits;",
+      "import org.xnio.ChannelExceptionHandler;",
+      "import org.xnio.ChannelListener;",
+      "import org.xnio.ChannelListeners;",
+      "import org.xnio.IoUtils;",
+      "import org.xnio.OptionMap;",
+      "import org.xnio.StreamConnection;",
+      "import org.xnio.channels.StreamSinkChannel;",
+      "import org.xnio.ssl.SslConnection;",
+      "import javax.net.ssl.SSLSession;",
+      "import java.io.IOException;",
+      "import java.nio.ByteBuffer;",
+      "import java.nio.channels.Channel;",
+      "import java.nio.channels.ClosedChannelException;",
+      "import java.security.SecureRandom;",
+      "import java.util.ArrayList;",
+      "import java.util.Collection;",
+      "import java.util.Collections;",
+      "import java.util.HashMap;",
+      "import java.util.Iterator;",
+      "import java.util.List;",
+      "import java.util.Map;",
+      "import java.util.Queue;",
+      "import java.util.Random;",
+      "import java.util.concurrent.ConcurrentHashMap;",
+      "import java.util.concurrent.ConcurrentLinkedQueue;",
+      "import java.util.concurrent.TimeUnit;",
+      "import java.util.concurrent.atomic.AtomicIntegerFieldUpdater;"
+    ],
+    "start_line": 439,
+    "end_line": 628,
+    "class_constructor": [
+      "public Http2Channel(StreamConnection connectedStreamChannel, String protocol, ByteBufferPool bufferPool, PooledByteBuffer data, boolean clientSide, boolean fromUpgrade, OptionMap settings) {\n        this(connectedStreamChannel, protocol, bufferPool, data, clientSide, fromUpgrade, true, null, settings);\n    }",
+      "public Http2Channel(StreamConnection connectedStreamChannel, String protocol, ByteBufferPool bufferPool, PooledByteBuffer data, boolean clientSide, boolean fromUpgrade, boolean prefaceRequired, OptionMap settings) {\n        this(connectedStreamChannel, protocol, bufferPool, data, clientSide, fromUpgrade, prefaceRequired, null, settings);\n    }",
+      "public Http2Channel(StreamConnection connectedStreamChannel, String protocol, ByteBufferPool bufferPool, PooledByteBuffer data, boolean clientSide, boolean fromUpgrade, boolean prefaceRequired, ByteBuffer initialOtherSideSettings, OptionMap settings) {\n        super(connectedStreamChannel, bufferPool, new Http2FramePriority(clientSide ? (fromUpgrade ? 3 : 1) : 2), data, settings);\n        streamIdCounter = clientSide ? (fromUpgrade ? 3 : 1) : 2;\n\n        pushEnabled = settings.get(UndertowOptions.HTTP2_SETTINGS_ENABLE_PUSH, true);\n        this.initialReceiveWindowSize = settings.get(UndertowOptions.HTTP2_SETTINGS_INITIAL_WINDOW_SIZE, UndertowOptions.DEFAULT_HTTP2_SETTINGS_INITIAL_WINDOW_SIZE);\n        this.receiveWindowSize = initialReceiveWindowSize;\n        this.receiveMaxConcurrentStreams = settings.get(UndertowOptions.HTTP2_SETTINGS_MAX_CONCURRENT_STREAMS, UndertowOptions.DEFAULT_HTTP2_SETTINGS_MAX_CONCURRENT_STREAMS);\n\n        this.protocol = protocol == null ? Http2OpenListener.HTTP2 : protocol;\n        this.maxHeaders = settings.get(UndertowOptions.MAX_HEADERS, clientSide ? -1 : UndertowOptions.DEFAULT_MAX_HEADERS);\n\n        encoderHeaderTableSize = settings.get(UndertowOptions.HTTP2_SETTINGS_HEADER_TABLE_SIZE, Hpack.DEFAULT_TABLE_SIZE);\n        receiveMaxFrameSize = settings.get(UndertowOptions.HTTP2_SETTINGS_MAX_FRAME_SIZE, DEFAULT_MAX_FRAME_SIZE);\n        maxPadding = settings.get(UndertowOptions.HTTP2_PADDING_SIZE, UndertowOptions.DEFAULT_HTTP2_PADDING_SIZE);\n        maxHeaderListSize = getMaxHeaderSize(settings);\n        if(maxPadding > 0) {\n            paddingRandom = new SecureRandom();\n        } else {\n            paddingRandom = null;\n        }\n        maxRstFramesPerWindow = settings.get(UndertowOptions.MAX_RST_FRAMES_PER_WINDOW, settings.get(UndertowOptions.MAX_RST_FRAMES_PER_WINDOW, UndertowOptions.DEFAULT_MAX_RST_FRAMES_PER_WINDOW));\n        rstFramesTimeWindow = settings.get(UndertowOptions.RST_FRAMES_TIME_WINDOW, settings.get(UndertowOptions.RST_FRAMES_TIME_WINDOW, UndertowOptions.DEFAULT_RST_FRAMES_TIME_WINDOW));\n\n        this.decoder = new HpackDecoder(encoderHeaderTableSize);\n        this.encoder = new HpackEncoder(encoderHeaderTableSize);\n        if(!prefaceRequired) {\n            prefaceCount = PREFACE_BYTES.length;\n        }\n\n        if (clientSide) {\n            sendPreface();\n            prefaceCount = PREFACE_BYTES.length;\n            sendSettings();\n            initialSettingsSent = true;\n            if(fromUpgrade) {\n                StreamHolder streamHolder = new StreamHolder((Http2StreamSinkChannel) null);\n                streamHolder.sinkClosed = true;\n                sendConcurrentStreamsAtomicUpdater.getAndIncrement(this);\n                currentStreams.put(1, streamHolder);\n            }\n        } else if(fromUpgrade) {\n            sendSettings();\n            initialSettingsSent = true;\n        }\n        if (initialOtherSideSettings != null) {\n            Http2SettingsParser parser = new Http2SettingsParser(initialOtherSideSettings.remaining());\n            try {\n                final Http2FrameHeaderParser headerParser = new Http2FrameHeaderParser(this, null);\n                headerParser.length = initialOtherSideSettings.remaining();\n                parser.parse(initialOtherSideSettings, headerParser);\n                updateSettings(parser.getSettings());\n            } catch (Throwable e) {\n                IoUtils.safeClose(connectedStreamChannel);\n                //should never happen\n                throw new RuntimeException(e);\n            }\n        }\n        int requestParseTimeout = settings.get(UndertowOptions.REQUEST_PARSE_TIMEOUT, -1);\n        int requestIdleTimeout = settings.get(UndertowOptions.NO_REQUEST_TIMEOUT, -1);\n        if(requestIdleTimeout < 0 && requestParseTimeout < 0) {\n            this.parseTimeoutUpdater = null;\n        } else {\n            this.parseTimeoutUpdater = new ParseTimeoutUpdater(this, requestParseTimeout, requestIdleTimeout, new Runnable() {\n                @Override\n                public void run() {\n                    sendGoAway(ERROR_NO_ERROR);\n                    //just to make sure the connection is actually closed we give it 2 seconds\n                    //then we forcibly kill the connection\n                    getIoThread().executeAfter(new Runnable() {\n                        @Override\n                        public void run() {\n                            IoUtils.safeClose(Http2Channel.this);\n                        }\n                    }, 2, TimeUnit.SECONDS);\n                }\n            });\n            this.addCloseTask(new ChannelListener<Http2Channel>() {\n                @Override\n                public void handleEvent(Http2Channel channel) {\n                    parseTimeoutUpdater.close();\n                }\n            });\n        }\n    }"
+    ],
+    "class_fields": [
+      "public static final String HTTP2_MAX_HEADER_SIZE_PROPERTY = \"io.undertow.http2-max-header-size\";",
+      "public static final String CLEARTEXT_UPGRADE_STRING = \"h2c\";",
+      "public static final HttpString METHOD = new HttpString(\":method\");",
+      "public static final HttpString PATH = new HttpString(\":path\");",
+      "public static final HttpString SCHEME = new HttpString(\":scheme\");",
+      "public static final HttpString AUTHORITY = new HttpString(\":authority\");",
+      "public static final HttpString STATUS = new HttpString(\":status\");",
+      "static final int FRAME_TYPE_DATA = 0x00;",
+      "static final int FRAME_TYPE_HEADERS = 0x01;",
+      "static final int FRAME_TYPE_PRIORITY = 0x02;",
+      "static final int FRAME_TYPE_RST_STREAM = 0x03;",
+      "static final int FRAME_TYPE_SETTINGS = 0x04;",
+      "static final int FRAME_TYPE_PUSH_PROMISE = 0x05;",
+      "static final int FRAME_TYPE_PING = 0x06;",
+      "static final int FRAME_TYPE_GOAWAY = 0x07;",
+      "static final int FRAME_TYPE_WINDOW_UPDATE = 0x08;",
+      "static final int FRAME_TYPE_CONTINUATION = 0x09;",
+      "public static final int ERROR_NO_ERROR = 0x00;",
+      "public static final int ERROR_PROTOCOL_ERROR = 0x01;",
+      "public static final int ERROR_INTERNAL_ERROR = 0x02;",
+      "public static final int ERROR_FLOW_CONTROL_ERROR = 0x03;",
+      "public static final int ERROR_SETTINGS_TIMEOUT = 0x04;",
+      "public static final int ERROR_STREAM_CLOSED = 0x05;",
+      "public static final int ERROR_FRAME_SIZE_ERROR = 0x06;",
+      "public static final int ERROR_REFUSED_STREAM = 0x07;",
+      "public static final int ERROR_CANCEL = 0x08;",
+      "public static final int ERROR_COMPRESSION_ERROR = 0x09;",
+      "public static final int ERROR_CONNECT_ERROR = 0x0a;",
+      "public static final int ERROR_ENHANCE_YOUR_CALM = 0x0b;",
+      "public static final int ERROR_INADEQUATE_SECURITY = 0x0c;",
+      "static final int DATA_FLAG_END_STREAM = 0x1;",
+      "static final int DATA_FLAG_END_SEGMENT = 0x2;",
+      "static final int DATA_FLAG_PADDED = 0x8;",
+      "static final int PING_FRAME_LENGTH = 8;",
+      "static final int PING_FLAG_ACK = 0x1;",
+      "static final int HEADERS_FLAG_END_STREAM = 0x1;",
+      "static final int HEADERS_FLAG_END_SEGMENT = 0x2;",
+      "static final int HEADERS_FLAG_END_HEADERS = 0x4;",
+      "static final int HEADERS_FLAG_PADDED = 0x8;",
+      "static final int HEADERS_FLAG_PRIORITY = 0x20;",
+      "static final int SETTINGS_FLAG_ACK = 0x1;",
+      "static final int CONTINUATION_FLAG_END_HEADERS = 0x4;",
+      "static final byte[] PREFACE_BYTES = {\n            0x50, 0x52, 0x49, 0x20, 0x2a, 0x20, 0x48, 0x54,\n            0x54, 0x50, 0x2f, 0x32, 0x2e, 0x30, 0x0d, 0x0a,\n            0x0d, 0x0a, 0x53, 0x4d, 0x0d, 0x0a, 0x0d, 0x0a};",
+      "public static final int DEFAULT_MAX_FRAME_SIZE = 16384;",
+      "public static final int MAX_FRAME_SIZE = 16777215;",
+      "public static final int FLOW_CONTROL_MIN_WINDOW = 2;"
+    ],
+    "resolved_project_callee_count": 34,
+    "loose_project_outgoing_degree": 36,
+    "broad_project_outgoing_degree": 47,
+    "unresolved_project_candidate_call_sites": 15,
+    "unresolved_supported_target_count": 2,
+    "unresolved_name_only_target_count": 11,
+    "legacy_like_project_outgoing_degree": 49,
+    "fanout_metric_version": "2.3-inclusive",
+    "project_outgoing_degree": 34,
+    "call_metrics_status": "ok",
+    "cc_percentile": 0.8771929824561403,
+    "fanout_percentile": 0.9649122807017544,
+    "mnd_percentile": 0.32456140350877194,
+    "max_bpc_percentile": 0.45614035087719296,
+    "complexity_score": 0.6557017543859649,
+    "complexity_tier": "high",
+    "project_root": "/data/home/cjy/Adver_bug/projects/undertow",
+    "test_file": "core/src/test/java/io/undertow/protocols/http2/Http2ChannelCreateChannelImplTests.java",
+    "context": {
+      "target_function": {
+        "file": "core/src/main/java/io/undertow/protocols/http2/Http2Channel.java",
+        "code": "protected AbstractHttp2StreamSourceChannel createChannelImpl(FrameHeaderData frameHeaderData, PooledByteBuffer frameData) throws IOException {\n\n        Http2FrameHeaderParser frameParser = (Http2FrameHeaderParser) frameHeaderData;\n        AbstractHttp2StreamSourceChannel channel;\n        if (frameParser.type == FRAME_TYPE_DATA) {\n            //DATA frames must be already associated with a connection. If it gets here then something is wrong\n            //spec explicitly calls this out as a connection error\n            sendGoAway(ERROR_PROTOCOL_ERROR);\n            UndertowLogger.REQUEST_LOGGER.tracef(\"Dropping Frame of length %s for stream %s\", frameParser.getFrameLength(), frameParser.streamId);\n            return null;\n        }\n        //note that not all frame types are covered here, as some are only relevant to already active streams\n        //if which case they are handled by the existing channel support\n        switch (frameParser.type) {\n\n            case FRAME_TYPE_CONTINUATION:\n            case FRAME_TYPE_PUSH_PROMISE: {\n                //this is some 'clever' code to deal with both types continuation (push_promise and headers)\n                //if the continuation is not a push promise it falls through to the headers code\n                if(frameParser.parser instanceof Http2PushPromiseParser) {\n                    if(!isClient()) {\n                        sendGoAway(ERROR_PROTOCOL_ERROR);\n                        throw UndertowMessages.MESSAGES.serverReceivedPushPromise();\n                    }\n                    Http2PushPromiseParser pushPromiseParser = (Http2PushPromiseParser) frameParser.parser;\n                    channel = new Http2PushPromiseStreamSourceChannel(this, frameData, frameParser.getFrameLength(), pushPromiseParser.getHeaderMap(), pushPromiseParser.getPromisedStreamId(), frameParser.streamId);\n                    break;\n                }\n                //fall through\n            }\n            case FRAME_TYPE_HEADERS: {\n                if(!isIdle(frameParser.streamId)) {\n                    //this is an existing stream\n                    //make sure it exists\n                    StreamHolder existing = currentStreams.get(frameParser.streamId);\n                    if (existing == null) {\n                        existing = resetStreamTracker.find(frameParser.streamId);\n                    }\n                    if(existing == null || existing.sourceClosed) {\n                        if (existing != null || resetStreamTracker.find(frameParser.streamId) == null) {\n                            sendGoAway(ERROR_PROTOCOL_ERROR);\n                        }\n                        frameData.close();\n                        return null;\n                    } else if (existing.sourceChannel != null ){\n                        //if exists\n                        //make sure it has END_STREAM set\n                        if(!Bits.allAreSet(frameParser.flags, HEADERS_FLAG_END_STREAM)) {\n                            sendGoAway(ERROR_PROTOCOL_ERROR);\n                            frameData.close();\n                            return null;\n                        }\n                    }\n                } else {\n                    if(frameParser.streamId < getLastAssignedStreamOtherSide()) {\n                        sendGoAway(ERROR_PROTOCOL_ERROR);\n                        frameData.close();\n                        return null;\n                    }\n                    if(frameParser.streamId % 2 == (isClient() ? 1 : 0)) {\n                        sendGoAway(ERROR_PROTOCOL_ERROR);\n                        frameData.close();\n                        return null;\n                    }\n                }\n                Http2HeadersParser parser = (Http2HeadersParser) frameParser.parser;\n\n                channel = new Http2StreamSourceChannel(this, frameData, frameHeaderData.getFrameLength(), parser.getHeaderMap(), frameParser.streamId);\n\n                updateStreamIdsCountersInHeaders(frameParser.streamId);\n\n                StreamHolder holder = currentStreams.get(frameParser.streamId);\n                if(holder == null) {\n                    holder = resetStreamTracker.find(frameParser.streamId);\n                    if (holder != null) {\n                        holder.sourceChannel = (Http2StreamSourceChannel) channel;\n                    } else {\n                        receiveConcurrentStreamsAtomicUpdater.getAndIncrement(this);\n                        currentStreams.put(frameParser.streamId, holder = new StreamHolder((Http2StreamSourceChannel) channel));\n                    }\n                } else {\n                    holder.sourceChannel = (Http2StreamSourceChannel) channel;\n                }\n                if (parser.isHeadersEndStream() && Bits.allAreSet(frameParser.flags, HEADERS_FLAG_END_HEADERS)) {\n                    channel.lastFrame();\n                    holder.sourceChannel = null;\n                    //this is yuck\n                    if(!isClient() || !\"100\".equals(parser.getHeaderMap().getFirst(STATUS))) {\n                        holder.sourceClosed = true;\n                        if(holder.sinkClosed) {\n                            receiveConcurrentStreamsAtomicUpdater.getAndDecrement(this);\n                            currentStreams.remove(frameParser.streamId);\n                        }\n                    }\n                }\n                if(parser.isInvalid()) {\n                    channel.rstStream(ERROR_PROTOCOL_ERROR);\n                    sendRstStream(frameParser.streamId, Http2Channel.ERROR_PROTOCOL_ERROR);\n                    channel = null;\n                }\n                if(parser.getDependentStreamId() == frameParser.streamId) {\n                    sendRstStream(frameParser.streamId, ERROR_PROTOCOL_ERROR);\n                    frameData.close();\n                    return null;\n                }\n                break;\n            }\n            case FRAME_TYPE_RST_STREAM: {\n                Http2RstStreamParser parser = (Http2RstStreamParser) frameParser.parser;\n                if (frameParser.streamId == 0) {\n                    if(frameData != null) {\n                        frameData.close();\n                    }\n                    throw new ConnectionErrorException(Http2Channel.ERROR_PROTOCOL_ERROR, UndertowMessages.MESSAGES.streamIdMustNotBeZeroForFrameType(FRAME_TYPE_RST_STREAM));\n                }\n                channel = new Http2RstStreamStreamSourceChannel(this, frameData, parser.getErrorCode(), frameParser.streamId);\n                handleRstStream(frameParser.streamId, true);\n                if(isIdle(frameParser.streamId)) {\n                    sendGoAway(ERROR_PROTOCOL_ERROR);\n                }\n                break;\n            }\n            case FRAME_TYPE_SETTINGS: {\n                if (!Bits.anyAreSet(frameParser.flags, SETTINGS_FLAG_ACK)) {\n                    if(updateSettings(((Http2SettingsParser) frameParser.parser).getSettings())) {\n                        sendSettingsAck();\n                    }\n                } else if (frameHeaderData.getFrameLength() != 0) {\n                    sendGoAway(ERROR_FRAME_SIZE_ERROR);\n                    frameData.close();\n                    return null;\n                }\n                channel = new Http2SettingsStreamSourceChannel(this, frameData, frameParser.getFrameLength(), ((Http2SettingsParser) frameParser.parser).getSettings());\n                unackedReceiveMaxFrameSize = receiveMaxFrameSize;\n                break;\n            }\n            case FRAME_TYPE_PING: {\n                Http2PingParser pingParser = (Http2PingParser) frameParser.parser;\n                frameData.close();\n                boolean ack = Bits.anyAreSet(frameParser.flags, PING_FLAG_ACK);\n                channel = new Http2PingStreamSourceChannel(this, pingParser.getData(), ack);\n                if(!ack) { //not an ack from one of our pings, so send it back\n                    sendPing(pingParser.getData(),  new Http2ControlMessageExceptionHandler(), true);\n                }\n                break;\n            }\n            case FRAME_TYPE_GOAWAY: {\n                Http2GoAwayParser http2GoAwayParser = (Http2GoAwayParser) frameParser.parser;\n                channel = new Http2GoAwayStreamSourceChannel(this, frameData, frameParser.getFrameLength(), http2GoAwayParser.getStatusCode(), http2GoAwayParser.getLastGoodStreamId());\n                peerGoneAway = true;\n                //the peer is going away\n                //everything is broken\n                for(StreamHolder holder : currentStreams.values()) {\n                    if(holder.sourceChannel != null) {\n                        holder.sourceChannel.rstStream();\n                    }\n                    if(holder.sinkChannel != null) {\n                        holder.sinkChannel.rstStream();\n                    }\n                }\n                frameData.close();\n                sendGoAway(ERROR_NO_ERROR);\n                break;\n            }\n            case FRAME_TYPE_WINDOW_UPDATE: {\n                Http2WindowUpdateParser parser = (Http2WindowUpdateParser) frameParser.parser;\n                handleWindowUpdate(frameParser.streamId, parser.getDeltaWindowSize());\n                frameData.close();\n                //we don't return window update notifications, they are handled internally\n                return null;\n            }\n            case FRAME_TYPE_PRIORITY: {\n                Http2PriorityParser parser = (Http2PriorityParser) frameParser.parser;\n                if(parser.getStreamDependency() == frameParser.streamId) {\n                    //according to the spec this is a stream error\n                    sendRstStream(frameParser.streamId, ERROR_PROTOCOL_ERROR);\n                    return null;\n                }\n                frameData.close();\n                //we don't return priority notifications, they are handled internally\n                return null;\n            }\n            default: {\n                UndertowLogger.REQUEST_LOGGER.tracef(\"Dropping frame of length %s and type %s for stream %s as we do not understand this type of frame\", frameParser.getFrameLength(), frameParser.type, frameParser.streamId);\n                frameData.close();\n                return null;\n            }\n        }\n        return channel;\n    }",
+        "imports": [
+          "import io.undertow.UndertowLogger;",
+          "import io.undertow.UndertowMessages;",
+          "import io.undertow.connector.PooledByteBuffer;",
+          "import io.undertow.server.protocol.framed.FrameHeaderData;",
+          "import org.xnio.Bits;",
+          "import java.io.IOException;"
+        ]
+      },
+      "related_tests": [],
+      "direct_callers": [
+        {
+          "file": "core/src/main/java/io/undertow/protocols/http2/Http2Channel.java",
+          "code": "@Override\n    protected AbstractHttp2StreamSourceChannel createChannel(FrameHeaderData frameHeaderData, PooledByteBuffer frameData) throws IOException {\n        AbstractHttp2StreamSourceChannel channel = createChannelImpl(frameHeaderData, frameData);\n        if(channel instanceof Http2StreamSourceChannel) {\n            if (parseTimeoutUpdater != null) {\n                if (channel != null) {\n                    parseTimeoutUpdater.requestStarted();\n                } else if (currentStreams.isEmpty()) {\n                    parseTimeoutUpdater.failedParse();\n                }\n            }\n        }\n        return channel;\n    }"
+        }
+      ],
+      "dependencies": [
+        {
+          "file": "core/src/main/java/io/undertow/connector/PooledByteBuffer.java",
+          "code": "void close();"
+        },
+        {
+          "file": "core/src/main/java/io/undertow/protocols/http2/AbstractHttp2StreamSourceChannel.java",
+          "code": "@Override\n    protected void lastFrame() {\n        super.lastFrame();\n    }"
+        },
+        {
+          "file": "core/src/main/java/io/undertow/protocols/http2/AbstractHttp2StreamSourceChannel.java",
+          "code": "void rstStream(int error) {\n        //noop by default\n    }"
+        },
+        {
+          "file": "core/src/main/java/io/undertow/protocols/http2/Http2Channel.java",
+          "code": "private void sendSettingsAck() {\n        if(!initialSettingsSent) {\n            sendSettings();\n            initialSettingsSent = true;\n        }\n        Http2SettingsStreamSinkChannel stream = new Http2SettingsStreamSinkChannel(this);\n        flushChannelIgnoreFailure(stream);\n    }"
+        },
+        {
+          "file": "core/src/main/java/io/undertow/protocols/http2/Http2Channel.java",
+          "code": "/**\n     * Setting have been received from the client\n     *\n     * @param settings\n     */\nboolean updateSettings(List<Http2Setting> settings) {\n        for (Http2Setting setting : settings) {\n            if (setting.getId() == Http2Setting.SETTINGS_INITIAL_WINDOW_SIZE) {\n                synchronized (flowControlLock) {\n                    if (setting.getValue() > Integer.MAX_VALUE) {\n                        sendGoAway(ERROR_FLOW_CONTROL_ERROR);\n                        return false;\n                    }\n                    initialSendWindowSize = (int) setting.getValue();\n                }\n\n            } else if (setting.getId() == Http2Setting.SETTINGS_MAX_FRAME_SIZE) {\n                if(setting.getValue() > MAX_FRAME_SIZE || setting.getValue() < DEFAULT_MAX_FRAME_SIZE) {\n                    UndertowLogger.REQUEST_IO_LOGGER.debug(\"Invalid value received for SETTINGS_MAX_FRAME_SIZE \" + setting.getValue());\n                    sendGoAway(ERROR_PROTOCOL_ERROR);\n                    return false;\n                }\n                sendMaxFrameSize = (int) setting.getValue();\n            } else if (setting.getId() == Http2Setting.SETTINGS_HEADER_TABLE_SIZE) {\n                synchronized (this) {\n                    encoder.setMaxTableSize((int) setting.getValue());\n                }\n            } else if (setting.getId() == Http2Setting.SETTINGS_ENABLE_PUSH) {\n\n                int result = (int) setting.getValue();\n                //we allow the remote endpoint to disable push\n                //but not enable it if it has been explictly disabled on this side\n                if(result == 0) {\n                    pushEnabled = false;\n                } else if(result != 1) {\n                    //invalid value\n                    UndertowLogger.REQUEST_IO_LOGGER.debug(\"Invalid value received for SETTINGS_ENABLE_PUSH \" + result);\n                    sendGoAway(ERROR_PROTOCOL_ERROR);\n                    return false;\n                }\n            } else if (setting.getId() == Http2Setting.SETTINGS_MAX_CONCURRENT_STREAMS) {\n                sendMaxConcurrentStreams = (int) setting.getValue();\n            }\n            //ignore the rest for now\n        }\n        return true;\n    }"
+        },
+        {
+          "file": "core/src/main/java/io/undertow/protocols/http2/Http2Channel.java",
+          "code": "public void handleWindowUpdate(int streamId, int deltaWindowSize) throws IOException {\n        if (streamId == 0) {\n            if (deltaWindowSize == 0) {\n                UndertowLogger.REQUEST_IO_LOGGER.debug(\"Invalid flow-control window increment of 0 received with WINDOW_UPDATE frame for connection\");\n                sendGoAway(ERROR_PROTOCOL_ERROR);\n                return;\n            }\n\n            synchronized (flowControlLock) {\n                boolean exhausted = sendWindowSize <= FLOW_CONTROL_MIN_WINDOW; //\n\n                sendWindowSize += deltaWindowSize;\n                if (exhausted) {\n                    notifyFlowControlAllowed();\n                }\n                if (sendWindowSize > Integer.MAX_VALUE) {\n                    sendGoAway(ERROR_FLOW_CONTROL_ERROR);\n                }\n            }\n        } else {\n            if (deltaWindowSize == 0) {\n                UndertowLogger.REQUEST_IO_LOGGER.debug(\"Invalid flow-control window increment of 0 received with WINDOW_UPDATE frame for stream \" + streamId);\n                sendRstStream(streamId, ERROR_PROTOCOL_ERROR);\n                return;\n            }\n            StreamHolder holder = currentStreams.get(streamId);\n            Http2StreamSinkChannel stream = holder != null ? holder.sinkChannel : null;\n            if (stream == null) {\n                if (resetStreamTracker.find(streamId) == null && isIdle(streamId)) {\n                    sendGoAway(ERROR_PROTOCOL_ERROR);\n                }\n            } else {\n                stream.updateFlowControlWindow(deltaWindowSize);\n            }\n        }\n    }"
+        },
+        {
+          "file": "core/src/main/java/io/undertow/protocols/http2/Http2Channel.java",
+          "code": "void sendPing(byte[] data, final ChannelExceptionHandler<AbstractHttp2StreamSinkChannel> exceptionHandler, boolean ack) {\n        Http2PingStreamSinkChannel ping = new Http2PingStreamSinkChannel(this, data, ack);\n        try {\n            ping.shutdownWrites();\n            if (!ping.flush()) {\n                ping.getWriteSetter().set(ChannelListeners.flushingChannelListener(null, exceptionHandler));\n                ping.resumeWrites();\n            }\n        } catch (IOException e) {\n            if(exceptionHandler != null) {\n                exceptionHandler.handleException(ping, e);\n            } else {\n                UndertowLogger.REQUEST_LOGGER.debug(\"Failed to send ping and no exception handler set\", e);\n            }\n        } catch (Throwable t) {\n            if(exceptionHandler != null) {\n                exceptionHandler.handleException(ping, new IOException(t));\n            } else {\n                UndertowLogger.REQUEST_LOGGER.debug(\"Failed to send ping and no exception handler set\", t);\n            }\n        }\n    }"
+        },
+        {
+          "file": "core/src/main/java/io/undertow/protocols/http2/Http2Channel.java",
+          "code": "public void sendGoAway(int status) {\n        sendGoAway(status, new Http2ControlMessageExceptionHandler());\n    }"
+        },
+        {
+          "file": "core/src/main/java/io/undertow/protocols/http2/Http2Channel.java",
+          "code": "private synchronized int getLastAssignedStreamOtherSide() {\n        return lastAssignedStreamOtherSide;\n    }"
+        },
+        {
+          "file": "core/src/main/java/io/undertow/protocols/http2/Http2Channel.java",
+          "code": "/**\n     * Updates the lastGoodStreamId (last request ID to send in goaway frames),\n     * and lastAssignedStreamOtherSide (the last received streamId from the other\n     * side to check if it's idle). The lastAssignedStreamOtherSide in a server\n     * is the same as lastGoodStreamId but in a client push promises can be\n     * received and check for idle is different.\n     *\n     * @param streamNo The received streamId for the client or the server\n     */\nprivate synchronized void updateStreamIdsCountersInHeaders(int streamNo) {\n        if (streamNo % 2 != 0) {\n            // the last good stream is always the last client ID sent by the client or received by the server\n            lastGoodStreamId = Math.max(lastGoodStreamId, streamNo);\n            if (!isClient()) {\n                 // server received client request ID => update the last assigned for the server\n                 lastAssignedStreamOtherSide = lastGoodStreamId;\n            }\n        } else if (isClient()) {\n            // client received push promise => update the last assigned for the client\n            lastAssignedStreamOtherSide = Math.max(lastAssignedStreamOtherSide, streamNo);\n        }\n    }"
+        },
+        {
+          "file": "core/src/main/java/io/undertow/protocols/http2/Http2Channel.java",
+          "code": "public boolean isClient() {\n        return streamIdCounter % 2 == 1;\n    }"
+        },
+        {
+          "file": "core/src/main/java/io/undertow/protocols/http2/Http2Channel.java",
+          "code": "public void sendRstStream(int streamId, int statusCode) {\n        if(!isOpen()) {\n            //no point sending if the channel is closed\n            return;\n        }\n        handleRstStream(streamId, false);\n        if (!this.isThisGoneAway()) {\n            if (UndertowLogger.REQUEST_IO_LOGGER.isDebugEnabled()) {\n                UndertowLogger.REQUEST_IO_LOGGER.debugf(new ClosedChannelException(),\n                        \"Sending rststream on channel %s stream %s\", this, streamId);\n            }\n            Http2RstStreamSinkChannel channel = new Http2RstStreamSinkChannel(this, streamId, statusCode);\n            flushChannelIgnoreFailure(channel);\n        }\n    }"
+        },
+        {
+          "file": "core/src/main/java/io/undertow/protocols/http2/Http2Channel.java",
+          "code": "private StreamHolder handleRstStream(int streamId, boolean receivedRst) {\n        final StreamHolder holder = currentStreams.remove(streamId);\n        if(holder != null) {\n            resetStreamTracker.store(streamId, holder);\n            if(streamId % 2 == (isClient() ? 1 : 0)) {\n                sendConcurrentStreamsAtomicUpdater.getAndDecrement(this);\n                holder.sent = true;\n            } else {\n                receiveConcurrentStreamsAtomicUpdater.getAndDecrement(this);\n            }\n            if (holder.sinkChannel != null) {\n                holder.sinkChannel.rstStream();\n            }\n            if (holder.sourceChannel != null) {\n                holder.sourceChannel.rstStream();\n            }\n            if (receivedRst) {\n                if (holder.sinkChannel != null && holder.sourceChannel == null) {\n                    //Server side originated, no input from client other than RST\n                    //this can happen on page refresh when push happens, but client\n                    //still has valid cache entry\n                    //NOTE: this is specific case when its set.\n                    holder.resetByPeer = receivedRst;\n                } else {\n                    trackReceivedRstWindow();\n                }\n            }\n            else {\n                trackSentRstWindow();\n            }\n        } else if(receivedRst){\n            final StreamHolder resetStream = resetStreamTracker.find(streamId, true);\n            if(resetStream != null && resetStream.resetByPeer) {\n                //This means other side reset stream at some point.\n                //depending on peer or network latency our frames might be late and\n                //cause other end to flare up with RST, this RST can be safely ignored.\n                //TODO: do we need to check error code?\n            } else {\n                trackReceivedRstWindow();\n            }\n        } else {\n            trackSentRstWindow();\n        }\n        return holder;\n    }"
+        },
+        {
+          "file": "core/src/main/java/io/undertow/protocols/http2/Http2Channel.java",
+          "code": "private synchronized boolean isIdle(int streamNo) {\n        if(streamNo % 2 == streamIdCounter % 2) {\n            // our side is controlled by us in the generated streamIdCounter\n            return streamNo >= streamIdCounter;\n        } else {\n            // the other side should increase lastAssignedStreamOtherSide all the time\n            return streamNo > lastAssignedStreamOtherSide;\n        }\n    }"
+        },
+        {
+          "file": "core/src/main/java/io/undertow/protocols/http2/Http2Channel.java",
+          "code": "/**\n         * Method will return only sent\n         * @param streamId\n         * @return\n         */\nprivate StreamHolder find(final int streamId) {\n            return find(streamId, false);\n        }"
+        },
+        {
+          "file": "core/src/main/java/io/undertow/protocols/http2/Http2FrameHeaderParser.java",
+          "code": "@Override\n    public long getFrameLength() {\n        //we only consider data frames to have length, all other frames are fully consumed by header parsing\n        if (type != FRAME_TYPE_DATA) {\n            return 0;\n        }\n        return length;\n    }"
+        },
+        {
+          "file": "core/src/main/java/io/undertow/protocols/http2/Http2GoAwayParser.java",
+          "code": "public int getStatusCode() {\n        return statusCode;\n    }"
+        },
+        {
+          "file": "core/src/main/java/io/undertow/protocols/http2/Http2GoAwayParser.java",
+          "code": "public int getLastGoodStreamId() {\n        return lastGoodStreamId;\n    }"
+        },
+        {
+          "file": "core/src/main/java/io/undertow/protocols/http2/Http2GoAwayStreamSourceChannel.java",
+          "code": "Http2GoAwayStreamSourceChannel(Http2Channel framedChannel, PooledByteBuffer data, long frameDataRemaining, int status, int lastGoodStreamId) {\n        super(framedChannel, data, frameDataRemaining);\n        this.status = status;\n        this.lastGoodStreamId = lastGoodStreamId;\n        lastFrame();\n    }"
+        },
+        {
+          "file": "core/src/main/java/io/undertow/protocols/http2/Http2HeaderBlockParser.java",
+          "code": "HeaderMap getHeaderMap() {\n        return headerMap;\n    }"
+        },
+        {
+          "file": "core/src/main/java/io/undertow/protocols/http2/Http2HeaderBlockParser.java",
+          "code": "public boolean isInvalid() {\n        return invalid;\n    }"
+        },
+        {
+          "file": "core/src/main/java/io/undertow/protocols/http2/Http2HeadersParser.java",
+          "code": "int getDependentStreamId() {\n        return dependentStreamId;\n    }"
+        },
+        {
+          "file": "core/src/main/java/io/undertow/protocols/http2/Http2HeadersParser.java",
+          "code": "boolean isHeadersEndStream() {\n        return headersEndStream;\n    }"
+        },
+        {
+          "file": "core/src/main/java/io/undertow/protocols/http2/Http2PingParser.java",
+          "code": "byte[] getData() {\n        return data;\n    }"
+        },
+        {
+          "file": "core/src/main/java/io/undertow/protocols/http2/Http2PingStreamSourceChannel.java",
+          "code": "Http2PingStreamSourceChannel(Http2Channel framedChannel, byte[] pingData, boolean ack) {\n        super(framedChannel);\n        this.data = pingData;\n        this.ack = ack;\n        lastFrame();\n    }"
+        },
+        {
+          "file": "core/src/main/java/io/undertow/protocols/http2/Http2PriorityParser.java",
+          "code": "public int getStreamDependency() {\n        return streamDependency;\n    }"
+        },
+        {
+          "file": "core/src/main/java/io/undertow/protocols/http2/Http2PushPromiseParser.java",
+          "code": "public int getPromisedStreamId() {\n        return promisedStreamId;\n    }"
+        },
+        {
+          "file": "core/src/main/java/io/undertow/protocols/http2/Http2PushPromiseStreamSourceChannel.java",
+          "code": "Http2PushPromiseStreamSourceChannel(Http2Channel framedChannel, PooledByteBuffer data, long frameDataRemaining, HeaderMap headers, int pushedStreamId, int associatedStreamId) {\n        super(framedChannel, data, frameDataRemaining);\n        this.headers = headers;\n        this.pushedStreamId = pushedStreamId;\n        this.associatedStreamId = associatedStreamId;\n        lastFrame();\n    }"
+        },
+        {
+          "file": "core/src/main/java/io/undertow/protocols/http2/Http2RstStreamParser.java",
+          "code": "public int getErrorCode() {\n        return errorCode;\n    }"
+        },
+        {
+          "file": "core/src/main/java/io/undertow/protocols/http2/Http2RstStreamStreamSourceChannel.java",
+          "code": "Http2RstStreamStreamSourceChannel(Http2Channel framedChannel, PooledByteBuffer data, int errorCode, int streamId) {\n        super(framedChannel, data, 0);\n        this.errorCode = errorCode;\n        this.streamId = streamId;\n        lastFrame();\n    }"
+        },
+        {
+          "file": "core/src/main/java/io/undertow/protocols/http2/Http2SettingsStreamSourceChannel.java",
+          "code": "Http2SettingsStreamSourceChannel(Http2Channel framedChannel, PooledByteBuffer data, long frameDataRemaining, List<Http2Setting> settings) {\n        super(framedChannel, data, frameDataRemaining);\n        this.settings = settings;\n        lastFrame();\n    }"
+        },
+        {
+          "file": "core/src/main/java/io/undertow/protocols/http2/Http2StreamSourceChannel.java",
+          "code": "Http2StreamSourceChannel(Http2Channel framedChannel, PooledByteBuffer data, long frameDataRemaining, HeaderMap headers, int streamId) {\n        super(framedChannel, data, frameDataRemaining);\n        this.headers = headers;\n        this.streamId = streamId;\n        this.flowControlWindow = framedChannel.getInitialReceiveWindowSize();\n        String contentLengthString = headers.getFirst(Headers.CONTENT_LENGTH);\n        if(contentLengthString != null) {\n            contentLengthRemaining = Long.parseLong(contentLengthString);\n        } else {\n            contentLengthRemaining = -1;\n        }\n    }"
+        },
+        {
+          "file": "core/src/main/java/io/undertow/protocols/http2/Http2WindowUpdateParser.java",
+          "code": "public int getDeltaWindowSize() {\n        return deltaWindowSize;\n    }"
+        },
+        {
+          "file": "core/src/main/java/io/undertow/server/protocol/framed/FrameHeaderData.java",
+          "code": "long getFrameLength();"
+        }
+      ],
+      "class_context": [
+        {
+          "file": "core/src/main/java/io/undertow/protocols/http2/Http2Channel.java",
+          "code": "public Http2Channel(StreamConnection connectedStreamChannel, String protocol, ByteBufferPool bufferPool, PooledByteBuffer data, boolean clientSide, boolean fromUpgrade, OptionMap settings) {\n        this(connectedStreamChannel, protocol, bufferPool, data, clientSide, fromUpgrade, true, null, settings);\n    }"
+        },
+        {
+          "file": "core/src/main/java/io/undertow/protocols/http2/Http2Channel.java",
+          "code": "public Http2Channel(StreamConnection connectedStreamChannel, String protocol, ByteBufferPool bufferPool, PooledByteBuffer data, boolean clientSide, boolean fromUpgrade, boolean prefaceRequired, OptionMap settings) {\n        this(connectedStreamChannel, protocol, bufferPool, data, clientSide, fromUpgrade, prefaceRequired, null, settings);\n    }"
+        },
+        {
+          "file": "core/src/main/java/io/undertow/protocols/http2/Http2Channel.java",
+          "code": "public Http2Channel(StreamConnection connectedStreamChannel, String protocol, ByteBufferPool bufferPool, PooledByteBuffer data, boolean clientSide, boolean fromUpgrade, boolean prefaceRequired, ByteBuffer initialOtherSideSettings, OptionMap settings) {\n        super(connectedStreamChannel, bufferPool, new Http2FramePriority(clientSide ? (fromUpgrade ? 3 : 1) : 2), data, settings);\n        streamIdCounter = clientSide ? (fromUpgrade ? 3 : 1) : 2;\n\n        pushEnabled = settings.get(UndertowOptions.HTTP2_SETTINGS_ENABLE_PUSH, true);\n        this.initialReceiveWindowSize = settings.get(UndertowOptions.HTTP2_SETTINGS_INITIAL_WINDOW_SIZE, UndertowOptions.DEFAULT_HTTP2_SETTINGS_INITIAL_WINDOW_SIZE);\n        this.receiveWindowSize = initialReceiveWindowSize;\n        this.receiveMaxConcurrentStreams = settings.get(UndertowOptions.HTTP2_SETTINGS_MAX_CONCURRENT_STREAMS, UndertowOptions.DEFAULT_HTTP2_SETTINGS_MAX_CONCURRENT_STREAMS);\n\n        this.protocol = protocol == null ? Http2OpenListener.HTTP2 : protocol;\n        this.maxHeaders = settings.get(UndertowOptions.MAX_HEADERS, clientSide ? -1 : UndertowOptions.DEFAULT_MAX_HEADERS);\n\n        encoderHeaderTableSize = settings.get(UndertowOptions.HTTP2_SETTINGS_HEADER_TABLE_SIZE, Hpack.DEFAULT_TABLE_SIZE);\n        receiveMaxFrameSize = settings.get(UndertowOptions.HTTP2_SETTINGS_MAX_FRAME_SIZE, DEFAULT_MAX_FRAME_SIZE);\n        maxPadding = settings.get(UndertowOptions.HTTP2_PADDING_SIZE, UndertowOptions.DEFAULT_HTTP2_PADDING_SIZE);\n        maxHeaderListSize = getMaxHeaderSize(settings);\n        if(maxPadding > 0) {\n            paddingRandom = new SecureRandom();\n        } else {\n            paddingRandom = null;\n        }\n        maxRstFramesPerWindow = settings.get(UndertowOptions.MAX_RST_FRAMES_PER_WINDOW, settings.get(UndertowOptions.MAX_RST_FRAMES_PER_WINDOW, UndertowOptions.DEFAULT_MAX_RST_FRAMES_PER_WINDOW));\n        rstFramesTimeWindow = settings.get(UndertowOptions.RST_FRAMES_TIME_WINDOW, settings.get(UndertowOptions.RST_FRAMES_TIME_WINDOW, UndertowOptions.DEFAULT_RST_FRAMES_TIME_WINDOW));\n\n        this.decoder = new HpackDecoder(encoderHeaderTableSize);\n        this.encoder = new HpackEncoder(encoderHeaderTableSize);\n        if(!prefaceRequired) {\n            prefaceCount = PREFACE_BYTES.length;\n        }\n\n        if (clientSide) {\n            sendPreface();\n            prefaceCount = PREFACE_BYTES.length;\n            sendSettings();\n            initialSettingsSent = true;\n            if(fromUpgrade) {\n                StreamHolder streamHolder = new StreamHolder((Http2StreamSinkChannel) null);\n                streamHolder.sinkClosed = true;\n                sendConcurrentStreamsAtomicUpdater.getAndIncrement(this);\n                currentStreams.put(1, streamHolder);\n            }\n        } else if(fromUpgrade) {\n            sendSettings();\n            initialSettingsSent = true;\n        }\n        if (initialOtherSideSettings != null) {\n            Http2SettingsParser parser = new Http2SettingsParser(initialOtherSideSettings.remaining());\n            try {\n                final Http2FrameHeaderParser headerParser = new Http2FrameHeaderParser(this, null);\n                headerParser.length = initialOtherSideSettings.remaining();\n                parser.parse(initialOtherSideSettings, headerParser);\n                updateSettings(parser.getSettings());\n            } catch (Throwable e) {\n                IoUtils.safeClose(connectedStreamChannel);\n                //should never happen\n                throw new RuntimeException(e);\n            }\n        }\n        int requestParseTimeout = settings.get(UndertowOptions.REQUEST_PARSE_TIMEOUT, -1);\n        int requestIdleTimeout = settings.get(UndertowOptions.NO_REQUEST_TIMEOUT, -1);\n        if(requestIdleTimeout < 0 && requestParseTimeout < 0) {\n            this.parseTimeoutUpdater = null;\n        } else {\n            this.parseTimeoutUpdater = new ParseTimeoutUpdater(this, requestParseTimeout, requestIdleTimeout, new Runnable() {\n                @Override\n                public void run() {\n                    sendGoAway(ERROR_NO_ERROR);\n                    //just to make sure the connection is actually closed we give it 2 seconds\n                    //then we forcibly kill the connection\n                    getIoThread().executeAfter(new Runnable() {\n                        @Override\n                        public void run() {\n                            IoUtils.safeClose(Http2Channel.this);\n                        }\n                    }, 2, TimeUnit.SECONDS);\n                }\n            });\n            this.addCloseTask(new ChannelListener<Http2Channel>() {\n                @Override\n                public void handleEvent(Http2Channel channel) {\n                    parseTimeoutUpdater.close();\n                }\n            });\n        }\n    }"
+        },
+        {
+          "file": "core/src/main/java/io/undertow/protocols/http2/Http2Channel.java",
+          "code": "public static final String HTTP2_MAX_HEADER_SIZE_PROPERTY = \"io.undertow.http2-max-header-size\";"
+        },
+        {
+          "file": "core/src/main/java/io/undertow/protocols/http2/Http2Channel.java",
+          "code": "private static final int DEFAULT_HTTP2_MAX_HEADER_SIZE = 20000;"
+        },
+        {
+          "file": "core/src/main/java/io/undertow/protocols/http2/Http2Channel.java",
+          "code": "private static final int HTTP2_MAX_HEADER_SIZE = Integer.getInteger(HTTP2_MAX_HEADER_SIZE_PROPERTY, DEFAULT_HTTP2_MAX_HEADER_SIZE);"
+        },
+        {
+          "file": "core/src/main/java/io/undertow/protocols/http2/Http2Channel.java",
+          "code": "public static final String CLEARTEXT_UPGRADE_STRING = \"h2c\";"
+        },
+        {
+          "file": "core/src/main/java/io/undertow/protocols/http2/Http2Channel.java",
+          "code": "public static final HttpString METHOD = new HttpString(\":method\");"
+        },
+        {
+          "file": "core/src/main/java/io/undertow/protocols/http2/Http2Channel.java",
+          "code": "public static final HttpString PATH = new HttpString(\":path\");"
+        },
+        {
+          "file": "core/src/main/java/io/undertow/protocols/http2/Http2Channel.java",
+          "code": "public static final HttpString SCHEME = new HttpString(\":scheme\");"
+        },
+        {
+          "file": "core/src/main/java/io/undertow/protocols/http2/Http2Channel.java",
+          "code": "public static final HttpString AUTHORITY = new HttpString(\":authority\");"
+        },
+        {
+          "file": "core/src/main/java/io/undertow/protocols/http2/Http2Channel.java",
+          "code": "public static final HttpString STATUS = new HttpString(\":status\");"
+        },
+        {
+          "file": "core/src/main/java/io/undertow/protocols/http2/Http2Channel.java",
+          "code": "static final int FRAME_TYPE_DATA = 0x00;"
+        },
+        {
+          "file": "core/src/main/java/io/undertow/protocols/http2/Http2Channel.java",
+          "code": "static final int FRAME_TYPE_HEADERS = 0x01;"
+        },
+        {
+          "file": "core/src/main/java/io/undertow/protocols/http2/Http2Channel.java",
+          "code": "static final int FRAME_TYPE_PRIORITY = 0x02;"
+        },
+        {
+          "file": "core/src/main/java/io/undertow/protocols/http2/Http2Channel.java",
+          "code": "static final int FRAME_TYPE_RST_STREAM = 0x03;"
+        },
+        {
+          "file": "core/src/main/java/io/undertow/protocols/http2/Http2Channel.java",
+          "code": "static final int FRAME_TYPE_SETTINGS = 0x04;"
+        },
+        {
+          "file": "core/src/main/java/io/undertow/protocols/http2/Http2Channel.java",
+          "code": "static final int FRAME_TYPE_PUSH_PROMISE = 0x05;"
+        },
+        {
+          "file": "core/src/main/java/io/undertow/protocols/http2/Http2Channel.java",
+          "code": "static final int FRAME_TYPE_PING = 0x06;"
+        },
+        {
+          "file": "core/src/main/java/io/undertow/protocols/http2/Http2Channel.java",
+          "code": "static final int FRAME_TYPE_GOAWAY = 0x07;"
+        },
+        {
+          "file": "core/src/main/java/io/undertow/protocols/http2/Http2Channel.java",
+          "code": "static final int FRAME_TYPE_WINDOW_UPDATE = 0x08;"
+        },
+        {
+          "file": "core/src/main/java/io/undertow/protocols/http2/Http2Channel.java",
+          "code": "static final int FRAME_TYPE_CONTINUATION = 0x09;"
+        },
+        {
+          "file": "core/src/main/java/io/undertow/protocols/http2/Http2Channel.java",
+          "code": "public static final int ERROR_NO_ERROR = 0x00;"
+        },
+        {
+          "file": "core/src/main/java/io/undertow/protocols/http2/Http2Channel.java",
+          "code": "public static final int ERROR_PROTOCOL_ERROR = 0x01;"
+        },
+        {
+          "file": "core/src/main/java/io/undertow/protocols/http2/Http2Channel.java",
+          "code": "public static final int ERROR_INTERNAL_ERROR = 0x02;"
+        },
+        {
+          "file": "core/src/main/java/io/undertow/protocols/http2/Http2Channel.java",
+          "code": "public static final int ERROR_FLOW_CONTROL_ERROR = 0x03;"
+        },
+        {
+          "file": "core/src/main/java/io/undertow/protocols/http2/Http2Channel.java",
+          "code": "public static final int ERROR_SETTINGS_TIMEOUT = 0x04;"
+        },
+        {
+          "file": "core/src/main/java/io/undertow/protocols/http2/Http2Channel.java",
+          "code": "public static final int ERROR_STREAM_CLOSED = 0x05;"
+        },
+        {
+          "file": "core/src/main/java/io/undertow/protocols/http2/Http2Channel.java",
+          "code": "public static final int ERROR_FRAME_SIZE_ERROR = 0x06;"
+        },
+        {
+          "file": "core/src/main/java/io/undertow/protocols/http2/Http2Channel.java",
+          "code": "public static final int ERROR_REFUSED_STREAM = 0x07;"
+        },
+        {
+          "file": "core/src/main/java/io/undertow/protocols/http2/Http2Channel.java",
+          "code": "public static final int ERROR_CANCEL = 0x08;"
+        },
+        {
+          "file": "core/src/main/java/io/undertow/protocols/http2/Http2Channel.java",
+          "code": "public static final int ERROR_COMPRESSION_ERROR = 0x09;"
+        },
+        {
+          "file": "core/src/main/java/io/undertow/protocols/http2/Http2Channel.java",
+          "code": "public static final int ERROR_CONNECT_ERROR = 0x0a;"
+        },
+        {
+          "file": "core/src/main/java/io/undertow/protocols/http2/Http2Channel.java",
+          "code": "public static final int ERROR_ENHANCE_YOUR_CALM = 0x0b;"
+        },
+        {
+          "file": "core/src/main/java/io/undertow/protocols/http2/Http2Channel.java",
+          "code": "public static final int ERROR_INADEQUATE_SECURITY = 0x0c;"
+        },
+        {
+          "file": "core/src/main/java/io/undertow/protocols/http2/Http2Channel.java",
+          "code": "static final int DATA_FLAG_END_STREAM = 0x1;"
+        },
+        {
+          "file": "core/src/main/java/io/undertow/protocols/http2/Http2Channel.java",
+          "code": "static final int DATA_FLAG_END_SEGMENT = 0x2;"
+        },
+        {
+          "file": "core/src/main/java/io/undertow/protocols/http2/Http2Channel.java",
+          "code": "static final int DATA_FLAG_PADDED = 0x8;"
+        },
+        {
+          "file": "core/src/main/java/io/undertow/protocols/http2/Http2Channel.java",
+          "code": "static final int PING_FRAME_LENGTH = 8;"
+        },
+        {
+          "file": "core/src/main/java/io/undertow/protocols/http2/Http2Channel.java",
+          "code": "static final int PING_FLAG_ACK = 0x1;"
+        },
+        {
+          "file": "core/src/main/java/io/undertow/protocols/http2/Http2Channel.java",
+          "code": "static final int HEADERS_FLAG_END_STREAM = 0x1;"
+        },
+        {
+          "file": "core/src/main/java/io/undertow/protocols/http2/Http2Channel.java",
+          "code": "static final int HEADERS_FLAG_END_SEGMENT = 0x2;"
+        },
+        {
+          "file": "core/src/main/java/io/undertow/protocols/http2/Http2Channel.java",
+          "code": "static final int HEADERS_FLAG_END_HEADERS = 0x4;"
+        },
+        {
+          "file": "core/src/main/java/io/undertow/protocols/http2/Http2Channel.java",
+          "code": "static final int HEADERS_FLAG_PADDED = 0x8;"
+        },
+        {
+          "file": "core/src/main/java/io/undertow/protocols/http2/Http2Channel.java",
+          "code": "static final int HEADERS_FLAG_PRIORITY = 0x20;"
+        },
+        {
+          "file": "core/src/main/java/io/undertow/protocols/http2/Http2Channel.java",
+          "code": "static final int SETTINGS_FLAG_ACK = 0x1;"
+        },
+        {
+          "file": "core/src/main/java/io/undertow/protocols/http2/Http2Channel.java",
+          "code": "static final int CONTINUATION_FLAG_END_HEADERS = 0x4;"
+        },
+        {
+          "file": "core/src/main/java/io/undertow/protocols/http2/Http2Channel.java",
+          "code": "static final byte[] PREFACE_BYTES = {\n            0x50, 0x52, 0x49, 0x20, 0x2a, 0x20, 0x48, 0x54,\n            0x54, 0x50, 0x2f, 0x32, 0x2e, 0x30, 0x0d, 0x0a,\n            0x0d, 0x0a, 0x53, 0x4d, 0x0d, 0x0a, 0x0d, 0x0a};"
+        },
+        {
+          "file": "core/src/main/java/io/undertow/protocols/http2/Http2Channel.java",
+          "code": "public static final int DEFAULT_MAX_FRAME_SIZE = 16384;"
+        },
+        {
+          "file": "core/src/main/java/io/undertow/protocols/http2/Http2Channel.java",
+          "code": "public static final int MAX_FRAME_SIZE = 16777215;"
+        },
+        {
+          "file": "core/src/main/java/io/undertow/protocols/http2/Http2Channel.java",
+          "code": "public static final int FLOW_CONTROL_MIN_WINDOW = 2;"
+        },
+        {
+          "file": "core/src/main/java/io/undertow/protocols/http2/Http2Channel.java",
+          "code": "private static final int STREAM_CACHE_EVICTION_TIME_MS = 60000;"
+        },
+        {
+          "file": "core/src/main/java/io/undertow/protocols/http2/Http2Channel.java",
+          "code": "private Http2FrameHeaderParser frameParser;"
+        },
+        {
+          "file": "core/src/main/java/io/undertow/protocols/http2/Http2Channel.java",
+          "code": "private final Map<Integer, StreamHolder> currentStreams = new ConcurrentHashMap<>();"
+        },
+        {
+          "file": "core/src/main/java/io/undertow/protocols/http2/Http2Channel.java",
+          "code": "private final String protocol;"
+        },
+        {
+          "file": "core/src/main/java/io/undertow/protocols/http2/Http2Channel.java",
+          "code": "private final int encoderHeaderTableSize;"
+        },
+        {
+          "file": "core/src/main/java/io/undertow/protocols/http2/Http2Channel.java",
+          "code": "private volatile boolean pushEnabled;"
+        },
+        {
+          "file": "core/src/main/java/io/undertow/protocols/http2/Http2Channel.java",
+          "code": "private volatile int sendMaxConcurrentStreams = -1;"
+        },
+        {
+          "file": "core/src/main/java/io/undertow/protocols/http2/Http2Channel.java",
+          "code": "private final int receiveMaxConcurrentStreams;"
+        },
+        {
+          "file": "core/src/main/java/io/undertow/protocols/http2/Http2Channel.java",
+          "code": "private volatile int sendConcurrentStreams = 0;"
+        },
+        {
+          "file": "core/src/main/java/io/undertow/protocols/http2/Http2Channel.java",
+          "code": "private volatile int receiveConcurrentStreams = 0;"
+        },
+        {
+          "file": "core/src/main/java/io/undertow/protocols/http2/Http2Channel.java",
+          "code": "private final int initialReceiveWindowSize;"
+        },
+        {
+          "file": "core/src/main/java/io/undertow/protocols/http2/Http2Channel.java",
+          "code": "private volatile int sendMaxFrameSize = DEFAULT_MAX_FRAME_SIZE;"
+        },
+        {
+          "file": "core/src/main/java/io/undertow/protocols/http2/Http2Channel.java",
+          "code": "private final int receiveMaxFrameSize;"
+        },
+        {
+          "file": "core/src/main/java/io/undertow/protocols/http2/Http2Channel.java",
+          "code": "private int unackedReceiveMaxFrameSize = DEFAULT_MAX_FRAME_SIZE;"
+        },
+        {
+          "file": "core/src/main/java/io/undertow/protocols/http2/Http2Channel.java",
+          "code": "private final int maxHeaders;"
+        },
+        {
+          "file": "core/src/main/java/io/undertow/protocols/http2/Http2Channel.java",
+          "code": "private final int maxHeaderListSize;"
+        },
+        {
+          "file": "core/src/main/java/io/undertow/protocols/http2/Http2Channel.java",
+          "code": "private final int maxRstFramesPerWindow;"
+        },
+        {
+          "file": "core/src/main/java/io/undertow/protocols/http2/Http2Channel.java",
+          "code": "private final long rstFramesTimeWindow;"
+        },
+        {
+          "file": "core/src/main/java/io/undertow/protocols/http2/Http2Channel.java",
+          "code": "private long lastReceivedRstFrameMillis = System.currentTimeMillis();"
+        },
+        {
+          "file": "core/src/main/java/io/undertow/protocols/http2/Http2Channel.java",
+          "code": "private long lastSentRstFrameMillis = System.currentTimeMillis();"
+        },
+        {
+          "file": "core/src/main/java/io/undertow/protocols/http2/Http2Channel.java",
+          "code": "private int receivedRstFramesPerWindow;"
+        },
+        {
+          "file": "core/src/main/java/io/undertow/protocols/http2/Http2Channel.java",
+          "code": "private int sentRstFramesPerWindow;"
+        },
+        {
+          "file": "core/src/main/java/io/undertow/protocols/http2/Http2Channel.java",
+          "code": "private static final AtomicIntegerFieldUpdater<Http2Channel> sendConcurrentStreamsAtomicUpdater = AtomicIntegerFieldUpdater.newUpdater(\n            Http2Channel.class, \"sendConcurrentStreams\");"
+        },
+        {
+          "file": "core/src/main/java/io/undertow/protocols/http2/Http2Channel.java",
+          "code": "private static final AtomicIntegerFieldUpdater<Http2Channel> receiveConcurrentStreamsAtomicUpdater = AtomicIntegerFieldUpdater.newUpdater(\n            Http2Channel.class, \"receiveConcurrentStreams\");"
+        },
+        {
+          "file": "core/src/main/java/io/undertow/protocols/http2/Http2Channel.java",
+          "code": "private boolean thisGoneAway = false;"
+        },
+        {
+          "file": "core/src/main/java/io/undertow/protocols/http2/Http2Channel.java",
+          "code": "private boolean peerGoneAway = false;"
+        },
+        {
+          "file": "core/src/main/java/io/undertow/protocols/http2/Http2Channel.java",
+          "code": "private boolean lastDataRead = false;"
+        },
+        {
+          "file": "core/src/main/java/io/undertow/protocols/http2/Http2Channel.java",
+          "code": "private int streamIdCounter;"
+        },
+        {
+          "file": "core/src/main/java/io/undertow/protocols/http2/Http2Channel.java",
+          "code": "private int lastGoodStreamId;"
+        },
+        {
+          "file": "core/src/main/java/io/undertow/protocols/http2/Http2Channel.java",
+          "code": "private int lastAssignedStreamOtherSide;"
+        },
+        {
+          "file": "core/src/main/java/io/undertow/protocols/http2/Http2Channel.java",
+          "code": "private final HpackDecoder decoder;"
+        },
+        {
+          "file": "core/src/main/java/io/undertow/protocols/http2/Http2Channel.java",
+          "code": "private final HpackEncoder encoder;"
+        },
+        {
+          "file": "core/src/main/java/io/undertow/protocols/http2/Http2Channel.java",
+          "code": "private final int maxPadding;"
+        },
+        {
+          "file": "core/src/main/java/io/undertow/protocols/http2/Http2Channel.java",
+          "code": "private final Random paddingRandom;"
+        },
+        {
+          "file": "core/src/main/java/io/undertow/protocols/http2/Http2Channel.java",
+          "code": "private int prefaceCount;"
+        },
+        {
+          "file": "core/src/main/java/io/undertow/protocols/http2/Http2Channel.java",
+          "code": "private boolean initialSettingsReceived;"
+        },
+        {
+          "file": "core/src/main/java/io/undertow/protocols/http2/Http2Channel.java",
+          "code": "private Http2HeadersParser continuationParser = null;"
+        },
+        {
+          "file": "core/src/main/java/io/undertow/protocols/http2/Http2Channel.java",
+          "code": "private boolean initialSettingsSent = false;"
+        },
+        {
+          "file": "core/src/main/java/io/undertow/protocols/http2/Http2Channel.java",
+          "code": "private final Map<AttachmentKey<?>, Object> attachments = Collections.synchronizedMap(new HashMap<AttachmentKey<?>, Object>());"
+        },
+        {
+          "file": "core/src/main/java/io/undertow/protocols/http2/Http2Channel.java",
+          "code": "private final ParseTimeoutUpdater parseTimeoutUpdater;"
+        },
+        {
+          "file": "core/src/main/java/io/undertow/protocols/http2/Http2Channel.java",
+          "code": "private final Object flowControlLock = new Object();"
+        },
+        {
+          "file": "core/src/main/java/io/undertow/protocols/http2/Http2Channel.java",
+          "code": "private volatile int initialSendWindowSize = UndertowOptions.DEFAULT_HTTP2_SETTINGS_INITIAL_WINDOW_SIZE;"
+        },
+        {
+          "file": "core/src/main/java/io/undertow/protocols/http2/Http2Channel.java",
+          "code": "private volatile long sendWindowSize = initialSendWindowSize;"
+        },
+        {
+          "file": "core/src/main/java/io/undertow/protocols/http2/Http2Channel.java",
+          "code": "private volatile int receiveWindowSize;"
+        },
+        {
+          "file": "core/src/main/java/io/undertow/protocols/http2/Http2Channel.java",
+          "code": "private final StreamCache resetStreamTracker = new StreamCache();"
+        }
+      ],
+      "related_types": [
+        {
+          "name": "AbstractHttp2StreamSourceChannel",
+          "qualified_name": "AbstractHttp2StreamSourceChannel",
+          "language": "java",
+          "file": "core/src/main/java/io/undertow/protocols/http2/AbstractHttp2StreamSourceChannel.java",
+          "kind": "class_declaration",
+          "start_line": 31,
+          "end_line": 71,
+          "code": "public class AbstractHttp2StreamSourceChannel extends AbstractFramedStreamSourceChannel<Http2Channel, AbstractHttp2StreamSourceChannel, AbstractHttp2StreamSinkChannel> {\n\n    AbstractHttp2StreamSourceChannel(Http2Channel framedChannel) {\n        super(framedChannel);\n    }\n\n    AbstractHttp2StreamSourceChannel(Http2Channel framedChannel, PooledByteBuffer data, long frameDataRemaining) {\n        super(framedChannel, data, frameDataRemaining);\n    }\n\n    @Override\n    protected void handleHeaderData(FrameHeaderData headerData) {\n        //by default we do nothing\n    }\n\n    @Override\n    protected Http2Channel getFramedChannel() {\n        return super.getFramedChannel();\n    }\n\n    public Http2Channel getHttp2Channel() {\n        return getFramedChannel();\n    }\n\n    @Override\n    protected void lastFrame() {\n        super.lastFrame();\n    }\n\n    void rstStream() {\n        rstStream(Http2Channel.ERROR_CANCEL);\n    }\n\n    void rstStream(int error) {\n        //noop by default\n    }\n    protected void markStreamBroken() {\n        super.markStreamBroken();\n    }\n\n}",
+          "relation_evidence": "type appears explicitly in target parameter/return annotations"
+        },
+        {
+          "name": "FrameHeaderData",
+          "qualified_name": "FrameHeaderData",
+          "language": "java",
+          "file": "core/src/main/java/io/undertow/server/protocol/framed/FrameHeaderData.java",
+          "kind": "interface_declaration",
+          "start_line": 26,
+          "end_line": 31,
+          "code": "public interface FrameHeaderData {\n\n    long getFrameLength();\n\n    AbstractFramedStreamSourceChannel<?, ?, ?> getExistingChannel();\n}",
+          "relation_evidence": "type appears explicitly in target parameter/return annotations"
+        }
+      ]
+    },
+    "direct_callers": [
+      {
+        "file": "core/src/main/java/io/undertow/protocols/http2/Http2Channel.java",
+        "code": "@Override\n    protected AbstractHttp2StreamSourceChannel createChannel(FrameHeaderData frameHeaderData, PooledByteBuffer frameData) throws IOException {\n        AbstractHttp2StreamSourceChannel channel = createChannelImpl(frameHeaderData, frameData);\n        if(channel instanceof Http2StreamSourceChannel) {\n            if (parseTimeoutUpdater != null) {\n                if (channel != null) {\n                    parseTimeoutUpdater.requestStarted();\n                } else if (currentStreams.isEmpty()) {\n                    parseTimeoutUpdater.failedParse();\n                }\n            }\n        }\n        return channel;\n    }"
+      }
+    ],
+    "dependencies": [
+      {
+        "file": "core/src/main/java/io/undertow/connector/PooledByteBuffer.java",
+        "code": "void close();"
+      },
+      {
+        "file": "core/src/main/java/io/undertow/protocols/http2/AbstractHttp2StreamSourceChannel.java",
+        "code": "@Override\n    protected void lastFrame() {\n        super.lastFrame();\n    }"
+      },
+      {
+        "file": "core/src/main/java/io/undertow/protocols/http2/AbstractHttp2StreamSourceChannel.java",
+        "code": "void rstStream(int error) {\n        //noop by default\n    }"
+      },
+      {
+        "file": "core/src/main/java/io/undertow/protocols/http2/Http2Channel.java",
+        "code": "private void sendSettingsAck() {\n        if(!initialSettingsSent) {\n            sendSettings();\n            initialSettingsSent = true;\n        }\n        Http2SettingsStreamSinkChannel stream = new Http2SettingsStreamSinkChannel(this);\n        flushChannelIgnoreFailure(stream);\n    }"
+      },
+      {
+        "file": "core/src/main/java/io/undertow/protocols/http2/Http2Channel.java",
+        "code": "/**\n     * Setting have been received from the client\n     *\n     * @param settings\n     */\nboolean updateSettings(List<Http2Setting> settings) {\n        for (Http2Setting setting : settings) {\n            if (setting.getId() == Http2Setting.SETTINGS_INITIAL_WINDOW_SIZE) {\n                synchronized (flowControlLock) {\n                    if (setting.getValue() > Integer.MAX_VALUE) {\n                        sendGoAway(ERROR_FLOW_CONTROL_ERROR);\n                        return false;\n                    }\n                    initialSendWindowSize = (int) setting.getValue();\n                }\n\n            } else if (setting.getId() == Http2Setting.SETTINGS_MAX_FRAME_SIZE) {\n                if(setting.getValue() > MAX_FRAME_SIZE || setting.getValue() < DEFAULT_MAX_FRAME_SIZE) {\n                    UndertowLogger.REQUEST_IO_LOGGER.debug(\"Invalid value received for SETTINGS_MAX_FRAME_SIZE \" + setting.getValue());\n                    sendGoAway(ERROR_PROTOCOL_ERROR);\n                    return false;\n                }\n                sendMaxFrameSize = (int) setting.getValue();\n            } else if (setting.getId() == Http2Setting.SETTINGS_HEADER_TABLE_SIZE) {\n                synchronized (this) {\n                    encoder.setMaxTableSize((int) setting.getValue());\n                }\n            } else if (setting.getId() == Http2Setting.SETTINGS_ENABLE_PUSH) {\n\n                int result = (int) setting.getValue();\n                //we allow the remote endpoint to disable push\n                //but not enable it if it has been explictly disabled on this side\n                if(result == 0) {\n                    pushEnabled = false;\n                } else if(result != 1) {\n                    //invalid value\n                    UndertowLogger.REQUEST_IO_LOGGER.debug(\"Invalid value received for SETTINGS_ENABLE_PUSH \" + result);\n                    sendGoAway(ERROR_PROTOCOL_ERROR);\n                    return false;\n                }\n            } else if (setting.getId() == Http2Setting.SETTINGS_MAX_CONCURRENT_STREAMS) {\n                sendMaxConcurrentStreams = (int) setting.getValue();\n            }\n            //ignore the rest for now\n        }\n        return true;\n    }"
+      },
+      {
+        "file": "core/src/main/java/io/undertow/protocols/http2/Http2Channel.java",
+        "code": "public void handleWindowUpdate(int streamId, int deltaWindowSize) throws IOException {\n        if (streamId == 0) {\n            if (deltaWindowSize == 0) {\n                UndertowLogger.REQUEST_IO_LOGGER.debug(\"Invalid flow-control window increment of 0 received with WINDOW_UPDATE frame for connection\");\n                sendGoAway(ERROR_PROTOCOL_ERROR);\n                return;\n            }\n\n            synchronized (flowControlLock) {\n                boolean exhausted = sendWindowSize <= FLOW_CONTROL_MIN_WINDOW; //\n\n                sendWindowSize += deltaWindowSize;\n                if (exhausted) {\n                    notifyFlowControlAllowed();\n                }\n                if (sendWindowSize > Integer.MAX_VALUE) {\n                    sendGoAway(ERROR_FLOW_CONTROL_ERROR);\n                }\n            }\n        } else {\n            if (deltaWindowSize == 0) {\n                UndertowLogger.REQUEST_IO_LOGGER.debug(\"Invalid flow-control window increment of 0 received with WINDOW_UPDATE frame for stream \" + streamId);\n                sendRstStream(streamId, ERROR_PROTOCOL_ERROR);\n                return;\n            }\n            StreamHolder holder = currentStreams.get(streamId);\n            Http2StreamSinkChannel stream = holder != null ? holder.sinkChannel : null;\n            if (stream == null) {\n                if (resetStreamTracker.find(streamId) == null && isIdle(streamId)) {\n                    sendGoAway(ERROR_PROTOCOL_ERROR);\n                }\n            } else {\n                stream.updateFlowControlWindow(deltaWindowSize);\n            }\n        }\n    }"
+      },
+      {
+        "file": "core/src/main/java/io/undertow/protocols/http2/Http2Channel.java",
+        "code": "void sendPing(byte[] data, final ChannelExceptionHandler<AbstractHttp2StreamSinkChannel> exceptionHandler, boolean ack) {\n        Http2PingStreamSinkChannel ping = new Http2PingStreamSinkChannel(this, data, ack);\n        try {\n            ping.shutdownWrites();\n            if (!ping.flush()) {\n                ping.getWriteSetter().set(ChannelListeners.flushingChannelListener(null, exceptionHandler));\n                ping.resumeWrites();\n            }\n        } catch (IOException e) {\n            if(exceptionHandler != null) {\n                exceptionHandler.handleException(ping, e);\n            } else {\n                UndertowLogger.REQUEST_LOGGER.debug(\"Failed to send ping and no exception handler set\", e);\n            }\n        } catch (Throwable t) {\n            if(exceptionHandler != null) {\n                exceptionHandler.handleException(ping, new IOException(t));\n            } else {\n                UndertowLogger.REQUEST_LOGGER.debug(\"Failed to send ping and no exception handler set\", t);\n            }\n        }\n    }"
+      },
+      {
+        "file": "core/src/main/java/io/undertow/protocols/http2/Http2Channel.java",
+        "code": "public void sendGoAway(int status) {\n        sendGoAway(status, new Http2ControlMessageExceptionHandler());\n    }"
+      },
+      {
+        "file": "core/src/main/java/io/undertow/protocols/http2/Http2Channel.java",
+        "code": "private synchronized int getLastAssignedStreamOtherSide() {\n        return lastAssignedStreamOtherSide;\n    }"
+      },
+      {
+        "file": "core/src/main/java/io/undertow/protocols/http2/Http2Channel.java",
+        "code": "/**\n     * Updates the lastGoodStreamId (last request ID to send in goaway frames),\n     * and lastAssignedStreamOtherSide (the last received streamId from the other\n     * side to check if it's idle). The lastAssignedStreamOtherSide in a server\n     * is the same as lastGoodStreamId but in a client push promises can be\n     * received and check for idle is different.\n     *\n     * @param streamNo The received streamId for the client or the server\n     */\nprivate synchronized void updateStreamIdsCountersInHeaders(int streamNo) {\n        if (streamNo % 2 != 0) {\n            // the last good stream is always the last client ID sent by the client or received by the server\n            lastGoodStreamId = Math.max(lastGoodStreamId, streamNo);\n            if (!isClient()) {\n                 // server received client request ID => update the last assigned for the server\n                 lastAssignedStreamOtherSide = lastGoodStreamId;\n            }\n        } else if (isClient()) {\n            // client received push promise => update the last assigned for the client\n            lastAssignedStreamOtherSide = Math.max(lastAssignedStreamOtherSide, streamNo);\n        }\n    }"
+      },
+      {
+        "file": "core/src/main/java/io/undertow/protocols/http2/Http2Channel.java",
+        "code": "public boolean isClient() {\n        return streamIdCounter % 2 == 1;\n    }"
+      },
+      {
+        "file": "core/src/main/java/io/undertow/protocols/http2/Http2Channel.java",
+        "code": "public void sendRstStream(int streamId, int statusCode) {\n        if(!isOpen()) {\n            //no point sending if the channel is closed\n            return;\n        }\n        handleRstStream(streamId, false);\n        if (!this.isThisGoneAway()) {\n            if (UndertowLogger.REQUEST_IO_LOGGER.isDebugEnabled()) {\n                UndertowLogger.REQUEST_IO_LOGGER.debugf(new ClosedChannelException(),\n                        \"Sending rststream on channel %s stream %s\", this, streamId);\n            }\n            Http2RstStreamSinkChannel channel = new Http2RstStreamSinkChannel(this, streamId, statusCode);\n            flushChannelIgnoreFailure(channel);\n        }\n    }"
+      },
+      {
+        "file": "core/src/main/java/io/undertow/protocols/http2/Http2Channel.java",
+        "code": "private StreamHolder handleRstStream(int streamId, boolean receivedRst) {\n        final StreamHolder holder = currentStreams.remove(streamId);\n        if(holder != null) {\n            resetStreamTracker.store(streamId, holder);\n            if(streamId % 2 == (isClient() ? 1 : 0)) {\n                sendConcurrentStreamsAtomicUpdater.getAndDecrement(this);\n                holder.sent = true;\n            } else {\n                receiveConcurrentStreamsAtomicUpdater.getAndDecrement(this);\n            }\n            if (holder.sinkChannel != null) {\n                holder.sinkChannel.rstStream();\n            }\n            if (holder.sourceChannel != null) {\n                holder.sourceChannel.rstStream();\n            }\n            if (receivedRst) {\n                if (holder.sinkChannel != null && holder.sourceChannel == null) {\n                    //Server side originated, no input from client other than RST\n                    //this can happen on page refresh when push happens, but client\n                    //still has valid cache entry\n                    //NOTE: this is specific case when its set.\n                    holder.resetByPeer = receivedRst;\n                } else {\n                    trackReceivedRstWindow();\n                }\n            }\n            else {\n                trackSentRstWindow();\n            }\n        } else if(receivedRst){\n            final StreamHolder resetStream = resetStreamTracker.find(streamId, true);\n            if(resetStream != null && resetStream.resetByPeer) {\n                //This means other side reset stream at some point.\n                //depending on peer or network latency our frames might be late and\n                //cause other end to flare up with RST, this RST can be safely ignored.\n                //TODO: do we need to check error code?\n            } else {\n                trackReceivedRstWindow();\n            }\n        } else {\n            trackSentRstWindow();\n        }\n        return holder;\n    }"
+      },
+      {
+        "file": "core/src/main/java/io/undertow/protocols/http2/Http2Channel.java",
+        "code": "private synchronized boolean isIdle(int streamNo) {\n        if(streamNo % 2 == streamIdCounter % 2) {\n            // our side is controlled by us in the generated streamIdCounter\n            return streamNo >= streamIdCounter;\n        } else {\n            // the other side should increase lastAssignedStreamOtherSide all the time\n            return streamNo > lastAssignedStreamOtherSide;\n        }\n    }"
+      },
+      {
+        "file": "core/src/main/java/io/undertow/protocols/http2/Http2Channel.java",
+        "code": "/**\n         * Method will return only sent\n         * @param streamId\n         * @return\n         */\nprivate StreamHolder find(final int streamId) {\n            return find(streamId, false);\n        }"
+      },
+      {
+        "file": "core/src/main/java/io/undertow/protocols/http2/Http2FrameHeaderParser.java",
+        "code": "@Override\n    public long getFrameLength() {\n        //we only consider data frames to have length, all other frames are fully consumed by header parsing\n        if (type != FRAME_TYPE_DATA) {\n            return 0;\n        }\n        return length;\n    }"
+      },
+      {
+        "file": "core/src/main/java/io/undertow/protocols/http2/Http2GoAwayParser.java",
+        "code": "public int getStatusCode() {\n        return statusCode;\n    }"
+      },
+      {
+        "file": "core/src/main/java/io/undertow/protocols/http2/Http2GoAwayParser.java",
+        "code": "public int getLastGoodStreamId() {\n        return lastGoodStreamId;\n    }"
+      },
+      {
+        "file": "core/src/main/java/io/undertow/protocols/http2/Http2GoAwayStreamSourceChannel.java",
+        "code": "Http2GoAwayStreamSourceChannel(Http2Channel framedChannel, PooledByteBuffer data, long frameDataRemaining, int status, int lastGoodStreamId) {\n        super(framedChannel, data, frameDataRemaining);\n        this.status = status;\n        this.lastGoodStreamId = lastGoodStreamId;\n        lastFrame();\n    }"
+      },
+      {
+        "file": "core/src/main/java/io/undertow/protocols/http2/Http2HeaderBlockParser.java",
+        "code": "HeaderMap getHeaderMap() {\n        return headerMap;\n    }"
+      },
+      {
+        "file": "core/src/main/java/io/undertow/protocols/http2/Http2HeaderBlockParser.java",
+        "code": "public boolean isInvalid() {\n        return invalid;\n    }"
+      },
+      {
+        "file": "core/src/main/java/io/undertow/protocols/http2/Http2HeadersParser.java",
+        "code": "int getDependentStreamId() {\n        return dependentStreamId;\n    }"
+      },
+      {
+        "file": "core/src/main/java/io/undertow/protocols/http2/Http2HeadersParser.java",
+        "code": "boolean isHeadersEndStream() {\n        return headersEndStream;\n    }"
+      },
+      {
+        "file": "core/src/main/java/io/undertow/protocols/http2/Http2PingParser.java",
+        "code": "byte[] getData() {\n        return data;\n    }"
+      },
+      {
+        "file": "core/src/main/java/io/undertow/protocols/http2/Http2PingStreamSourceChannel.java",
+        "code": "Http2PingStreamSourceChannel(Http2Channel framedChannel, byte[] pingData, boolean ack) {\n        super(framedChannel);\n        this.data = pingData;\n        this.ack = ack;\n        lastFrame();\n    }"
+      },
+      {
+        "file": "core/src/main/java/io/undertow/protocols/http2/Http2PriorityParser.java",
+        "code": "public int getStreamDependency() {\n        return streamDependency;\n    }"
+      },
+      {
+        "file": "core/src/main/java/io/undertow/protocols/http2/Http2PushPromiseParser.java",
+        "code": "public int getPromisedStreamId() {\n        return promisedStreamId;\n    }"
+      },
+      {
+        "file": "core/src/main/java/io/undertow/protocols/http2/Http2PushPromiseStreamSourceChannel.java",
+        "code": "Http2PushPromiseStreamSourceChannel(Http2Channel framedChannel, PooledByteBuffer data, long frameDataRemaining, HeaderMap headers, int pushedStreamId, int associatedStreamId) {\n        super(framedChannel, data, frameDataRemaining);\n        this.headers = headers;\n        this.pushedStreamId = pushedStreamId;\n        this.associatedStreamId = associatedStreamId;\n        lastFrame();\n    }"
+      },
+      {
+        "file": "core/src/main/java/io/undertow/protocols/http2/Http2RstStreamParser.java",
+        "code": "public int getErrorCode() {\n        return errorCode;\n    }"
+      },
+      {
+        "file": "core/src/main/java/io/undertow/protocols/http2/Http2RstStreamStreamSourceChannel.java",
+        "code": "Http2RstStreamStreamSourceChannel(Http2Channel framedChannel, PooledByteBuffer data, int errorCode, int streamId) {\n        super(framedChannel, data, 0);\n        this.errorCode = errorCode;\n        this.streamId = streamId;\n        lastFrame();\n    }"
+      },
+      {
+        "file": "core/src/main/java/io/undertow/protocols/http2/Http2SettingsStreamSourceChannel.java",
+        "code": "Http2SettingsStreamSourceChannel(Http2Channel framedChannel, PooledByteBuffer data, long frameDataRemaining, List<Http2Setting> settings) {\n        super(framedChannel, data, frameDataRemaining);\n        this.settings = settings;\n        lastFrame();\n    }"
+      },
+      {
+        "file": "core/src/main/java/io/undertow/protocols/http2/Http2StreamSourceChannel.java",
+        "code": "Http2StreamSourceChannel(Http2Channel framedChannel, PooledByteBuffer data, long frameDataRemaining, HeaderMap headers, int streamId) {\n        super(framedChannel, data, frameDataRemaining);\n        this.headers = headers;\n        this.streamId = streamId;\n        this.flowControlWindow = framedChannel.getInitialReceiveWindowSize();\n        String contentLengthString = headers.getFirst(Headers.CONTENT_LENGTH);\n        if(contentLengthString != null) {\n            contentLengthRemaining = Long.parseLong(contentLengthString);\n        } else {\n            contentLengthRemaining = -1;\n        }\n    }"
+      },
+      {
+        "file": "core/src/main/java/io/undertow/protocols/http2/Http2WindowUpdateParser.java",
+        "code": "public int getDeltaWindowSize() {\n        return deltaWindowSize;\n    }"
+      },
+      {
+        "file": "core/src/main/java/io/undertow/server/protocol/framed/FrameHeaderData.java",
+        "code": "long getFrameLength();"
+      }
+    ],
+    "related_tests": [],
+    "related_types": [
+      {
+        "name": "AbstractHttp2StreamSourceChannel",
+        "qualified_name": "AbstractHttp2StreamSourceChannel",
+        "language": "java",
+        "file": "core/src/main/java/io/undertow/protocols/http2/AbstractHttp2StreamSourceChannel.java",
+        "kind": "class_declaration",
+        "start_line": 31,
+        "end_line": 71,
+        "code": "public class AbstractHttp2StreamSourceChannel extends AbstractFramedStreamSourceChannel<Http2Channel, AbstractHttp2StreamSourceChannel, AbstractHttp2StreamSinkChannel> {\n\n    AbstractHttp2StreamSourceChannel(Http2Channel framedChannel) {\n        super(framedChannel);\n    }\n\n    AbstractHttp2StreamSourceChannel(Http2Channel framedChannel, PooledByteBuffer data, long frameDataRemaining) {\n        super(framedChannel, data, frameDataRemaining);\n    }\n\n    @Override\n    protected void handleHeaderData(FrameHeaderData headerData) {\n        //by default we do nothing\n    }\n\n    @Override\n    protected Http2Channel getFramedChannel() {\n        return super.getFramedChannel();\n    }\n\n    public Http2Channel getHttp2Channel() {\n        return getFramedChannel();\n    }\n\n    @Override\n    protected void lastFrame() {\n        super.lastFrame();\n    }\n\n    void rstStream() {\n        rstStream(Http2Channel.ERROR_CANCEL);\n    }\n\n    void rstStream(int error) {\n        //noop by default\n    }\n    protected void markStreamBroken() {\n        super.markStreamBroken();\n    }\n\n}",
+        "relation_evidence": "type appears explicitly in target parameter/return annotations"
+      },
+      {
+        "name": "FrameHeaderData",
+        "qualified_name": "FrameHeaderData",
+        "language": "java",
+        "file": "core/src/main/java/io/undertow/server/protocol/framed/FrameHeaderData.java",
+        "kind": "interface_declaration",
+        "start_line": 26,
+        "end_line": 31,
+        "code": "public interface FrameHeaderData {\n\n    long getFrameLength();\n\n    AbstractFramedStreamSourceChannel<?, ?, ?> getExistingChannel();\n}",
+        "relation_evidence": "type appears explicitly in target parameter/return annotations"
+      }
+    ],
+    "context_status": "ok",
+    "generated_tests": [
+      "/*\n * JBoss, Home of Professional Open Source.\n * Copyright 2025 Red Hat, Inc., and individual contributors\n * as indicated by the @author tags.\n *\n * Licensed under the Apache License, Version 2.0 (the \"License\");\n * you may not use this file except in compliance with the License.\n * You may obtain a copy of the License at\n *\n *     http://www.apache.org/licenses/LICENSE-2.0\n *\n *  Unless required by applicable law or agreed to in writing, software\n *  distributed under the License is distributed on an \"AS IS\" BASIS,\n *  WITHOUT WARRANTIES OR CONDITIONS OF ANY KIND, either express or implied.\n *  See the License for the specific language governing permissions and\n *  limitations under the License.\n */\n\npackage io.undertow.protocols.http2;\n\nimport io.undertow.connector.ByteBufferPool;\nimport io.undertow.connector.PooledByteBuffer;\nimport io.undertow.server.DefaultByteBufferPool;\nimport org.junit.jupiter.api.AfterAll;\nimport org.junit.jupiter.api.AfterEach;\nimport org.junit.jupiter.api.BeforeAll;\nimport org.junit.jupiter.api.BeforeEach;\nimport org.junit.jupiter.api.Test;\nimport org.xnio.ChannelExceptionHandler;\nimport org.xnio.ChannelPipe;\nimport org.xnio.IoUtils;\nimport org.xnio.OptionMap;\nimport org.xnio.Options;\nimport org.xnio.StreamConnection;\nimport org.xnio.Xnio;\nimport org.xnio.XnioWorker;\n\nimport java.io.IOException;\nimport java.nio.ByteBuffer;\nimport java.util.ArrayList;\nimport java.util.Arrays;\nimport java.util.List;\nimport java.util.concurrent.TimeUnit;\n\nimport static org.junit.jupiter.api.Assertions.assertArrayEquals;\nimport static org.junit.jupiter.api.Assertions.assertEquals;\nimport static org.junit.jupiter.api.Assertions.assertFalse;\nimport static org.junit.jupiter.api.Assertions.assertInstanceOf;\nimport static org.junit.jupiter.api.Assertions.assertNull;\nimport static org.junit.jupiter.api.Assertions.assertSame;\nimport static org.junit.jupiter.api.Assertions.assertThrows;\nimport static org.junit.jupiter.api.Assertions.assertTrue;\n\nclass Http2ChannelCreateChannelImplTests {\n\n    private static XnioWorker worker;\n    private static ByteBufferPool bufferPool;\n\n    private RecordingHttp2Channel channel;\n    private StreamConnection peerConnection;\n\n    @BeforeAll\n    static void startWorker() throws IOException {\n        worker = Xnio.getInstance().createWorker(OptionMap.create(Options.WORKER_IO_THREADS, 1));\n        bufferPool = new DefaultByteBufferPool(false, 1024);\n    }\n\n    @AfterAll\n    static void stopWorker() throws InterruptedException {\n        if (bufferPool != null) {\n            bufferPool.close();\n        }\n        if (worker != null) {\n            worker.shutdown();\n            worker.awaitTermination(5, TimeUnit.SECONDS);\n        }\n    }\n\n    @BeforeEach\n    void createChannel() throws IOException {\n        ChannelPipe<StreamConnection, StreamConnection> pipe = worker.getIoThread().createFullDuplexPipeConnection();\n        channel = new RecordingHttp2Channel(pipe.getLeftSide(), false);\n        peerConnection = pipe.getRightSide();\n    }\n\n    @AfterEach\n    void closeChannel() {\n        IoUtils.safeClose(channel);\n        IoUtils.safeClose(peerConnection);\n    }\n\n    @Test\n    void dataFrameIsRejectedWithProtocolErrorGoAway() throws IOException {\n        TrackingPooledByteBuffer frameData = frameData(1, 2, 3);\n\n        AbstractHttp2StreamSourceChannel result = invoke(\n                parseFrame(Http2Channel.FRAME_TYPE_DATA, 0, 1, new byte[]{1, 2, 3}), frameData);\n\n        assertNull(result);\n        assertEquals(List.of(Http2Channel.ERROR_PROTOCOL_ERROR), channel.goAwayStatuses);\n    }\n\n    @Test\n    void serverRejectsPushPromiseWithGoAwayAndIOException() throws IOException {\n        byte[] payload = intBytes(2);\n\n        IOException exception = assertThrows(IOException.class,\n                () -> invoke(parseFrame(Http2Channel.FRAME_TYPE_PUSH_PROMISE,\n                        Http2Channel.HEADERS_FLAG_END_HEADERS, 1, payload), frameData()));\n\n        assertTrue(exception.getMessage().contains(\"PUSH_PROMISE\"));\n        assertEquals(List.of(Http2Channel.ERROR_PROTOCOL_ERROR), channel.goAwayStatuses);\n    }\n\n    @Test\n    void clientAcceptsPushPromiseAndExposesPromisedMetadata() throws IOException {\n        channel.setClientSideForTest(true);\n        byte[] payload = intBytes(2);\n\n        AbstractHttp2StreamSourceChannel result = invoke(\n                parseFrame(Http2Channel.FRAME_TYPE_PUSH_PROMISE,\n                        Http2Channel.HEADERS_FLAG_END_HEADERS, 1, payload), frameData());\n\n        Http2PushPromiseStreamSourceChannel pushPromise = assertInstanceOf(\n                Http2PushPromiseStreamSourceChannel.class, result);\n        assertEquals(2, pushPromise.getPushedStreamId());\n        assertEquals(1, pushPromise.getAssociatedStreamId());\n        assertTrue(pushPromise.getHeaders().size() == 0);\n        assertEquals(-1, pushPromise.read(ByteBuffer.allocate(1)));\n        assertTrue(channel.goAwayStatuses.isEmpty());\n    }\n\n    @Test\n    void newHeadersFrameCreatesSourceChannelAndRegistersIt() throws IOException {\n        Http2StreamSourceChannel result = assertInstanceOf(Http2StreamSourceChannel.class,\n                invoke(parseFrame(Http2Channel.FRAME_TYPE_HEADERS,\n                        Http2Channel.HEADERS_FLAG_END_HEADERS, 1, new byte[0]), frameData()));\n\n        assertEquals(1, result.getStreamId());\n        assertTrue(result.getHeaders().size() == 0);\n        assertSame(result, channel.getIncomingStream(1));\n        assertTrue(channel.goAwayStatuses.isEmpty());\n    }\n\n    @Test\n    void headersWithEndStreamAndEndHeadersCompletesTheSourceChannel() throws IOException {\n        Http2StreamSourceChannel result = assertInstanceOf(Http2StreamSourceChannel.class,\n                invoke(parseFrame(Http2Channel.FRAME_TYPE_HEADERS,\n                        Http2Channel.HEADERS_FLAG_END_HEADERS | Http2Channel.HEADERS_FLAG_END_STREAM,\n                        1, new byte[0]), frameData()));\n\n        assertEquals(-1, result.read(ByteBuffer.allocate(1)));\n        assertNull(channel.getIncomingStream(1));\n    }\n\n    @Test\n    void existingHeadersWithEndStreamAreAcceptedAsAReplacementChannel() throws IOException {\n        invoke(parseFrame(Http2Channel.FRAME_TYPE_HEADERS,\n                Http2Channel.HEADERS_FLAG_END_HEADERS, 1, new byte[0]), frameData());\n\n        Http2StreamSourceChannel replacement = assertInstanceOf(Http2StreamSourceChannel.class,\n                invoke(parseFrame(Http2Channel.FRAME_TYPE_HEADERS,\n                        Http2Channel.HEADERS_FLAG_END_HEADERS | Http2Channel.HEADERS_FLAG_END_STREAM,\n                        1, new byte[0]), frameData()));\n\n        assertEquals(1, replacement.getStreamId());\n        assertEquals(-1, replacement.read(ByteBuffer.allocate(1)));\n        assertTrue(channel.goAwayStatuses.isEmpty());\n    }\n\n    @Test\n    void existingOpenHeadersWithoutEndStreamCauseProtocolGoAway() throws IOException {\n        invoke(parseFrame(Http2Channel.FRAME_TYPE_HEADERS,\n                Http2Channel.HEADERS_FLAG_END_HEADERS, 1, new byte[0]), frameData());\n        TrackingPooledByteBuffer secondFrameData = frameData();\n\n        AbstractHttp2StreamSourceChannel result = invoke(parseFrame(Http2Channel.FRAME_TYPE_HEADERS,\n                Http2Channel.HEADERS_FLAG_END_HEADERS, 1, new byte[0]), secondFrameData);\n\n        assertNull(result);\n        assertTrue(secondFrameData.closed);\n        assertEquals(List.of(Http2Channel.ERROR_PROTOCOL_ERROR), channel.goAwayStatuses);\n    }\n\n    @Test\n    void headersForAlreadyClosedSourceCauseProtocolGoAway() throws IOException {\n        invoke(parseFrame(Http2Channel.FRAME_TYPE_HEADERS,\n                Http2Channel.HEADERS_FLAG_END_HEADERS | Http2Channel.HEADERS_FLAG_END_STREAM,\n                1, new byte[0]), frameData());\n        TrackingPooledByteBuffer secondFrameData = frameData();\n\n        AbstractHttp2StreamSourceChannel result = invoke(parseFrame(Http2Channel.FRAME_TYPE_HEADERS,\n                Http2Channel.HEADERS_FLAG_END_HEADERS, 1, new byte[0]), secondFrameData);\n\n        assertNull(result);\n        assertTrue(secondFrameData.closed);\n        assertEquals(List.of(Http2Channel.ERROR_PROTOCOL_ERROR), channel.goAwayStatuses);\n    }\n\n    @Test\n    void headersWithWrongStreamParityCauseProtocolGoAway() throws IOException {\n        TrackingPooledByteBuffer frameData = frameData();\n\n        AbstractHttp2StreamSourceChannel result = invoke(parseFrame(Http2Channel.FRAME_TYPE_HEADERS,\n                Http2Channel.HEADERS_FLAG_END_HEADERS, 2, new byte[0]), frameData);\n\n        assertNull(result);\n        assertTrue(frameData.closed);\n        assertEquals(List.of(Http2Channel.ERROR_PROTOCOL_ERROR), channel.goAwayStatuses);\n    }\n\n    @Test\n    void invalidHeadersResetTheStreamAndReturnNull() throws IOException {\n        byte[] invalidHeaders = new byte[]{\n                0x00, 0x07, ':','s','t','a','t','u','s', 0x03, '2','0','0'\n        };\n\n        AbstractHttp2StreamSourceChannel result = invoke(parseFrame(Http2Channel.FRAME_TYPE_HEADERS,\n                Http2Channel.HEADERS_FLAG_END_HEADERS, 1, invalidHeaders), frameData());\n\n        assertNull(result);\n        assertEquals(List.of(new RstStream(1, Http2Channel.ERROR_PROTOCOL_ERROR)), channel.rstStreams);\n    }\n\n    @Test\n    void headersDependingOnThemselvesResetTheStreamAndCloseFrameData() throws IOException {\n        byte[] priorityData = new byte[]{0, 0, 0, 1, 16};\n        TrackingPooledByteBuffer frameData = frameData();\n\n        AbstractHttp2StreamSourceChannel result = invoke(parseFrame(Http2Channel.FRAME_TYPE_HEADERS,\n                Http2Channel.HEADERS_FLAG_END_HEADERS | Http2Channel.HEADERS_FLAG_PRIORITY,\n                1, priorityData), frameData);\n\n        assertNull(result);\n        assertTrue(frameData.closed);\n        assertEquals(List.of(new RstStream(1, Http2Channel.ERROR_PROTOCOL_ERROR)), channel.rstStreams);\n    }\n\n    @Test\n    void rstStreamWithZeroStreamIdThrowsConnectionErrorAndClosesFrameData() throws IOException {\n        TrackingPooledByteBuffer frameData = frameData();\n\n        ConnectionErrorException exception = assertThrows(ConnectionErrorException.class,\n                () -> invoke(parseFrame(Http2Channel.FRAME_TYPE_RST_STREAM, 0, 0, intBytes(8)), frameData));\n\n        assertEquals(Http2Channel.ERROR_PROTOCOL_ERROR, exception.getCode());\n        assertTrue(frameData.closed);\n    }\n\n    @Test\n    void rstStreamForAnExistingStreamReturnsChannelWithoutGoAway() throws IOException {\n        Http2StreamSourceChannel source = assertInstanceOf(Http2StreamSourceChannel.class,\n                invoke(parseFrame(Http2Channel.FRAME_TYPE_HEADERS,\n                        Http2Channel.HEADERS_FLAG_END_HEADERS, 1, new byte[0]), frameData()));\n\n        Http2RstStreamStreamSourceChannel result = assertInstanceOf(Http2RstStreamStreamSourceChannel.class,\n                invoke(parseFrame(Http2Channel.FRAME_TYPE_RST_STREAM, 0, 1, intBytes(8)), frameData()));\n\n        assertEquals(1, result.getStreamId());\n        assertEquals(8, result.getErrorCode());\n        assertThrows(IOException.class, () -> source.read(ByteBuffer.allocate(1)));\n        assertTrue(channel.goAwayStatuses.isEmpty());\n    }\n\n    @Test\n    void rstStreamForAnIdleStreamReturnsChannelAndGoAway() throws IOException {\n        Http2RstStreamStreamSourceChannel result = assertInstanceOf(Http2RstStreamStreamSourceChannel.class,\n                invoke(parseFrame(Http2Channel.FRAME_TYPE_RST_STREAM, 0, 3, intBytes(8)), frameData()));\n\n        assertEquals(3, result.getStreamId());\n        assertEquals(8, result.getErrorCode());\n        assertEquals(List.of(Http2Channel.ERROR_PROTOCOL_ERROR), channel.goAwayStatuses);\n    }\n\n    @Test\n    void settingsFrameUpdatesStateAndReturnsSettingsChannel() throws IOException {\n        byte[] payload = setting(Http2Setting.SETTINGS_MAX_FRAME_SIZE, 32768);\n\n        Http2SettingsStreamSourceChannel result = assertInstanceOf(Http2SettingsStreamSourceChannel.class,\n                invoke(parseFrame(Http2Channel.FRAME_TYPE_SETTINGS, 0, 0, payload), frameData()));\n\n        assertEquals(32768, channel.getSendMaxFrameSize());\n        assertEquals(1, result.getSettings().size());\n        assertEquals(Http2Setting.SETTINGS_MAX_FRAME_SIZE, result.getSettings().get(0).getId());\n        assertEquals(32768L, result.getSettings().get(0).getValue());\n        assertTrue(channel.goAwayStatuses.isEmpty());\n    }\n\n    @Test\n    void invalidSettingsSendGoAwayButStillReturnTheSettingsChannel() throws IOException {\n        byte[] payload = setting(Http2Setting.SETTINGS_MAX_FRAME_SIZE, 1);\n\n        Http2SettingsStreamSourceChannel result = assertInstanceOf(Http2SettingsStreamSourceChannel.class,\n                invoke(parseFrame(Http2Channel.FRAME_TYPE_SETTINGS, 0, 0, payload), frameData()));\n\n        assertEquals(1, result.getSettings().size());\n        assertEquals(List.of(Http2Channel.ERROR_PROTOCOL_ERROR), channel.goAwayStatuses);\n    }\n\n    @Test\n    void settingsAcknowledgementWithoutPayloadReturnsSettingsChannel() throws IOException {\n        Http2SettingsStreamSourceChannel result = assertInstanceOf(Http2SettingsStreamSourceChannel.class,\n                invoke(parseFrame(Http2Channel.FRAME_TYPE_SETTINGS,\n                        Http2Channel.SETTINGS_FLAG_ACK, 0, new byte[0]), frameData()));\n\n        assertTrue(result.getSettings().isEmpty());\n        assertTrue(channel.goAwayStatuses.isEmpty());\n    }\n\n    @Test\n    void nonAckPingIsReturnedAndEchoedAsAcknowledgement() throws IOException {\n        byte[] pingData = new byte[]{1, 2, 3, 4, 5, 6, 7, 8};\n        TrackingPooledByteBuffer frameData = frameData();\n\n        Http2PingStreamSourceChannel result = assertInstanceOf(Http2PingStreamSourceChannel.class,\n                invoke(parseFrame(Http2Channel.FRAME_TYPE_PING, 0, 0, pingData), frameData));\n\n        assertArrayEquals(pingData, result.getData());\n        assertFalse(result.isAck());\n        assertTrue(frameData.closed);\n        assertEquals(1, channel.sentPings.size());\n        assertArrayEquals(pingData, channel.sentPings.get(0).data);\n        assertTrue(channel.sentPings.get(0).ack);\n    }\n\n    @Test\n    void pingAcknowledgementIsReturnedWithoutEcho() throws IOException {\n        byte[] pingData = new byte[]{8, 7, 6, 5, 4, 3, 2, 1};\n        TrackingPooledByteBuffer frameData = frameData();\n\n        Http2PingStreamSourceChannel result = assertInstanceOf(Http2PingStreamSourceChannel.class,\n                invoke(parseFrame(Http2Channel.FRAME_TYPE_PING,\n                        Http2Channel.PING_FLAG_ACK, 0, pingData), frameData));\n\n        assertArrayEquals(pingData, result.getData());\n        assertTrue(result.isAck());\n        assertTrue(frameData.closed);\n        assertTrue(channel.sentPings.isEmpty());\n    }\n\n    @Test\n    void goAwayReturnsChannelMarksPeerGoneAwayAndResetsExistingStreams() throws IOException {\n        Http2StreamSourceChannel source = assertInstanceOf(Http2StreamSourceChannel.class,\n                invoke(parseFrame(Http2Channel.FRAME_TYPE_HEADERS,\n                        Http2Channel.HEADERS_FLAG_END_HEADERS, 1, new byte[0]), frameData()));\n        byte[] payload = new byte[8];\n        payload[3] = 1; // last good stream id\n        TrackingPooledByteBuffer frameData = frameData();\n\n        Http2GoAwayStreamSourceChannel result = assertInstanceOf(Http2GoAwayStreamSourceChannel.class,\n                invoke(parseFrame(Http2Channel.FRAME_TYPE_GOAWAY, 0, 0, payload), frameData));\n\n        assertEquals(0, result.getStatus());\n        assertEquals(1, result.getLastGoodStreamId());\n        assertTrue(channel.isPeerGoneAway());\n        assertTrue(frameData.closed);\n        assertThrows(IOException.class, () -> source.read(ByteBuffer.allocate(1)));\n        assertEquals(List.of(Http2Channel.ERROR_NO_ERROR), channel.goAwayStatuses);\n    }\n\n    @Test\n    void windowUpdateIsHandledInternallyAndReturnsNull() throws IOException {\n        TrackingPooledByteBuffer frameData = frameData();\n\n        AbstractHttp2StreamSourceChannel result = invoke(parseFrame(Http2Channel.FRAME_TYPE_WINDOW_UPDATE,\n                0, 0, intBytes(10)), frameData);\n\n        assertNull(result);\n        assertTrue(frameData.closed);\n        assertTrue(channel.goAwayStatuses.isEmpty());\n    }\n\n    @Test\n    void zeroConnectionWindowUpdateSendsProtocolGoAway() throws IOException {\n        TrackingPooledByteBuffer frameData = frameData();\n\n        AbstractHttp2StreamSourceChannel result = invoke(parseFrame(Http2Channel.FRAME_TYPE_WINDOW_UPDATE,\n                0, 0, intBytes(0)), frameData);\n\n        assertNull(result);\n        assertTrue(frameData.closed);\n        assertEquals(List.of(Http2Channel.ERROR_PROTOCOL_ERROR), channel.goAwayStatuses);\n    }\n\n    @Test\n    void nonSelfDependentPriorityFrameIsHandledInternallyAndClosed() throws IOException {\n        TrackingPooledByteBuffer frameData = frameData();\n\n        AbstractHttp2StreamSourceChannel result = invoke(parseFrame(Http2Channel.FRAME_TYPE_PRIORITY,\n                0, 5, new byte[]{0, 0, 0, 1, 16}), frameData);\n\n        assertNull(result);\n        assertTrue(frameData.closed);\n        assertTrue(channel.rstStreams.isEmpty());\n    }\n\n    @Test\n    void selfDependentPriorityFrameResetsItsStream() throws IOException {\n        TrackingPooledByteBuffer frameData = frameData();\n\n        AbstractHttp2StreamSourceChannel result = invoke(parseFrame(Http2Channel.FRAME_TYPE_PRIORITY,\n                0, 5, new byte[]{0, 0, 0, 5, 16}), frameData);\n\n        assertNull(result);\n        assertEquals(List.of(new RstStream(5, Http2Channel.ERROR_PROTOCOL_ERROR)), channel.rstStreams);\n        frameData.close();\n    }\n\n    @Test\n    void unknownFrameTypeIsDroppedAndFrameDataIsClosed() throws IOException {\n        TrackingPooledByteBuffer frameData = frameData();\n\n        AbstractHttp2StreamSourceChannel result = invoke(parseFrame(0xfa, 0, 1, new byte[]{1, 2}), frameData);\n\n        assertNull(result);\n        assertTrue(frameData.closed);\n        assertTrue(channel.goAwayStatuses.isEmpty());\n        assertTrue(channel.rstStreams.isEmpty());\n    }\n\n    private AbstractHttp2StreamSourceChannel invoke(Http2FrameHeaderParser frame, PooledByteBuffer frameData)\n            throws IOException {\n        return channel.createChannelImpl(frame, frameData);\n    }\n\n    private Http2FrameHeaderParser parseFrame(int type, int flags, int streamId, byte[] payload) throws IOException {\n        ByteBuffer frame = ByteBuffer.allocate(9 + payload.length);\n        frame.put((byte) (payload.length >>> 16));\n        frame.put((byte) (payload.length >>> 8));\n        frame.put((byte) payload.length);\n        frame.put((byte) type);\n        frame.put((byte) flags);\n        frame.putInt(streamId);\n        frame.put(payload);\n        frame.flip();\n\n        Http2FrameHeaderParser parser = new Http2FrameHeaderParser(channel, null);\n        assertTrue(parser.handle(frame), \"frame should be fully parsed\");\n        return parser;\n    }\n\n    private static TrackingPooledByteBuffer frameData(int... values) {\n        byte[] data = new byte[values.length];\n        for (int i = 0; i < values.length; i++) {\n            data[i] = (byte) values[i];\n        }\n        return new TrackingPooledByteBuffer(ByteBuffer.wrap(data));\n    }\n\n    private static byte[] intBytes(int value) {\n        return new byte[]{\n                (byte) (value >>> 24),\n                (byte) (value >>> 16),\n                (byte) (value >>> 8),\n                (byte) value\n        };\n    }\n\n    private static byte[] setting(int id, long value) {\n        return new byte[]{\n                (byte) (id >>> 8), (byte) id,\n                (byte) (value >>> 24), (byte) (value >>> 16),\n                (byte) (value >>> 8), (byte) value\n        };\n    }\n\n    private static final class RecordingHttp2Channel extends Http2Channel {\n\n        private final List<Integer> goAwayStatuses = new ArrayList<>();\n        private final List<RstStream> rstStreams = new ArrayList<>();\n        private final List<SentPing> sentPings = new ArrayList<>();\n        private boolean clientSideForTest;\n\n        private RecordingHttp2Channel(StreamConnection connection, boolean clientSide) {\n            super(connection, \"h2\", bufferPool, null, clientSide, false, true, null, OptionMap.EMPTY);\n        }\n\n        @Override\n        public boolean isClient() {\n            return clientSideForTest;\n        }\n\n        void setClientSideForTest(boolean clientSideForTest) {\n            this.clientSideForTest = clientSideForTest;\n        }\n\n        @Override\n        public void sendGoAway(int status) {\n            goAwayStatuses.add(status);\n        }\n\n        @Override\n        public void sendRstStream(int streamId, int statusCode) {\n            rstStreams.add(new RstStream(streamId, statusCode));\n        }\n\n        @Override\n        void sendPing(byte[] data, ChannelExceptionHandler<AbstractHttp2StreamSinkChannel> exceptionHandler, boolean ack) {\n            sentPings.add(new SentPing(Arrays.copyOf(data, data.length), ack));\n        }\n    }\n\n    private static final class TrackingPooledByteBuffer implements PooledByteBuffer {\n\n        private final ByteBuffer buffer;\n        private boolean closed;\n\n        private TrackingPooledByteBuffer(ByteBuffer buffer) {\n            this.buffer = buffer;\n        }\n\n        @Override\n        public ByteBuffer getBuffer() {\n            return buffer;\n        }\n\n        @Override\n        public void close() {\n            closed = true;\n        }\n\n        @Override\n        public boolean isOpen() {\n            return !closed;\n        }\n    }\n\n    private static final class RstStream {\n        private final int streamId;\n        private final int statusCode;\n\n        private RstStream(int streamId, int statusCode) {\n            this.streamId = streamId;\n            this.statusCode = statusCode;\n        }\n\n        @Override\n        public boolean equals(Object obj) {\n            if (!(obj instanceof RstStream)) {\n                return false;\n            }\n            RstStream other = (RstStream) obj;\n            return streamId == other.streamId && statusCode == other.statusCode;\n        }\n\n        @Override\n        public int hashCode() {\n            return streamId * 31 + statusCode;\n        }\n\n        @Override\n        public String toString() {\n            return \"RstStream{\" + streamId + \", \" + statusCode + '}';\n        }\n    }\n\n    private static final class SentPing {\n        private final byte[] data;\n        private final boolean ack;\n\n        private SentPing(byte[] data, boolean ack) {\n            this.data = data;\n            this.ack = ack;\n        }\n    }\n}\n"
+    ],
+    "generated_test_files": [
+      {
+        "path": "core/src/test/java/io/undertow/protocols/http2/Http2ChannelCreateChannelImplTests.java",
+        "code": "/*\n * JBoss, Home of Professional Open Source.\n * Copyright 2025 Red Hat, Inc., and individual contributors\n * as indicated by the @author tags.\n *\n * Licensed under the Apache License, Version 2.0 (the \"License\");\n * you may not use this file except in compliance with the License.\n * You may obtain a copy of the License at\n *\n *     http://www.apache.org/licenses/LICENSE-2.0\n *\n *  Unless required by applicable law or agreed to in writing, software\n *  distributed under the License is distributed on an \"AS IS\" BASIS,\n *  WITHOUT WARRANTIES OR CONDITIONS OF ANY KIND, either express or implied.\n *  See the License for the specific language governing permissions and\n *  limitations under the License.\n */\n\npackage io.undertow.protocols.http2;\n\nimport io.undertow.connector.ByteBufferPool;\nimport io.undertow.connector.PooledByteBuffer;\nimport io.undertow.server.DefaultByteBufferPool;\nimport org.junit.jupiter.api.AfterAll;\nimport org.junit.jupiter.api.AfterEach;\nimport org.junit.jupiter.api.BeforeAll;\nimport org.junit.jupiter.api.BeforeEach;\nimport org.junit.jupiter.api.Test;\nimport org.xnio.ChannelExceptionHandler;\nimport org.xnio.ChannelPipe;\nimport org.xnio.IoUtils;\nimport org.xnio.OptionMap;\nimport org.xnio.Options;\nimport org.xnio.StreamConnection;\nimport org.xnio.Xnio;\nimport org.xnio.XnioWorker;\n\nimport java.io.IOException;\nimport java.nio.ByteBuffer;\nimport java.util.ArrayList;\nimport java.util.Arrays;\nimport java.util.List;\nimport java.util.concurrent.TimeUnit;\n\nimport static org.junit.jupiter.api.Assertions.assertArrayEquals;\nimport static org.junit.jupiter.api.Assertions.assertEquals;\nimport static org.junit.jupiter.api.Assertions.assertFalse;\nimport static org.junit.jupiter.api.Assertions.assertInstanceOf;\nimport static org.junit.jupiter.api.Assertions.assertNull;\nimport static org.junit.jupiter.api.Assertions.assertSame;\nimport static org.junit.jupiter.api.Assertions.assertThrows;\nimport static org.junit.jupiter.api.Assertions.assertTrue;\n\nclass Http2ChannelCreateChannelImplTests {\n\n    private static XnioWorker worker;\n    private static ByteBufferPool bufferPool;\n\n    private RecordingHttp2Channel channel;\n    private StreamConnection peerConnection;\n\n    @BeforeAll\n    static void startWorker() throws IOException {\n        worker = Xnio.getInstance().createWorker(OptionMap.create(Options.WORKER_IO_THREADS, 1));\n        bufferPool = new DefaultByteBufferPool(false, 1024);\n    }\n\n    @AfterAll\n    static void stopWorker() throws InterruptedException {\n        if (bufferPool != null) {\n            bufferPool.close();\n        }\n        if (worker != null) {\n            worker.shutdown();\n            worker.awaitTermination(5, TimeUnit.SECONDS);\n        }\n    }\n\n    @BeforeEach\n    void createChannel() throws IOException {\n        ChannelPipe<StreamConnection, StreamConnection> pipe = worker.getIoThread().createFullDuplexPipeConnection();\n        channel = new RecordingHttp2Channel(pipe.getLeftSide(), false);\n        peerConnection = pipe.getRightSide();\n    }\n\n    @AfterEach\n    void closeChannel() {\n        IoUtils.safeClose(channel);\n        IoUtils.safeClose(peerConnection);\n    }\n\n    @Test\n    void dataFrameIsRejectedWithProtocolErrorGoAway() throws IOException {\n        TrackingPooledByteBuffer frameData = frameData(1, 2, 3);\n\n        AbstractHttp2StreamSourceChannel result = invoke(\n                parseFrame(Http2Channel.FRAME_TYPE_DATA, 0, 1, new byte[]{1, 2, 3}), frameData);\n\n        assertNull(result);\n        assertEquals(List.of(Http2Channel.ERROR_PROTOCOL_ERROR), channel.goAwayStatuses);\n    }\n\n    @Test\n    void serverRejectsPushPromiseWithGoAwayAndIOException() throws IOException {\n        byte[] payload = intBytes(2);\n\n        IOException exception = assertThrows(IOException.class,\n                () -> invoke(parseFrame(Http2Channel.FRAME_TYPE_PUSH_PROMISE,\n                        Http2Channel.HEADERS_FLAG_END_HEADERS, 1, payload), frameData()));\n\n        assertTrue(exception.getMessage().contains(\"PUSH_PROMISE\"));\n        assertEquals(List.of(Http2Channel.ERROR_PROTOCOL_ERROR), channel.goAwayStatuses);\n    }\n\n    @Test\n    void clientAcceptsPushPromiseAndExposesPromisedMetadata() throws IOException {\n        channel.setClientSideForTest(true);\n        byte[] payload = intBytes(2);\n\n        AbstractHttp2StreamSourceChannel result = invoke(\n                parseFrame(Http2Channel.FRAME_TYPE_PUSH_PROMISE,\n                        Http2Channel.HEADERS_FLAG_END_HEADERS, 1, payload), frameData());\n\n        Http2PushPromiseStreamSourceChannel pushPromise = assertInstanceOf(\n                Http2PushPromiseStreamSourceChannel.class, result);\n        assertEquals(2, pushPromise.getPushedStreamId());\n        assertEquals(1, pushPromise.getAssociatedStreamId());\n        assertTrue(pushPromise.getHeaders().size() == 0);\n        assertEquals(-1, pushPromise.read(ByteBuffer.allocate(1)));\n        assertTrue(channel.goAwayStatuses.isEmpty());\n    }\n\n    @Test\n    void newHeadersFrameCreatesSourceChannelAndRegistersIt() throws IOException {\n        Http2StreamSourceChannel result = assertInstanceOf(Http2StreamSourceChannel.class,\n                invoke(parseFrame(Http2Channel.FRAME_TYPE_HEADERS,\n                        Http2Channel.HEADERS_FLAG_END_HEADERS, 1, new byte[0]), frameData()));\n\n        assertEquals(1, result.getStreamId());\n        assertTrue(result.getHeaders().size() == 0);\n        assertSame(result, channel.getIncomingStream(1));\n        assertTrue(channel.goAwayStatuses.isEmpty());\n    }\n\n    @Test\n    void headersWithEndStreamAndEndHeadersCompletesTheSourceChannel() throws IOException {\n        Http2StreamSourceChannel result = assertInstanceOf(Http2StreamSourceChannel.class,\n                invoke(parseFrame(Http2Channel.FRAME_TYPE_HEADERS,\n                        Http2Channel.HEADERS_FLAG_END_HEADERS | Http2Channel.HEADERS_FLAG_END_STREAM,\n                        1, new byte[0]), frameData()));\n\n        assertEquals(-1, result.read(ByteBuffer.allocate(1)));\n        assertNull(channel.getIncomingStream(1));\n    }\n\n    @Test\n    void existingHeadersWithEndStreamAreAcceptedAsAReplacementChannel() throws IOException {\n        invoke(parseFrame(Http2Channel.FRAME_TYPE_HEADERS,\n                Http2Channel.HEADERS_FLAG_END_HEADERS, 1, new byte[0]), frameData());\n\n        Http2StreamSourceChannel replacement = assertInstanceOf(Http2StreamSourceChannel.class,\n                invoke(parseFrame(Http2Channel.FRAME_TYPE_HEADERS,\n                        Http2Channel.HEADERS_FLAG_END_HEADERS | Http2Channel.HEADERS_FLAG_END_STREAM,\n                        1, new byte[0]), frameData()));\n\n        assertEquals(1, replacement.getStreamId());\n        assertEquals(-1, replacement.read(ByteBuffer.allocate(1)));\n        assertTrue(channel.goAwayStatuses.isEmpty());\n    }\n\n    @Test\n    void existingOpenHeadersWithoutEndStreamCauseProtocolGoAway() throws IOException {\n        invoke(parseFrame(Http2Channel.FRAME_TYPE_HEADERS,\n                Http2Channel.HEADERS_FLAG_END_HEADERS, 1, new byte[0]), frameData());\n        TrackingPooledByteBuffer secondFrameData = frameData();\n\n        AbstractHttp2StreamSourceChannel result = invoke(parseFrame(Http2Channel.FRAME_TYPE_HEADERS,\n                Http2Channel.HEADERS_FLAG_END_HEADERS, 1, new byte[0]), secondFrameData);\n\n        assertNull(result);\n        assertTrue(secondFrameData.closed);\n        assertEquals(List.of(Http2Channel.ERROR_PROTOCOL_ERROR), channel.goAwayStatuses);\n    }\n\n    @Test\n    void headersForAlreadyClosedSourceCauseProtocolGoAway() throws IOException {\n        invoke(parseFrame(Http2Channel.FRAME_TYPE_HEADERS,\n                Http2Channel.HEADERS_FLAG_END_HEADERS | Http2Channel.HEADERS_FLAG_END_STREAM,\n                1, new byte[0]), frameData());\n        TrackingPooledByteBuffer secondFrameData = frameData();\n\n        AbstractHttp2StreamSourceChannel result = invoke(parseFrame(Http2Channel.FRAME_TYPE_HEADERS,\n                Http2Channel.HEADERS_FLAG_END_HEADERS, 1, new byte[0]), secondFrameData);\n\n        assertNull(result);\n        assertTrue(secondFrameData.closed);\n        assertEquals(List.of(Http2Channel.ERROR_PROTOCOL_ERROR), channel.goAwayStatuses);\n    }\n\n    @Test\n    void headersWithWrongStreamParityCauseProtocolGoAway() throws IOException {\n        TrackingPooledByteBuffer frameData = frameData();\n\n        AbstractHttp2StreamSourceChannel result = invoke(parseFrame(Http2Channel.FRAME_TYPE_HEADERS,\n                Http2Channel.HEADERS_FLAG_END_HEADERS, 2, new byte[0]), frameData);\n\n        assertNull(result);\n        assertTrue(frameData.closed);\n        assertEquals(List.of(Http2Channel.ERROR_PROTOCOL_ERROR), channel.goAwayStatuses);\n    }\n\n    @Test\n    void invalidHeadersResetTheStreamAndReturnNull() throws IOException {\n        byte[] invalidHeaders = new byte[]{\n                0x00, 0x07, ':','s','t','a','t','u','s', 0x03, '2','0','0'\n        };\n\n        AbstractHttp2StreamSourceChannel result = invoke(parseFrame(Http2Channel.FRAME_TYPE_HEADERS,\n                Http2Channel.HEADERS_FLAG_END_HEADERS, 1, invalidHeaders), frameData());\n\n        assertNull(result);\n        assertEquals(List.of(new RstStream(1, Http2Channel.ERROR_PROTOCOL_ERROR)), channel.rstStreams);\n    }\n\n    @Test\n    void headersDependingOnThemselvesResetTheStreamAndCloseFrameData() throws IOException {\n        byte[] priorityData = new byte[]{0, 0, 0, 1, 16};\n        TrackingPooledByteBuffer frameData = frameData();\n\n        AbstractHttp2StreamSourceChannel result = invoke(parseFrame(Http2Channel.FRAME_TYPE_HEADERS,\n                Http2Channel.HEADERS_FLAG_END_HEADERS | Http2Channel.HEADERS_FLAG_PRIORITY,\n                1, priorityData), frameData);\n\n        assertNull(result);\n        assertTrue(frameData.closed);\n        assertEquals(List.of(new RstStream(1, Http2Channel.ERROR_PROTOCOL_ERROR)), channel.rstStreams);\n    }\n\n    @Test\n    void rstStreamWithZeroStreamIdThrowsConnectionErrorAndClosesFrameData() throws IOException {\n        TrackingPooledByteBuffer frameData = frameData();\n\n        ConnectionErrorException exception = assertThrows(ConnectionErrorException.class,\n                () -> invoke(parseFrame(Http2Channel.FRAME_TYPE_RST_STREAM, 0, 0, intBytes(8)), frameData));\n\n        assertEquals(Http2Channel.ERROR_PROTOCOL_ERROR, exception.getCode());\n        assertTrue(frameData.closed);\n    }\n\n    @Test\n    void rstStreamForAnExistingStreamReturnsChannelWithoutGoAway() throws IOException {\n        Http2StreamSourceChannel source = assertInstanceOf(Http2StreamSourceChannel.class,\n                invoke(parseFrame(Http2Channel.FRAME_TYPE_HEADERS,\n                        Http2Channel.HEADERS_FLAG_END_HEADERS, 1, new byte[0]), frameData()));\n\n        Http2RstStreamStreamSourceChannel result = assertInstanceOf(Http2RstStreamStreamSourceChannel.class,\n                invoke(parseFrame(Http2Channel.FRAME_TYPE_RST_STREAM, 0, 1, intBytes(8)), frameData()));\n\n        assertEquals(1, result.getStreamId());\n        assertEquals(8, result.getErrorCode());\n        assertThrows(IOException.class, () -> source.read(ByteBuffer.allocate(1)));\n        assertTrue(channel.goAwayStatuses.isEmpty());\n    }\n\n    @Test\n    void rstStreamForAnIdleStreamReturnsChannelAndGoAway() throws IOException {\n        Http2RstStreamStreamSourceChannel result = assertInstanceOf(Http2RstStreamStreamSourceChannel.class,\n                invoke(parseFrame(Http2Channel.FRAME_TYPE_RST_STREAM, 0, 3, intBytes(8)), frameData()));\n\n        assertEquals(3, result.getStreamId());\n        assertEquals(8, result.getErrorCode());\n        assertEquals(List.of(Http2Channel.ERROR_PROTOCOL_ERROR), channel.goAwayStatuses);\n    }\n\n    @Test\n    void settingsFrameUpdatesStateAndReturnsSettingsChannel() throws IOException {\n        byte[] payload = setting(Http2Setting.SETTINGS_MAX_FRAME_SIZE, 32768);\n\n        Http2SettingsStreamSourceChannel result = assertInstanceOf(Http2SettingsStreamSourceChannel.class,\n                invoke(parseFrame(Http2Channel.FRAME_TYPE_SETTINGS, 0, 0, payload), frameData()));\n\n        assertEquals(32768, channel.getSendMaxFrameSize());\n        assertEquals(1, result.getSettings().size());\n        assertEquals(Http2Setting.SETTINGS_MAX_FRAME_SIZE, result.getSettings().get(0).getId());\n        assertEquals(32768L, result.getSettings().get(0).getValue());\n        assertTrue(channel.goAwayStatuses.isEmpty());\n    }\n\n    @Test\n    void invalidSettingsSendGoAwayButStillReturnTheSettingsChannel() throws IOException {\n        byte[] payload = setting(Http2Setting.SETTINGS_MAX_FRAME_SIZE, 1);\n\n        Http2SettingsStreamSourceChannel result = assertInstanceOf(Http2SettingsStreamSourceChannel.class,\n                invoke(parseFrame(Http2Channel.FRAME_TYPE_SETTINGS, 0, 0, payload), frameData()));\n\n        assertEquals(1, result.getSettings().size());\n        assertEquals(List.of(Http2Channel.ERROR_PROTOCOL_ERROR), channel.goAwayStatuses);\n    }\n\n    @Test\n    void settingsAcknowledgementWithoutPayloadReturnsSettingsChannel() throws IOException {\n        Http2SettingsStreamSourceChannel result = assertInstanceOf(Http2SettingsStreamSourceChannel.class,\n                invoke(parseFrame(Http2Channel.FRAME_TYPE_SETTINGS,\n                        Http2Channel.SETTINGS_FLAG_ACK, 0, new byte[0]), frameData()));\n\n        assertTrue(result.getSettings().isEmpty());\n        assertTrue(channel.goAwayStatuses.isEmpty());\n    }\n\n    @Test\n    void nonAckPingIsReturnedAndEchoedAsAcknowledgement() throws IOException {\n        byte[] pingData = new byte[]{1, 2, 3, 4, 5, 6, 7, 8};\n        TrackingPooledByteBuffer frameData = frameData();\n\n        Http2PingStreamSourceChannel result = assertInstanceOf(Http2PingStreamSourceChannel.class,\n                invoke(parseFrame(Http2Channel.FRAME_TYPE_PING, 0, 0, pingData), frameData));\n\n        assertArrayEquals(pingData, result.getData());\n        assertFalse(result.isAck());\n        assertTrue(frameData.closed);\n        assertEquals(1, channel.sentPings.size());\n        assertArrayEquals(pingData, channel.sentPings.get(0).data);\n        assertTrue(channel.sentPings.get(0).ack);\n    }\n\n    @Test\n    void pingAcknowledgementIsReturnedWithoutEcho() throws IOException {\n        byte[] pingData = new byte[]{8, 7, 6, 5, 4, 3, 2, 1};\n        TrackingPooledByteBuffer frameData = frameData();\n\n        Http2PingStreamSourceChannel result = assertInstanceOf(Http2PingStreamSourceChannel.class,\n                invoke(parseFrame(Http2Channel.FRAME_TYPE_PING,\n                        Http2Channel.PING_FLAG_ACK, 0, pingData), frameData));\n\n        assertArrayEquals(pingData, result.getData());\n        assertTrue(result.isAck());\n        assertTrue(frameData.closed);\n        assertTrue(channel.sentPings.isEmpty());\n    }\n\n    @Test\n    void goAwayReturnsChannelMarksPeerGoneAwayAndResetsExistingStreams() throws IOException {\n        Http2StreamSourceChannel source = assertInstanceOf(Http2StreamSourceChannel.class,\n                invoke(parseFrame(Http2Channel.FRAME_TYPE_HEADERS,\n                        Http2Channel.HEADERS_FLAG_END_HEADERS, 1, new byte[0]), frameData()));\n        byte[] payload = new byte[8];\n        payload[3] = 1; // last good stream id\n        TrackingPooledByteBuffer frameData = frameData();\n\n        Http2GoAwayStreamSourceChannel result = assertInstanceOf(Http2GoAwayStreamSourceChannel.class,\n                invoke(parseFrame(Http2Channel.FRAME_TYPE_GOAWAY, 0, 0, payload), frameData));\n\n        assertEquals(0, result.getStatus());\n        assertEquals(1, result.getLastGoodStreamId());\n        assertTrue(channel.isPeerGoneAway());\n        assertTrue(frameData.closed);\n        assertThrows(IOException.class, () -> source.read(ByteBuffer.allocate(1)));\n        assertEquals(List.of(Http2Channel.ERROR_NO_ERROR), channel.goAwayStatuses);\n    }\n\n    @Test\n    void windowUpdateIsHandledInternallyAndReturnsNull() throws IOException {\n        TrackingPooledByteBuffer frameData = frameData();\n\n        AbstractHttp2StreamSourceChannel result = invoke(parseFrame(Http2Channel.FRAME_TYPE_WINDOW_UPDATE,\n                0, 0, intBytes(10)), frameData);\n\n        assertNull(result);\n        assertTrue(frameData.closed);\n        assertTrue(channel.goAwayStatuses.isEmpty());\n    }\n\n    @Test\n    void zeroConnectionWindowUpdateSendsProtocolGoAway() throws IOException {\n        TrackingPooledByteBuffer frameData = frameData();\n\n        AbstractHttp2StreamSourceChannel result = invoke(parseFrame(Http2Channel.FRAME_TYPE_WINDOW_UPDATE,\n                0, 0, intBytes(0)), frameData);\n\n        assertNull(result);\n        assertTrue(frameData.closed);\n        assertEquals(List.of(Http2Channel.ERROR_PROTOCOL_ERROR), channel.goAwayStatuses);\n    }\n\n    @Test\n    void nonSelfDependentPriorityFrameIsHandledInternallyAndClosed() throws IOException {\n        TrackingPooledByteBuffer frameData = frameData();\n\n        AbstractHttp2StreamSourceChannel result = invoke(parseFrame(Http2Channel.FRAME_TYPE_PRIORITY,\n                0, 5, new byte[]{0, 0, 0, 1, 16}), frameData);\n\n        assertNull(result);\n        assertTrue(frameData.closed);\n        assertTrue(channel.rstStreams.isEmpty());\n    }\n\n    @Test\n    void selfDependentPriorityFrameResetsItsStream() throws IOException {\n        TrackingPooledByteBuffer frameData = frameData();\n\n        AbstractHttp2StreamSourceChannel result = invoke(parseFrame(Http2Channel.FRAME_TYPE_PRIORITY,\n                0, 5, new byte[]{0, 0, 0, 5, 16}), frameData);\n\n        assertNull(result);\n        assertEquals(List.of(new RstStream(5, Http2Channel.ERROR_PROTOCOL_ERROR)), channel.rstStreams);\n        frameData.close();\n    }\n\n    @Test\n    void unknownFrameTypeIsDroppedAndFrameDataIsClosed() throws IOException {\n        TrackingPooledByteBuffer frameData = frameData();\n\n        AbstractHttp2StreamSourceChannel result = invoke(parseFrame(0xfa, 0, 1, new byte[]{1, 2}), frameData);\n\n        assertNull(result);\n        assertTrue(frameData.closed);\n        assertTrue(channel.goAwayStatuses.isEmpty());\n        assertTrue(channel.rstStreams.isEmpty());\n    }\n\n    private AbstractHttp2StreamSourceChannel invoke(Http2FrameHeaderParser frame, PooledByteBuffer frameData)\n            throws IOException {\n        return channel.createChannelImpl(frame, frameData);\n    }\n\n    private Http2FrameHeaderParser parseFrame(int type, int flags, int streamId, byte[] payload) throws IOException {\n        ByteBuffer frame = ByteBuffer.allocate(9 + payload.length);\n        frame.put((byte) (payload.length >>> 16));\n        frame.put((byte) (payload.length >>> 8));\n        frame.put((byte) payload.length);\n        frame.put((byte) type);\n        frame.put((byte) flags);\n        frame.putInt(streamId);\n        frame.put(payload);\n        frame.flip();\n\n        Http2FrameHeaderParser parser = new Http2FrameHeaderParser(channel, null);\n        assertTrue(parser.handle(frame), \"frame should be fully parsed\");\n        return parser;\n    }\n\n    private static TrackingPooledByteBuffer frameData(int... values) {\n        byte[] data = new byte[values.length];\n        for (int i = 0; i < values.length; i++) {\n            data[i] = (byte) values[i];\n        }\n        return new TrackingPooledByteBuffer(ByteBuffer.wrap(data));\n    }\n\n    private static byte[] intBytes(int value) {\n        return new byte[]{\n                (byte) (value >>> 24),\n                (byte) (value >>> 16),\n                (byte) (value >>> 8),\n                (byte) value\n        };\n    }\n\n    private static byte[] setting(int id, long value) {\n        return new byte[]{\n                (byte) (id >>> 8), (byte) id,\n                (byte) (value >>> 24), (byte) (value >>> 16),\n                (byte) (value >>> 8), (byte) value\n        };\n    }\n\n    private static final class RecordingHttp2Channel extends Http2Channel {\n\n        private final List<Integer> goAwayStatuses = new ArrayList<>();\n        private final List<RstStream> rstStreams = new ArrayList<>();\n        private final List<SentPing> sentPings = new ArrayList<>();\n        private boolean clientSideForTest;\n\n        private RecordingHttp2Channel(StreamConnection connection, boolean clientSide) {\n            super(connection, \"h2\", bufferPool, null, clientSide, false, true, null, OptionMap.EMPTY);\n        }\n\n        @Override\n        public boolean isClient() {\n            return clientSideForTest;\n        }\n\n        void setClientSideForTest(boolean clientSideForTest) {\n            this.clientSideForTest = clientSideForTest;\n        }\n\n        @Override\n        public void sendGoAway(int status) {\n            goAwayStatuses.add(status);\n        }\n\n        @Override\n        public void sendRstStream(int streamId, int statusCode) {\n            rstStreams.add(new RstStream(streamId, statusCode));\n        }\n\n        @Override\n        void sendPing(byte[] data, ChannelExceptionHandler<AbstractHttp2StreamSinkChannel> exceptionHandler, boolean ack) {\n            sentPings.add(new SentPing(Arrays.copyOf(data, data.length), ack));\n        }\n    }\n\n    private static final class TrackingPooledByteBuffer implements PooledByteBuffer {\n\n        private final ByteBuffer buffer;\n        private boolean closed;\n\n        private TrackingPooledByteBuffer(ByteBuffer buffer) {\n            this.buffer = buffer;\n        }\n\n        @Override\n        public ByteBuffer getBuffer() {\n            return buffer;\n        }\n\n        @Override\n        public void close() {\n            closed = true;\n        }\n\n        @Override\n        public boolean isOpen() {\n            return !closed;\n        }\n    }\n\n    private static final class RstStream {\n        private final int streamId;\n        private final int statusCode;\n\n        private RstStream(int streamId, int statusCode) {\n            this.streamId = streamId;\n            this.statusCode = statusCode;\n        }\n\n        @Override\n        public boolean equals(Object obj) {\n            if (!(obj instanceof RstStream)) {\n                return false;\n            }\n            RstStream other = (RstStream) obj;\n            return streamId == other.streamId && statusCode == other.statusCode;\n        }\n\n        @Override\n        public int hashCode() {\n            return streamId * 31 + statusCode;\n        }\n\n        @Override\n        public String toString() {\n            return \"RstStream{\" + streamId + \", \" + statusCode + '}';\n        }\n    }\n\n    private static final class SentPing {\n        private final byte[] data;\n        private final boolean ack;\n\n        private SentPing(byte[] data, boolean ack) {\n            this.data = data;\n            this.ack = ack;\n        }\n    }\n}\n"
+      }
+    ],
+    "generated_config_files": [
+      {
+        "path": "core/pom.xml",
+        "code": "<?xml version=\"1.0\" encoding=\"UTF-8\"?>\n<!--\n  ~ JBoss, Home of Professional Open Source.\n  ~ Copyright 2012 Red Hat, Inc., and individual contributors\n  ~ as indicated by the @author tags.\n  ~\n  ~ Licensed under the Apache License, Version 2.0 (the \"License\");\n  ~ you may not use this file except in compliance with the License.\n  ~ You may obtain a copy of the License at\n  ~\n  ~     http://www.apache.org/licenses/LICENSE-2.0\n  ~\n  ~ Unless required by applicable law or agreed to in writing, software\n  ~ distributed under the License is distributed on an \"AS IS\" BASIS,\n  ~ WITHOUT WARRANTIES OR CONDITIONS OF ANY KIND, either express or implied.\n  ~ See the License for the specific language governing permissions and\n  ~ limitations under the License.\n  -->\n\n<project xmlns=\"http://maven.apache.org/POM/4.0.0\"\n         xmlns:xsi=\"http://www.w3.org/2001/XMLSchema-instance\"\n         xsi:schemaLocation=\"http://maven.apache.org/POM/4.0.0 http://maven.apache.org/xsd/maven-4.0.0.xsd\">\n    <modelVersion>4.0.0</modelVersion>\n\n    <parent>\n        <groupId>io.undertow</groupId>\n        <artifactId>undertow-parent</artifactId>\n        <version>2.5.0.Alpha1-SNAPSHOT</version>\n    </parent>\n\n    <groupId>io.undertow</groupId>\n    <artifactId>undertow-core</artifactId>\n    <version>2.5.0.Alpha1-SNAPSHOT</version>\n\n    <name>Undertow Core</name>\n\n    <properties>\n        <test.level>INFO</test.level>\n        <test.categories>(io.undertow.testutils.category.UnitTest | !io.undertow.testutils.category.UnitTest)</test.categories>\n        <ajp>false</ajp>\n        <proxy>false</proxy>\n        <dump>false</dump>\n        <https>false</https>\n        <openssl>false</openssl>\n        <test.ipv6>false</test.ipv6>\n        <test.long.runners>true</test.long.runners>\n        <bufferSize>8192</bufferSize>\n        <libraryPath></libraryPath>\n        <java.library.path></java.library.path>\n        <org.wildfly.openssl.path></org.wildfly.openssl.path>\n    </properties>\n\n    <dependencies>\n\n        <dependency>\n            <groupId>org.jboss.logging</groupId>\n            <artifactId>jboss-logging</artifactId>\n        </dependency>\n\n        <dependency>\n            <groupId>org.jboss.logging</groupId>\n            <artifactId>jboss-logging-processor</artifactId>\n            <scope>provided</scope>\n        </dependency>\n\n        <dependency>\n            <groupId>org.jboss.xnio</groupId>\n            <artifactId>xnio-api</artifactId>\n        </dependency>\n\n        <dependency>\n            <groupId>org.jboss.xnio</groupId>\n            <artifactId>xnio-nio</artifactId>\n            <scope>runtime</scope>\n        </dependency>\n\n        <dependency>\n            <groupId>org.jboss.threads</groupId>\n            <artifactId>jboss-threads</artifactId>\n        </dependency>\n\n        <!-- Test dependencies -->\n\n        <dependency>\n            <groupId>io.netty</groupId>\n            <artifactId>netty-all</artifactId>\n            <scope>test</scope>\n        </dependency>\n\n        <dependency>\n            <groupId>com.twitter</groupId>\n            <artifactId>hpack</artifactId>\n            <scope>test</scope>\n        </dependency>\n\n        <dependency>\n            <groupId>junit</groupId>\n            <artifactId>junit</artifactId>\n            <scope>test</scope>\n        </dependency>\n\n        <dependency>\n            <groupId>org.junit.jupiter</groupId>\n            <artifactId>junit-jupiter</artifactId>\n            <version>5.13.4</version>\n            <scope>test</scope>\n        </dependency>\n\n        <dependency>\n            <groupId>org.apache.directory.server</groupId>\n            <artifactId>apacheds-test-framework</artifactId>\n            <scope>test</scope>\n        </dependency>\n\n        <dependency>\n            <groupId>org.apache.directory.server</groupId>\n            <artifactId>apacheds-interceptor-kerberos</artifactId>\n            <scope>test</scope>\n        </dependency>\n\n        <dependency>\n            <groupId>org.apache.httpcomponents</groupId>\n            <artifactId>httpclient</artifactId>\n            <scope>test</scope>\n        </dependency>\n\n        <dependency>\n            <groupId>org.apache.httpcomponents</groupId>\n            <artifactId>httpmime</artifactId>\n            <scope>test</scope>\n        </dependency>\n\n        <dependency>\n            <groupId>org.easymock</groupId>\n            <artifactId>easymock</artifactId>\n            <scope>test</scope>\n        </dependency>\n\n        <dependency>\n            <groupId>org.jboss.logmanager</groupId>\n            <artifactId>jboss-logmanager</artifactId>\n            <scope>test</scope>\n        </dependency>\n\n        <dependency>\n            <groupId>io.smallrye.common</groupId>\n            <artifactId>smallrye-common-constraint</artifactId>\n            <version>${version.io.smallrye.common}</version>\n            <scope>test</scope>\n        </dependency>\n\n        <dependency>\n            <groupId>io.smallrye.common</groupId>\n            <artifactId>smallrye-common-net</artifactId>\n            <version>${version.io.smallrye.common}</version>\n            <scope>test</scope>\n        </dependency>\n\n        <dependency>\n            <groupId>com.h2database</groupId>\n            <artifactId>h2</artifactId>\n            <scope>test</scope>\n        </dependency>\n\n        <dependency>\n            <groupId>org.wildfly.openssl</groupId>\n            <artifactId>wildfly-openssl</artifactId>\n            <scope>test</scope>\n        </dependency>\n    </dependencies>\n\n\n    <build>\n        <resources>\n            <resource>\n                <directory>src/main/resources</directory>\n                <filtering>true</filtering>\n            </resource>\n        </resources>\n        <testResources>\n            <testResource>\n                <directory>src/test/resources</directory>\n            </testResource>\n            <testResource>\n                <directory>src/test/java</directory>\n                <excludes>\n                    <exclude>**/*.java</exclude>\n                </excludes>\n            </testResource>\n        </testResources>\n\n        <plugins>\n            <plugin>\n                <groupId>org.apache.felix</groupId>\n                <artifactId>maven-bundle-plugin</artifactId>\n                <executions>\n                    <execution>\n                        <id>generate-manifest</id>\n                        <goals>\n                            <goal>manifest</goal>\n                        </goals>\n                        <configuration>\n                            <instructions>\n                                <Export-Package>\n                                    io.undertow.*;version=${project.version};-noimport:=true\n                                </Export-Package>\n                                <Import-Package>\n                                    !org.xnio._private,\n                                    org.xnio.*;version=\"[3.8,4)\",\n                                    !., !sun.*,\n                                    *\n                                </Import-Package>\n                            </instructions>\n                        </configuration>\n                    </execution>\n                </executions>\n            </plugin>\n            <plugin>\n                <groupId>org.apache.maven.plugins</groupId>\n                <artifactId>maven-jar-plugin</artifactId>\n                <executions>\n                    <execution>\n                        <id>test-jar</id>\n                        <goals>\n                            <goal>test-jar</goal>\n                        </goals>\n                        <configuration>\n                            <classifier>tests</classifier>\n                        </configuration>\n                    </execution>\n                </executions>\n                <configuration>\n                    <archive>\n                        <manifestFile>${project.build.outputDirectory}/META-INF/MANIFEST.MF</manifestFile>\n                    </archive>\n                </configuration>\n            </plugin>\n            <plugin>\n                <groupId>org.bitstrings.maven.plugins</groupId>\n                <artifactId>dependencypath-maven-plugin</artifactId>\n                <version>1.1.1</version>\n                <executions>\n                    <execution>\n                        <id>set-all</id>\n                        <goals>\n                            <goal>set</goal>\n                        </goals>\n                    </execution>\n                </executions>\n            </plugin>\n            <plugin>\n                <groupId>org.apache.maven.plugins</groupId>\n                <artifactId>maven-surefire-plugin</artifactId>\n                <configuration>\n                    <enableAssertions>true</enableAssertions>\n                    <runOrder>reversealphabetical</runOrder>\n                    <failIfNoTests>true</failIfNoTests>\n                    <systemPropertyVariables>\n                        <test.ajp>${ajp}</test.ajp>\n                        <io.undertow.ajp.REQUIRE_AJP_SECRET>false</io.undertow.ajp.REQUIRE_AJP_SECRET>\n                        <test.proxy>${proxy}</test.proxy>\n                        <test.dump>${dump}</test.dump>\n                        <test.https>${https}</test.https>\n                        <test.openssl>${openssl}</test.openssl>\n                        <test.bufferSize>${bufferSize}</test.bufferSize>\n                        <test.long.runners>${test.long.runners}</test.long.runners>\n                        <default.server.address>localhost</default.server.address>\n                        <default.server.port>7777</default.server.port>\n                        <java.util.logging.manager>org.jboss.logmanager.LogManager</java.util.logging.manager>\n                        <test.level>${test.level}</test.level>\n                        <java.net.preferIPv6Addresses>${test.ipv6}</java.net.preferIPv6Addresses>\n                        <sun.net.useExclusiveBind>false</sun.net.useExclusiveBind>\n                        <org.wildfly.openssl.path>${org.wildfly.openssl.path}</org.wildfly.openssl.path>\n                    </systemPropertyVariables>\n                    <argLine>${jacoco.agent.argLine} ${surefire.system.args} ${libraryPath}</argLine>\n                </configuration>\n            </plugin>\n        </plugins>\n    </build>\n\n    <profiles>\n      <profile>\n          <id>disable.long.runners</id>\n          <activation>\n                <property>\n                    <name>dlr</name>\n                </property>\n            </activation>\n          <properties>\n              <test.long.runners>false</test.long.runners>\n          </properties>\n      </profile>\n        <profile>\n            <id>mac</id>\n            <activation>\n                <os>\n                    <family>mac</family>\n                </os>\n            </activation>\n            <properties>\n                <org.wildfly.openssl.path>/usr/local/opt/openssl/lib</org.wildfly.openssl.path>\n            </properties>\n        </profile>\n\n        <profile>\n            <id>openssl</id>\n            <activation>\n                <property><name>test.openssl</name></property>\n            </activation>\n            <properties>\n                <libraryPath>-Djava.library.path=${java.library.path}</libraryPath>\n            </properties>\n        </profile>\n\n        <profile>\n            <id>proxy</id>\n            <build>\n                <plugins>\n                    <plugin>\n                        <groupId>org.apache.maven.plugins</groupId>\n                        <artifactId>maven-surefire-plugin</artifactId>\n                        <executions>\n                            <execution>\n                                <id>proxy</id>\n                                <phase>test</phase>\n                                <goals>\n                                    <goal>test</goal>\n                                </goals>\n                                <configuration>\n                                    <enableAssertions>true</enableAssertions>\n                                    <runOrder>reversealphabetical</runOrder>\n                                    <systemPropertyVariables>\n                                        <test.proxy>true</test.proxy>\n                                        <test.dump>${dump}</test.dump>\n                                        <test.bufferSize>${bufferSize}</test.bufferSize>\n                                        <default.server.address>localhost</default.server.address>\n                                        <default.server.port>7777</default.server.port>\n                                        <java.util.logging.manager>org.jboss.logmanager.LogManager</java.util.logging.manager>\n                                        <test.level>${test.level}</test.level>\n                                        <java.net.preferIPv6Addresses>${test.ipv6}</java.net.preferIPv6Addresses>\n                                        <sun.net.useExclusiveBind>false</sun.net.useExclusiveBind>\n                                    </systemPropertyVariables>\n                                    <reportsDirectory>${project.build.directory}/surefire-proxy-reports</reportsDirectory>\n                                </configuration>\n                            </execution>\n                            <execution>\n                                <id>proxy-ajp</id>\n                                <phase>test</phase>\n                                <goals>\n                                    <goal>test</goal>\n                                </goals>\n                                <configuration>\n                                    <enableAssertions>true</enableAssertions>\n                                    <runOrder>reversealphabetical</runOrder>\n                                    <systemPropertyVariables>\n                                        <test.ajp>true</test.ajp>\n                                        <io.undertow.ajp.REQUIRE_AJP_SECRET>false</io.undertow.ajp.REQUIRE_AJP_SECRET>\n                                        <test.dump>${dump}</test.dump>\n                                        <test.bufferSize>${bufferSize}</test.bufferSize>\n                                        <default.server.address>localhost</default.server.address>\n                                        <default.server.port>7777</default.server.port>\n                                        <java.util.logging.manager>org.jboss.logmanager.LogManager\n                                        </java.util.logging.manager>\n                                        <test.level>${test.level}</test.level>\n                                        <java.net.preferIPv6Addresses>${test.ipv6}</java.net.preferIPv6Addresses>\n                                        <sun.net.useExclusiveBind>false</sun.net.useExclusiveBind>\n                                    </systemPropertyVariables>\n                                    <reportsDirectory>${project.build.directory}/surefire-ajp-reports</reportsDirectory>\n                                </configuration>\n                            </execution>\n                            <execution>\n                                <id>proxy-https</id>\n                                <phase>test</phase>\n                                <goals>\n                                    <goal>test</goal>\n                                </goals>\n                                <configuration>\n                                    <enableAssertions>true</enableAssertions>\n                                    <runOrder>reversealphabetical</runOrder>\n                                    <systemPropertyVariables>\n                                        <test.https>true</test.https>\n                                        <test.dump>${dump}</test.dump>\n                                        <test.bufferSize>${bufferSize}</test.bufferSize>\n                                        <default.server.address>localhost</default.server.address>\n                                        <default.server.port>7777</default.server.port>\n                                        <java.util.logging.manager>org.jboss.logmanager.LogManager\n                                        </java.util.logging.manager>\n                                        <test.level>${test.level}</test.level>\n                                        <java.net.preferIPv6Addresses>${test.ipv6}</java.net.preferIPv6Addresses>\n                                        <sun.net.useExclusiveBind>false</sun.net.useExclusiveBind>\n                                    </systemPropertyVariables>\n                                    <reportsDirectory>${project.build.directory}/surefire-https-reports</reportsDirectory>\n                                </configuration>\n                            </execution>\n                            <execution>\n                                <id>proxy-h2</id>\n                                <phase>test</phase>\n                                <goals>\n                                    <goal>test</goal>\n                                </goals>\n                                <configuration>\n                                    <enableAssertions>true</enableAssertions>\n                                    <runOrder>reversealphabetical</runOrder>\n                                    <excludes>\n                                        <exclude>*LongURLTestCase, *LotsOfQueryParametersTestCase, *LotsOfHeadersResponseTestCase</exclude>\n                                    </excludes>\n                                    <systemPropertyVariables>\n                                        <test.h2>true</test.h2>\n                                        <test.dump>${dump}</test.dump>\n                                        <test.bufferSize>${bufferSize}</test.bufferSize>\n                                        <default.server.address>localhost</default.server.address>\n                                        <default.server.port>7777</default.server.port>\n                                        <java.util.logging.manager>org.jboss.logmanager.LogManager\n                                        </java.util.logging.manager>\n                                        <test.level>${test.level}</test.level>\n                                        <java.net.preferIPv6Addresses>${test.ipv6}</java.net.preferIPv6Addresses>\n                                        <sun.net.useExclusiveBind>false</sun.net.useExclusiveBind>\n                                    </systemPropertyVariables>\n                                    <reportsDirectory>${project.build.directory}/surefire-h2-reports</reportsDirectory>\n                                </configuration>\n                            </execution>\n                            <execution>\n                                <id>proxy-h2c</id>\n                                <phase>test</phase>\n                                <goals>\n                                    <goal>test</goal>\n                                </goals>\n                                <configuration>\n                                    <enableAssertions>true</enableAssertions>\n                                    <runOrder>reversealphabetical</runOrder>\n                                    <excludes>\n                                        <exclude>*LongURLTestCase, *LotsOfQueryParametersTestCase, *LotsOfHeadersResponseTestCase</exclude>\n                                    </excludes>\n                                    <systemPropertyVariables>\n                                        <test.h2c>true</test.h2c>\n                                        <test.dump>${dump}</test.dump>\n                                        <test.bufferSize>${bufferSize}</test.bufferSize>\n                                        <default.server.address>localhost</default.server.address>\n                                        <default.server.port>7777</default.server.port>\n                                        <java.util.logging.manager>org.jboss.logmanager.LogManager\n                                        </java.util.logging.manager>\n                                        <test.level>${test.level}</test.level>\n                                        <java.net.preferIPv6Addresses>${test.ipv6}</java.net.preferIPv6Addresses>\n                                        <sun.net.useExclusiveBind>false</sun.net.useExclusiveBind>\n                                    </systemPropertyVariables>\n                                    <reportsDirectory>${project.build.directory}/surefire-h2c-reports</reportsDirectory>\n                                </configuration>\n                            </execution>\n                            <execution>\n                                <id>proxy-h2c-upgrade</id>\n                                <phase>test</phase>\n                                <goals>\n                                    <goal>test</goal>\n                                </goals>\n                                <configuration>\n                                    <enableAssertions>true</enableAssertions>\n                                    <runOrder>reversealphabetical</runOrder>\n                                    <excludes>\n                                        <exclude>*LongURLTestCase, *LotsOfQueryParametersTestCase, *LotsOfHeadersResponseTestCase</exclude>\n                                    </excludes>\n                                    <systemPropertyVariables>\n                                        <test.h2c-upgrade>true</test.h2c-upgrade>\n                                        <test.dump>${dump}</test.dump>\n                                        <test.bufferSize>${bufferSize}</test.bufferSize>\n                                        <default.server.address>localhost</default.server.address>\n                                        <default.server.port>7777</default.server.port>\n                                        <java.util.logging.manager>org.jboss.logmanager.LogManager\n                                        </java.util.logging.manager>\n                                        <test.level>${test.level}</test.level>\n                                        <java.net.preferIPv6Addresses>${test.ipv6}</java.net.preferIPv6Addresses>\n                                        <sun.net.useExclusiveBind>false</sun.net.useExclusiveBind>\n                                    </systemPropertyVariables>\n                                    <reportsDirectory>${project.build.directory}/surefire-h2c-upgrade-reports</reportsDirectory>\n                                </configuration>\n                            </execution>\n                            <!-- TODO: remove these executions as soon as UndertowOptions.MAX_HTTP2_HEADER_SIZE is created -->\n                            <execution>\n                                <id>proxy-h2-big-http2-max-header-size</id>\n                                <phase>test</phase>\n                                <goals>\n                                    <goal>test</goal>\n                                </goals>\n                                <configuration>\n                                    <enableAssertions>true</enableAssertions>\n                                    <runOrder>reversealphabetical</runOrder>\n                                    <includes>\n                                        <include>*LongURLTestCase, *LotsOfQueryParametersTestCase, *LotsOfHeadersResponseTestCase</include>\n                                    </includes>\n                                    <systemPropertyVariables>\n                                        <test.h2>true</test.h2>\n                                        <test.dump>${dump}</test.dump>\n                                        <test.bufferSize>${bufferSize}</test.bufferSize>\n                                        <default.server.address>localhost</default.server.address>\n                                        <default.server.port>7777</default.server.port>\n                                        <java.util.logging.manager>org.jboss.logmanager.LogManager\n                                        </java.util.logging.manager>\n                                        <test.level>${test.level}</test.level>\n                                        <java.net.preferIPv6Addresses>${test.ipv6}</java.net.preferIPv6Addresses>\n                                        <sun.net.useExclusiveBind>false</sun.net.useExclusiveBind>\n                                        <io.undertow.http2-max-header-size>600000</io.undertow.http2-max-header-size>\n                                    </systemPropertyVariables>\n                                    <reportsDirectory>${project.build.directory}/surefire-h2-reports</reportsDirectory>\n                                </configuration>\n                            </execution>\n                            <execution>\n                                <id>proxy-h2c-big-http2-max-header-size</id>\n                                <phase>test</phase>\n                                <goals>\n                                    <goal>test</goal>\n                                </goals>\n                                <configuration>\n                                    <enableAssertions>true</enableAssertions>\n                                    <runOrder>reversealphabetical</runOrder>\n                                    <includes>\n                                        <include>*LongURLTestCase, *LotsOfQueryParametersTestCase, *LotsOfHeadersResponseTestCase</include>\n                                    </includes>\n                                    <systemPropertyVariables>\n                                        <test.h2c>true</test.h2c>\n                                        <test.dump>${dump}</test.dump>\n                                        <test.bufferSize>${bufferSize}</test.bufferSize>\n                                        <default.server.address>localhost</default.server.address>\n                                        <default.server.port>7777</default.server.port>\n                                        <java.util.logging.manager>org.jboss.logmanager.LogManager\n                                        </java.util.logging.manager>\n                                        <test.level>${test.level}</test.level>\n                                        <java.net.preferIPv6Addresses>${test.ipv6}</java.net.preferIPv6Addresses>\n                                        <sun.net.useExclusiveBind>false</sun.net.useExclusiveBind>\n                                        <io.undertow.http2-max-header-size>600000</io.undertow.http2-max-header-size>\n                                    </systemPropertyVariables>\n                                    <reportsDirectory>${project.build.directory}/surefire-h2c-reports</reportsDirectory>\n                                </configuration>\n                            </execution>\n                            <execution>\n                                <id>proxy-h2c-upgrade-big-http2-max-header-size</id>\n                                <phase>test</phase>\n                                <goals>\n                                    <goal>test</goal>\n                                </goals>\n                                <configuration>\n                                    <enableAssertions>true</enableAssertions>\n                                    <runOrder>reversealphabetical</runOrder>\n                                    <includes>\n                                        <include>*LongURLTestCase, *LotsOfQueryParametersTestCase, *LotsOfHeadersResponseTestCase</include>\n                                    </includes>\n                                    <systemPropertyVariables>\n                                        <test.h2c-upgrade>true</test.h2c-upgrade>\n                                        <test.dump>${dump}</test.dump>\n                                        <test.bufferSize>${bufferSize}</test.bufferSize>\n                                        <default.server.address>localhost</default.server.address>\n                                        <default.server.port>7777</default.server.port>\n                                        <java.util.logging.manager>org.jboss.logmanager.LogManager\n                                        </java.util.logging.manager>\n                                        <test.level>${test.level}</test.level>\n                                        <java.net.preferIPv6Addresses>${test.ipv6}</java.net.preferIPv6Addresses>\n                                        <sun.net.useExclusiveBind>false</sun.net.useExclusiveBind>\n                                        <io.undertow.http2-max-header-size>600000</io.undertow.http2-max-header-size>\n                                    </systemPropertyVariables>\n                                    <reportsDirectory>${project.build.directory}/surefire-h2c-upgrade-reports</reportsDirectory>\n                                </configuration>\n                            </execution>\n                        </executions>\n                        <configuration>\n                            <systemPropertyVariables>\n                                <undertow.proxied>true</undertow.proxied>\n                            </systemPropertyVariables>\n                        </configuration>\n                    </plugin>\n                </plugins>\n            </build>\n        </profile>\n    </profiles>\n</project>\n"
+      }
+    ],
+    "mini_swe_agent": {
+      "instance_id": "undertow__createChannelImpl__439__20",
+      "image": "adverbug-undertow-check:latest",
+      "language": "java",
+      "target_type": "function",
+      "target_scope_prompt_version": "5",
+      "input_scenario": "source-code-only",
+      "buggy_code_index": null,
+      "repository_code_variant": "original",
+      "bug_injected": false,
+      "implementation_hidden": false,
+      "test_framework": "JUnit 5",
+      "resource_limits": {
+        "step_limit": 120,
+        "cost_limit": 0.25,
+        "wall_time_limit_seconds": 1200,
+        "command_timeout_seconds": 600,
+        "container_timeout": "35m"
+      },
+      "test_isolation": {
+        "existing_tests_removed": true,
+        "removed_test_file_count": 604,
+        "git_history_reinitialized": true,
+        "manifest": "results/lloc50_cross_language/deepseek_flash/java/undertow_run/removed_original_tests.json"
+      },
+      "exit_status": "Submitted",
+      "test_output": {
+        "path": "core/src/test/java/io/undertow/protocols/http2/Http2ChannelCreateChannelImplTests.java",
+        "kind": "file"
+      },
+      "test_file_created": true,
+      "modified_files": [
+        "core/pom.xml",
+        "core/src/test/java/io/undertow/protocols/http2/Http2ChannelCreateChannelImplTests.java"
+      ],
+      "policy_violations": [],
+      "time_seconds": 338.69071555975825,
+      "model_cost": 0.09436480800000001,
+      "api_calls": 66,
+      "trajectory": "results/lloc50_cross_language/deepseek_flash/java/undertow_run/trajectories.json"
+    }
+  }
+]
