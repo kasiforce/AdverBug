@@ -41,7 +41,8 @@ if str(REPO_ROOT) not in sys.path:
     sys.path.insert(0, str(REPO_ROOT))
 
 from bug_generation_agent import BugGenerationAgent  # noqa: E402
-from repair_guard import js_setup_failure, repair_violation
+from js_test_setup import prepare_suite, relative_import
+from repair_guard import js_failure_kind, js_repair_kind, repair_violation
 from usage_tracker import usage_tracker
 from py_filter_agent import _LLMAgent
 from py_source_tools import PythonSourceExplorer, INSTRUCTIONS, TOOLS
@@ -170,6 +171,7 @@ Behavioral context:
 class JavaScriptFilterAgent(_JSLLMAgent):
     """Generate and repair complete Jest test files."""
     def generate_tests(self, entry, original_code, buggy_code):
+        module_path = relative_import(entry["src_file"], entry["test_file"])
         prompt = f"""Generate a complete JavaScript unit-test file for Jest.
 Return only source code, never Markdown or an explanation. The file must be
 collectable by the project's existing Jest setup and must pass against the
@@ -182,6 +184,10 @@ boundary, invalid-input, and relevant state/dependency behavior. Do not read
 or reuse any pre-existing test file. Derive assertions from the specification,
 not from the potentially defective implementation. Avoid empty tests, tautologies,
 and catch-and-ignore blocks.
+The exact target module specifier is {module_path!r}. Use this path for the target.
+Use Jest globals, never node:test. In ESM, import {{ jest }} from '@jest/globals'
+when using jest APIs. Use import or await import() for ESM dependencies.
+Register test cases synchronously even when module loading is asynchronous.
 
 {function_context(entry, "", buggy_code)}"""
         return _extract_code(self.call([
@@ -194,6 +200,20 @@ and catch-and-ignore blocks.
             {"role": "system", "content": "Repair Jest syntax, imports and module loading. Preserve inputs and assertions. Return only the complete source."},
             {"role": "user", "content": f"{tests}\nNode syntax diagnostics:\n{feedback}"},
         ], explorer=self.explorer))
+
+    def repair_runtime(self, tests, feedback):
+        return _extract_code(self.call([
+            {"role": "system", "content": "Repair Jest runtime errors using only the supplied test and diagnostics."},
+            {"role": "user", "content": f"""Fix the failing fixture, dependency mock, constructor or API usage.
+Keep test cases, inputs, expected values and assertion behavior unchanged. For obsolete Jest
+matchers use only exact aliases such as toThrowError to toThrow. Never mock the target,
+skip a case, catch an assertion or replace the implementation. If no safe repair is possible,
+return the original suite. Return only the complete JavaScript file.
+Tests:
+{tests}
+Original Jest diagnostics:
+{feedback}"""},
+        ]))
 
     def repair_false_positive(self, tests, feedback):
         # Closed-book repair, matching the Java differential protocol.
@@ -245,7 +265,7 @@ def js_specification(entry):
 
 
 def copy_project(source, destination):
-    ignored_names = {".git", "dist", "build", "coverage", ".nyc_output", ".adverbug_jest_smoke", ".adverbug_jest_runtime"}
+    ignored_names = {".git", "dist", "build", "coverage", ".nyc_output", ".adverbug_jest_smoke"}
     def ignore(_directory, names):
         if "node_modules" in Path(_directory).relative_to(source).parts:
             return []
@@ -292,18 +312,36 @@ def syntax_check(source_file, project):
     return proc.returncode == 0, _tail(proc, 1200)
 
 
+def working_jest(project):
+    candidates = (find_jest_binary(str(project)),
+                  project / ".adverbug_jest_runtime/node_modules/.bin/jest", shutil.which("jest"))
+    errors = []
+    for binary in dict.fromkeys(str(path) for path in candidates if path):
+        if not os.access(binary, os.X_OK):
+            continue
+        try:
+            proc = subprocess.run([binary, "--version"], cwd=project, timeout=15,
+                                  capture_output=True, text=True)
+            if proc.returncode == 0 and re.search(r"\d+\.\d+", proc.stdout):
+                return binary, ""
+            errors.append(f"{binary}: {_tail(proc)}")
+        except (OSError, subprocess.TimeoutExpired) as exc:
+            errors.append(str(exc))
+    return None, "; ".join(errors) or "Jest not found"
+
+
 def ensure_jest(project, timeout):
-    binary = find_jest_binary(str(project))
-    if os.path.isfile(binary) and os.access(binary, os.X_OK):
+    binary, error = working_jest(project)
+    if binary:
         return True, binary, ""
     build = detect_build(str(project))
     if not build:
-        return False, binary, "package.json not found"
+        return False, binary, error
     ok, reason = setup_deps(str(project), build["lockfile_mgr"], timeout)
-    binary = find_jest_binary(str(project))
-    if not ok or not os.path.exists(binary):
-        return False, binary, reason or "Jest executable not found after dependency setup"
-    return True, binary, ""
+    if not ok:
+        return False, binary, reason or error
+    binary, error = working_jest(project)
+    return bool(binary), binary, error
 
 
 def read_target_execution(directory, target):
@@ -360,6 +398,7 @@ def run_jest(project, test_file, binary, timeout, report_path, target=None):
                 "total_cases": executed,
                 "target_execution": read_target_execution(config_dir, target) if target else None,
                 "tests": status["tests"], "load_error": status.get("load_error", False),
+                "failure_kinds": status.get("failure_kinds", []),
                 "output": _tail(proc, 3000)}
     except subprocess.TimeoutExpired as exc:
         return {"returncode": -1, "passed": False, "total_cases": 0,
@@ -374,11 +413,15 @@ def parse_jest_report(path):
     except (OSError, json.JSONDecodeError):
         return {"tests": {}}
     tests = {}
+    failures = set()
     for suite in data.get("testResults", []):
         for result in suite.get("assertionResults", []):
             name = result.get("fullName") or result.get("title", "")
             status = result.get("status", "unknown")
             tests[f"{len(tests)}:{name}"] = status
+            if status == "failed":
+                for message in result.get("failureMessages") or [""]:
+                    failures.add(js_failure_kind(message))
     # A top-level assertion can also fail before Jest registers any cases.
     # Only explicit module/parse diagnostics qualify for source-assisted repair.
     load_error = not tests and any(
@@ -387,7 +430,7 @@ def parse_jest_report(path):
                   str(suite.get("message") or suite.get("failureMessage") or suite.get("testExecError")), re.I)
         for suite in data.get("testResults", [])
     )
-    return {"tests": tests, "load_error": load_error}
+    return {"tests": tests, "load_error": load_error, "failure_kinds": sorted(failures)}
 
 
 class JavaScriptBugAgent(_JSLLMAgent, BugGenerationAgent):
@@ -433,6 +476,8 @@ def evaluate_filter_model(entry, original_code, buggy_code, project, source_file
     if not ok:
         return {**info, "feedback": error}
     original = source_file.read_bytes()
+    requested_test = test_file
+    alternate_files = set()
     existing = test_file.read_bytes() if test_file.exists() else None
     try:
         patch_function(source_file, entry, buggy_code)
@@ -455,6 +500,15 @@ def evaluate_filter_model(entry, original_code, buggy_code, project, source_file
             while True:
                 info.pop("original_run", None)
                 info.pop("buggy_run", None)
+                tests, suffix = prepare_suite(project, entry, tests or "")
+                if suffix != test_file.suffix:
+                    test_file.unlink(missing_ok=True)
+                    test_file = requested_test.with_suffix(suffix)
+                    if test_file != requested_test:
+                        if test_file.exists() or test_file.is_symlink():
+                            raise ValueError(f"Alternate Jest file already exists: {test_file}")
+                        alternate_files.add(test_file)
+                info["test_file"] = test_file.relative_to(project).as_posix()
                 info.update(generated_tests=tests, suite_index=index,
                             repair_attempts=suite["repair_attempts"])
                 violation = trivial_test_violation(tests or "")
@@ -483,18 +537,17 @@ def evaluate_filter_model(entry, original_code, buggy_code, project, source_file
                     # Reopen source tools only on the candidate, never on the reference.
                     source_file.write_bytes(mutated)
                     test_file.unlink(missing_ok=True)
-                    kind = ("load" if js_setup_failure(buggy, baseline)
-                            else "false_positive")
+                    kind = js_repair_kind(buggy, baseline)
                     feedback = (buggy if kind == "load" else baseline)["output"] or "No passing Jest cases executed on original."
                 if suite["repair_attempts"] >= options.repair_rounds:
                     suite["error"] = feedback
                     break
-                closed = kind == "false_positive"
                 violation = ""
                 try:
-                    if closed:
-                        fixed = agent.repair_false_positive(tests, feedback)
-                        violation = repair_violation("javascript", tests, fixed)
+                    if kind in ("runtime", "false_positive"):
+                        repair = agent.repair_runtime if kind == "runtime" else agent.repair_false_positive
+                        fixed = repair(tests, feedback)
+                        violation = repair_violation("javascript", tests, fixed, runtime=kind == "runtime")
                     else:
                         fixed = agent.fix_compile(tests, feedback)
                 except Exception as exc:
@@ -516,6 +569,9 @@ def evaluate_filter_model(entry, original_code, buggy_code, project, source_file
         return {**info, "feedback": suite["error"]}
     finally:
         source_file.write_bytes(original)
+        for alternate in alternate_files:
+            alternate.unlink(missing_ok=True)
+        test_file = requested_test
         if existing is None:
             test_file.unlink(missing_ok=True)
         else:

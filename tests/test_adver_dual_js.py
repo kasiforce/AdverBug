@@ -186,3 +186,88 @@ def test_jest_load_error_classification(tmp_path, message, expected):
     report = tmp_path / "jest.json"
     report.write_text(json.dumps({"testResults": [{"message": message, "assertionResults": []}]}))
     assert js.parse_jest_report(report)["load_error"] is expected
+
+
+def test_setup_repair_uses_compile_policy(project, monkeypatch):
+    monkeypatch.setattr(js, "ensure_jest", lambda *_: (True, "jest", ""))
+    runs = iter([False, False, True])
+    monkeypatch.setattr(js, "run_jest", lambda *_: dict(
+        passed=next(runs), total_cases=0, output="Cannot find module './x'", load_error=True))
+    agent = Mock(model="filter")
+    agent.generate_tests.return_value = TEST
+    agent.fix_compile.return_value = TEST.replace("toBe(2)", "toBe(3)")
+    result = evaluate(project, agent)
+    assert result["suite_index"] == 1 and not result["suite_generation_failed"]
+    agent.repair_false_positive.assert_not_called()
+
+
+def test_module_repairs_only_rewrite_imports(project):
+    entry = {**ENTRY, "test_file": "test/nested/add.test.js"}
+    source = """// require('../add')
+    const msg = "require('../add')";
+    const add = require('../add');
+    test('same', () => expect(add(1)).toBe(2));"""
+    fixed, suffix = js.prepare_suite(project, entry, source)
+    assert fixed == source.replace("const add = require('../add')", 'const add = require("../../add.js")')
+    assert suffix == ".js"
+    assert js.prepare_suite(project, entry, fixed) == (fixed, suffix)
+    (project / "test").mkdir()
+    (project / "test/add.js").write_text("module.exports = 1;")
+    assert js.prepare_suite(project, entry, source)[0] == source
+
+
+def test_jest_probe_falls_back_when_binary_cannot_load(project):
+    for prefix, content in [("", "exit 1"), (".adverbug_jest_runtime", "echo 30.0.1")]:
+        binary = project / prefix / "node_modules/.bin/jest"
+        binary.parent.mkdir(parents=True)
+        binary.write_text("#!/bin/sh\n" + content + "\n")
+        binary.chmod(0o755)
+    assert js.working_jest(project) == (str(binary), "")
+
+
+@pytest.mark.parametrize("esm_project", [True, False])
+def test_real_cross_module_jest(project, esm_project):
+    binary = Path("projects/undici/node_modules/.bin/jest").absolute()
+    if not binary.exists():
+        pytest.skip("local Jest unavailable")
+    link = project / "node_modules/.bin/jest"
+    link.parent.mkdir(parents=True)
+    link.symlink_to(binary)
+    (project / "package.json").write_text(json.dumps({"type": "module" if esm_project else "commonjs"}))
+    source = project / ("add.cjs" if esm_project else "add.mjs")
+    source.write_text(("module.exports = " if esm_project else "export default ") + CODE + ";")
+    entry = {**ENTRY, "src_file": source.name, "test_file": "test/sub/add.test.js"}
+    agent = Mock(model="filter")
+    agent.generate_tests.return_value = (
+        "const add = require('../add.cjs');" if esm_project else
+        "import add from '../add.mjs'; jest.fn();"
+    ) + "test('increment', () => expect(add(1)).toBe(2));"
+    result = js.evaluate_filter_model(entry, CODE, BUG, project, source, agent, OPTIONS, project, "a")
+    assert result["detected"], result
+    assert result["test_file"].endswith(".cjs" if esm_project else ".mjs")
+    assert not list((project / "test/sub").iterdir())
+    agent.fix_compile.assert_not_called()
+
+
+def test_mixed_jest_report_routes_strictly_despite_truncated_output(tmp_path):
+    report = tmp_path / "jest.json"
+    failures = [{"status": "failed", "failureMessages": [message]}
+                for message in ("Expected: 2\nReceived: 1", "TypeError: broken mock")]
+    report.write_text(json.dumps({"testResults": [{"assertionResults": failures}]}))
+    run = dict(js.parse_jest_report(report), output="TypeError: broken mock")
+    assert js.js_repair_kind(run, run) == "false_positive"
+
+
+def test_runtime_repair_routes_without_exposing_original(project, monkeypatch):
+    monkeypatch.setattr(js, "ensure_jest", lambda *_: (True, "jest", ""))
+    runs = iter([False, False, True])
+    monkeypatch.setattr(js, "run_jest", lambda *args: dict(
+        passed=next(runs), total_cases=1, output="TypeError: bad mock"))
+    agent = Mock(model="filter")
+    agent.generate_tests.return_value = TEST
+    agent.repair_runtime.return_value = "jest.spyOn(dep, 'fetch'); " + TEST
+    result = evaluate(project, agent)
+    assert result["repair_history"][0]["kind"] == "runtime"
+    agent.repair_runtime.assert_called_once_with(TEST, "TypeError: bad mock")
+    agent.fix_compile.assert_not_called()
+    agent.repair_false_positive.assert_not_called()

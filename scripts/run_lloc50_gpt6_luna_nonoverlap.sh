@@ -8,7 +8,7 @@ if [[ -n "${GPT_API_KEY:-}" ]]; then
     export OPENAI_API_KEY="$GPT_API_KEY"
 fi
 
-base=results/lloc50_cross_language/gpt_6_luna_remaining
+base=results/lloc50_cross_language/gpt_6_luna_src/_runs/gpt_6_luna_remaining
 data=dataset/lloc50_cross_language/nonoverlap_loc_ge_100_out_3_loose
 status_file="$base/nonoverlap_status.tsv"
 mkdir -p "$base"

@@ -13,7 +13,7 @@ from pathlib import Path
 ROOT = Path(__file__).resolve().parents[1]
 
 INPUT = ROOT / 'dataset/lloc50_cross_language/missing_bug_code_java_20261212'
-OUTPUT = ROOT / 'test_results/java/lloc50_missing_nonoverlap_corrected_spec_20261212'
+OUTPUT = ROOT / 'test_results/lloc50_cross_language/history/java/lloc50_missing_nonoverlap_corrected_spec_20261212'
 IMAGES = {
     'flink': 'adverbug-flink-adver-runtime:20261212',
     'ofdrw': 'java-repo-ofdrw:latest',

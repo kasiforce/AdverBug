@@ -39,17 +39,51 @@ _JS_SETUP_ERROR = re.compile(
 )
 
 
-def js_setup_failure(buggy, original):
-    """Both implementations must show a setup failure, not an assertion failure."""
+_JS_ASSERTION = re.compile(
+    r"AssertionError|JestAssertionError|Matcher error:|Expected(?:[ \t]+\w+){0,4}:|"
+    r"Received(?:[ \t]+\w+){0,4}:|expect\(received\)\.|expect\.assertions\(",
+    re.I,
+)
+_JS_RUNTIME = re.compile(
+    r"^\s*(?:TypeError|ReferenceError|RangeError|URIError|EvalError|Error):\s+\S", re.M
+)
+
+
+def js_failure_kind(message):
+    """Classify a Jest diagnostic, giving assertion failures priority."""
+    text = re.sub(r"\x1b\[[0-9;]*m", "", str(message or ""))
+    if _JS_ASSERTION.search(text):
+        return "assertion"
+    if _JS_SETUP_ERROR.search(text):
+        return "load"
+    if _JS_RUNTIME.search(text):
+        return "runtime"
+    return "unknown"
+
+
+def js_repair_kind(buggy, original):
+    """Use conservative routing when Jest failures are mixed or ambiguous."""
+    kinds = []
     for result in (buggy, original):
-        output = re.sub(r"\x1b\[[0-9;]*m", "", result.get("output", ""))
         if result.get("passed") or result.get("returncode") == -1:
-            return False
-        if re.search(r"AssertionError|Expected(?:\s+\w+)?:|Received:|Matcher error:", output):
-            return False
-        if not result.get("load_error") and not _JS_SETUP_ERROR.search(output):
-            return False
-    return True
+            return "false_positive"
+        reported = result.get("failure_kinds") or []
+        kind = js_failure_kind(result.get("output"))
+        if kind == "assertion" or "assertion" in reported:
+            return "false_positive"
+        if reported:
+            kinds.append(set(reported))
+        else:
+            kinds.append({"load" if result.get("load_error") else kind})
+    if kinds == [{"load"}, {"load"}]:
+        return "load"
+    if kinds == [{"runtime"}, {"runtime"}]:
+        return "runtime"
+    return "false_positive"
+
+
+def js_setup_failure(buggy, original):
+    return js_repair_kind(buggy, original) == "load"
 
 
 _JS_IMPORT = re.compile(
@@ -95,6 +129,10 @@ def _signature(source, *, setup=False):
               if not m.group().startswith(("//", "/*"))]
     if setup:
         tokens = _setup_tokens(tokens)
+    return _protected_tokens(tokens)
+
+
+def _protected_tokens(tokens):
     protected = []
     for i, token in enumerate(tokens):
         if token in {"test", "it", "describe", "xtest", "xit", "fit", "ftest", "xdescribe", "fdescribe"}:
@@ -127,10 +165,40 @@ def _signature(source, *, setup=False):
     return protected
 
 
-def repair_violation(language, before, after, *, setup=False):
+def _runtime_signature(source):
+    """Allow Jest setup changes, retaining assertion chains, inputs and control flow."""
+    tokens = [m.group() for m in _TOKEN.finditer(source)
+              if not m.group().startswith(("//", "/*"))]
+    protected = []
+    for i, token in enumerate(tokens):
+        # Jest 30 removed this alias. Only normalize the matcher call itself.
+        if (token == "toThrowError" and tokens[i-1:i] == ["."]
+                and tokens[i+1:i+2] == ["("] and i >= 2
+                and tokens[i-2] in (")", "not", "rejects", "resolves")):
+            tokens[i] = "toThrow"
+        if token in {"if", "else", "switch", "try", "finally", "while", "for", "await",
+                     "beforeAll", "beforeEach", "afterAll", "afterEach", "xit", "xtest"}:
+            protected.append(token)
+        if token in {"test", "it", "describe", "expect", "assert"} and tokens[i+1:i+2] == ["="]:
+            protected.append(("assignment", token))
+    # Retain the full assertion text before normalizing import and spy setup.
+    assertions = [part for part in _protected_tokens(tokens)
+                  if part[0] in {"expect", "assert", "fail", "verify"}]
+    tokens = _setup_tokens(tokens)
+    # A new spy can need a method-name string. Do not ignore other string arguments.
+    for i in range(6, len(tokens) - 1):
+        if (tokens[i-6:i-2] == ["jest", ".", "spyOn", "("] and tokens[i-1] == ","
+                and tokens[i+1] == ")" and re.fullmatch(r"""['"][\w$]+['"]""", tokens[i])):
+            tokens[i] = "__SPY_METHOD__"
+    return protected, assertions, _protected_tokens(tokens)
+
+
+def repair_violation(language, before, after, *, setup=False, runtime=False):
     if not after or before == after:
         return ""
     signature = _python_signature if language == "python" else _signature
+    if language == "javascript" and runtime:
+        signature = _runtime_signature
     try:
         if language == "javascript" and setup:
             if _signature(before, setup=True) != _signature(after, setup=True):

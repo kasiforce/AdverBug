@@ -12,13 +12,13 @@ sys.path.insert(0, str(ROOT / "eval"))
 import eval_java  # noqa: E402
 
 
-PY_TESTS = ROOT / "results/lloc50_cross_language/deepseek_flash/python"
-PY_BUGS = ROOT / "test_results/python/lloc50_all_20261213"
-PY_SOURCE_EVAL = ROOT / "eval_results/lloc50_cross_language/deepseek_flash/python"
-PY_BUG_EVAL = ROOT / "eval_results/lloc50_cross_language/deepseek_on_python_adverbug_20261213"
-JAVA_SOURCE_EVAL = ROOT / "eval_results/lloc50_cross_language/deepseek_flash/java"
-JAVA_BUG_EVAL = ROOT / "eval_results/lloc50_cross_language/deepseek_on_java_saved_bugs_20261216"
-OUTPUT = ROOT / "eval_results/lloc50_cross_language/deepseek_bug_detection_20261216"
+PY_TESTS = ROOT / "results/lloc50_cross_language/deepseek_flash_src/python"
+PY_BUGS = ROOT / "test_results/lloc50_cross_language/history/python/lloc50_all_20261213"
+PY_SOURCE_EVAL = ROOT / "eval_results/lloc50_cross_language/deepseek_flash_src_src/python"
+PY_BUG_EVAL = ROOT / "eval_results/lloc50_cross_language/deepseek_flash_src_bug/python"
+JAVA_SOURCE_EVAL = ROOT / "eval_results/lloc50_cross_language/deepseek_flash_src_src/java"
+JAVA_BUG_EVAL = ROOT / "eval_results/lloc50_cross_language/deepseek_flash_src_bug/java"
+OUTPUT = ROOT / "eval_results/lloc50_cross_language/deepseek_flash_src_bug"
 PY_PROJECTS = ("jc", "sqlglot", "plotly", "textual", "dowhy", "darts", "sktime", "scikit")
 
 

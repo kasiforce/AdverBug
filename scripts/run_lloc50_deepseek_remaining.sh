@@ -5,7 +5,7 @@ cd "$(dirname "$0")/.." || exit 1
 export PYTHONPATH=mini-swe-agent/src
 export MSWEA_COST_TRACKING=ignore_errors
 
-base=results/lloc50_cross_language/deepseek_flash
+base=results/lloc50_cross_language/deepseek_flash_src
 status_file="$base/resume_status.tsv"
 mkdir -p "$base"
 

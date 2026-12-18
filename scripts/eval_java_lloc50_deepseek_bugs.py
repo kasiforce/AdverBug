@@ -15,9 +15,9 @@ sys.path.insert(0, str(ROOT / "eval"))
 import eval_java  # noqa: E402
 
 
-TESTS = ROOT / "results/lloc50_cross_language/deepseek_flash/java"
-BUGS = ROOT / "test_results/java"
-OUTPUT = ROOT / "eval_results/lloc50_cross_language/deepseek_on_java_saved_bugs_20261216"
+TESTS = ROOT / "results/lloc50_cross_language/deepseek_flash_src/java"
+BUGS = ROOT / "test_results/lloc50_cross_language/history/java"
+OUTPUT = ROOT / "eval_results/lloc50_cross_language/deepseek_flash_src_bug/java"
 RUNNER = ROOT / "scripts/java_lloc50_deepseek_bug_test.sh"
 IMAGES = {
     "flink": "adverbug-flink-check:latest",

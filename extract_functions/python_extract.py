@@ -365,7 +365,7 @@ class EnhancedPythonFocalExtractor:
                     self.context_errors.append({'file':m['src_file'],'name':m['name'],'error':str(exc)})
         diagnostics = {'candidate_count':len(candidates),'scored_count':len(valid),'seed':self.seed,
                        'tier_sizes':{k:len(v) for k,v in tiers.items()},'selected_sizes':{k:sum(m['complexity_tier']==k for m in selected) for k in tiers},
-                       'min_lloc':self.min_lloc,'lloc_metric_version':LLOC_VERSION,'cc_metric_version':CC_VERSION,'structural_metric_version':STRUCTURAL_VERSION,'metric_stats':dict(self.metric_stats),'metric_errors':self.metric_errors,'parse_errors':self.parse_errors,
+                       'ranking_metrics':dict(RANK_METRICS),'min_lloc':self.min_lloc,'lloc_metric_version':LLOC_VERSION,'cc_metric_version':CC_VERSION,'structural_metric_version':STRUCTURAL_VERSION,'metric_stats':dict(self.metric_stats),'metric_errors':self.metric_errors,'parse_errors':self.parse_errors,
                        'call_metric_errors':self.call_metric_errors,'context_errors':self.context_errors,
                        'production_file_count':len(self.files),'source_policy':self.root_strategy,'source_exclusions':source_exclusions,
                        'extraction_backend':'tree_sitter_only','source_roots':list(self.source_roots),'context_enabled':self.include_context,
@@ -380,7 +380,7 @@ class EnhancedPythonFocalExtractor:
 
 
 def main():
-    parser=argparse.ArgumentParser(description='Python 四指标百分位评分及三分位抽样')
+    parser=argparse.ArgumentParser(description='Python 圈复杂度与项目内调用出度两指标百分位评分及三分位抽样')
     parser.add_argument('--project-root',required=True)
     parser.add_argument('--output',default='selected_functions.json')
     parser.add_argument('--min-lloc',type=int,default=DEFAULT_MIN_LLOC,help='Minimum logical statements (default: %(default)s); 0 disables this filter')

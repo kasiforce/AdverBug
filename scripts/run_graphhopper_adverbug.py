@@ -16,7 +16,7 @@ sys.path.insert(0, str(ROOT))
 from scripts.run_python_lloc50_adverbug import cached_input, resolve_credentials, save
 
 DATA = ROOT / 'dataset/lloc50_cross_language/graphhopper_adverbug_20261215'
-OUTPUT = ROOT / 'test_results/java/graphhopper/lloc50_reviewed_spec_20261215'
+OUTPUT = ROOT / 'test_results/lloc50_cross_language/history/java/graphhopper/lloc50_reviewed_spec_20261215'
 BASE_IMAGE = 'adverbug-graphhopper:lloc50'
 IMAGE = 'adverbug-graphhopper-adver-runtime:20261215'
 RUNTIME = ['adver_dual.py', 'test_gen.py', 'filter_test_gen.py',

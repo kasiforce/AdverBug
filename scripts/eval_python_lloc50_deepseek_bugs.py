@@ -14,10 +14,10 @@ sys.path.insert(0, str(ROOT / "eval"))
 import eval_py  # noqa: E402
 
 
-TESTS = ROOT / "results/lloc50_cross_language/deepseek_flash/python"
-BUGS = ROOT / "test_results/python/lloc50_all_20261213"
-BASELINE = ROOT / "eval_results/lloc50_cross_language/deepseek_flash/python"
-OUTPUT = ROOT / "eval_results/lloc50_cross_language/deepseek_on_python_adverbug_20261213"
+TESTS = ROOT / "results/lloc50_cross_language/deepseek_flash_src/python"
+BUGS = ROOT / "test_results/lloc50_cross_language/history/python/lloc50_all_20261213"
+BASELINE = ROOT / "eval_results/lloc50_cross_language/deepseek_flash_src_src/python"
+OUTPUT = ROOT / "eval_results/lloc50_cross_language/deepseek_flash_src_bug/python"
 PATCHER = ROOT / "scripts/python_lloc50_deepseek_bug_container.py"
 TEST_RUNNER = ROOT / "scripts/python_lloc50_deepseek_bug_test.sh"
 PROJECTS = ("jc", "sqlglot", "plotly", "textual", "dowhy", "darts", "sktime", "scikit")

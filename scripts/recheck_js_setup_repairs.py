@@ -3,7 +3,8 @@ import argparse
 from collections import Counter
 from concurrent.futures import ThreadPoolExecutor
 
-from complete_lloc50_replay import OUT, digest, execute, jobs, js, js_setup_failure, read, save
+from complete_lloc50_replay import OUT, digest, execute, jobs, js, read, save
+from AdverBug.repair_guard import js_setup_failure
 
 
 def inspect_repair(item):

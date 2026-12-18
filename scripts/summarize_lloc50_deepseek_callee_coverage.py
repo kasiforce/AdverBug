@@ -52,7 +52,7 @@ def main():
     rows = []
     for language, projects in PROJECTS.items():
         for project in projects:
-            _, items = select_project(language, project)
+            items = select_project(language, project)
             for index, item in enumerate(items):
                 result_path = OUTPUT / language / project / "runs" / instance_id(language, index, item) / "result.json"
                 result = json.loads(result_path.read_text()) if result_path.exists() else None

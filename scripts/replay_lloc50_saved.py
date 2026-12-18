@@ -11,7 +11,7 @@ from concurrent.futures import ThreadPoolExecutor
 from pathlib import Path
 
 ROOT = Path(__file__).resolve().parent.parent
-OUT = ROOT / 'test_results/lloc50_replay_20261217'
+OUT = ROOT / 'test_results/lloc50_cross_language/replay'
 HISTORY = dict(python='python/lloc50_all_20261213', javascript='javascript/lloc50_reviewed_20261216')
 LABELS = ('model_a', 'model_b')
 
@@ -31,9 +31,12 @@ def digest(data):
     return hashlib.sha256(json.dumps(data, sort_keys=True).encode()).hexdigest()
 
 
-def jobs():
+def jobs(js_setup=False):
+    """Keep setup replays distinct from the published historical decisions."""
     for lang, history in HISTORY.items():
-        for path in sorted((ROOT / 'test_results' / history).glob('*/entry_*/filter_stats.json')):
+        if js_setup and lang != 'javascript':
+            continue
+        for path in sorted((ROOT / 'test_results/lloc50_cross_language/history' / history).glob('*/entry_*/filter_stats.json')):
             folder = path.parent
             entry, = read(folder / 'input.json')
             stats, = read(path)
@@ -56,9 +59,12 @@ def jobs():
                     continue
                 if code and suites:
                     key = f'{lang}/{project}/{folder.name}/attempt_{n:02d}'
-                    yield key, dict(language=lang, project=project, entry=entry, code=code,
+                    job = dict(language=lang, project=project, entry=entry, code=code,
                                     suites=suites, validation=validation, outcome=attempt['outcome'],
                                     summary=attempt.get('bug_summary') or (final[0].get('bug_summary') if validation else ''))
+                    if js_setup:
+                        job['js_setup'] = True
+                    yield key, job
 
 
 def worker(job):
@@ -72,8 +78,9 @@ def worker(job):
     if js:
         import adver_dual_js as runner
         runner.delete_test_files_in_test_dirs(str(root))
-        binary = runner.find_jest_binary(str(root))
-        assert os.access(binary, os.X_OK), binary
+        binary, error = runner.working_jest(root)
+        if not binary:
+            raise RuntimeError(error)
         assert entry['code'] in src.read_text()
         test = (root / entry['test_file']).resolve()
         assert root in test.parents and test != src
@@ -96,6 +103,15 @@ def worker(job):
                 test = runner.generated_test_path(root, entry, label, 0)
                 test.parent.mkdir(parents=True, exist_ok=True)
             pair = results[label] = {}
+            if js and job.get('js_setup'):
+                prepared, suffix = runner.prepare_suite(root, entry, tests)
+                test = (root / entry['test_file']).resolve().with_suffix(suffix)
+                if test == src or test.exists() or test.is_symlink():
+                    raise ValueError(f'Unsafe generated test destination: {test}')
+                if prepared != tests:
+                    pair['prepared_tests'] = prepared
+                pair['test_file'] = str(test.relative_to(root))
+                tests = prepared
             for version, content in [('buggy', buggy), ('original', original)]:
                 src.write_bytes(content)
                 test.write_text(tests)
@@ -175,13 +191,17 @@ def replay(item):
 def main():
     parser = argparse.ArgumentParser()
     parser.add_argument('action', choices=['worker', 'run', 'summary'])
+    parser.add_argument('--js-setup', action='store_true', help='Replay JS only in replay_js_setup with corrected module loading')
     parser.add_argument('--startup-retry', action='store_true')
     parser.add_argument('--workers', type=int, default=8)
     args = parser.parse_args()
     if args.action == 'worker':
         print('REPLAY_RESULT=' + json.dumps(worker(json.load(sys.stdin))))
         return
-    items = sorted(jobs(), key=lambda p: (p[1]['outcome'] != 'accepted', p[0].split('/')[-2], p[0]))
+    global OUT
+    if args.js_setup:
+        OUT = OUT.with_name('replay_js_setup')
+    items = sorted(jobs(args.js_setup), key=lambda p: (p[1]['outcome'] != 'accepted', p[0].split('/')[-2], p[0]))
     if args.action == 'run':
         with ThreadPoolExecutor(args.workers) as pool:
             queue = items
@@ -190,7 +210,7 @@ def main():
                          and 'IndexError: 1' in (OUT / item[0] / 'replay.log').read_text()]
             list(pool.map(replay, queue))
     summary = {}
-    for lang in HISTORY:
+    for lang in sorted({job['language'] for _, job in items}):
         subset = {k: v for k, v in items if v['language'] == lang}
         counts = Counter()
         for key, job in subset.items():

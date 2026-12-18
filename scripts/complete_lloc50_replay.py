@@ -14,7 +14,7 @@ from run_python_lloc50_adverbug import resolve_credentials
 sys.path.insert(0, str(ROOT))
 from AdverBug import adver_dual_js as js, adver_dual_py as py
 from AdverBug.llm_config import dual_model_config
-from AdverBug.repair_guard import js_setup_failure, repair_violation
+from AdverBug.repair_guard import js_repair_kind, repair_violation
 
 MODELS = dict(model_a='gpt-5-nano', model_b='gpt-5.6-luna', judge='gpt-5.6-luna')
 
@@ -36,11 +36,14 @@ def cached(path, fn):
     return read(path)
 
 
-def complete(key, job, record):
+def complete(key, job, record, *, tests_only=False):
     folder = OUT / key / 'incremental'
     folder.mkdir(parents=True, exist_ok=True)
     entry, code, lang = job['entry'], job['code'], job['language']
     suites, runs = job['suites'].copy(), record['results'].copy()
+    for label, pair in runs.items():
+        if 'prepared_tests' in pair:
+            suites[label] = pair['prepared_tests']
     actions = []
     previous = folder / 'result.json'
     backup = folder / 'result.before_setup_guard.json'
@@ -54,8 +57,15 @@ def complete(key, job, record):
         save(folder / 'result.json', result)
         return result
 
+    runtime_used = False
     for label, tests in list(suites.items()):
-        if (js if lang == 'javascript' else py).trivial_test_violation(tests):
+        pair = runs[label]
+        empty_jest = (job.get("js_setup") and all(
+            pair.get(version, {}).get("total_cases") == 0
+            and "Your test suite must contain at least one test" in pair[version].get("output", "")
+            for version in ("original", "buggy")
+        ))
+        if empty_jest or (js if lang == 'javascript' else py).trivial_test_violation(tests):
             actions.append([label, 'discard_invalid_saved_suite'])
             suites.pop(label)
             runs.pop(label)
@@ -70,7 +80,7 @@ def complete(key, job, record):
             if pair and step == 5:
                 break
             prefix = folder / f'{label}_{step}'
-            setup = False
+            kind = 'generate'
             if not pair:
                 action = 'generate'
                 def request():
@@ -80,16 +90,30 @@ def complete(key, job, record):
                 baseline = pair['original']
                 if baseline.get('returncode') == -1:
                     return finish('infrastructure_review')
-                setup = lang == 'javascript' and js_setup_failure(pair['buggy'], baseline)
+                kind = js_repair_kind(pair['buggy'], baseline) if lang == 'javascript' else 'false_positive'
+                if kind == 'runtime':
+                    action = 'repair_runtime'
+                    runtime_used = True
                 def request():
-                    if setup:
-                        return agent(lang, label).fix_compile(old, pair['buggy']['output'])
+                    if kind == 'runtime':
+                        return agent(lang, label).repair_runtime(old, baseline['output'])
+                    if kind == 'load':
+                        feedback = pair['buggy']['output']
+                        if job.get('js_setup'):
+                            path = pair.get('test_file', entry['test_file'])
+                            target = js.relative_import(entry['src_file'], path)
+                            feedback = (f"Jest test file: {path}. Import target via {target!r}. "
+                                        "Use Jest, not node:test. In ESM import {jest} from '@jest/globals'. "
+                                        "Do not substitute the implementation or mock the target.\n" + feedback)
+                        return agent(lang, label).fix_compile(old, feedback)
                     return agent(lang, label).repair_false_positive(old, baseline['output'])
+            if runtime_used:
+                prefix = folder / f'runtime_{label}_{step}'
             actions.append([label, action, MODELS[label]])
             tests = cached(prefix.with_suffix('.json'), request)
             if not tests or tests.strip() == old.strip():
                 break
-            if old and not setup and repair_violation(lang, old, tests):
+            if old and kind != 'load' and repair_violation(lang, old, tests, runtime=kind == 'runtime'):
                 return finish('protected_test_change')
             if (js if lang == 'javascript' else py).trivial_test_violation(tests):
                 return finish('invalid_suite')
@@ -97,16 +121,20 @@ def complete(key, job, record):
             def rerun():
                 return execute(dict(job, suites={label: tests}), prefix.with_suffix('.log'))[label]
             runs[label] = cached(prefix.with_suffix('.run.json'), rerun)
+            suites[label] = runs[label].get('prepared_tests', tests)
             if runs[label]['status'] == 'detected':
                 return finish('detected')
             if runs[label]['status'] == 'survived':
                 break
         if label not in runs or runs[label]['status'] != 'survived':
             return finish('unresolved_suite')
+    if tests_only:
+        return finish('needs_judge')
     validation = job['validation']
     if not validation:
         actions.append(['judge', 'validate', MODELS['judge']])
-        validation = cached(folder / 'judge.json', lambda: agent(lang, 'judge').validate(
+        judge_file = 'runtime_judge.json' if runtime_used else 'judge.json'
+        validation = cached(folder / judge_file, lambda: agent(lang, 'judge').validate(
             entry, entry['code'], code, '\n\n'.join(suites[k] for k in LABELS)))
     return finish('confirmed' if validation.get('is_valid_bug') else 'judge_rejected', validation)
 
@@ -176,9 +204,13 @@ def inventory(items):
 
 if __name__ == '__main__':
     parser = argparse.ArgumentParser()
+    parser.add_argument('--js-setup', action='store_true')
     parser.add_argument('--run', action='store_true')
     options = parser.parse_args()
-    items = list(jobs())
+    if options.js_setup:
+        import replay_lloc50_saved
+        OUT = replay_lloc50_saved.OUT = OUT.with_name('replay_js_setup')
+    items = list(jobs(options.js_setup))
     while True:
         groups, pending = inventory(items)
         if not options.run:

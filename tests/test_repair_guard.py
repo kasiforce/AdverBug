@@ -53,3 +53,33 @@ def test_js_setup_requires_both_versions_and_no_assertion_failure():
     assert not js_setup_failure(missing, {"output": "TypeError: f is not a function"})
     assert not js_setup_failure(missing, {"load_error": True, "output": "Expected: 42"})
     assert not js_setup_failure(missing, {"output": "Cannot find module", "passed": True})
+
+
+@pytest.mark.parametrize("original,mutant,expected", [
+    ("TypeError: f is not a function", "TypeError: f is not a function", "runtime"),
+    ("TypeError: expect(...).toThrowError is not a function", "TypeError: missing", "runtime"),
+    ("ReferenceError: jest is not defined", "Cannot find module './dep'", "load"),
+    ("TypeError: bad\nExpected: 3\nReceived: 2", "TypeError: bad", "false_positive"),
+    ("TypeError: bad", "AssertionError: failure", "false_positive"),
+    ("TypeError: bad", "unknown", "false_positive"),
+    ("Cannot find module 'foo'", "TypeError: bad", "false_positive"),
+])
+def test_js_repair_route(original, mutant, expected):
+    from AdverBug.repair_guard import js_repair_kind
+    assert js_repair_kind({"output": mutant}, {"output": original}) == expected
+
+
+def test_js_runtime_guard():
+    source = "test('bad', () => { expect(() => parse(3)).toThrowError(TypeError); });"
+    fixed = "jest.spyOn(dep, 'fetch'); " + source.replace("toThrowError", "toThrow")
+    assert not repair_violation("javascript", source, fixed, runtime=True)
+    assert repair_violation("javascript", source, fixed)
+    for changed in [
+        fixed.replace("parse(3)", "parse(4)"),
+        fixed.replace("TypeError", "RangeError"),
+        fixed.replace(".toThrow", ".not.toThrow"),
+        fixed.replace("test(", "test.skip("),
+        fixed.replace("expect(", "if (false) expect("),
+        fixed.replace("expect(", "return; expect("),
+    ]:
+        assert repair_violation("javascript", source, changed, runtime=True)

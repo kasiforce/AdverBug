@@ -2200,7 +2200,7 @@ module.exports = { normalize };
             m.pop('_target_id', None)
         diagnostics = {'candidate_count':len(candidates),'scored_count':len(valid),'seed':self.seed,
                        'tier_sizes':{k:len(v) for k,v in tiers.items()},'selected_sizes':{k:sum(m['complexity_tier']==k for m in selected) for k in tiers},
-                       'min_lloc':self.min_lloc,'lloc_metric_version':LLOC_VERSION,'cc_metric_version':CC_VERSION,'structural_metric_version':STRUCTURAL_VERSION,
+                       'ranking_metrics':dict(RANK_METRICS),'min_lloc':self.min_lloc,'lloc_metric_version':LLOC_VERSION,'cc_metric_version':CC_VERSION,'structural_metric_version':STRUCTURAL_VERSION,
                        'metric_stats':dict(self.metric_stats),'metric_errors':self.metric_errors,'parse_errors':self.parse_errors,
                        'call_metric_errors':self.call_metric_errors,'context_errors':self.context_errors,
                        'production_file_count':len(self.files),'source_policy':'JavaScript production paths excluding tests and non-production directories; optional explicit roots',
@@ -2226,7 +2226,7 @@ FANOUT_FIELDS = ('resolved_project_callee_count', 'loose_project_outgoing_degree
 
 
 def main():
-    parser = argparse.ArgumentParser(description='JavaScript LLOC 筛选及四指标百分位分层抽样')
+    parser = argparse.ArgumentParser(description='JavaScript LLOC 筛选及圈复杂度与项目内调用出度两指标百分位分层抽样')
     parser.add_argument('--project-root', required=True)
     parser.add_argument('--output', default='selected_functions.json')
     parser.add_argument('--min-lloc', type=int, default=DEFAULT_MIN_LLOC)

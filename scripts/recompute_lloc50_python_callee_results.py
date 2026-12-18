@@ -10,7 +10,7 @@ sys.path.insert(0, str(ROOT / "eval"))
 from eval_python_dynamic_calls import _coverage_for_candidates  # noqa: E402
 
 
-BASE = ROOT / "eval_results/lloc50_cross_language/deepseek_flash_callee/python"
+BASE = ROOT / "eval_results/lloc50_cross_language/deepseek_flash_src_src/callee/python"
 
 
 def main():

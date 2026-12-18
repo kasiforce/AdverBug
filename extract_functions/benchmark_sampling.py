@@ -1,14 +1,21 @@
-"""Shared project-relative sampling policy for Python and Java targets."""
+"""Shared project-relative sampling policy for Python, JavaScript and Java targets.
+
+Default scores average the project-relative CC and project fanout percentiles.
+Structural metrics remain available for descriptive analysis and ablations.
+"""
 import random
 
 DEFAULT_MIN_LLOC = 50
-RANK_METRICS = {'cc': 'complexity', 'fanout': 'loose_project_outgoing_degree',
-                'mnd': 'mnd', 'max_bpc': 'max_bpc'}
+RANK_METRICS = {'cc': 'complexity', 'fanout': 'loose_project_outgoing_degree'}
+LEGACY_RANK_METRICS = {**RANK_METRICS, 'mnd': 'mnd', 'max_bpc': 'max_bpc'}
 
 
-def rank_and_sample(records, quota=10, seed=42):
+def rank_and_sample(records, quota=10, seed=42, metrics=None):
+    metrics = RANK_METRICS if metrics is None else metrics
+    if not metrics:
+        raise ValueError("At least one ranking metric is required")
     n = len(records)
-    for label, key in RANK_METRICS.items():
+    for label, key in metrics.items():
         ordered = sorted(records, key=lambda m: m[key])
         i = 0
         while i < n:
@@ -20,7 +27,7 @@ def rank_and_sample(records, quota=10, seed=42):
                 m[label + '_percentile'] = value
             i = j
     for m in records:
-        m['complexity_score'] = sum(m[k + '_percentile'] for k in RANK_METRICS) / len(RANK_METRICS)
+        m['complexity_score'] = sum(m[k + '_percentile'] for k in metrics) / len(metrics)
     rng = random.Random(seed)
     ordered = sorted(records, key=lambda m: (m['src_file'], m['start_line'], m['name'] or '', m.get('callable_start_byte', 0)))
     rng.shuffle(ordered)

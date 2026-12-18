@@ -17,19 +17,16 @@ import eval_java_dynamic_calls as java_calls  # noqa: E402
 import eval_javascript_dynamic_calls as js_calls  # noqa: E402
 import eval_python_dynamic_calls as py_calls  # noqa: E402
 from summarize_lloc50_deepseek_source_metrics import (  # noqa: E402
-    ENTRY_OVERRIDES, PROJECT_OVERRIDES, PROJECTS, RAW, select_project,
+    PROJECTS, SOURCE, select_project,
 )
 
 
-OUTPUT = ROOT / "eval_results/lloc50_cross_language/deepseek_flash_callee"
+OUTPUT = ROOT / "eval_results/lloc50_cross_language/deepseek_flash_src_src/callee"
 
 
 def image_for(language, project, index):
-    source = ENTRY_OVERRIDES.get((language, project, index))
-    if source is None:
-        source = PROJECT_OVERRIDES.get((language, project), RAW / language / project)
-    summary = json.loads((source / "summary.json").read_text())
-    return summary["image"]
+    summary = json.loads((SOURCE / language / project / "summary.json").read_text())
+    return summary.get("image_overrides", {}).get(str(index), summary["image"])
 
 
 def instance_id(language, index, item):
@@ -91,7 +88,7 @@ def bootstrap_pilot(language, project, items):
 
 @lru_cache(maxsize=1)
 def target_total():
-    return sum(len(select_project(language, project)[1])
+    return sum(len(select_project(language, project))
                for language, names in PROJECTS.items() for project in names)
 
 
@@ -134,7 +131,7 @@ def main():
         for project in names:
             if args.project and project != args.project:
                 continue
-            _, items = select_project(language, project)
+            items = select_project(language, project)
             bootstrap_pilot(language, project, items)
             if items and language == "python":
                 py_calls._project_symbols(Path(str(items[0]["project_root"])).resolve())

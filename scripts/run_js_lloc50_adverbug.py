@@ -11,7 +11,7 @@ from pathlib import Path
 from run_python_lloc50_adverbug import ROOT, resolve_credentials
 
 SPECS = ROOT / 'dataset/lloc50_cross_language/js_adverbug_20261216'
-OUT = ROOT / 'test_results/javascript/lloc50_inplace_20261217'
+OUT = ROOT / 'test_results/lloc50_cross_language/history/javascript/lloc50_inplace_20261217'
 DEPS = Path(os.getenv('JS_ADVER_DEPS', '/tmp/jsllocdeps1216'))
 IMAGES = dict(zip(['CyberChef', 'bitcoinjs-lib', 'engine', 'imba', 'opentype.js', 'pdf.js', 'undici'],
                   ['cyberchef:check', 'bitcoinjs-lib:loc100', 'engine:check', 'imba:check',
@@ -68,7 +68,8 @@ import adver_dual_js
 root = pathlib.Path('/testbed')
 for row in json.load(open('/input.json')):
     assert row['code'] in (root / row['src_file']).read_text(), row['src_file']
-assert shutil.which('jest') or (root/'node_modules/.bin/jest').exists()
+binary, error = adver_dual_js.working_jest(root)
+assert binary, error
 """
     command = docker(project) + ['--network', 'none', '-v',
         f'{SPECS}/{project}_specification.json:/input.json:ro',

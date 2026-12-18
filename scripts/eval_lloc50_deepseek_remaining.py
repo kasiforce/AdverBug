@@ -8,8 +8,8 @@ from pathlib import Path
 
 
 ROOT = Path(__file__).resolve().parents[1]
-INPUT = ROOT / "results/lloc50_cross_language/deepseek_flash"
-OUTPUT = ROOT / "eval_results/lloc50_cross_language/deepseek_flash"
+INPUT = ROOT / "results/lloc50_cross_language/deepseek_flash_src"
+OUTPUT = ROOT / "eval_results/lloc50_cross_language/deepseek_flash_src_src"
 EVALUATORS = {"python": "eval_py.py", "java": "eval_java.py", "js": "eval_js.py"}
 PROJECTS = [
     ("python", "darts", "adverbug-python-darts:loc100"),

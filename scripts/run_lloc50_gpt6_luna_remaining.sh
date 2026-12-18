@@ -5,7 +5,7 @@ cd "$(dirname "$0")/.." || exit 1
 export PYTHONPATH=mini-swe-agent/src
 export MSWEA_COST_TRACKING=ignore_errors
 
-base=results/lloc50_cross_language/gpt_6_luna_remaining
+base=results/lloc50_cross_language/gpt_6_luna_src/_runs/gpt_6_luna_remaining
 status_file="$base/status.tsv"
 mkdir -p "$base"
 

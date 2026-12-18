@@ -10,34 +10,12 @@ ROOT = Path(__file__).resolve().parents[1]
 sys.path.insert(0, str(ROOT / "eval"))
 from summarize_java import _add_totals, _empty_totals, _execution_passed, render_metrics  # noqa: E402
 from summarize_lloc50_deepseek_corrected import (  # noqa: E402
-    BASE, ENTRY_OVERRIDES, PROJECT_OVERRIDES, PROJECTS, RAW, load_results,
+    PROJECTS, SOURCE, load_results,
 )
 
 
-OUTPUT = BASE / "deepseek_flash_corrected/source_metrics.json"
-
-
 def select_project(language, project):
-    raw = load_results(RAW / language / project)
-    selected = load_results(PROJECT_OVERRIDES.get((language, project), RAW / language / project))
-    if len(selected) != len(raw):
-        raise ValueError(f"Project override changed target count: {language}/{project}")
-    for (override_language, override_project, raw_index), path in ENTRY_OVERRIDES.items():
-        if (override_language, override_project) != (language, project):
-            continue
-        replacement = load_results(path)[raw_index]
-        expected = raw[raw_index]
-        identity = (expected.get("src_file"), expected.get("name"), expected.get("code"))
-        if identity != (replacement.get("src_file"), replacement.get("name"), replacement.get("code")):
-            raise ValueError(f"Entry override target differs: {language}/{project}[{raw_index}]")
-        selected[raw_index] = replacement
-    if language == "js" and project == "imba":
-        def is_unusable(item):
-            return (item.get("name") == "inflate" and
-                    item.get("src_file") == "packages/imba/polyfills/zlib/zlib-lib/inflate.js")
-        raw = [item for item in raw if not is_unusable(item)]
-        selected = [item for item in selected if not is_unusable(item)]
-    return raw, selected
+    return load_results(SOURCE / language / project)
 
 
 def totals_for(items):
@@ -102,10 +80,9 @@ def task_mean_coverage(items):
             for kind, values in rates.items()}
 
 
-def main():
-    raw_totals = _empty_totals()
+def main(source=SOURCE):
+    output = source / "source_metrics.json"
     corrected_totals = _empty_totals()
-    raw_entries = []
     corrected_entries = []
     languages = {}
     projects = {}
@@ -113,11 +90,9 @@ def main():
         language_totals = _empty_totals()
         language_entries = []
         for project in names:
-            raw, selected = select_project(language, project)
-            raw_entries.extend(raw)
+            selected = load_results(source / language / project)
             corrected_entries.extend(selected)
             language_entries.extend(selected)
-            _add_totals(raw_totals, totals_for(raw))
             project_totals = totals_for(selected)
             _add_totals(language_totals, project_totals)
             projects[f"{language}/{project}"] = {
@@ -130,14 +105,14 @@ def main():
             "task_mean_coverage": task_mean_coverage(language_entries),
         }
     report = {
-        "scope": "DeepSeek generated tests on original source code",
+        "scope": f"{source.name} generated tests on original source code, evaluated targets only",
         "definitions": {
             "compilation": "evaluation.compile_pass is true",
             "execution": "compiled, produced a parseable test report, and had zero runtime errors; assertion failures are allowed",
             "tests": "evaluation.test_pass is true",
             "function_coverage": "Target function micro-average: sum(covered lines or branches) / sum(total lines or branches) for targets with matched coverage reports",
             "task_mean_coverage": "Arithmetic mean of each target's covered/total rate; missing tests, compilation or execution failures, and missing or unusable reports count as zero; known zero-denominator targets are excluded for that metric",
-            "corrections": "Existing dependency and test-discovery repair runs override affected results; one unusable imba inflate target is excluded",
+            "corrections": "Only evaluations matched to current generated tests are included",
         },
         "granularity": "function",
         "called_function_coverage": {
@@ -155,18 +130,17 @@ def main():
             "zero_branch_denominator": "Exclude from branch mean",
             "no_called_functions": "Exclude from called-function coverage means; determine from source call inventory, not a missing report",
         },
-        "raw": {**render_metrics(raw_totals, include_file_coverage=False),
-                "task_mean_coverage": task_mean_coverage(raw_entries)},
         "overall": {**render_metrics(corrected_totals, include_file_coverage=False),
                     "task_mean_coverage": task_mean_coverage(corrected_entries)},
         "languages": languages,
         "projects": projects,
     }
-    OUTPUT.parent.mkdir(parents=True, exist_ok=True)
-    OUTPUT.write_text(json.dumps(report, ensure_ascii=False, indent=2) + "\n", encoding="utf-8")
-    print(json.dumps({"raw": report["raw"], "overall": report["overall"],
+    output.parent.mkdir(parents=True, exist_ok=True)
+    output.write_text(json.dumps(report, ensure_ascii=False, indent=2) + "\n", encoding="utf-8")
+    print(json.dumps({"overall": report["overall"],
                       "languages": languages}, ensure_ascii=False, indent=2))
 
 
 if __name__ == "__main__":
     main()
+    main(SOURCE.parent / "gpt_6_luna_src_src")

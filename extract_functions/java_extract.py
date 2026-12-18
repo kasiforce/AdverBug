@@ -711,7 +711,7 @@ class JavaProjectTestScopeExtractor:
             path.with_suffix(".candidates.json").write_text(json.dumps(audit, ensure_ascii=False, indent=2), encoding="utf-8")
             diagnostics = {"candidate_count": len(candidates), "scored_count": len(valid), "seed": self.seed,
                 "tier_sizes": {k:len(v) for k,v in tiers.items()}, "selected_sizes": {k:sum(m["complexity_tier"]==k for m in selected) for k in tiers},
-                "min_lloc": self.min_lloc, "lloc_metric_version": LLOC_VERSION, "cc_metric_version": JAVA_CC_VERSION, "structural_metric_version": JAVA_STRUCTURAL_VERSION, "metric_stats": dict(self.metric_stats), "metric_errors": self.metric_errors, "parse_errors": self.parse_errors,
+                "ranking_metrics": dict(RANK_METRICS), "min_lloc": self.min_lloc, "lloc_metric_version": LLOC_VERSION, "cc_metric_version": JAVA_CC_VERSION, "structural_metric_version": JAVA_STRUCTURAL_VERSION, "metric_stats": dict(self.metric_stats), "metric_errors": self.metric_errors, "parse_errors": self.parse_errors,
                 "call_metric_errors": self.call_metric_errors, "context_errors": self.context_errors, "production_file_count": len(self.files), "source_policy": "src/main/java plus explicit extra roots", "extra_source_roots": list(self.extra_roots), "context_enabled": self.include_context, "index_skipped": (self.repository_index or {}).get("skipped", []),
                 "elapsed_seconds": time.monotonic()-started}
             path.with_suffix(".diagnostics.json").write_text(json.dumps(diagnostics, ensure_ascii=False, indent=2), encoding="utf-8")
@@ -735,7 +735,7 @@ class JavaProjectTestScopeExtractor:
 
 
 def main() -> None:
-    parser = argparse.ArgumentParser(description="Java 项目四指标百分位评分及三分位抽样")
+    parser = argparse.ArgumentParser(description="Java 项目圈复杂度与项目内调用出度两指标百分位评分及三分位抽样")
     parser.add_argument("--project-root", required=True)
     parser.add_argument("--output", default="selected_methods.json")
     parser.add_argument("--min-lloc", type=int, default=DEFAULT_MIN_LLOC, help="Minimum logical statements; 0 disables this filter")

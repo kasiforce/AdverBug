@@ -19,7 +19,7 @@ sys.path.insert(0, str(ROOT))
 
 INPUT = ROOT / 'dataset/lloc50_cross_language/python'
 SPECS = ROOT / 'dataset/lloc50_cross_language/python_adverbug_20261213'
-OUTPUT = ROOT / 'test_results/python/lloc50_inplace_20261217'
+OUTPUT = ROOT / 'test_results/lloc50_cross_language/history/python/lloc50_inplace_20261217'
 IMAGES = {
     'jc': 'adverbug-jc-check:latest',
     'sqlglot': 'adverbug-sqlglot-check:latest',

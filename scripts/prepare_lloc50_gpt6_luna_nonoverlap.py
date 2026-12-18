@@ -7,7 +7,7 @@ from pathlib import Path
 ROOT = Path(__file__).resolve().parents[1]
 NEW = ROOT / "dataset/lloc50_cross_language"
 OLD = ROOT / "dataset/loc_ge_100_out_3_loose"
-RESULTS = ROOT / "results/lloc50_cross_language/gpt_6_luna_remaining"
+RESULTS = ROOT / "results/lloc50_cross_language/gpt_6_luna_src/_runs/gpt_6_luna_remaining"
 OUTPUT = ROOT / "dataset/lloc50_cross_language/nonoverlap_loc_ge_100_out_3_loose"
 PROJECTS = {
     "python": ["darts", "dowhy", "jc", "plotly", "sktime", "textual"],

@@ -2,7 +2,6 @@ import subprocess
 import os
 import sys
 import json
-import time
 import xml.etree.ElementTree as ET
 from argparse import ArgumentParser
 
@@ -13,7 +12,7 @@ from pathlib import Path
 from collections import defaultdict
 import tempfile
 import re
-import shlex
+
 
 
 def syntax_analyse(data_file):
@@ -337,7 +336,14 @@ def _matches_target(mutation, item):
         return False
     requested_class = item.get("full_class_name")
     if requested_class and cls != requested_class:
-        return False
+        package, _, binary = cls.rpartition(".")
+        leaf = binary.split("$")[-1]
+        aliases = {cls.replace("$", "."), f"{package}.{leaf}".lstrip(".")}
+        if "$" not in binary or requested_class not in aliases:
+            return False
+    if not requested_class and item.get("class_name"):
+        if cls.split(".")[-1].split("$")[-1] != item["class_name"]:
+            return False
     descriptor = item.get("descriptor") or item.get("method_descriptor")
     if descriptor and mutation.findtext("methodDescription") != descriptor:
         return False
@@ -349,21 +355,60 @@ def _matches_target(mutation, item):
     return True
 
 
-def _pit_target_classes(item):
-    """Limit PIT to target source classes, including their nested classes."""
-    files = item.get("files", []) if item.get("target_type") == "module" else [item.get("src_file", "")]
-    patterns = set()
+def _production_sources(item):
+    files = item["files"] if item.get("target_type") == "module" else [item["src_file"]]
+    modules = defaultdict(list)
     for filename in files:
-        key = str(filename).replace("\\", "/").split("src/main/java/")[-1]
-        if not key.endswith(".java"):
-            raise ValueError(f"Cannot derive PIT class from source path: {filename!r}")
-        cls = key[:-5].replace("/", ".")
-        if not re.fullmatch(r"[A-Za-z_$][A-Za-z0-9_$.]*", cls):
-            raise ValueError(f"Invalid PIT target class: {cls!r}")
-        patterns.update((cls, cls + "$*"))
-    if not patterns:
-        raise ValueError("Task has no production source files to mutate")
-    return ",".join(sorted(patterns))
+        path = Path(str(filename).replace("\\", "/"))
+        if path.is_absolute() or ".." in path.parts or path.suffix != ".java":
+            raise ValueError(f"Invalid source: {path}")
+        prefix, marker, key = path.as_posix().rpartition("src/main/java/")
+        if not marker or not prefix and not path.is_file():
+            matches = list(Path(".").glob("**/src/main/java/" + key))
+            if len(matches) != 1:
+                raise ValueError(f"Missing or ambiguous source: {path}")
+            path = matches[0]
+            prefix = path.as_posix().rpartition("src/main/java/")[0]
+        if not path.is_file():
+            raise ValueError(f"Missing source: {path}")
+        modules[Path(prefix)].append(path.as_posix())
+    if not modules:
+        raise ValueError("No production sources")
+    return modules
+
+
+def _pit_target_classes(modules):
+    # javap reports the SourceFile attribute even for package-private top-level types.
+    targets = set()
+    for module, files in modules.items():
+        root = module / "target/classes"
+        packages = defaultdict(set)
+        for filename in files:
+            key = Path(filename).relative_to(module / "src/main/java")
+            packages[key.parent].add(key.name)
+        for package, sources in packages.items():
+            classes = sorted((root / package).glob("*.class"))
+            found = set()
+            for offset in range(0, len(classes), 100):
+                batch = classes[offset:offset + 100]
+                output = subprocess.check_output(
+                    ["javap", "-J-Duser.language=en", "-sysinfo", "-p", *map(str, batch)],
+                    text=True, encoding="utf8", errors="replace")
+                blocks = re.split(r"(?m)^Classfile ", output)[1:]
+                if len(blocks) != len(batch):
+                    raise ValueError("Cannot identify javap output")
+                for path, block in zip(batch, blocks):
+                    source = re.search(r'(?m)^ *Compiled from "([^"]+)"', block)
+                    if source and source[1] in sources:
+                        found.add(source[1])
+                        targets.add(".".join((*package.parts, path.stem)))
+            missing = sources - found - {"package-info.java", "module-info.java"}
+            if missing:
+                raise ValueError(f"No compiled classes for {sorted(missing)}")
+    if not targets:
+        raise ValueError("No compiled mutation targets")
+    return ",".join(sorted(targets))
+
 
 from collections import Counter
 import hashlib
@@ -381,12 +426,15 @@ def score(k, s, u):
                               (k+s)/n if n else None)))
 
 
-def parse_pitest_reports(results_dir, item=None):
+def parse_pitest_reports(results_dir, item=None, report_sources=None):
     counts = Counter()
     errors = []
     reports = total = 0
     for path in sorted(Path(results_dir).rglob("*_pitest_mutations.xml")):
         try:
+            scoped = item
+            if report_sources and item and item.get("target_type") == "module":
+                scoped = dict(item, files=report_sources.get(path.name, []))
             root = ET.parse(path).getroot()
             if root.tag != "mutations":
                 raise ValueError("unexpected PIT root")
@@ -395,7 +443,7 @@ def parse_pitest_reports(results_dir, item=None):
                 total += 1
                 if not all(m.findtext(k) for k in ("sourceFile", "mutatedClass", "mutatedMethod")):
                     raise ValueError("missing mutation identity")
-                if item is None or _matches_target(m, item):
+                if scoped is None or _matches_target(m, scoped):
                     counts[m.get("status", "UNKNOWN")] += 1
         except (ET.ParseError, OSError, ValueError) as exc:
             errors.append(f"{path}: {exc}")
@@ -414,11 +462,6 @@ def parse_pitest_reports(results_dir, item=None):
 
 def dump(p, obj):
     p.write_text(json.dumps(obj, ensure_ascii=False, indent=2), encoding="utf8")
-
-
-def inventory():
-    return {p: hashlib.sha256(p.read_bytes()).digest()
-            for p in Path(".").rglob("*.java") if "target" not in p.parts}
 
 
 def class_name(p):
@@ -452,6 +495,52 @@ def baseline(reports, names):
     return "passed" if set(seen) == set(names) else "incomplete_tests"
 
 
+PIT_VERSION = "1.15.3"
+PIT_JUNIT_VERSION = "1.2.1"
+JUPITER_VERSION = "5.10.2"
+
+
+def configure_pom(path):
+    """Pin direct test dependencies and PIT in the disposable module POM."""
+    from xml.dom.minidom import parse
+
+    doc = parse(str(path))
+
+    def children(node, tag):
+        return [c for c in node.childNodes if getattr(c, "tagName", None) == tag]
+
+    def child(node, tag):
+        return next(iter(children(node, tag)), None) or node.appendChild(doc.createElement(tag))
+
+    def set_text(node, tag, value):
+        field = child(node, tag)
+        while field.firstChild:
+            field.removeChild(field.firstChild)
+        field.appendChild(doc.createTextNode(value))
+
+    def artifact(parent, tag, group, name, version):
+        for node in children(parent, tag):
+            if any(e.firstChild and e.firstChild.nodeValue.strip() == name
+                   for e in children(node, "artifactId")):
+                break
+        else:
+            node = parent.appendChild(doc.createElement(tag))
+        for key, value in (("groupId", group), ("artifactId", name), ("version", version)):
+            set_text(node, key, value)
+        return node
+
+    project = doc.documentElement
+    deps = child(project, "dependencies")
+    for name in ("junit-jupiter-api", "junit-jupiter-engine", "junit-jupiter-params"):
+        dep = artifact(deps, "dependency", "org.junit.jupiter", name, JUPITER_VERSION)
+        set_text(dep, "scope", "test")
+    plugins = child(child(project, "build"), "plugins")
+    pit = artifact(plugins, "plugin", "org.pitest", "pitest-maven", PIT_VERSION)
+    artifact(child(pit, "dependencies"), "dependency", "org.pitest",
+             "pitest-junit5-plugin", PIT_JUNIT_VERSION)
+    path.write_bytes(doc.toxml(encoding="utf-8"))
+
+
 def worker():
     os.chdir("/testbed")
     out = Path("/results")
@@ -465,55 +554,60 @@ def worker():
         with (out/(stage+".log")).open("wb") as log:
             return subprocess.run(args, stdout=log, stderr=subprocess.STDOUT).returncode
     item = json.loads(Path("/testbed/input.json").read_text())[0]
-    mvn = ["mvn","-B","-Drat.skip=true","-Dmaven.test.skip=false","-DskipTests=false"]
-    if run("precheck", mvn+["clean","test-compile"]):
+    tests = [Path(line) for line in Path("/eval-input/test_files.txt").read_text().splitlines()]
+    module = tests[0].parent
+    while module != Path(".") and not (module / "pom.xml").is_file():
+        module = module.parent
+    state.update(pit_version=PIT_VERSION, pit_junit_plugin=PIT_JUNIT_VERSION,
+                 junit_version=JUPITER_VERSION, mutators="DEFAULTS")
+    if not (Path("/eval-input/files") / module / "pom.xml").exists():
+        configure_pom(module / "pom.xml")
+    if run("baseline", ["bash", "/eval/java_eval_container.sh"]):
         return finish("infrastructure_error")
-    before = inventory()
-    if run("generator", [sys.executable, "/testbed/gentests_files.py",
-                         "--project-root","/testbed","--data-path","/testbed/input.json"]):
-        return finish("generator_error")
-    after = inventory()
-    changed = [p for p in after if before.get(p) != after[p]]
-    if any("src/main/" in p.as_posix() for p in set(changed) | (before.keys()-after.keys())):
-        return finish("production_changed")
-    tests = [p for p in changed if "src/test/java/" in p.as_posix()]
-    if not tests:
-        return finish("no_tests" if not any(str(x).strip() for x in (item.get("generated_tests") or [])) else "test_discovery_error")
-    names = sorted(set(map(class_name,tests)))
+    if (out / "compile_exit_code.txt").read_text().strip() != "0":
+        log = (out / "compile.log").read_text(errors="replace")
+        generated_error = any("[ERROR]" in line and any(p.name in line for p in tests)
+                              for line in log.splitlines())
+        return finish("test_compile_failed" if generated_error else "infrastructure_error")
+    names = sorted(set(map(class_name, tests)))
     state["test_classes"] = names
     if len(names) != len(tests):
         return finish("ambiguous_test_class")
-    if run("compile", mvn+["clean","test-compile"]):
-        log = (out/"compile.log").read_text(errors="replace")
-        generated_error = any("[ERROR]" in line and any(str(p) in line for p in tests)
-                              for line in log.splitlines())
-        return finish("test_compile_failed" if generated_error else "infrastructure_error")
-    test_arg = ",".join(names)
-    jac = "org.jacoco:jacoco-maven-plugin:0.8.14:"
-    code = run("baseline", mvn+[jac+"prepare-agent","test",jac+"report",
-               "-Dtest="+test_arg,"-Dsurefire.failIfNoSpecifiedTests=false",
-               "-DfailIfNoTests=false","-Dmaven.test.failure.ignore=true"])
-    reports = list(Path(".").glob("**/target/surefire-reports/TEST-*.xml"))
-    (out/"reports").mkdir(exist_ok=True)
-    for i,p in enumerate(reports):
-        shutil.copyfile(p,out/"reports"/("TEST-"+str(i)+"-"+p.name))
+    code = int((out / "test_exit_code.txt").read_text())
+    reports = list((out / "reports").glob("TEST-*.xml"))
+    mvn = ["/testbed/mvnw" if os.access("/testbed/mvnw", os.X_OK) else "mvn",
+           "-B", "-ntp", "-f", str(module / "pom.xml"), "-Drat.skip=true",
+           "-DskipTests=false", "-Dmaven.test.skip=false", "-Dmutators=DEFAULTS"]
     b = baseline(reports,names)
     if code and b != "failed":
         return finish("infrastructure_error")
     if b != "passed":
         return finish(b)
     finish(b,"interrupted")
-    targets = _pit_target_classes(item)
-    files = item["files"] if item.get("target_type")=="module" else [item["src_file"]]
-    expected = set()
-    for filename in files:
-        key = str(filename).replace("\\","/").split("src/main/java/")[-1]
-        matches = list(Path(".").glob("**/src/main/java/"+key))
-        if len(matches) != 1:
-            return finish(b,"ambiguous_source")
-        expected.add(matches[0].parents[len(Path(key).parts)+2])
+    try:
+        expected = _production_sources(item)
+        if set(expected) != {module}:
+            raise ValueError("Production and test sources must share a Maven module")
+        targets = _pit_target_classes(expected)
+    except (ValueError, OSError, subprocess.CalledProcessError) as exc:
+        state["scope_error"] = str(exc)
+        return finish(b, "scope_error")
+    state["target_classes"] = targets.split(",")
+    state["report_sources"] = {
+        f"{i}_pitest_mutations.xml": expected[module]
+        for i, module in enumerate(sorted(expected))
+    }
     patterns = ",".join(x for n in names for x in (n,n+"$*"))
-    code = run("pitest_run", mvn+["org.pitest:pitest-maven:1.15.3:mutationCoverage",
+    # PIT splits Surefire's tautological Undertow filter into invalid Jupiter tags.
+    pom = module / "pom.xml"
+    expression = "io.undertow.testutils.category.UnitTest | !io.undertow.testutils.category.UnitTest"
+    original = pom.read_text()
+    if expression in original:
+        pom.write_text(original.replace(f"<groups>{expression}</groups>", ""))
+    mvn.extend(["-Dverbose=true", "-Dtest.categories="])
+    if "<java.util.logging.manager>org.jboss.logmanager.LogManager" in (module / "pom.xml").read_text():
+        mvn.append("-DjvmArgs=-Djava.util.logging.manager=org.jboss.logmanager.LogManager")
+    code = run("pitest_run", mvn+[f"org.pitest:pitest-maven:{PIT_VERSION}:mutationCoverage",
         "-DtargetClasses="+targets,"-DtargetTests="+patterns,"-DwithHistory=false",
         "-DoutputFormats=XML","-DtimestampedReports=false","-DfailWhenNoMutations=false",
         "-DmutationThreshold=0","-DcoverageThreshold=0","-DskipFailingTests=false"])
@@ -533,7 +627,10 @@ def collect(out,item,code):
     state_path = out/"state.json"
     state = json.loads(state_path.read_text()) if state_path.exists() else {
         "baseline_status":"infrastructure_error","pitest_status":"not_run"}
-    r = parse_pitest_reports(out,item)
+    log = out / "pitest_run.log"
+    if log.is_file() and "junit 5 plugin is not installed" in log.read_text(errors="replace").lower():
+        state["pitest_status"] = "missing_junit_plugin"
+    r = parse_pitest_reports(out, item, state.get("report_sources"))
     r.update(state,container_exit_code=code)
     b = r["baseline_status"]
     if code:
@@ -551,25 +648,39 @@ def collect(out,item,code):
     return r
 
 
-def create_and_run_java(dockerfile_path,repo_dir,data_file,output_dir=None,build=True):
+def create_and_run_java(dockerfile_path,repo_dir,data_file,output_dir=None,build=True,image=None):
     data = Path(data_file).resolve()
     item = json.loads(data.read_text(encoding="utf8"))[0]
-    _pit_target_classes(item)
     out = Path(output_dir or tempfile.mkdtemp()).resolve()
     out.mkdir(parents=True,exist_ok=True)
     if (out/"state.json").exists() or any(out.glob("*_pitest_mutations.xml")):
         raise ValueError("Use a clean task output directory")
-    image = "java-repo-"+hashlib.sha256(str(Path(repo_dir).resolve()).encode()).hexdigest()[:16]
+    build = build and not image
+    image = image or "java-repo-"+hashlib.sha256(str(Path(repo_dir).resolve()).encode()).hexdigest()[:16]
     if build:
         subprocess.run(["docker","build","-t",image,"-f",dockerfile_path,"."],check=True)
-    generator = Path("gen_test/gen_tests_files.py").resolve(strict=True)
+    if __package__:
+        from . import eval_java as java
+    else:
+        import eval_java as java
+    stage = out / "stage"
+    try:
+        java._stage_item(dict(item, bug_patch=None), stage)
+        first_test = Path((stage / "test_file.txt").read_text().strip())
+        for parent in first_test.parents:
+            staged_pom = stage / "files" / parent / "pom.xml"
+            if staged_pom.is_file():
+                configure_pom(staged_pom)
+                break
+    except ValueError as exc:
+        status = "no_tests" if str(exc) in {"generated_tests is empty", "generated_test_files is empty"} else "generator_error"
+        dump(out / "state.json", dict(baseline_status=status, pitest_status="not_run", error=str(exc)))
+        return collect(out, item, 0)
     args = ["docker","run","--rm","-v",f"{out}:/results",
-            "-v",f"{generator}:/testbed/gentests_files.py:ro",
+            "-v",f"{stage}:/eval-input:ro",
+            "-v",f"{java.INSTANCE_SCRIPT}:/eval/java_eval_container.sh:ro",
             "-v",f"{data}:/testbed/input.json:ro",
             "-v",f"{Path(__file__).resolve()}:/tmp/pit_worker.py:ro"]
-    for src,dest in [("delete_files.py","delete_files.py"),("gen_test/delete_java_fail.py","delete_fail.py")]:
-        if Path(src).is_file():
-            args.extend(["-v",f"{Path(src).resolve()}:/testbed/{dest}:ro"])
     args += [image,"bash","-ec",
              "command -v python3 >/dev/null || { apt-get update && apt-get install -y python3; }; exec python3 /tmp/pit_worker.py --worker"]
     with (out/"container.log").open("wb") as log:
@@ -593,7 +704,7 @@ def summarize(tasks):
     return s
 
 
-def evaluate_tasks(dockerfile_path,repo_dir,data_file,output_dir):
+def evaluate_tasks(dockerfile_path,repo_dir,data_file,output_dir,image=None):
     items=json.loads(Path(data_file).read_text(encoding="utf8"))
     if not isinstance(items,list):
         raise ValueError("Dataset must be a JSON list")
@@ -604,7 +715,7 @@ def evaluate_tasks(dockerfile_path,repo_dir,data_file,output_dir):
         folder=Path(tempfile.mkdtemp(prefix=f"task_{i:05d}_",dir=output))
         data=folder/"input.json"
         dump(data,[item])
-        r=create_and_run_java(dockerfile_path,repo_dir,data,folder,build=i==0)
+        r=create_and_run_java(dockerfile_path,repo_dir,data,folder,build=i==0,image=image)
         tasks.append(dict(r,task_index=i,reports_dir=str(folder)))
         print(i,r["mutation_status"],r["mutation_score"],flush=True)
     result=summarize(tasks)
@@ -617,6 +728,12 @@ if __name__=="__main__":
         worker()
     else:
         parser=ArgumentParser(description="One Docker per Java task. Run from the original Docker build context.")
-        for key in ("dockerfile","repo-dir","data-file","output-dir"):
+        parser.add_argument("--image")
+        parser.add_argument("--dockerfile")
+        parser.add_argument("--repo-dir", default=".")
+        for key in ("data-file","output-dir"):
             parser.add_argument("--"+key,required=True)
-        evaluate_tasks(**vars(parser.parse_args()))
+        args = parser.parse_args()
+        if not args.image and not (args.dockerfile and args.repo_dir != "."):
+            parser.error("provide --image or --dockerfile and --repo-dir")
+        evaluate_tasks(args.dockerfile, args.repo_dir, args.data_file, args.output_dir, args.image)
